@@ -74,9 +74,9 @@ import app.hocket.ui.nav.BottomContentInset
 import app.hocket.core.ArtworkSizes
 import app.hocket.core.Commands
 import app.hocket.core.api.Command
-import app.hocket.core.api.JobKind
-import app.hocket.core.api.JobState
+import app.hocket.core.api.JobWait
 import app.hocket.core.api.Pin
+import app.hocket.core.api.PinState
 import app.hocket.ui.LocalCoreClient
 import app.hocket.ui.components.Artwork
 import app.hocket.ui.components.Badge
@@ -92,12 +92,6 @@ fun DownloadsScreen(nav: NavHostController) {
     val client = LocalCoreClient.current
     val pins by client.pins.collectAsStateWithLifecycle()
     val storage by client.storage.collectAsStateWithLifecycle()
-    val jobs by client.jobs.collectAsStateWithLifecycle()
-    // Downloads held back by the network (Wi-Fi only on a metered connection, or offline): the
-    // unfinished pins say so instead of looking busy. None while another download runs.
-    val downloads = jobs.filter { it.kind == JobKind.Download }
-    val waiting = if (downloads.any { it.state == JobState.Running }) null
-        else downloads.firstNotNullOfOrNull { it.waiting?.takeIf { _ -> it.state == JobState.Queued } }
     var removing by remember { mutableStateOf<Pin?>(null) }
     var clearing by remember { mutableStateOf(false) }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -156,16 +150,7 @@ fun DownloadsScreen(nav: NavHostController) {
                                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                     Badge(stringResource(if (pin.transcoded) R.string.downloads_transcoded else R.string.downloads_original), container = MaterialTheme.colorScheme.surfaceContainerHigh)
                                 }
-                                if (pin.downloadedCount < pin.trackCount) {
-                                    val fraction = pin.downloadedCount.toFloat() / pin.trackCount.toFloat().coerceAtLeast(1f)
-                                    if (waiting == null) {
-                                        LinearWavyProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
-                                    } else {
-                                        Text(waitingText(waiting),
-                                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("downloads.waiting"))
-                                        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 8.dp), drawStopIndicator = {})
-                                    }
-                                }
+                                PinStatus(pin, onRetry = { client.dispatch(Commands.pin(pin.target, pin.transcoded)) })
                             }
                             IconButton(onClick = { removing = pin }, shapes = IconButtonDefaults.shapes()) { Icon(HocketIcons.Outlined.Delete, stringResource(R.string.action_remove_download)) }
                         }
@@ -186,6 +171,32 @@ fun DownloadsScreen(nav: NavHostController) {
     }
     if (clearing) ConfirmDialog(stringResource(R.string.downloads_clear_cache_confirm, formatBytes(storage.cacheBytes)), stringResource(R.string.downloads_clear_cache_action), onConfirm = { client.dispatch(Command.ClearStreamCache) }, onDismiss = { clearing = false })
     removing?.let { pin -> ConfirmDialog(stringResource(R.string.downloads_remove_confirm, pin.label), stringResource(R.string.action_delete), onConfirm = { client.dispatch(Commands.unpin(pin.target)) }, onDismiss = { removing = null }) }
+}
+
+/**
+ * Where an unfinished pin stands, from the core's [PinState]: a moving bar while it downloads, why it
+ * waits (Wi-Fi only on a metered connection, offline) over a still bar, or how many songs failed with
+ * a retry. A finished pin shows nothing more.
+ */
+@Composable
+private fun PinStatus(pin: Pin, onRetry: () -> Unit) {
+    val fraction = pin.downloadedCount.toFloat() / pin.trackCount.toFloat().coerceAtLeast(1f)
+    when (pin.state) {
+        PinState.Done -> Unit
+        PinState.Downloading -> LinearWavyProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
+        PinState.Waiting -> {
+            Text(waitingText(pin.waiting ?: JobWait.Offline),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("downloads.waiting"))
+            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 8.dp), drawStopIndicator = {})
+        }
+        PinState.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(HocketIcons.Outlined.Warning, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(pluralStringResource(R.plurals.downloads_failed, pin.failedCount.toInt(), pin.failedCount.toInt()),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f).testTag("downloads.failed"))
+            TextButton(onClick = onRetry, modifier = Modifier.testTag("downloads.retry")) { Text(stringResource(R.string.action_retry)) }
+        }
+    }
 }
 
 private fun pinKind(target: PinTarget): Int = when (target) {

@@ -20,7 +20,7 @@ class LibraryPatchesTest {
     private fun summary(id: String, rating: UInt = 0u, loved: Boolean = false) =
         TrackSummary(id, "s", "T $id", null, null, null, null, 1000u, null, rating, loved, OfflineState.None)
 
-    private fun state(kind: LibraryItemKind, id: String, rating: UInt, loved: Boolean) = LibraryItemState(kind, id, rating, loved)
+    private fun state(kind: LibraryItemKind, id: String, rating: UInt, loved: Boolean) = LibraryItemState(kind, id, "s", rating, loved)
 
     @Test
     fun patchesOnlyTheNamedItemsOfTheirKind() {
