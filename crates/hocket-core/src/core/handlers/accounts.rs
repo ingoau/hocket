@@ -414,7 +414,10 @@ impl Actor {
         if self.started {
             self.register_job_runners();
         }
-        // The groups are redone once its rows are gone (`on_account_purged`).
+        // The groups are redone now, without the account's priority (a
+        // song it was the representative of shows another copy at once),
+        // and again once its rows are gone (`on_account_purged`).
+        self.relink();
         self.redo_records_after_next_sync();
         self.emit_everything(false);
     }
@@ -438,6 +441,11 @@ impl Actor {
         }
         if let Err(e) = self.db.forget_account(server_id) {
             self.error(ErrorKind::Storage, "remove account", Some(e.to_string()));
+        }
+        // Its files leave its folders now: the purge deletes only them, so
+        // the account installed again before it ends keeps its new files.
+        if let Err(e) = self.downloads.trash_account_files(server_id) {
+            self.log("warn", format!("remove account files: {e}"));
         }
         self.purge_later(server_id.to_string());
     }
@@ -469,10 +477,8 @@ impl Actor {
         self.spawn(async move {
             let id = server_id.clone();
             let done = tokio::task::spawn_blocking(move || {
-                // Files first, as their cache rows say which are in use.
-                downloads
-                    .remove_account_files(&id)
-                    .map_err(|e| format!("remove account files: {e}"))?;
+                // What its removal moved aside (`trash_account_files`).
+                downloads.empty_account_trash(&id, &stop);
                 if stop.load(Ordering::SeqCst) {
                     return Ok(false);
                 }
@@ -520,8 +526,12 @@ impl Actor {
                 let storage = self.storage_summary();
                 self.emit(Event::StorageChanged { storage });
             }
-            // Left recorded: the next start tries again.
-            Err(e) => self.error(ErrorKind::Storage, "remove account", Some(e)),
+            // Left recorded: the next start tries again. The groups are
+            // redone anyway, without the account.
+            Err(e) => {
+                self.error(ErrorKind::Storage, "remove account", Some(e));
+                self.relink();
+            }
         }
     }
 

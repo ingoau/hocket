@@ -742,48 +742,96 @@ impl Downloads {
         })
     }
 
-    /// An account is being removed: delete its downloaded and stream-cache
-    /// files, which the storage totals stop counting once its rows go (cancel
-    /// its [`account_jobs`](Self::account_jobs) first). A cache file a
-    /// reader still holds is removed when released.
-    pub fn remove_account_files(&self, server_id: &str) -> DbResult<()> {
-        // Never a path outside this account's own folders.
-        if server_id.is_empty()
-            || server_id == "."
-            || server_id == ".."
-            || server_id.contains(['/', '\\'])
-        {
+    /// An account is being removed: its downloaded and stream-cache files
+    /// leave its folders at once, moved (renamed) to trash folders next to
+    /// them, and its cache rows go; [`empty_account_trash`](Self::empty_account_trash)
+    /// deletes them later, off the loop. The account installed again before
+    /// that starts from empty folders the old purge never touches. Cancel
+    /// its [`account_jobs`](Self::account_jobs) first. A cache file a
+    /// reader still holds moves along and is deleted with the trash.
+    pub fn trash_account_files(&self, server_id: &str) -> DbResult<()> {
+        if !safe_dir_name(server_id) {
             return Ok(());
         }
-        self.clear_stream_cache_of(Some(server_id))?;
-        let doomed = self
-            .inner
-            .cache_use
-            .lock()
-            .doomed
-            .iter()
-            .any(|d| d.server_id == server_id);
-        let mut dirs = vec![self.downloads_dir(server_id)];
-        if !doomed {
-            dirs.push(self.stream_cache_dir(server_id));
-        }
-        for dir in dirs {
-            match std::fs::remove_dir_all(&dir) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    tracing::warn!(error = %e, dir = %dir.display(), "removing a removed account's files")
-                }
-            }
-        }
-        self.inner.db.with_conn(|c| {
-            c.execute(
+        self.inner.db.with_tx(|tx| {
+            tx.execute(
+                "DELETE FROM cache_entries WHERE server_id = ?1",
+                [server_id],
+            )?;
+            tx.execute(
                 "DELETE FROM cache_signals WHERE server_id = ?1",
                 [server_id],
             )?;
             Ok(())
         })?;
+        for (dir, trash) in self.account_dirs(server_id) {
+            if !dir.exists() {
+                continue;
+            }
+            let moved = std::fs::create_dir_all(&trash).and_then(|_| {
+                let mut n = self.now() as u64;
+                loop {
+                    let to = trash.join(format!("{server_id}.{n}"));
+                    if !to.exists() {
+                        return std::fs::rename(&dir, &to);
+                    }
+                    n += 1;
+                }
+            });
+            if let Err(e) = moved {
+                // Left in place: the purge removes it, unless the account
+                // is back by then.
+                tracing::warn!(error = %e, dir = %dir.display(), "moving a removed account's files aside");
+            }
+        }
         Ok(())
+    }
+
+    /// Delete what [`trash_account_files`](Self::trash_account_files) moved
+    /// aside for `server_id` (any earlier removal's too), and, unless `stop`
+    /// is set (the account is back), folders it could not move. Failures
+    /// are logged: the trash is nobody's, a later purge tries again.
+    pub fn empty_account_trash(&self, server_id: &str, stop: &std::sync::atomic::AtomicBool) {
+        if !safe_dir_name(server_id) {
+            return;
+        }
+        let prefix = format!("{server_id}.");
+        for (dir, trash) in self.account_dirs(server_id) {
+            if let Ok(entries) = std::fs::read_dir(&trash) {
+                for e in entries.flatten() {
+                    if e.file_name().to_string_lossy().starts_with(&prefix) {
+                        remove_dir_logged(&e.path());
+                    }
+                }
+            }
+            if !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                remove_dir_logged(&dir);
+            }
+        }
+    }
+
+    /// [`trash_account_files`](Self::trash_account_files) and
+    /// [`empty_account_trash`](Self::empty_account_trash) at once: the
+    /// account is being installed again and its old files must go first.
+    pub fn remove_account_files(&self, server_id: &str) -> DbResult<()> {
+        self.trash_account_files(server_id)?;
+        self.empty_account_trash(server_id, &std::sync::atomic::AtomicBool::new(false));
+        Ok(())
+    }
+
+    /// An account's downloads and stream-cache folders, each with the
+    /// trash folder its removal moves it to (on the same volume).
+    fn account_dirs(&self, server_id: &str) -> [(PathBuf, PathBuf); 2] {
+        [
+            (
+                self.downloads_dir(server_id),
+                self.inner.data_dir.join("downloads.trash"),
+            ),
+            (
+                self.stream_cache_dir(server_id),
+                self.inner.cache_dir.join("stream.trash"),
+            ),
+        ]
     }
 
     pub fn set_cache_budget(&self, bytes: f64) {
@@ -3298,6 +3346,22 @@ fn album_member_ids(
     })
 }
 
+/// An account id usable as a folder name under ours: never a path outside
+/// them.
+fn safe_dir_name(id: &str) -> bool {
+    !(id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\']))
+}
+
+fn remove_dir_logged(dir: &Path) {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            tracing::warn!(error = %e, dir = %dir.display(), "removing a removed account's files")
+        }
+    }
+}
+
 /// What [`Downloads::claim`] took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Claim {
@@ -4528,6 +4592,32 @@ mod tests {
         f.dl.remove_account_files("").unwrap();
         f.dl.remove_account_files("..").unwrap();
         assert!(f.dl.stream_cache_dir("other").exists());
+    }
+
+    /// Removing an account moves its files aside at once; the purge that
+    /// empties the trash later never touches the folders of the account
+    /// installed again meanwhile.
+    #[tokio::test]
+    async fn a_purge_after_the_account_is_back_leaves_its_new_files() {
+        let f = fixture();
+        let spec =
+            f.dl.pin("srv", &PinTarget::Track { id: "t0".into() }, false)
+                .unwrap()
+                .unwrap();
+        run_job(&f, spec).await;
+        f.dl.trash_account_files("srv").unwrap();
+        assert!(!f.dl.downloads_dir("srv").exists(), "moved aside at once");
+        // Installed again: new files.
+        let p = f.dl.cache_path("srv", "t5", None, Some("flac"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, vec![0u8; 1000]).unwrap();
+        f.dl.cache_put("srv", "t5", None, &p, 1000.0, None).unwrap();
+        let back = std::sync::atomic::AtomicBool::new(true);
+        f.dl.empty_account_trash("srv", &back);
+        assert!(p.exists());
+        assert!(f.dl.cache_get("srv", "t5", None).unwrap().is_some());
+        let trash = f.dir.path().join("data").join("downloads.trash");
+        assert!(files_in(&trash).is_empty(), "the old files are gone");
     }
 
     /// A queue running `spec` in the background, and the job's id.
