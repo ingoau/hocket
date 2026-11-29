@@ -1288,7 +1288,7 @@ impl CacheSource {
                 return Err(e.clone());
             }
             if self.end.is_some_and(|e| self.pos >= e) {
-                self.persist();
+                self.persist().await;
                 return Ok(Bytes::new());
             }
             // The pump took the segment past us: what it fetched is on disk.
@@ -1298,7 +1298,7 @@ impl CacheSource {
                 }) && self.known.end_at(self.pos).is_some();
             if let Some(mut seg) = self.seg.take_if(|_| !ahead) {
                 if seg.stop.is_some_and(|s| self.pos >= s) || seg.pending_at > self.pos {
-                    self.persist();
+                    self.persist().await;
                     continue;
                 }
                 if !seg.pending.is_empty() {
@@ -1317,7 +1317,7 @@ impl CacheSource {
                     return Ok(out);
                 }
                 if let Some(e) = seg.error.take() {
-                    self.persist();
+                    self.persist().await;
                     if self.retry_after(&e) {
                         self.retry_due = true;
                     } else {
@@ -1339,7 +1339,7 @@ impl CacheSource {
                     };
                     if short {
                         tracing::info!(target: "hocket::stream", track = %self.token.track_id, at = ended_at, expected = ?seg.stop.or(self.total), "the server's stream ended early");
-                        self.persist();
+                        self.persist().await;
                         if self.retry_after("stream ended early") {
                             self.retry_due = true;
                         } else {
@@ -1352,7 +1352,7 @@ impl CacheSource {
                         self.total = Some(ended_at);
                         self.update_end();
                     }
-                    self.persist();
+                    self.persist().await;
                     continue;
                 }
                 let next = match self.next_chunk(&mut seg, cancel).await {
@@ -1366,7 +1366,7 @@ impl CacheSource {
                         // reads on from disk or asks the server again.
                         tracing::info!(target: "hocket::stream", track = %self.token.track_id, at = seg.next_abs, pos = self.pos, why, "the server's stream stalled; asking again");
                         drop(seg);
-                        self.persist();
+                        self.persist().await;
                         if !self.retry_after(why) {
                             self.failed = Some(StreamError::Network(format!(
                                 "the server's stream stalled ({why})"
@@ -1391,7 +1391,7 @@ impl CacheSource {
                             &t.fetched
                         };
                         counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-                        self.write(at, &chunk);
+                        self.write(at, &chunk).await;
                         let end = at + chunk.len() as u64;
                         if end > self.pos {
                             let skip = self.pos.saturating_sub(at) as usize;
@@ -1407,7 +1407,7 @@ impl CacheSource {
                     }
                     Some(Err(e)) => {
                         tracing::info!(target: "hocket::stream", track = %self.token.track_id, at = seg.next_abs, error = %e, "the server's stream failed");
-                        self.persist();
+                        self.persist().await;
                         if self.retry_after(&e) {
                             self.retry_due = true;
                         } else {
@@ -1574,7 +1574,7 @@ impl CacheSource {
         if !self.wants_pump(false) {
             // All fetched (or nothing more to do): into the index now, so
             // the entry completes while the player is still reading.
-            self.persist();
+            self.persist().await;
             return PumpStep::Done;
         }
         let Some(mut seg) = self.seg.take() else {
@@ -1621,7 +1621,7 @@ impl CacheSource {
                 self.total = Some(ended_at);
                 self.update_end();
             }
-            self.persist();
+            self.persist().await;
             return PumpStep::More;
         }
         let give_up = self.sh.waits.read().give_up;
@@ -1649,7 +1649,7 @@ impl CacheSource {
                     .traffic()
                     .fetched
                     .fetch_add(chunk.len() as u64, Ordering::Relaxed);
-                self.write(at, &chunk);
+                self.write(at, &chunk).await;
                 if end > seg.pending_at {
                     let from = seg.pending_at.max(at);
                     if self.known.end_at(from).is_none_or(|e| e < end) {
@@ -1674,7 +1674,7 @@ impl CacheSource {
             Some(Err(e)) => {
                 tracing::info!(target: "hocket::stream", track = %self.token.track_id, at = seg.next_abs, error = %e, "the server's stream failed ahead of the player");
                 seg.error = Some(e);
-                self.persist();
+                self.persist().await;
                 self.seg = Some(seg);
                 PumpStep::Done
             }
@@ -2005,7 +2005,7 @@ impl CacheSource {
         self.update_end();
         // What this handle wrote and has not merged lands under the real
         // length (and may complete the entry).
-        self.persist();
+        self.persist_now();
     }
 
     /// Forget the cached spans: the server's stream is not the one they came
@@ -2081,7 +2081,7 @@ impl CacheSource {
     }
 
     /// Write fetched bytes at their offset into the entry's file.
-    fn write(&mut self, at: u64, chunk: &[u8]) {
+    async fn write(&mut self, at: u64, chunk: &[u8]) {
         let total = self.total;
         let Some(e) = self.entry.as_mut() else {
             return;
@@ -2127,44 +2127,79 @@ impl CacheSource {
         self.known.insert(at, at + data.len() as u64);
         self.fetched_here.insert(at, at + data.len() as u64);
         if full {
-            self.persist();
+            self.persist().await;
         }
     }
 
     /// Keep what was merged, write nothing more.
     fn stop_writing(&mut self) {
-        self.persist();
+        self.persist_now();
         if let Some(e) = &mut self.entry {
             e.file = None;
             e.read_only = true;
         }
     }
 
-    /// Merge what was written into the index (flushed to disk first).
-    fn persist(&mut self) {
-        let total = self.total;
-        let ct = self.content_type.clone();
-        let Some(e) = self.entry.as_mut() else {
+    /// Merge what was written into the index (flushed to disk first). The
+    /// sync and the transaction run on the blocking pool: a stream read
+    /// never holds a runtime worker through them.
+    async fn persist(&mut self) {
+        let Some(job) = self.take_pending() else {
             return;
         };
-        if e.pending.is_empty() {
+        let downloads = self.sh.downloads.clone();
+        let add = job.add.clone();
+        let done = tokio::task::spawn_blocking(move || job.run(&downloads))
+            .await
+            .unwrap_or_else(|e| Err(PersistError::Merge(e.to_string())));
+        self.merged(add, done);
+    }
+
+    /// [`persist`](Self::persist) on this thread: for the close (`Drop`)
+    /// and the rare synchronous paths.
+    fn persist_now(&mut self) {
+        let Some(job) = self.take_pending() else {
             return;
+        };
+        let add = job.add.clone();
+        let done = job.run(&self.sh.downloads);
+        self.merged(add, done);
+    }
+
+    /// What was written and not merged, taken for a merge.
+    fn take_pending(&mut self) -> Option<PersistJob> {
+        let total = self.total;
+        let content_type = self.content_type.clone();
+        let e = self.entry.as_mut()?;
+        if e.pending.is_empty() {
+            return None;
         }
-        if let Some(f) = &e.file {
-            if let Err(err) = f.sync_data() {
+        let file = match e.file.as_ref().map(|f| f.try_clone()).transpose() {
+            Ok(f) => f,
+            Err(err) => {
                 tracing::warn!(target: "hocket_core", error = %err, "stream cache sync");
                 e.pending.clear();
                 e.pending_bytes = 0;
-                return;
+                return None;
             }
-        }
+        };
         let add = std::mem::take(&mut e.pending);
         e.pending_bytes = 0;
-        match self
-            .sh
-            .downloads
-            .cache_merge(&e.key, &add, total, ct.as_deref())
-        {
+        Some(PersistJob {
+            file,
+            key: e.key.clone(),
+            add,
+            total,
+            content_type,
+        })
+    }
+
+    /// Take a merge's outcome into this handle's state.
+    fn merged(&mut self, add: SpanSet, done: Result<MergeOutcome, PersistError>) {
+        let Some(e) = self.entry.as_mut() else {
+            return;
+        };
+        match done {
             Ok(out) => {
                 e.merge_failed = false;
                 if !out.accepted {
@@ -2185,7 +2220,11 @@ impl CacheSource {
                     (self.sh.notify)(out.changed);
                 }
             }
-            Err(err) => {
+            // Not on disk for sure: the spans are not claimed.
+            Err(PersistError::Sync(err)) => {
+                tracing::warn!(target: "hocket_core", error = %err, "stream cache sync");
+            }
+            Err(PersistError::Merge(err)) => {
                 // Still written: merged by the next persist (end of the
                 // segment, the handle closing) instead of lost to the index.
                 tracing::warn!(target: "hocket_core", error = %err, "stream cache index");
@@ -2197,9 +2236,39 @@ impl CacheSource {
     }
 }
 
+/// A flush of a handle's written spans: sync the file, then merge them.
+struct PersistJob {
+    file: Option<std::fs::File>,
+    key: crate::downloads::EntryKey,
+    add: SpanSet,
+    total: Option<u64>,
+    content_type: Option<String>,
+}
+
+enum PersistError {
+    Sync(std::io::Error),
+    Merge(String),
+}
+
+impl PersistJob {
+    fn run(self, downloads: &Downloads) -> Result<MergeOutcome, PersistError> {
+        if let Some(f) = &self.file {
+            f.sync_data().map_err(PersistError::Sync)?;
+        }
+        downloads
+            .cache_merge(
+                &self.key,
+                &self.add,
+                self.total,
+                self.content_type.as_deref(),
+            )
+            .map_err(|e| PersistError::Merge(e.to_string()))
+    }
+}
+
 impl Drop for CacheSource {
     fn drop(&mut self) {
-        self.persist();
+        self.persist_now();
         if let Some(e) = &self.entry {
             if e.fresh {
                 if let Err(err) = self.sh.downloads.cache_discard_if_empty(&e.key) {

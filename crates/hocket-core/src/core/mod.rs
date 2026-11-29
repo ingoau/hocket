@@ -263,11 +263,35 @@ pub enum Internal {
     /// Test hook: hold this report grant as if the coordinator had sent it.
     #[cfg(any(feature = "sim", test))]
     ReportGrant(crate::reports::HeldGrant),
+    /// A query answered off the loop found no such album or artist in the
+    /// library: the catalogue may have it (`queries::ReadAnswer`).
+    CatalogueFallback {
+        id: String,
+        want: handlers::catalogue::CatalogueWant,
+        fallback: QueryResult,
+        reply: oneshot::Sender<QueryResult>,
+    },
+    /// A removed account's files and rows were deleted in the background
+    /// (`Ok(false)`: stopped, the account came back).
+    AccountPurged {
+        server_id: String,
+        generation: u64,
+        done: Result<bool, String>,
+    },
+    /// The background library work (Hocket library stars, dedup groups) ran.
+    LibraryWorkDone(handlers::identity_library::LibraryWorkDone),
     /// A spawned short task finished (bookkeeping for `settle`).
     TaskDone,
     /// Test barrier: answered once every message before it was handled, with
     /// whether anything is still in flight.
     Barrier(oneshot::Sender<bool>),
+    /// Test hook: hold the database writer for `ms` on another thread, as a
+    /// long write would; `held` is answered once it is held.
+    #[cfg(feature = "sim")]
+    HoldDbWriter {
+        ms: u64,
+        held: oneshot::Sender<()>,
+    },
     /// Test probe: the Connect engine's `SlowSync` flag (`None` without a
     /// session).
     #[cfg(feature = "sim")]

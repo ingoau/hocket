@@ -1,6 +1,8 @@
 //! `Query` → `QueryResult`, answered from real state. Answers that need the
 //! network (artwork fetch, related tracks) are produced by a spawned task
-//! that owns the reply channel; the loop never waits.
+//! that owns the reply channel; the loop never waits. Answers that need
+//! only the database run on a read connection off the loop
+//! ([`Actor::answer_read`]): a long write never holds up a library page.
 
 use tokio::sync::oneshot;
 
@@ -12,6 +14,40 @@ use crate::core::handlers::library::DbAutoplaySource;
 use crate::core::{ActorMsg, Internal};
 use crate::db::queries::{AlbumQuery, TrackQuery, WhereClause};
 use crate::stats::StatsOptions;
+
+/// What a query answered off the loop ([`Actor::answer_read`]) found.
+pub(crate) enum ReadAnswer {
+    Done(QueryResult),
+    /// Not in the library: the catalogue's, if `id` is one of its;
+    /// otherwise `fallback`.
+    Catalogue {
+        id: String,
+        want: CatalogueWant,
+        fallback: QueryResult,
+    },
+}
+
+impl ReadAnswer {
+    fn catalogue(id: String, want: CatalogueWant, fallback: QueryResult) -> ReadAnswer {
+        ReadAnswer::Catalogue { id, want, fallback }
+    }
+}
+
+impl From<QueryResult> for ReadAnswer {
+    fn from(answer: QueryResult) -> ReadAnswer {
+        ReadAnswer::Done(answer)
+    }
+}
+
+/// Every copy of a song, this one included, representative first
+/// ([`Actor::copies_of`] for a read handle).
+fn copies_in(db: &crate::db::Db, track: &TrackRef) -> Vec<TrackRef> {
+    let members = db.group_members(track).unwrap_or_default();
+    if members.is_empty() {
+        return vec![track.clone()];
+    }
+    members.into_iter().map(|m| m.track).collect()
+}
 
 impl Actor {
     pub(crate) fn answer_query(&mut self, query: Query, reply: oneshot::Sender<QueryResult>) {
@@ -27,41 +63,49 @@ impl Actor {
                 descending,
                 page,
             } => {
-                let filter = self.where_for(filter.as_ref());
                 let q = TrackQuery {
                     server_id: self.library_scope(server_id),
-                    filter,
+                    filter: self.where_for(filter.as_ref()),
                     sort,
                     descending,
                     page: Some(page.clone()),
                 };
-                QueryResult::Tracks(self.db.track_page(&q).unwrap_or(TrackPage {
-                    items: vec![],
-                    offset: page.offset,
-                    total: 0,
-                }))
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Tracks(db.track_page(&q).unwrap_or(TrackPage {
+                        items: vec![],
+                        offset: page.offset,
+                        total: 0,
+                    }))
+                    .into()
+                });
             }
             Query::TrackCount { server_id, filter } => {
                 let filter = self.where_for(filter.as_ref());
                 let server_id = self.library_scope(server_id);
-                QueryResult::Count(self.db.track_count(&server_id, &filter).unwrap_or(0))
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Count(db.track_count(&server_id, &filter).unwrap_or(0)).into()
+                });
             }
             Query::Track { track } => {
-                QueryResult::TrackDetail(self.db.track_ref(&track).ok().flatten())
+                return self.answer_read(reply, move |db| {
+                    QueryResult::TrackDetail(db.track_ref(&track).ok().flatten()).into()
+                });
             }
             Query::TracksByIds { tracks } => {
-                let found = self.db.tracks_by_refs(&tracks).unwrap_or_default();
-                // In the order asked for.
-                let list = tracks
-                    .iter()
-                    .filter_map(|r| {
-                        found
-                            .iter()
-                            .find(|t| t.server_id == r.source && t.id == r.id)
-                            .cloned()
-                    })
-                    .collect();
-                QueryResult::TrackList(list)
+                return self.answer_read(reply, move |db| {
+                    let found = db.tracks_by_refs(&tracks).unwrap_or_default();
+                    // In the order asked for.
+                    let list = tracks
+                        .iter()
+                        .filter_map(|r| {
+                            found
+                                .iter()
+                                .find(|t| t.server_id == r.source && t.id == r.id)
+                                .cloned()
+                        })
+                        .collect();
+                    QueryResult::TrackList(list).into()
+                });
             }
             Query::TrackSources { track } => QueryResult::TrackSources(self.track_sources(&track)),
             Query::LinkCandidates { track, query } => {
@@ -85,19 +129,20 @@ impl Actor {
                     descending,
                     page: Some(page.clone()),
                 };
-                let found = self.db.album_page(&q).unwrap_or(AlbumPage {
-                    items: vec![],
-                    offset: page.offset,
-                    total: 0,
+                return self.answer_read(reply, move |db| {
+                    let found = db.album_page(&q).unwrap_or(AlbumPage {
+                        items: vec![],
+                        offset: page.offset,
+                        total: 0,
+                    });
+                    let empty = found.total == 0 && page.offset == 0;
+                    let answer = QueryResult::Albums(found);
+                    match artist.filter(|_| empty) {
+                        // Maybe a catalogue artist's albums (none of them in the library).
+                        Some(id) => ReadAnswer::catalogue(id, CatalogueWant::ArtistAlbums, answer),
+                        None => answer.into(),
+                    }
                 });
-                // A catalogue artist's albums (none of them in the library).
-                if let Some(a) = artist
-                    .filter(|a| found.total == 0 && page.offset == 0 && self.is_catalogue_id(a))
-                {
-                    self.catalogue_query(a, CatalogueWant::ArtistAlbums, 0, reply);
-                    return;
-                }
-                QueryResult::Albums(found)
             }
             Query::AlbumCount {
                 server_id,
@@ -110,23 +155,32 @@ impl Actor {
                     genre,
                     ..Default::default()
                 };
-                QueryResult::Count(self.db.album_count(&q).unwrap_or(0))
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Count(db.album_count(&q).unwrap_or(0)).into()
+                });
             }
-            Query::Album { id } => match self.db.album(&id).ok().flatten() {
-                Some(a) => QueryResult::AlbumDetail(Some(a)),
-                None if self.is_catalogue_id(&id) => {
-                    self.catalogue_query(id, CatalogueWant::AlbumDetail, 0, reply);
-                    return;
-                }
-                None => QueryResult::AlbumDetail(None),
-            },
+            Query::Album { id } => {
+                return self.answer_read(reply, move |db| match db.album(&id).ok().flatten() {
+                    Some(a) => QueryResult::AlbumDetail(Some(a)).into(),
+                    None => ReadAnswer::catalogue(
+                        id,
+                        CatalogueWant::AlbumDetail,
+                        QueryResult::AlbumDetail(None),
+                    ),
+                });
+            }
             Query::AlbumTracks { id } => {
-                let tracks = self.db.album_tracks(&id).unwrap_or_default();
-                if tracks.is_empty() && self.is_catalogue_id(&id) {
-                    self.catalogue_query(id, CatalogueWant::AlbumTracks, 0, reply);
-                    return;
-                }
-                QueryResult::TrackList(tracks)
+                return self.answer_read(reply, move |db| {
+                    let tracks = db.album_tracks(&id).unwrap_or_default();
+                    if tracks.is_empty() {
+                        return ReadAnswer::catalogue(
+                            id,
+                            CatalogueWant::AlbumTracks,
+                            QueryResult::TrackList(tracks),
+                        );
+                    }
+                    QueryResult::TrackList(tracks).into()
+                });
             }
             Query::AlbumsOfTracks {
                 server_id,
@@ -135,54 +189,63 @@ impl Actor {
                 descending,
                 limit,
             } => {
-                let filter = self.where_for(filter.as_ref());
                 let q = TrackQuery {
                     server_id,
-                    filter,
+                    filter: self.where_for(filter.as_ref()),
                     sort,
                     descending,
                     page: None,
                 };
-                QueryResult::Albums(self.db.albums_of_tracks(&q, limit).unwrap_or(AlbumPage {
-                    items: vec![],
-                    offset: 0,
-                    total: 0,
-                }))
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Albums(db.albums_of_tracks(&q, limit).unwrap_or(AlbumPage {
+                        items: vec![],
+                        offset: 0,
+                        total: 0,
+                    }))
+                    .into()
+                });
             }
             Query::Artists {
                 server_id,
                 page,
                 sort,
                 descending,
-            } => QueryResult::Artists(
-                self.db
-                    .artist_page_sorted(
-                        &self.library_scope(server_id),
-                        page.clone(),
-                        sort,
-                        descending,
+            } => {
+                let server_id = self.library_scope(server_id);
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Artists(
+                        db.artist_page_sorted(&server_id, page.clone(), sort, descending)
+                            .unwrap_or(ArtistPage {
+                                items: vec![],
+                                offset: page.offset,
+                                total: 0,
+                            }),
                     )
-                    .unwrap_or(ArtistPage {
-                        items: vec![],
-                        offset: page.offset,
-                        total: 0,
-                    }),
-            ),
-            Query::Artist { id } => match self.db.artist_or_credited(&id, None).ok().flatten() {
-                Some(a) => QueryResult::ArtistDetail(Some(a)),
-                None if self.is_catalogue_id(&id) => {
-                    self.catalogue_query(id, CatalogueWant::ArtistDetail, 0, reply);
-                    return;
-                }
-                None => QueryResult::ArtistDetail(None),
-            },
+                    .into()
+                });
+            }
+            Query::Artist { id } => {
+                return self.answer_read(reply, move |db| {
+                    match db.artist_or_credited(&id, None).ok().flatten() {
+                        Some(a) => QueryResult::ArtistDetail(Some(a)).into(),
+                        None => ReadAnswer::catalogue(
+                            id,
+                            CatalogueWant::ArtistDetail,
+                            QueryResult::ArtistDetail(None),
+                        ),
+                    }
+                });
+            }
             Query::ArtistAppearsOn { id } => {
-                let items = self.db.artist_appears_on(&id, None).unwrap_or_default();
-                QueryResult::Albums(AlbumPage {
-                    total: items.len() as u32,
-                    items,
-                    offset: 0,
-                })
+                return self.answer_read(reply, move |db| {
+                    let items = db.artist_appears_on(&id, None).unwrap_or_default();
+                    QueryResult::Albums(AlbumPage {
+                        total: items.len() as u32,
+                        items,
+                        offset: 0,
+                    })
+                    .into()
+                });
             }
             Query::ArtistTopSongs { id, count } => {
                 if self
@@ -209,38 +272,47 @@ impl Actor {
             }
             Query::Genres { server_id } => {
                 let server_id = self.library_scope(server_id);
-                QueryResult::Genres(self.db.genres(&server_id).unwrap_or_default())
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Genres(db.genres(&server_id).unwrap_or_default()).into()
+                });
             }
             Query::Playlists { server_id } => {
                 let server_id = self.library_scope(server_id);
-                QueryResult::Playlists(self.db.playlists(&server_id).unwrap_or_default())
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Playlists(db.playlists(&server_id).unwrap_or_default()).into()
+                });
             }
             Query::Playlist { id } => {
-                QueryResult::PlaylistDetail(self.db.playlist(&id).ok().flatten())
+                return self.answer_read(reply, move |db| {
+                    QueryResult::PlaylistDetail(db.playlist(&id).ok().flatten()).into()
+                });
             }
             Query::PlaylistTracks { id, page } => {
-                QueryResult::Tracks(self.db.playlist_track_page(&id, page.clone()).unwrap_or(
-                    TrackPage {
-                        items: vec![],
-                        offset: page.offset,
-                        total: 0,
-                    },
-                ))
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Tracks(db.playlist_track_page(&id, page.clone()).unwrap_or(
+                        TrackPage {
+                            items: vec![],
+                            offset: page.offset,
+                            total: 0,
+                        },
+                    ))
+                    .into()
+                });
             }
             Query::PlaylistMembership { server_id, tracks } => {
-                let wanted: Vec<(TrackRef, String)> = tracks
-                    .iter()
-                    .flat_map(|t| {
-                        self.copies_of(t)
-                            .into_iter()
-                            .map(move |c| (c, t.id.clone()))
-                    })
-                    .collect();
-                QueryResult::Membership(
-                    self.db
-                        .playlist_membership(&self.library_scope(server_id), &wanted)
-                        .unwrap_or_default(),
-                )
+                let server_id = self.library_scope(server_id);
+                return self.answer_read(reply, move |db| {
+                    // Every copy of each song counts as the song.
+                    let wanted: Vec<(TrackRef, String)> = tracks
+                        .iter()
+                        .flat_map(|t| copies_in(db, t).into_iter().map(move |c| (c, t.id.clone())))
+                        .collect();
+                    QueryResult::Membership(
+                        db.playlist_membership(&server_id, &wanted)
+                            .unwrap_or_default(),
+                    )
+                    .into()
+                });
             }
             Query::Search {
                 server_id,
@@ -287,7 +359,9 @@ impl Actor {
                 QueryResult::Stats(crate::stats::listening_stats(&rows, &opts, now))
             }
             Query::RecentlyPlayed { limit } => {
-                QueryResult::History(self.db.recently_played(limit).unwrap_or_default())
+                return self.answer_read(reply, move |db| {
+                    QueryResult::History(db.recently_played(limit).unwrap_or_default()).into()
+                });
             }
             Query::Jobs => QueryResult::Jobs(self.jobs.jobs().unwrap_or_default()),
             Query::Problems => QueryResult::Problems(self.jobs.problems().unwrap_or_default()),
@@ -385,6 +459,49 @@ impl Actor {
             }
         };
         let _ = reply.send(answer);
+    }
+
+    /// Answer from the database alone, off the actor loop: `read` runs on
+    /// the blocking pool against a read connection, so neither the loop nor
+    /// a writer holds it up. What this loop committed before the query is
+    /// what it sees. A miss that may be the live catalogue's comes back to
+    /// the loop ([`ReadAnswer::Catalogue`]).
+    fn answer_read(
+        &self,
+        reply: oneshot::Sender<QueryResult>,
+        read: impl FnOnce(&crate::db::Db) -> ReadAnswer + Send + 'static,
+    ) {
+        let db = self.db.reader();
+        let tx = self.tx.clone();
+        self.rt.spawn_blocking(move || match read(&db) {
+            ReadAnswer::Done(answer) => {
+                let _ = reply.send(answer);
+            }
+            ReadAnswer::Catalogue { id, want, fallback } => {
+                let _ = tx.send(ActorMsg::Internal(Internal::CatalogueFallback {
+                    id,
+                    want,
+                    fallback,
+                    reply,
+                }));
+            }
+        });
+    }
+
+    /// `Internal::CatalogueFallback`: the library has no such album or
+    /// artist; ask the catalogue when the id is one of its.
+    pub(crate) fn on_catalogue_fallback(
+        &mut self,
+        id: String,
+        want: CatalogueWant,
+        fallback: QueryResult,
+        reply: oneshot::Sender<QueryResult>,
+    ) {
+        if self.is_catalogue_id(&id) {
+            self.catalogue_query(id, want, 0, reply);
+        } else {
+            let _ = reply.send(fallback);
+        }
     }
 
     fn where_for(&self, node: Option<&FilterNode>) -> Option<WhereClause> {

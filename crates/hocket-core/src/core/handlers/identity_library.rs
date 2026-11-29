@@ -10,7 +10,8 @@ use crate::api::{
 };
 use crate::connect::engine::Input;
 use crate::core::actor::Actor;
-use crate::db::links::{LinkKind, SNAPSHOT_GEN};
+use crate::core::{ActorMsg, Internal};
+use crate::db::links::LinkKind;
 use crate::library::{self, links, LibraryRecord, RecordBody};
 use crate::session::QueueOp;
 
@@ -78,14 +79,15 @@ impl Actor {
     }
 
     /// Bring the database in line with the records: groups, Mixed
-    /// playlists, Hocket library stars.
+    /// playlists, Hocket library stars. The stars and the groups are
+    /// redone in the background ([`LibraryWork`]).
     pub(crate) fn apply_library_records(&mut self) {
-        self.relink();
         let playlists = library::playlists(&self.library_records);
         if let Err(e) = self.db.replace_mixed_playlists(&playlists) {
             self.log("warn", format!("mixed playlists: {e}"));
         }
-        self.apply_saved_tracks();
+        self.library_work.next_saved = Some(self.saved_plan());
+        self.relink();
         self.emit(Event::LibraryChanged {
             server_id: String::new(),
             tables: vec!["playlists".into(), "tracks".into()],
@@ -102,48 +104,64 @@ impl Actor {
             .collect()
     }
 
-    /// Rebuild the dedup groups from the mirror and the manual links. With
-    /// one account and no manual links there is nothing to group.
+    /// Rebuild the dedup groups from the mirror and the manual links, in
+    /// the background. Asked for again while one runs, it runs once more
+    /// after it, with what is current then (so a burst of merges costs two).
     pub(crate) fn relink(&mut self) {
-        let manual = library::manual_links(&self.library_records);
-        let priority = self.source_priority();
-        if priority.len() < 2 && manual.is_empty() {
-            if self.db.has_links().unwrap_or(false) {
-                let _ = self.db.replace_links(&[], &[], &[]);
+        self.library_work.next_relink = Some(RelinkPlan {
+            manual: library::manual_links(&self.library_records),
+            priority: self.source_priority(),
+        });
+        self.run_library_work();
+    }
+
+    /// Start the queued library work, unless some is running.
+    fn run_library_work(&mut self) {
+        let w = &mut self.library_work;
+        if w.running || (w.next_saved.is_none() && w.next_relink.is_none()) {
+            return;
+        }
+        w.running = true;
+        let saved = w.next_saved.take();
+        let relink = w.next_relink.take();
+        let db = self.db.clone();
+        let tx = self.tx.clone();
+        self.spawn(async move {
+            let done = tokio::task::spawn_blocking(move || library_work(&db, saved, relink))
+                .await
+                .unwrap_or_else(|e| LibraryWorkDone {
+                    errors: vec![format!("library work: {e}")],
+                    ..Default::default()
+                });
+            let _ = tx.send(ActorMsg::Internal(Internal::LibraryWorkDone(done)));
+        });
+    }
+
+    /// `Internal::LibraryWorkDone`: take the new groups in, show what
+    /// changed, and start what was asked for meanwhile.
+    pub(crate) fn on_library_work_done(&mut self, done: LibraryWorkDone) {
+        self.library_work.running = false;
+        for e in &done.errors {
+            self.log("warn", e.clone());
+        }
+        if let Some(present) = done.links_present {
+            self.cache.links_present = present;
+        }
+        if done.links_changed > 0 {
+            self.cache.alts_checked.clear();
+        }
+        if done.links_changed > 0 || done.saved_changed > 0 {
+            self.emit(Event::LibraryChanged {
+                server_id: String::new(),
+                tables: vec!["tracks".into(), "albums".into(), "artists".into()],
+                ids: vec![],
+            });
+            self.emit_queue();
+            if self.cache.links_present {
+                self.offer_alternates();
             }
-            self.cache.links_present = false;
-            return;
         }
-        let started = std::time::Instant::now();
-        let songs = self.db.song_facts().unwrap_or_default();
-        let groups = links::group_songs(&songs, &manual, &priority);
-        let (albums, artists) = if priority.len() < 2 {
-            (vec![], vec![])
-        } else {
-            (
-                links::group_entities(
-                    &self.db.entity_facts(LinkKind::Album).unwrap_or_default(),
-                    &priority,
-                ),
-                links::group_entities(
-                    &self.db.entity_facts(LinkKind::Artist).unwrap_or_default(),
-                    &priority,
-                ),
-            )
-        };
-        if let Err(e) = self.db.replace_links(&groups, &albums, &artists) {
-            self.log("warn", format!("dedup: {e}"));
-            return;
-        }
-        self.cache.links_present = !groups.is_empty();
-        self.cache.alts_checked.clear();
-        tracing::debug!(
-            target: "hocket_core",
-            songs = songs.len(),
-            groups = groups.len(),
-            ms = started.elapsed().as_millis() as u64,
-            "dedup"
-        );
+        self.run_library_work();
     }
 
     /// Every copy of a song, this one included, representative first.
@@ -387,44 +405,128 @@ impl Actor {
             .collect()
     }
 
-    /// The Hocket library on the mirror: a saved song (starred, added or
-    /// both) lists, loved when starred, from its snapshot when the mirror
-    /// lacks it; one no longer saved is unloved, and a row only its snapshot
-    /// put there goes.
-    fn apply_saved_tracks(&mut self) {
+    /// What the Hocket library asks of the mirror (see
+    /// [`Db::apply_saved_tracks`](crate::db::Db::apply_saved_tracks)): a
+    /// saved song (starred, added or both) lists, loved when starred, from
+    /// its snapshot when the mirror lacks it; one no longer saved is
+    /// unloved, and a row only its snapshot put there goes.
+    fn saved_plan(&self) -> SavedPlan {
         let saved = library::saved(&self.library_records);
         let kept: std::collections::HashSet<&TrackRef> = saved.iter().map(|s| &s.track).collect();
-        for s in &saved {
-            if self.db.has_track_row(&s.track).unwrap_or(false) {
-                let _ = self.db.set_loved_ref(&s.track, s.starred);
-                continue;
-            }
-            // Known only from the record: list it from its snapshot, when
-            // this device has the account.
-            let Some(mut t) = s.snapshot.clone() else {
-                continue;
-            };
-            if self.accounts.for_source(&s.track.source).is_none() {
-                continue;
-            }
-            t.id = s.track.id.clone();
-            t.server_id = s.track.source.clone();
-            t.loved = s.starred;
-            let _ = self.db.upsert_tracks(&[t], &[None], SNAPSHOT_GEN);
-        }
         // Removed (a tombstone): no longer loved here.
-        for r in &self.library_records {
-            if let (true, RecordBody::Saved(s)) = (r.removed, &r.body) {
-                if !kept.contains(&s.track) {
-                    let _ = self.db.set_loved_ref(&s.track, false);
-                }
-            }
-        }
-        // And a row only a snapshot put there goes with its record.
-        for t in self.db.snapshot_track_refs().unwrap_or_default() {
-            if !kept.contains(&t) {
-                let _ = self.db.delete_snapshot_track(&t);
-            }
+        let unsaved = self
+            .library_records
+            .iter()
+            .filter_map(|r| match (r.removed, &r.body) {
+                (true, RecordBody::Saved(s)) if !kept.contains(&s.track) => Some(s.track.clone()),
+                _ => None,
+            })
+            .collect();
+        let sources = saved
+            .iter()
+            .map(|s| s.track.source.clone())
+            .filter(|src| self.accounts.for_source(src).is_some())
+            .collect();
+        SavedPlan {
+            saved,
+            unsaved,
+            sources,
         }
     }
+}
+
+/// The Hocket library's stars and the dedup groups, redone off the actor
+/// (`Actor::relink`, `Actor::apply_library_records`): reading the whole
+/// mirror and grouping it takes long on a big library. One runs at a time;
+/// what is asked for meanwhile waits in `next_*` (newest wins).
+#[derive(Default)]
+pub(crate) struct LibraryWork {
+    running: bool,
+    next_saved: Option<SavedPlan>,
+    next_relink: Option<RelinkPlan>,
+}
+
+struct SavedPlan {
+    saved: Vec<library::SavedTrack>,
+    unsaved: Vec<TrackRef>,
+    /// Sources this device has an account for.
+    sources: std::collections::HashSet<String>,
+}
+
+struct RelinkPlan {
+    manual: Vec<links::ManualLink>,
+    priority: Vec<SourceId>,
+}
+
+/// What a round of [`LibraryWork`] did.
+#[derive(Debug, Default)]
+pub struct LibraryWorkDone {
+    /// Whether any song group exists now (`None`: no relink ran, or it failed).
+    links_present: Option<bool>,
+    /// `links` rows written or deleted.
+    links_changed: usize,
+    /// Track rows the Hocket library's stars changed.
+    saved_changed: usize,
+    errors: Vec<String>,
+}
+
+fn library_work(
+    db: &crate::db::Db,
+    saved: Option<SavedPlan>,
+    relink: Option<RelinkPlan>,
+) -> LibraryWorkDone {
+    let mut done = LibraryWorkDone::default();
+    if let Some(p) = saved {
+        match db.apply_saved_tracks(&p.saved, &p.unsaved, &p.sources) {
+            Ok(n) => done.saved_changed = n,
+            Err(e) => done.errors.push(format!("hocket library: {e}")),
+        }
+    }
+    if let Some(p) = relink {
+        match relink_in(db, &p) {
+            Ok((present, changed)) => {
+                done.links_present = Some(present);
+                done.links_changed = changed;
+            }
+            Err(e) => done.errors.push(format!("dedup: {e}")),
+        }
+    }
+    done
+}
+
+/// Group the mirror's songs (read on a read connection) and write the
+/// groups that changed. With one account and no manual links there is
+/// nothing to group. Returns whether any song group exists, and how many
+/// `links` rows changed.
+fn relink_in(db: &crate::db::Db, p: &RelinkPlan) -> crate::db::DbResult<(bool, usize)> {
+    if p.priority.len() < 2 && p.manual.is_empty() {
+        let changed = if db.has_links()? {
+            db.replace_links(&[], &[], &[])?
+        } else {
+            0
+        };
+        return Ok((false, changed));
+    }
+    let started = std::time::Instant::now();
+    let reader = db.reader();
+    let songs = reader.song_facts()?;
+    let groups = links::group_songs(&songs, &p.manual, &p.priority);
+    let (albums, artists) = if p.priority.len() < 2 {
+        (vec![], vec![])
+    } else {
+        (
+            links::group_entities(&reader.entity_facts(LinkKind::Album)?, &p.priority),
+            links::group_entities(&reader.entity_facts(LinkKind::Artist)?, &p.priority),
+        )
+    };
+    let changed = db.replace_links(&groups, &albums, &artists)?;
+    tracing::debug!(
+        target: "hocket_core",
+        songs = songs.len(),
+        groups = groups.len(),
+        changed,
+        ms = started.elapsed().as_millis() as u64,
+        "dedup"
+    );
+    Ok((!groups.is_empty(), changed))
 }

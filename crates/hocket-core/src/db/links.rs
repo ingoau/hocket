@@ -7,7 +7,8 @@ use super::{Db, DbResult};
 use crate::api::{Album, Track};
 use crate::api::{SourceId, TrackRef};
 use crate::library::links::{EntityFacts, EntityGroup, Group, SongFacts};
-use crate::library::{MixedPlaylist, HOCKET_SOURCE};
+use crate::library::{MixedPlaylist, SavedTrack, HOCKET_SOURCE};
+use std::collections::{HashMap, HashSet};
 
 /// The `sync_gen` of a row listed from a Hocket library record's snapshot
 /// (the account's mirror doesn't have the song): no sync ever writes it, so
@@ -92,38 +93,149 @@ impl Db {
         })
     }
 
-    /// Replace every group with the matcher's answer.
+    /// Replace every group with the matcher's answer, writing only the rows
+    /// that differ from what the table holds (group ids are stable, so a
+    /// relink after a sync usually changes a handful). Returns how many rows
+    /// were written or deleted. The table is read on a read connection: the
+    /// writer is held only for the changes.
     pub fn replace_links(
         &self,
         songs: &[Group],
         albums: &[EntityGroup],
         artists: &[EntityGroup],
-    ) -> DbResult<()> {
+    ) -> DbResult<usize> {
+        // (kind, source, id)
+        type Key = (String, String, String);
+        // (group_id, rep, manual)
+        type Row = (String, bool, bool);
+        let mut want: HashMap<Key, Row> = HashMap::new();
+        for g in songs {
+            for (i, m) in g.members.iter().enumerate() {
+                want.insert(
+                    (
+                        LinkKind::Track.as_str().to_string(),
+                        m.track.source.clone(),
+                        m.track.id.clone(),
+                    ),
+                    (g.id.clone(), i == 0, m.manual),
+                );
+            }
+        }
+        for (kind, groups) in [(LinkKind::Album, albums), (LinkKind::Artist, artists)] {
+            for g in groups {
+                for (i, (source, id)) in g.members.iter().enumerate() {
+                    want.insert(
+                        (kind.as_str().to_string(), source.clone(), id.clone()),
+                        (g.id.clone(), i == 0, false),
+                    );
+                }
+            }
+        }
+        let have: HashMap<Key, Row> = self.reader().with_conn(|c| {
+            let mut st =
+                c.prepare_cached("SELECT kind, source, id, group_id, rep, manual FROM links")?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    (r.get(0)?, r.get(1)?, r.get(2)?),
+                    (
+                        r.get(3)?,
+                        r.get::<_, i64>(4)? != 0,
+                        r.get::<_, i64>(5)? != 0,
+                    ),
+                ))
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })?;
+        let gone: Vec<&Key> = have.keys().filter(|k| !want.contains_key(*k)).collect();
+        let put: Vec<(&Key, &Row)> = want
+            .iter()
+            .filter(|(k, row)| have.get(*k) != Some(*row))
+            .collect();
+        if gone.is_empty() && put.is_empty() {
+            return Ok(0);
+        }
         self.with_tx(|tx| {
-            tx.execute("DELETE FROM links", [])?;
-            let mut st = tx.prepare_cached(
+            let mut del = tx.prepare_cached("DELETE FROM links WHERE kind = ?1 AND source = ?2 AND id = ?3")?;
+            for (k, s, i) in &gone {
+                del.execute(params![k, s, i])?;
+            }
+            let mut ins = tx.prepare_cached(
                 "INSERT OR REPLACE INTO links(kind, source, id, group_id, rep, manual) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
-            for g in songs {
-                for (i, m) in g.members.iter().enumerate() {
-                    st.execute(params![
-                        LinkKind::Track.as_str(),
-                        m.track.source,
-                        m.track.id,
-                        g.id,
-                        (i == 0) as i64,
-                        m.manual as i64
-                    ])?;
-                }
+            for ((k, s, i), (g, rep, manual)) in &put {
+                ins.execute(params![k, s, i, g, *rep as i64, *manual as i64])?;
             }
-            for (kind, groups) in [(LinkKind::Album, albums), (LinkKind::Artist, artists)] {
-                for g in groups {
-                    for (i, (source, id)) in g.members.iter().enumerate() {
-                        st.execute(params![kind.as_str(), source, id, g.id, (i == 0) as i64, 0])?;
-                    }
+            Ok(gone.len() + put.len())
+        })
+    }
+
+    /// The Hocket library on the mirror, in one transaction: a saved song
+    /// with a row is loved when starred; one without is listed from its
+    /// snapshot when `sources` (the accounts on this device) has its
+    /// source; `unsaved` songs are no longer loved; and a row only a
+    /// snapshot put there goes when its song is not saved. Writes only what
+    /// changes. Returns how many rows changed.
+    pub fn apply_saved_tracks(
+        &self,
+        saved: &[SavedTrack],
+        unsaved: &[TrackRef],
+        sources: &HashSet<String>,
+    ) -> DbResult<usize> {
+        self.with_tx(|tx| {
+            let mut has =
+                tx.prepare_cached("SELECT 1 FROM tracks WHERE server_id = ?1 AND id = ?2")?;
+            let mut love = tx.prepare_cached(
+                "UPDATE tracks SET loved = ?3 WHERE server_id = ?1 AND id = ?2 AND loved IS NOT ?3",
+            )?;
+            let mut changed = 0;
+            let mut listed = vec![];
+            for s in saved {
+                if has.exists(params![s.track.source, s.track.id])? {
+                    changed +=
+                        love.execute(params![s.track.source, s.track.id, s.starred as i64])?;
+                    continue;
                 }
+                let Some(mut t) = s.snapshot.clone() else {
+                    continue;
+                };
+                if !sources.contains(&s.track.source) {
+                    continue;
+                }
+                t.id = s.track.id.clone();
+                t.server_id = s.track.source.clone();
+                t.loved = s.starred;
+                listed.push(t);
             }
-            Ok(())
+            if !listed.is_empty() {
+                changed += super::queries::upsert_tracks_in(
+                    tx,
+                    &listed,
+                    &vec![None; listed.len()],
+                    SNAPSHOT_GEN,
+                )?;
+            }
+            for r in unsaved {
+                changed += love.execute(params![r.source, r.id, 0])?;
+            }
+            let kept: HashSet<&TrackRef> = saved.iter().map(|s| &s.track).collect();
+            let snapshot_rows: Vec<TrackRef> = {
+                let mut st =
+                    tx.prepare_cached("SELECT server_id, id FROM tracks WHERE sync_gen = ?1")?;
+                let rows = st.query_map([SNAPSHOT_GEN], |r| {
+                    Ok(TrackRef::new(
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                    ))
+                })?;
+                rows.collect::<Result<_, _>>()?
+            };
+            let mut del = tx.prepare_cached(
+                "DELETE FROM tracks WHERE server_id = ?1 AND id = ?2 AND sync_gen = ?3",
+            )?;
+            for t in snapshot_rows.iter().filter(|t| !kept.contains(t)) {
+                changed += del.execute(params![t.source, t.id, SNAPSHOT_GEN])?;
+            }
+            Ok(changed)
         })
     }
 

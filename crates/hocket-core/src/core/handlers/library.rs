@@ -1984,8 +1984,10 @@ impl Actor {
                 });
             }
         }
+        // On a read connection: typing never waits behind a write.
         let mut local = self
             .db
+            .reader()
             .search(&server_id, &query, limit)
             .unwrap_or_else(|_| SearchResults {
                 query: query.clone(),

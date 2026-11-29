@@ -2,6 +2,7 @@
 //! order), library sync scheduling, job runners and the outbox flusher.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::api::*;
@@ -17,6 +18,21 @@ use crate::outbox::OutboxFlushRunner;
 use crate::provider::{NavidromeProvider, Provider};
 use crate::subsonic::auth::AuthMode;
 use crate::subsonic::{Client, ClientConfig, ReqwestTransport, SubsonicApi};
+
+/// `saved_state` key prefix of an account purge not yet finished.
+const PURGE_KEY_PREFIX: &str = "purge:";
+
+fn purge_key(server_id: &str) -> String {
+    format!("{PURGE_KEY_PREFIX}{server_id}")
+}
+
+/// Removed accounts whose data is being purged in the background, by server
+/// id: the purge's generation and its stop flag.
+#[derive(Default)]
+pub(crate) struct Purges {
+    running: HashMap<String, (u64, Arc<AtomicBool>)>,
+    next: u64,
+}
 
 /// A launch refreshes the library when the last refresh is at least this old.
 pub(crate) const LAUNCH_SYNC_AFTER_MS: f64 = 15.0 * 60_000.0;
@@ -276,6 +292,9 @@ impl Actor {
         password: Option<Secret>,
         reachable: bool,
     ) {
+        // Back before its old data finished going: that goes first.
+        self.finish_purge(&info.id);
+        self.finish_purge(&info.source);
         info.features = provider.capabilities();
         if let Err(e) = self.db.upsert_account(&info, self.now()) {
             self.error(ErrorKind::Storage, "save account", Some(e.to_string()));
@@ -395,7 +414,7 @@ impl Actor {
         if self.started {
             self.register_job_runners();
         }
-        self.relink();
+        // The groups are redone once its rows are gone (`on_account_purged`).
         self.redo_records_after_next_sync();
         self.emit_everything(false);
     }
@@ -410,17 +429,142 @@ impl Actor {
         }
     }
 
-    /// Drop what a removed account (or source) kept: its download jobs, its
-    /// downloaded and cached files, then its rows.
+    /// Drop what a removed account (or source) kept: its download jobs and
+    /// its row, pins and outbox now; its downloaded and cached files, then
+    /// its mirror and history, in the background ([`Actor::purge_later`]).
     fn forget_account_data(&mut self, server_id: &str) {
         for job in self.downloads.account_jobs(server_id).unwrap_or_default() {
             let _ = self.jobs.cancel(&job);
         }
+        if let Err(e) = self.db.forget_account(server_id) {
+            self.error(ErrorKind::Storage, "remove account", Some(e.to_string()));
+        }
+        self.purge_later(server_id.to_string());
+    }
+
+    /// Remove a removed account's files and rows off the loop, in chunks
+    /// (a big library's rows take long to delete). Recorded under
+    /// [`purge_key`] until done, so a purge cut short by the app closing
+    /// resumes at the next start ([`Actor::resume_purges`]).
+    pub(crate) fn purge_later(&mut self, server_id: String) {
+        if let Err(e) =
+            self.db
+                .saved_state_set_raw(&purge_key(&server_id), "true", self.clock.as_ref())
+        {
+            self.log("warn", format!("record account purge: {e}"));
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.purges.next += 1;
+        let generation = self.purges.next;
+        if let Some((_, old)) = self
+            .purges
+            .running
+            .insert(server_id.clone(), (generation, stop.clone()))
+        {
+            old.store(true, Ordering::SeqCst);
+        }
+        let db = self.db.clone();
+        let downloads = self.downloads.clone();
+        let tx = self.tx.clone();
+        self.spawn(async move {
+            let id = server_id.clone();
+            let done = tokio::task::spawn_blocking(move || {
+                // Files first, as their cache rows say which are in use.
+                downloads
+                    .remove_account_files(&id)
+                    .map_err(|e| format!("remove account files: {e}"))?;
+                if stop.load(Ordering::SeqCst) {
+                    return Ok(false);
+                }
+                db.purge_account_rows(&id, &stop)
+                    .map_err(|e| format!("remove account rows: {e}"))
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = tx.send(ActorMsg::Internal(Internal::AccountPurged {
+                server_id,
+                generation,
+                done,
+            }));
+        });
+    }
+
+    /// `Internal::AccountPurged`.
+    pub(crate) fn on_account_purged(
+        &mut self,
+        server_id: String,
+        generation: u64,
+        done: Result<bool, String>,
+    ) {
+        if self
+            .purges
+            .running
+            .get(&server_id)
+            .is_some_and(|(g, _)| *g == generation)
+        {
+            self.purges.running.remove(&server_id);
+        }
+        match done {
+            // Stopped: the account came back, and `finish_purge` did the rest.
+            Ok(false) => {}
+            Ok(true) => {
+                if !self.purges.running.contains_key(&server_id) {
+                    let _ = self.db.saved_state_delete(&purge_key(&server_id));
+                }
+                self.relink();
+                self.emit(Event::LibraryChanged {
+                    server_id: String::new(),
+                    tables: vec![],
+                    ids: vec![],
+                });
+                let storage = self.storage_summary();
+                self.emit(Event::StorageChanged { storage });
+            }
+            // Left recorded: the next start tries again.
+            Err(e) => self.error(ErrorKind::Storage, "remove account", Some(e)),
+        }
+    }
+
+    /// An account (or source) is installed while its old data is still
+    /// being purged, or a purge was left unfinished: stop the background
+    /// one and finish here, before anything of the new account is written.
+    fn finish_purge(&mut self, server_id: &str) {
+        let running = self.purges.running.remove(server_id);
+        if let Some((_, stop)) = &running {
+            stop.store(true, Ordering::SeqCst);
+        }
+        let key = purge_key(server_id);
+        if running.is_none() && !matches!(self.db.saved_state_get_raw(&key), Ok(Some(_))) {
+            return;
+        }
         if let Err(e) = self.downloads.remove_account_files(server_id) {
             self.log("warn", format!("remove account files: {e}"));
         }
-        if let Err(e) = self.db.delete_account(server_id) {
-            self.error(ErrorKind::Storage, "remove account", Some(e.to_string()));
+        // Waits for the writer, so the background purge's chunk in flight
+        // lands first; its next one sees `stop`.
+        match self
+            .db
+            .purge_account_rows(server_id, &AtomicBool::new(false))
+        {
+            Ok(_) => {
+                let _ = self.db.saved_state_delete(&key);
+            }
+            Err(e) => self.error(ErrorKind::Storage, "remove account", Some(e.to_string())),
+        }
+    }
+
+    /// At start: purges the app closed in the middle of carry on.
+    pub(crate) fn resume_purges(&mut self) {
+        let ids: Vec<String> = self
+            .db
+            .saved_state_keys(PURGE_KEY_PREFIX)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|k| k.strip_prefix(PURGE_KEY_PREFIX).map(str::to_string))
+            .filter(|id| !self.accounts.contains(id))
+            .collect();
+        for id in ids {
+            self.purge_later(id);
         }
     }
 

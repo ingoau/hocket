@@ -336,6 +336,10 @@ pub(crate) struct Actor {
     /// Artists whose cached top songs are being refreshed in the background
     /// (one `getTopSongs` at a time per artist, however often the page asks).
     pub top_songs_refreshing: HashSet<ArtistId>,
+    /// The Hocket library's stars and the dedup groups, redone off the loop.
+    pub library_work: crate::core::handlers::identity_library::LibraryWork,
+    /// Removed accounts' data being deleted off the loop.
+    pub purges: crate::core::handlers::accounts::Purges,
     /// Local ops issued from this device (undo labels).
     pub open_report: crate::db::OpenReport,
 }
@@ -455,6 +459,7 @@ impl Actor {
             let notify: super::stream_reader::CacheNotify = Arc::new(move |tracks| {
                 let _ = notify_tx.send(ActorMsg::Internal(Internal::StreamCacheChanged { tracks }));
             });
+            downloads.set_change_notify(notify.clone());
             upstream.map(|u| {
                 super::stream_reader::StreamReader::new(downloads.clone(), clock.clone(), u, notify)
             })
@@ -653,6 +658,8 @@ impl Actor {
             last_sync_check: 0.0,
             last_meta_prune: now,
             top_songs_refreshing: HashSet::new(),
+            library_work: Default::default(),
+            purges: Default::default(),
             open_report,
         };
         actor.undo = UndoStack::new(actor.cfg.device_id.clone(), crate::undo::DEFAULT_MAX_BYTES);
@@ -857,12 +864,36 @@ impl Actor {
             Internal::ReportUpload(msg) => self.on_report_upload(msg),
             #[cfg(any(feature = "sim", test))]
             Internal::ReportGrant(grant) => self.reports.grant = Some(grant),
+            Internal::CatalogueFallback {
+                id,
+                want,
+                fallback,
+                reply,
+            } => self.on_catalogue_fallback(id, want, fallback, reply),
+            Internal::LibraryWorkDone(done) => self.on_library_work_done(done),
+            Internal::AccountPurged {
+                server_id,
+                generation,
+                done,
+            } => self.on_account_purged(server_id, generation, done),
             Internal::TaskDone => {
                 self.in_flight = self.in_flight.saturating_sub(1);
             }
             Internal::Barrier(reply) => {
-                let busy = self.in_flight > 0 || self.flush_in_flight || self.jobs_busy();
+                let busy = self.in_flight > 0
+                    || self.flush_in_flight
+                    || self.jobs_busy()
+                    || self.downloads.housework_pending();
                 let _ = reply.send(busy);
+            }
+            #[cfg(feature = "sim")]
+            Internal::HoldDbWriter { ms, held } => {
+                let db = self.db.clone();
+                std::thread::spawn(move || {
+                    let _writer = db.lock();
+                    let _ = held.send(());
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                });
             }
             #[cfg(feature = "sim")]
             Internal::EngineSlowSync(reply) => {
@@ -944,6 +975,7 @@ impl Actor {
             }
             Err(e) => self.error(ErrorKind::Storage, "load accounts", Some(e.to_string())),
         }
+        self.resume_purges();
         if self.engine.is_none() {
             self.open_session();
         }

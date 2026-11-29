@@ -332,11 +332,8 @@ impl Actor {
             }
         }
         if self.downloads.cache_budget() < before {
-            match self.downloads.evict_over_budget() {
-                Ok(evicted) if !evicted.is_empty() => self.on_stream_cache_changed(evicted),
-                Ok(_) => {}
-                Err(e) => self.log("warn", format!("stream cache budget: {e}")),
-            }
+            // Off the actor; what it evicts comes back as `StreamCacheChanged`.
+            self.downloads.schedule_eviction();
         }
     }
 
