@@ -168,7 +168,7 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
     }
     if (!serverId) return;
     if (several) {
-      // Which account keeps it (or Mixed): the New playlist dialog asks.
+      // Which account keeps it: the New playlist dialog asks.
       onClose(() => openDialog({ kind: "newPlaylist", tracks, initial: typed }));
       return;
     }

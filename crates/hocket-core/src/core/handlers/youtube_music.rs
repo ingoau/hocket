@@ -133,9 +133,9 @@ impl Actor {
                 let Some(http) = self.ytm_http() else { return };
                 let it = Arc::new(InnerTube::new(http, self.clock.clone(), parsed));
                 self.install_youtube_music(channel, name, it, premium, js_host, cookies);
-                // Signed in now: the anonymous account goes. Its Hocket library
-                // stays (it lives on the identity), and so do pins, the cache
-                // and queue items: they name the one `ytm` source.
+                // Signed in now: the anonymous account goes. Its local saved
+                // list stays, and so do pins, the cache and queue items: they
+                // name the one `ytm` source.
                 if self.accounts.get(ANON).is_some() {
                     self.remove_account(ANON.into());
                 }

@@ -8,7 +8,7 @@
 //! without a mirror answers `Provider::home_shelves` live (YouTube Music,
 //! Phase 4).
 
-use crate::api::{Album, AlbumResumePoint, HomeShelf, HomeShelfKind, SortOrder, Track, TrackRef};
+use crate::api::{Album, AlbumResumePoint, HomeShelf, HomeShelfKind, SortOrder};
 use crate::core::actor::Actor;
 use crate::db::queries::AlbumQuery;
 
@@ -210,32 +210,5 @@ impl Actor {
             .ok()
             .flatten()
             .filter(|a| source.is_empty() || a.server_id == source)
-    }
-
-    /// Songs "Link to…" can offer: other accounts' songs matching `query`
-    /// (the song's own title when empty), best first.
-    pub(crate) fn link_candidates(&self, track: &TrackRef, query: &str) -> Vec<Track> {
-        let query = if query.trim().is_empty() {
-            self.db
-                .track_ref(track)
-                .ok()
-                .flatten()
-                .map(|t| t.title)
-                .unwrap_or_default()
-        } else {
-            query.to_string()
-        };
-        let mut out = vec![];
-        for a in self.accounts.iter() {
-            if a.info.source == track.source {
-                continue;
-            }
-            out.extend(
-                self.db
-                    .search_tracks(&a.info.source, &query, SHELF_SIZE)
-                    .unwrap_or_default(),
-            );
-        }
-        out
     }
 }

@@ -558,7 +558,6 @@ mod ffi_tests {
             added: false,
             queued: false,
             ordinal: index,
-            alts: vec![],
         }
     }
 

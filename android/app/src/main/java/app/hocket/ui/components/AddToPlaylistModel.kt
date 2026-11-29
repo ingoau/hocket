@@ -1,7 +1,6 @@
 package app.hocket.ui.components
 
 import app.hocket.core.Commands
-import app.hocket.core.MIXED_SOURCE
 import app.hocket.core.api.AccountInfo
 import app.hocket.core.api.Command
 import app.hocket.core.api.TrackRef
@@ -208,8 +207,8 @@ sealed interface PickerOutcome {
 /** Where the New playlist dialog puts a playlist unless the listener picks another account. */
 object NewPlaylistChoice {
     /**
-     * The songs' own account when they share one this device has; Mixed when they come from
-     * several; otherwise the first account ("" with none). A song's source is its account's
+     * The songs' own account when they share one this device has; otherwise the first account
+     * ("" with none). A song's source is its account's
      * [AccountInfo.source]: a Navidrome account's id, but `ytm` for YouTube Music, whose account
      * id is a channel id or `ytm:anon`.
      */
@@ -218,7 +217,6 @@ object NewPlaylistChoice {
         val own = sources.singleOrNull()?.let { s -> accounts.firstOrNull { it.source == s } }
         return when {
             own != null -> own.id
-            sources.size > 1 && accounts.size > 1 -> MIXED_SOURCE
             else -> accounts.firstOrNull()?.id.orEmpty()
         }
     }

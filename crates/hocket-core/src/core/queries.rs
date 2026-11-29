@@ -39,16 +39,6 @@ impl From<QueryResult> for ReadAnswer {
     }
 }
 
-/// Every copy of a song, this one included, representative first
-/// ([`Actor::copies_of`] for a read handle).
-fn copies_in(db: &crate::db::Db, track: &TrackRef) -> Vec<TrackRef> {
-    let members = db.group_members(track).unwrap_or_default();
-    if members.is_empty() {
-        return vec![track.clone()];
-    }
-    members.into_iter().map(|m| m.track).collect()
-}
-
 impl Actor {
     pub(crate) fn answer_query(&mut self, query: Query, reply: oneshot::Sender<QueryResult>) {
         let answer = match query {
@@ -106,10 +96,6 @@ impl Actor {
                         .collect();
                     QueryResult::TrackList(list).into()
                 });
-            }
-            Query::TrackSources { track } => QueryResult::TrackSources(self.track_sources(&track)),
-            Query::LinkCandidates { track, query } => {
-                QueryResult::TrackList(self.link_candidates(&track, &query))
             }
             Query::HomeShelves => QueryResult::HomeShelves(self.home_shelves()),
             Query::Albums {
@@ -302,11 +288,8 @@ impl Actor {
             Query::PlaylistMembership { server_id, tracks } => {
                 let server_id = self.library_scope(server_id);
                 return self.answer_read(reply, move |db| {
-                    // Every copy of each song counts as the song.
-                    let wanted: Vec<(TrackRef, String)> = tracks
-                        .iter()
-                        .flat_map(|t| copies_in(db, t).into_iter().map(move |c| (c, t.id.clone())))
-                        .collect();
+                    let wanted: Vec<(TrackRef, String)> =
+                        tracks.iter().map(|t| (t.clone(), t.id.clone())).collect();
                     QueryResult::Membership(
                         db.playlist_membership(&server_id, &wanted)
                             .unwrap_or_default(),

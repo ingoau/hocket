@@ -234,9 +234,6 @@ pub(crate) struct Actor {
     pub snoozes: Vec<crate::api::Snooze>,
     /// Where albums were left off, tombstones included (`crate::album_resume`).
     pub album_resumes: Vec<crate::api::AlbumResumeEntry>,
-    /// The identity's library: manual links, Mixed playlists, the Hocket
-    /// library (`crate::library`), tombstones included.
-    pub library_records: Vec<crate::library::LibraryRecord>,
     /// Track and position the next local load should land on (album resume).
     pub pending_resume_at: Option<(TrackRef, Ms)>,
     /// An album resume write failed: the next one rewrites the whole set, so a lost row
@@ -338,8 +335,6 @@ pub(crate) struct Actor {
     /// Artists whose cached top songs are being refreshed in the background
     /// (one `getTopSongs` at a time per artist, however often the page asks).
     pub top_songs_refreshing: HashSet<ArtistId>,
-    /// The Hocket library's stars and the dedup groups, redone off the loop.
-    pub library_work: crate::core::handlers::identity_library::LibraryWork,
     /// Removed accounts' data being deleted off the loop.
     pub purges: crate::core::handlers::accounts::Purges,
     /// Local ops issued from this device (undo labels).
@@ -604,7 +599,6 @@ impl Actor {
             stash: vec![],
             snoozes: vec![],
             album_resumes: vec![],
-            library_records: vec![],
             pending_resume_at: None,
             album_resume_resave: false,
             album_resume_expires_at: None,
@@ -661,7 +655,6 @@ impl Actor {
             last_sync_check: 0.0,
             last_meta_prune: now,
             top_songs_refreshing: HashSet::new(),
-            library_work: Default::default(),
             purges: Default::default(),
             open_report,
         };
@@ -870,7 +863,6 @@ impl Actor {
             } => self.on_analysis_done(server_id, track_id, result),
             Internal::SkipOffline { key } => self.on_skip_offline(key),
             Internal::ClearOfflineSkips => self.clear_offline_skips(),
-            Internal::OfferAlternates => self.offer_alternates(),
             Internal::OrderForMix => self.order_for_mix(),
             Internal::RetryOfflineClear => self.run_offline_clear(false),
             Internal::PrimeDone { generation } => self.on_prime_done(generation),
@@ -883,7 +875,7 @@ impl Actor {
                 fallback,
                 reply,
             } => self.on_catalogue_fallback(id, want, fallback, reply),
-            Internal::LibraryWorkDone(done) => self.on_library_work_done(done),
+            Internal::LocalSavedApplied(done) => self.on_local_saved_applied(done),
             Internal::AccountPurged {
                 server_id,
                 generation,

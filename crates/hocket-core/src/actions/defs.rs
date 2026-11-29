@@ -380,19 +380,19 @@ fn set_loved(t: &ActionTarget, s: &StateView, r: &dyn Resolver, loved: bool) -> 
 }
 
 /// Songs of an account that keeps no library of its own (anonymous YouTube
-/// Music): "Add to library" puts them in the Hocket library.
-fn hocket_library_songs(t: &ActionTarget, s: &StateView) -> bool {
-    if s.hocket_library_sources.is_empty() {
+/// Music): "Add to library" puts them in the local saved list.
+fn local_saved_songs(t: &ActionTarget, s: &StateView) -> bool {
+    if s.local_saved_sources.is_empty() {
         return false;
     }
     match t {
         ActionTarget::Tracks { tracks } => tracks
             .iter()
-            .any(|r| s.hocket_library_sources.contains(&r.source)),
+            .any(|r| s.local_saved_sources.contains(&r.source)),
         ActionTarget::None => s
             .current_track
             .as_ref()
-            .is_some_and(|r| s.hocket_library_sources.contains(&r.source)),
+            .is_some_and(|r| s.local_saved_sources.contains(&r.source)),
         _ => false,
     }
 }
@@ -400,7 +400,7 @@ fn hocket_library_songs(t: &ActionTarget, s: &StateView) -> bool {
 fn set_in_library(t: &ActionTarget, s: &StateView, r: &dyn Resolver, added: bool) -> Vec<Command> {
     let tracks: Vec<TrackRef> = track_refs_of(t, s, r)
         .into_iter()
-        .filter(|x| s.hocket_library_sources.contains(&x.source))
+        .filter(|x| s.local_saved_sources.contains(&x.source))
         .collect();
     if tracks.is_empty() {
         vec![]
@@ -1274,9 +1274,9 @@ static ALL: &[ActionDef] = &[
         "library_add",
         Library,
         TRACKISH,
-        hocket_library_songs,
+        local_saved_songs,
         add_to_library,
-        visible = Some(hocket_library_songs)
+        visible = Some(local_saved_songs)
     ),
     action!(
         "removeFromLibrary",
@@ -1284,9 +1284,9 @@ static ALL: &[ActionDef] = &[
         "library_remove",
         Library,
         TRACKISH,
-        hocket_library_songs,
+        local_saved_songs,
         remove_from_library,
-        visible = Some(hocket_library_songs)
+        visible = Some(local_saved_songs)
     ),
     action!("download", "Download", "download", Library, PINNABLE, has_items, download),
     action!(

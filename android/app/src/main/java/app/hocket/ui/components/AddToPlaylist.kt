@@ -86,7 +86,6 @@ import androidx.compose.ui.unit.dp
 import app.hocket.R
 import app.hocket.core.ArtworkSizes
 import app.hocket.core.Commands
-import app.hocket.core.MIXED_SOURCE
 import app.hocket.core.ref
 import app.hocket.core.api.TrackRef
 import app.hocket.core.Queries
@@ -347,8 +346,7 @@ private suspend fun loadPicker(client: CoreClient, serverId: String, target: Act
         ids.size == 1 && first != null -> PickerSubject(first.title, first.artist, first.coverArt)
         else -> PickerSubject(resources.getQuantityString(R.plurals.menu_songs, ids.size, ids.size), null, first?.coverArt)
     }
-    // Every account's playlists and the Mixed ones: another account's song goes in as the
-    // playlist account's copy (or the core offers to make the playlist Mixed).
+    // Every account's playlists: the core refuses another account's songs with a toast.
     val playlists = addablePlaylists((client.query(Queries.playlists("")) as? QueryResult.Playlists)?.data.orEmpty())
     val membership = (client.query(Queries.playlistMembership("", refs)) as? QueryResult.Membership)?.data.orEmpty()
     return PickerData(refs, subject, playlists, PickerEdits.of(ids, membership))
@@ -504,7 +502,7 @@ internal fun NewPlaylistDialog(onCreate: (name: String, accountId: String) -> Un
     val client = LocalCoreClient.current
     val accounts by client.accounts.collectAsStateWithLifecycleCompat()
     var name by remember { mutableStateOf("") }
-    // With several accounts the playlist lives on one of them, or Hocket keeps it (Mixed).
+    // With several accounts the playlist lives on one of them.
     var account by remember(accounts, songs) { mutableStateOf(NewPlaylistChoice.initial(accounts, songs)) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -520,8 +518,6 @@ internal fun NewPlaylistDialog(onCreate: (name: String, accountId: String) -> Un
                             androidx.compose.material3.FilterChip(selected = account == a.id, onClick = { account = a.id }, label = { Text(a.name.ifBlank { a.url }) },
                                 modifier = Modifier.testTag("picker.account.${a.id}"))
                         }
-                        androidx.compose.material3.FilterChip(selected = account == MIXED_SOURCE, onClick = { account = MIXED_SOURCE }, label = { Text(stringResource(R.string.source_mixed)) },
-                            modifier = Modifier.testTag("picker.account.mixed"))
                     }
                 }
             }

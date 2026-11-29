@@ -1025,8 +1025,8 @@ class FakeCore(
 
             is Command.SetRating -> setRating(c.data.targets, c.data.rating.toInt())
             is Command.SetLoved -> setLoved(c.data.targets, c.data.loved)
-            // One library on one account: nothing to link, convert or keep apart.
-            is Command.LinkTracks, is Command.UnlinkTrack, is Command.SetInLibrary, is Command.ConvertPlaylistToMixed -> Unit
+            // One library on one account: no local saved list to keep.
+            is Command.SetInLibrary -> Unit
             is Command.SetArtistLoved -> { library.updateArtist(c.data.artist_id) { it.copy(loved = c.data.loved) }; emitLibrary(listOf(c.data.artist_id), "artists") }
             is Command.CreatePlaylist -> { createPlaylist(c.data.name, c.data.tracks.map { it.id }); toast("Created “${c.data.name}”") }
             is Command.DeletePlaylist -> { library.playlists.removeAll { it.id == c.data.playlist_id }; library.playlistTracks.remove(c.data.playlist_id); emitLibrary(listOf(c.data.playlist_id), "playlists"); toast("Playlist deleted") }
@@ -1945,11 +1945,6 @@ class FakeCore(
         }
         is Query.TrackCount -> QueryResult.Count((q.data.filter?.let { f -> library.tracks.count { matches(it, f) } } ?: library.tracks.size).toUInt())
         is Query.Track -> QueryResult.TrackDetail(library.track(q.data.track.id))
-        is Query.TrackSources -> QueryResult.TrackSources(library.track(q.data.track.id)?.let { t ->
-            listOf(TrackSource(t, t.serverId, servers.firstOrNull { it.id == t.serverId }?.name.orEmpty(), true, false, true))
-        }.orEmpty())
-        // One library on one account: nothing to link to.
-        is Query.LinkCandidates -> QueryResult.TrackList(emptyList())
         Query.HomeShelves -> QueryResult.HomeShelves(homeShelves())
         is Query.TracksByIds -> QueryResult.TrackList(q.data.tracks.mapNotNull { library.track(it.id) })
         is Query.Albums -> {

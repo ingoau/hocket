@@ -845,7 +845,6 @@ impl Actor {
                 added: false,
                 queued: false,
                 ordinal: 0,
-                alts: vec![],
             });
         self.playback.want_playing = play;
         self.load_item(

@@ -147,7 +147,6 @@ impl Actor {
         self.load_stash();
         self.load_snoozes();
         self.load_album_resumes();
-        self.load_library_records();
         // Restore the resume point: the last known item and position, dormant
         // (never auto-resume on start).
         if let Ok(Some(pos)) = self
@@ -613,7 +612,6 @@ impl Actor {
             Output::StashMerged(list) => self.on_stash_merged(list),
             Output::SnoozesMerged(list) => self.on_snoozes_merged(list),
             Output::AlbumResumeMerged(list) => self.on_album_resume_merged(list),
-            Output::LibraryRecordsMerged(list) => self.on_library_records_merged(list),
             Output::UndoEntryReceived {
                 entry,
                 before_revision: _,
@@ -895,11 +893,6 @@ impl Actor {
             self.local_op(SessionOp::SetContextTracks { tracks });
         }
         self.post_order_for_mix();
-        if self.cache.links_present {
-            let _ = self.tx.send(crate::core::ActorMsg::Internal(
-                crate::core::Internal::OfferAlternates,
-            ));
-        }
     }
 
     pub(crate) fn emit_queue(&mut self) {
@@ -1273,8 +1266,7 @@ impl Actor {
                 .map(|i| i.track.clone())
                 .collect(),
         };
-        // On the first song's account; songs from another account go in as
-        // its copies, or the playlist is offered as Mixed.
+        // On the first song's account; songs from another account are refused.
         let Some(server_id) = refs.first().map(|t| t.source.clone()) else {
             self.toast("Nothing to save", None);
             return;
@@ -1403,24 +1395,7 @@ impl Actor {
                 ids.push(i.track.clone());
             }
         }
-        let mut map = self.summaries(&ids);
-        // An item from an account this device lacks shows a copy it has.
-        let stand_ins: Vec<(TrackRef, Vec<TrackRef>)> = derived
-            .entries
-            .iter()
-            .map(|(i, _)| i)
-            .chain(derived.current.iter())
-            .chain(derived.wrap_next.iter())
-            .chain(derived.previous.iter())
-            .filter(|i| !i.alts.is_empty() && !map.contains_key(&i.track))
-            .map(|i| (i.track.clone(), i.alts.clone()))
-            .collect();
-        for (track, alts) in stand_ins {
-            let found = self.summaries(&alts);
-            if let Some(s) = alts.iter().find_map(|a| found.get(a)) {
-                map.insert(track, s.clone());
-            }
-        }
+        let map = self.summaries(&ids);
         derived.into_view(|id| map.get(id).cloned().unwrap_or_else(|| bare_summary(id)))
     }
 
@@ -1507,6 +1482,11 @@ impl Actor {
         self.summaries(std::slice::from_ref(track))
             .remove(track)
             .unwrap_or_else(|| bare_summary(track))
+    }
+
+    /// The song a queue item plays (bare, by id, when no mirror has it).
+    pub(crate) fn track_for_item(&self, item: &QueueItem) -> Option<Track> {
+        self.track_or_bare(&item.track)
     }
 
     pub(crate) fn track_or_bare(&self, track: &TrackRef) -> Option<Track> {
@@ -1766,16 +1746,7 @@ impl Actor {
                 .into_iter()
                 .map(|e| (e.track.clone(), e.entry_id.clone()))
                 .collect(),
-            hocket_library_sources: self
-                .accounts
-                .iter()
-                .filter(|a| {
-                    a.provider.is_some()
-                        && !a.info.features.library_edit
-                        && a.info.kind != AccountKind::Navidrome
-                })
-                .map(|a| a.info.source.clone())
-                .collect(),
+            local_saved_sources: self.local_saved_sources().into_iter().collect(),
             library_pins: crate::actions::LibraryPin::list_from(
                 &self
                     .settings

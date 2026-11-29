@@ -375,12 +375,6 @@ class CoreClient(
 
     private fun unavailable(): Nothing = throw IllegalStateException("the core did not answer")
 
-    /**
-     * The source filter chip: the account the library lists, search and playlists show ("" for
-     * every account, [app.hocket.core.MIXED_SOURCE] for the Mixed playlists). This device's own.
-     */
-    val librarySource = MutableStateFlow("")
-
     // -- selection ---------------------------------------------------------------------------------
     private val _selection = MutableStateFlow(Selection())
     val selection: StateFlow<Selection> = _selection.asStateFlow()

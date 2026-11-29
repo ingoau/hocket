@@ -52,7 +52,7 @@ async fn track_count(t: &TestCore) -> u32 {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn library_queries_answer_while_the_database_writer_is_busy() {
     let t = synced("stall-reads").await;
-    // Another writer (a sync's page, an eviction, a relink) holds the
+    // Another writer (a sync's page, an eviction, an account purge) holds the
     // connection for longer than any page should take.
     let (held, is_held) = tokio::sync::oneshot::channel();
     t.core

@@ -85,7 +85,7 @@ export type DialogState =
   | { kind: "snoozeUntil"; tracks: TrackRef[] }
   | { kind: "connect" }
   | { kind: "trackInfo"; track: TrackRef }
-  /** Name a new playlist, and with several accounts pick where it lives (or Mixed). */
+  /** Name a new playlist, and with several accounts pick where it lives. */
   | { kind: "newPlaylist"; tracks: TrackRef[]; initial?: string }
   | { kind: "albumInfo"; albumId: string }
   /** Save to Coordinator; `allDevices` as the diagnostics page's bundle options. */
@@ -153,9 +153,6 @@ export interface UiState {
    * ran out): an offline network is offline mode's, not "no connection" (`lib/offline`).
    */
   leavingOfflineMode: boolean;
-  /** The source filter chip: the account the library, search and playlists show ("" = all, `hocket` = Mixed playlists). */
-  librarySource: string;
-  setLibrarySource(source: string): void;
 }
 
 export interface AppStore extends CoreState, UiState {
@@ -249,7 +246,6 @@ export const useApp = create<AppStore>((set, get) => ({
   editPinsFrom: undefined,
   queueDropReveal: false,
   leavingOfflineMode: false,
-  librarySource: "",
 
   dispatch(command) {
     if (command.type === "undo" || command.type === "undoEntry") noteUndo(command.type);
@@ -362,9 +358,6 @@ export const useApp = create<AppStore>((set, get) => ({
   },
   setEditingPins(editingPins, from) {
     set({ editingPins, editPinsFrom: editingPins ? from : undefined });
-  },
-  setLibrarySource(librarySource) {
-    set({ librarySource });
   },
   setQueueDropReveal(queueDropReveal) {
     if (get().queueDropReveal === queueDropReveal) return;

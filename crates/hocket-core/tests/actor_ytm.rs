@@ -165,7 +165,7 @@ async fn anonymous_youtube_music_searches_browses_and_keeps_its_catalogue() {
         other => panic!("{other:?}"),
     }
 
-    // Anonymous adds go to the Hocket library; nothing is sent to YouTube.
+    // Anonymous adds go to the local saved list; nothing is sent to YouTube.
     t.run(Command::SetInLibrary {
         tracks: vec![TrackRef::new("ytm", "4D7u5KF7SP8")],
         added: true,
@@ -195,6 +195,22 @@ async fn anonymous_youtube_music_searches_browses_and_keeps_its_catalogue() {
     .await;
     t.run_for(1_000.0).await;
     assert_eq!(in_library(&t), None);
+    // Stars stay local too: the song lists again, loved, and the list
+    // keeps it.
+    t.run(Command::SetLoved {
+        targets: vec![RatingTarget::Track {
+            id: "4D7u5KF7SP8".into(),
+            source: "ytm".into(),
+        }],
+        loved: true,
+    })
+    .await;
+    t.run_for(1_000.0).await;
+    assert!(!http.endpoints().iter().any(|e| e.starts_with("like/")));
+    assert_eq!(in_library(&t), Some(true));
+    let saved = t.open_db().local_saved().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].starred && !saved[0].added);
 
     // Home gets YouTube Music's shelves, songs only.
     let _ = t.query(Query::HomeShelves).await;

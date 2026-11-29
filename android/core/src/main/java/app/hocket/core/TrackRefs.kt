@@ -13,6 +13,3 @@ val Track.ref: TrackRef get() = TrackRef(serverId, id)
 val TrackSummary.ref: TrackRef get() = TrackRef(serverId, id)
 /** The queue entry's own song (the copy it was queued as). */
 val QueueEntry.ref: TrackRef get() = item.track
-
-/** Where Mixed playlists live (`Playlist.serverId`), and the New playlist choice for one. */
-const val MIXED_SOURCE = "hocket"

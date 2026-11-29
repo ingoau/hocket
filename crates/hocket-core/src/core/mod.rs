@@ -238,9 +238,6 @@ pub enum Internal {
     /// Clear offline skip marks if online (posted when this device takes
     /// transport, so it never runs inside the lease reaction).
     ClearOfflineSkips,
-    /// Record other copies of queue items' songs on the document (posted
-    /// after a document change, so it never runs inside that reaction).
-    OfferAlternates,
     /// Decide AutoMix's order (`handlers::mix_order`). Posted, never run
     /// inside a document or lease reaction: its op must reach the room
     /// after the op that changed the document.
@@ -283,8 +280,8 @@ pub enum Internal {
         generation: u64,
         done: Result<bool, String>,
     },
-    /// The background library work (Hocket library stars, dedup groups) ran.
-    LibraryWorkDone(handlers::identity_library::LibraryWorkDone),
+    /// The local saved list was put back on the mirror (rows changed).
+    LocalSavedApplied(Result<usize, String>),
     /// A spawned short task finished (bookkeeping for `settle`).
     TaskDone,
     /// Test barrier: answered once every message before it was handled, with

@@ -360,7 +360,6 @@ mod tests {
                     added: false,
                     queued: false,
                     ordinal: 0,
-                    alts: vec![],
                 },
                 track: TrackSummary {
                     id: "t1".into(),

@@ -295,7 +295,7 @@ pub struct Track {
     /// the display string as tagged (e.g. "A feat. B").
     #[serde(default)]
     pub artists: Vec<ArtistRef>,
-    /// The recording's ISRC, when the provider reports one (dedup matches on it).
+    /// The recording's ISRC, when the provider reports one.
     #[serde(default)]
     pub isrc: Option<String>,
 }
@@ -557,27 +557,10 @@ pub struct ProviderCapabilities {
     pub radio: bool,
     pub home_shelves: bool,
     pub share: bool,
-    /// The account keeps a library you add to and remove from (otherwise adds go to the
-    /// Hocket library). Navidrome's library is the server's files: nothing to add.
+    /// The account keeps a library you add to and remove from (otherwise adds and stars stay
+    /// in this device's local saved list). Navidrome's library is the server's files.
     #[serde(default)]
     pub library_edit: bool,
-}
-
-/// One copy of a song, as the track details list its sources.
-#[typeshare]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct TrackSource {
-    pub track: Track,
-    pub account_id: AccountId,
-    /// The account's display name ("" when this device has no such account).
-    pub account_name: String,
-    /// This device has the account (else the copy is only known from a link).
-    pub available: bool,
-    /// Joined by a manual "Link to…" rather than the matcher.
-    pub manual: bool,
-    /// The copy play would pick here.
-    pub preferred: bool,
 }
 
 /// What a home shelf lists.
@@ -856,11 +839,6 @@ pub struct QueueItem {
     /// it. Equal to the list index while shuffle is off.
     #[serde(default)]
     pub ordinal: u32,
-    /// Other copies of the song (its dedup group on a device that has them), so a device
-    /// without `track`'s account can play one of them instead.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[typeshare(skip)]
-    pub alts: Vec<TrackRef>,
 }
 
 #[typeshare]
@@ -3142,35 +3120,18 @@ pub enum Command {
         targets: Vec<RatingTarget>,
         loved: bool,
     },
-    /// "Link to…": `track` and `to` are the same song. Syncs through the identity and wins over
-    /// the matcher.
-    LinkTracks {
-        track: TrackRef,
-        to: TrackRef,
-    },
-    /// "Not the same song": take `track` out of its group, for good (syncs through the identity).
-    UnlinkTrack {
-        track: TrackRef,
-    },
-    /// Add songs to, or take them out of, the Hocket library: for accounts that can't keep a
-    /// library of their own (`ProviderCapabilities::library_edit` false).
+    /// Add songs to, or take them out of, the local saved list: for accounts that can't keep a
+    /// library of their own (anonymous YouTube Music; `ProviderCapabilities::library_edit`
+    /// false). Local to this device, never synced.
     SetInLibrary {
         tracks: Vec<TrackRef>,
         added: bool,
-    },
-    /// Turn a provider playlist into a Mixed one (same name and songs, plus `add`); the
-    /// provider's copy is deleted. What the "Convert to Mixed" toast runs.
-    ConvertPlaylistToMixed {
-        playlist_id: PlaylistId,
-        add: Vec<TrackRef>,
     },
     SetArtistLoved {
         artist_id: ArtistId,
         loved: bool,
     },
-    /// A playlist on `account_id`, or a Mixed playlist Hocket keeps when it is
-    /// [`crate::library::HOCKET_SOURCE`]. Songs of another account go in as that account's
-    /// copy when there is one; with none, a provider playlist becomes Mixed.
+    /// A playlist on `account_id`. Songs of another account are left out.
     CreatePlaylist {
         account_id: AccountId,
         name: String,
@@ -3185,8 +3146,7 @@ pub enum Command {
         comment: Option<String>,
         public: Option<bool>,
     },
-    /// Songs of another account go in as the playlist account's copy; with no copy the core
-    /// toasts an offer to convert the playlist to Mixed (`ConvertPlaylistToMixed`).
+    /// Songs of another account are left out.
     PlaylistAdd {
         playlist_id: PlaylistId,
         tracks: Vec<TrackRef>,
@@ -3608,10 +3568,9 @@ pub enum Query {
         id: PlaylistId,
         page: Page,
     },
-    /// Which of the server's playlists (every account's and the Mixed ones for the unified
-    /// library) hold any of `tracks` or a copy of one, and at which indices: the add to playlist
-    /// picker's ticks, ×2 badges and "Remove one". Every playlist is listed, in name order. An
-    /// entry's `trackId` is the asked-for song's.
+    /// Which of the server's playlists hold any of `tracks`, and at which indices: the add to
+    /// playlist picker's ticks, ×2 badges and "Remove one". Every playlist is listed, in name
+    /// order. An entry's `trackId` is the asked-for song's.
     PlaylistMembership {
         server_id: ServerId,
         tracks: Vec<TrackRef>,
@@ -3636,15 +3595,7 @@ pub enum Query {
     Stash,
     /// Songs snoozed right now, soonest ending first.
     Snoozes,
-    /// Every copy of a song (its dedup group): the track details' Sources.
-    TrackSources {
-        track: TrackRef,
-    },
-    /// Songs "Link to…" can offer for `track`: other accounts' songs matching `query`.
-    LinkCandidates {
-        track: TrackRef,
-        query: String,
-    },
+
     /// Home's provider shelves plus Hocket's own Continue listening.
     HomeShelves,
     /// Where this album would resume, if it has a point and the feature is on.
@@ -3979,7 +3930,7 @@ pub struct SyncedAccountCredential {
 #[serde(rename_all = "camelCase", tag = "type", content = "data")]
 pub enum QueryResult {
     SnapshotResult(Snapshot),
-    TrackSources(Vec<TrackSource>),
+
     HomeShelves(Vec<HomeShelf>),
     Accounts(Vec<AccountInfo>),
     Identity(IdentityInfo),

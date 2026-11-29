@@ -14,7 +14,6 @@ import { Shelf } from "../components/Shelf";
 import { openContextMenu } from "../components/ContextMenu";
 import { playContext } from "./Home";
 import { refOf, refKey } from "../lib/track-ref";
-import { SourceChips, useLibrarySource } from "../components/SourceChips";
 
 type Kind = "all" | "songs" | "lyrics" | "albums" | "artists" | "playlists";
 const KINDS: Kind[] = ["all", "songs", "lyrics", "albums", "artists", "playlists"];
@@ -27,8 +26,7 @@ export function SearchView({ query }: { query: string }) {
   // One request id per query, so a late server batch for the previous query is ignored.
   const reqId = useMemo(() => `sv-${Date.now()}-${query}`, [query]);
   const [kind, setKind] = useState<Kind>("all");
-  const source = useLibrarySource();
-  const local = useQuery(() => ({ type: "search", data: { server_id: source, query, limit: 100, include_server: true, request_id: reqId } }), "search", [query, source], { static: true });
+  const local = useQuery(() => ({ type: "search", data: { server_id: "", query, limit: 100, include_server: true, request_id: reqId } }), "search", [query], { static: true });
   const [server, setServer] = useState<SearchResults | undefined>(undefined);
   useEffect(() => { setKind("all"); setServer(undefined); }, [query]);
   useEffect(() => { if (serverBatch?.requestId === reqId && serverBatch.fromServer) setServer(serverBatch); }, [serverBatch, reqId]);
@@ -53,7 +51,6 @@ export function SearchView({ query }: { query: string }) {
   return (
     <div className="view page-search" data-testid="view-search">
       <div className="view-header search-header"><h1>{query}</h1>{found ? <span className="muted" data-testid="search-count">{t(counts.all === 1 ? "search.resultsOne" : "search.results", { count: counts.all })}</span> : null}</div>
-      <SourceChips />
       <div className="search-kinds" role="group" aria-label={t("search.kinds")} data-testid="search-kinds">
         {/* A kind with nothing found isn't offered (lyrics always is: it says where it looked). */}
         {KINDS.filter((k) => k === "all" || k === "lyrics" || k === kind || counts[k] > 0).map((k) => (

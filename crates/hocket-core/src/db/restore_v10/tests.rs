@@ -73,7 +73,6 @@ fn downgrade(v: &mut Value) {
             if let Some(Value::Object(t)) = o.remove("track") {
                 o.insert("trackId".into(), t["id"].clone());
             }
-            o.remove("alts");
             if o.contains_key("kind") && o.contains_key("sort") {
                 if let Some(s) = o.remove("source") {
                     o.insert("serverId".into(), s);
@@ -103,7 +102,6 @@ fn item(key: &str, track: &str, index: u32) -> QueueItem {
         added: false,
         queued: false,
         ordinal: index,
-        alts: vec![],
     }
 }
 

@@ -14,7 +14,6 @@ import { fmtBytes, fmtDate, fmtTime } from "../lib/format";
 import { Artwork } from "./Artwork";
 import { Icon } from "./Icon";
 import { Stars } from "./Stars";
-import { SongSources } from "./SongSources";
 import { ratingTarget, refOf, type HasRef } from "../lib/track-ref";
 
 type Row = [string, React.ReactNode | undefined];
@@ -101,7 +100,6 @@ export function SongInfo({ track }: { track: TrackRef }) {
             <Stars value={tr.rating} label={t("a11y.ratingOf", { title: tr.title })} onChange={(r) => bridge().dispatch({ type: "setRating", data: { targets: [ratingTarget(tr)], rating: r } })} />
           </div>
         </header>
-        <SongSources track={track} />
         <nav className="si-tabs" aria-label={t("songInfo.sections")}>
           {SECTIONS.map((s) => (
             <button key={s} type="button" className={`si-tab ${on === s ? "on" : ""}`} aria-current={on === s || undefined} onClick={() => jump(s)} data-testid={`song-info-tab-${s}`}>{t(`songInfo.tab.${s}`)}</button>

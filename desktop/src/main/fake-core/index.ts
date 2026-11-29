@@ -302,7 +302,7 @@ export class FakeCore implements CoreHandle {
         const a = cmd.data.setup.data;
         const id = accountIdFor(a.url, a.username);
         if (this.lib && this.servers.length && !this.servers.some((s) => s.id === id) && /^https?:\/\//.test(a.url)) {
-          // Another account beside the first (the source chip, the Mixed playlist choice). The
+          // Another account beside the first (the New playlist dialog's account choice). The
           // fake keeps one library, the first account's; the new one lists nothing.
           const first = this.servers[0]!;
           this.servers = [...this.servers, { ...first, id, source: id, url: a.url, username: a.username, name: a.name ?? new URL(a.url).host, priority: this.servers.length, lastSync: undefined }];
@@ -532,13 +532,7 @@ export class FakeCore implements CoreHandle {
       case "setLoved":
         this.setLoved(cmd.data.targets, cmd.data.loved);
         return;
-      case "linkTracks":
-      case "unlinkTrack":
-        // One library on one account: there is nothing to link.
-        return;
       case "setInLibrary":
-        return;
-      case "convertPlaylistToMixed":
         return;
       case "setArtistLoved": {
         const a = this.lib?.artists.find((x) => x.id === cmd.data.artist_id);
@@ -3100,15 +3094,6 @@ export class FakeCore implements CoreHandle {
         return { type: "trackDetail", data: lib?.tracksById.get(q.data.track.id) };
       case "tracksByIds":
         return { type: "trackList", data: q.data.tracks.map((r) => lib?.tracksById.get(r.id)).filter((t): t is Track => !!t) };
-      case "trackSources": {
-        const tr = lib?.tracksById.get(q.data.track.id);
-        const account = this.servers.find((s) => s.id === tr?.serverId);
-        return { type: "trackSources", data: tr ? [{ track: tr, accountId: tr.serverId, accountName: account?.name ?? "", available: true, manual: false, preferred: true }] : [] };
-      }
-      case "linkCandidates": {
-        // One library: nothing on another account to link to.
-        return { type: "trackList", data: [] };
-      }
       case "homeShelves":
         return { type: "homeShelves", data: this.homeShelves() };
       case "albums": {

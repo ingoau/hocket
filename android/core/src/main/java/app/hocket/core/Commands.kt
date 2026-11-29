@@ -90,13 +90,9 @@ object Commands {
     fun loveTrack(track: TrackRef, loved: Boolean) = setLoved(listOf(trackTarget(track)), loved)
     fun loveAlbum(id: AlbumId, loved: Boolean) = setLoved(listOf(RatingTarget.Album(RatingTargetAlbumInner(id))), loved)
     fun setArtistLoved(artistId: ArtistId, loved: Boolean) = Command.SetArtistLoved(CommandSetArtistLovedInner(artistId, loved))
-    /** On [accountId], or Mixed with [MIXED_SOURCE]. */
+    /** On [accountId]. */
     fun createPlaylist(accountId: AccountId, name: String, tracks: List<TrackRef>) =
         Command.CreatePlaylist(CommandCreatePlaylistInner(accountId, name, tracks))
-    fun linkTracks(track: TrackRef, to: TrackRef) = Command.LinkTracks(CommandLinkTracksInner(track, to))
-    fun unlinkTrack(track: TrackRef) = Command.UnlinkTrack(CommandUnlinkTrackInner(track))
-    fun convertPlaylistToMixed(playlistId: PlaylistId, add: List<TrackRef>) =
-        Command.ConvertPlaylistToMixed(CommandConvertPlaylistToMixedInner(playlistId, add))
     fun deletePlaylist(playlistId: PlaylistId) = Command.DeletePlaylist(CommandDeletePlaylistInner(playlistId))
     fun renamePlaylist(playlistId: PlaylistId, name: String, comment: String? = null, public: Boolean? = null) =
         Command.RenamePlaylist(CommandRenamePlaylistInner(playlistId, name, comment, public))
@@ -199,8 +195,6 @@ object Queries {
         Query.Tracks(QueryTracksInner(serverId, filter, sort, descending, page))
     fun trackCount(serverId: ServerId, filter: FilterNode? = null) = Query.TrackCount(QueryTrackCountInner(serverId, filter))
     fun track(track: TrackRef) = Query.Track(QueryTrackInner(track))
-    fun trackSources(track: TrackRef) = Query.TrackSources(QueryTrackSourcesInner(track))
-    fun linkCandidates(track: TrackRef, query: String) = Query.LinkCandidates(QueryLinkCandidatesInner(track, query))
     val homeShelves: Query get() = Query.HomeShelves
     /** The server's artist and album info (Last.fm notes, links, similar artists), cached by the core. */
     fun artistInfo(id: ArtistId) = Query.ArtistInfo(QueryArtistInfoInner(id))

@@ -538,7 +538,7 @@ class PebbleBridge(
         }
     }
 
-    /** Every track of a playlist, page by page (a Mixed playlist's come from several accounts). */
+    /** Every track of a playlist, page by page. */
     private suspend fun playlistTrackRefs(id: String): List<TrackRef> {
         val refs = mutableListOf<TrackRef>()
         while (true) {

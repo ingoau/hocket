@@ -154,8 +154,8 @@ pub struct StateView {
     /// Entries in the "Next in queue" group.
     pub queue_group_count: u32,
     /// Sources whose accounts keep no library of their own (anonymous
-    /// YouTube Music): their songs go into the Hocket library.
-    pub hocket_library_sources: Vec<SourceId>,
+    /// YouTube Music): their songs go into the local saved list.
+    pub local_saved_sources: Vec<SourceId>,
 }
 
 /// One entry of `library.pins`.

@@ -8,7 +8,6 @@ import { bridge } from "../core/bridge";
 import { fmtDate, fmtDuration, fmtRelative, fmtTime } from "../lib/format";
 import { Artwork } from "./Artwork";
 import { Icon } from "./Icon";
-import { MIXED_SOURCE } from "../lib/sources";
 import { deviceIcon } from "./ConnectPill";
 import { Slider } from "./controls";
 import { useVolumeControl } from "../lib/volume";
@@ -97,7 +96,7 @@ function NewPlaylist({ tracks, initial }: { tracks: TrackRef[]; initial?: string
   const [value, setValue] = useState(initial ?? "");
   // The songs' own account when they share one, else the first account.
   const sources = [...new Set(tracks.map((r) => r.source))];
-  const [account, setAccount] = useState(sources.length === 1 && accounts.some((a) => a.id === sources[0]) ? sources[0]! : sources.length > 1 ? MIXED_SOURCE : (accounts[0]?.id ?? ""));
+  const [account, setAccount] = useState(sources.length === 1 && accounts.some((a) => a.id === sources[0]) ? sources[0]! : (accounts[0]?.id ?? ""));
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!value.trim() || !account) return;
@@ -116,7 +115,6 @@ function NewPlaylist({ tracks, initial }: { tracks: TrackRef[]; initial?: string
           {t("dialog.playlistOn")}
           <select className="input" value={account} onChange={(e) => setAccount(e.target.value)} data-testid="new-playlist-account">
             {accounts.map((a) => <option key={a.id} value={a.id}>{a.name || a.url}</option>)}
-            <option value={MIXED_SOURCE}>{t("dialog.playlistMixed")}</option>
           </select>
         </label>
       ) : null}

@@ -30,9 +30,6 @@
 .view-header .count-chip:empty { display: none; }
 .view-header .actions .btn:not(.icon) { height: var(--btn-h-lg); padding: 0 20px 0 16px; font-size: var(--fs-md); font-weight: 600; }
 .view-header .actions .btn.tonal { color: var(--fg); }
-/* The source chips (with a second account) sit at the header's end, centred on the title like its
-   actions; not padded as they are under Search's heading. */
-.view-header .source-chips { padding: 0; align-self: center; }
 
 /* ---- Library lists: Pinned, Recent, then the whole list ------------------------
    Each group is a titled single row (tiles, genre cards or compact song rows) that scrolls sideways

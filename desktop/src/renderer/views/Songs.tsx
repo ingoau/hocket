@@ -11,22 +11,20 @@ import { TrackTable, usePagedTracks } from "../components/TrackTable";
 import { loadListSort, saveListSort, type ListSort } from "../lib/list-sort";
 import { GROUP_SIZE } from "../lib/list-groups";
 import { refOf, refKey } from "../lib/track-ref";
-import { SourceChips, useLibrarySource } from "../components/SourceChips";
 import { useScrollMemory } from "../lib/scroll-memory";
 
 export function Songs() {
-  const source = useLibrarySource();
   const playing = useApp((s) => s.nowPlaying?.track.id);
   const [order, setOrder] = useState<ListSort>(() => loadListSort("songs"));
   const sort = order.sort as SortOrder;
   const desc = order.descending;
   const choose = (v: ListSort) => { setOrder(v); saveListSort("songs", v); };
   const fetchPage = useCallback(async (offset: number, limit: number) => {
-    const r = await bridge().query({ type: "tracks", data: { server_id: source, filter: undefined, sort, descending: desc, page: { offset, limit } } });
+    const r = await bridge().query({ type: "tracks", data: { server_id: "", filter: undefined, sort, descending: desc, page: { offset, limit } } });
     if (r.type !== "tracks") throw new Error("bad result");
     return { items: r.data.items, total: r.data.total };
-  }, [source, sort, desc]);
-  const { rows, total, loaded, onNeedRange } = usePagedTracks(fetchPage, [source, sort, desc], TRACKS_DEPS);
+  }, [sort, desc]);
+  const { rows, total, loaded, onNeedRange } = usePagedTracks(fetchPage, [sort, desc], TRACKS_DEPS);
   const onPlay = (index: number) => {
     // "All songs" is an ad-hoc context; play from the sorted list around the row.
     const refs = rows.filter((x): x is NonNullable<typeof x> => !!x).map(refOf);
@@ -39,7 +37,7 @@ export function Songs() {
   useScrollMemory(page, "songs", loaded);
   return (
     <div ref={page} className="view page-songs" data-testid="view-songs">
-      <div className="view-header"><h1 className="brand-type">{t("songs.title")}</h1><span className="muted count-chip">{total}</span><SourceChips /></div>
+      <div className="view-header"><h1 className="brand-type">{t("songs.title")}</h1><span className="muted count-chip">{total}</span></div>
       <div className="list-top">
         <div className="list-top-groups"><SongGroups /></div>
         <ListHeader id="songs-all" title={t("songs.all")} actions={<SortMenu list="songs" value={order} onChange={choose} testId="songs-sort" />} className="list-all" />

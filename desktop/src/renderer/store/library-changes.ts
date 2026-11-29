@@ -93,8 +93,6 @@ export function queryLibraryDeps(q: Query): LibraryDeps {
     case "tracks":
     case "trackCount":
     case "storage":
-    case "trackSources":
-    case "linkCandidates":
       return [T("tracks")];
     case "track":
       return [T("tracks", { id: q.data.track.id })];

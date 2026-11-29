@@ -19,7 +19,7 @@
 //! `WhereClause` lets that module hand over raw SQL against `tracks`.
 
 pub mod catalogue;
-pub mod links;
+pub mod local_saved;
 pub mod queries;
 pub mod restore_v10;
 pub mod sync;
@@ -43,7 +43,8 @@ use crate::util::{now_ms, Clock};
 /// keeps its listening history: 14 shares play history between devices; 15
 /// indexes bare ids; 16 records download failures; 17 keeps album resume
 /// points one row per album; 18 records the server file each download was
-/// fetched from.
+/// fetched from; 19 drops dedup links and Mixed playlists and moves the
+/// Hocket library's saved songs into the local saved list.
 pub const MIGRATIONS: &[(u32, &str, &str)] = &[
     (13, "0013_catalogue", include_str!("schema.sql")),
     (
@@ -71,10 +72,15 @@ pub const MIGRATIONS: &[(u32, &str, &str)] = &[
         "0018_pin_source_tags",
         include_str!("migrations/0018_pin_source_tags.sql"),
     ),
+    (
+        19,
+        "0019_local_saved",
+        include_str!("migrations/0019_local_saved.sql"),
+    ),
 ];
 
 /// Current schema version (the last migration number).
-pub const SCHEMA_VERSION: u32 = 18;
+pub const SCHEMA_VERSION: u32 = 19;
 
 /// Tables that are a cache of the server and may be dropped and re-synced.
 pub const MIRROR_TABLES: &[&str] = &[
@@ -107,6 +113,7 @@ pub const DURABLE_TABLES: &[&str] = &[
     "settings",
     "filters",
     "automix_records",
+    "local_saved",
     "lyrics_cache",
     "lyrics_search",
 ];
@@ -980,6 +987,80 @@ mod tests {
     }
 
     #[test]
+    fn version_19_drops_the_identity_library_and_keeps_its_saved_songs_locally() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hocket.db");
+        {
+            // A version-18 database: dedup links, a Mixed playlist, and a
+            // Hocket library with one starred song, one added song, a
+            // tombstone and a link record.
+            let db = Db::open(&path, &dir.path().join("backups")).unwrap();
+            db.with_conn(|c| {
+                c.execute_batch(
+                    r#"DROP TABLE local_saved;
+                     CREATE TABLE links (kind TEXT NOT NULL, source TEXT NOT NULL, id TEXT NOT NULL, group_id TEXT NOT NULL, rep INTEGER NOT NULL DEFAULT 0, manual INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, source, id));
+                     INSERT INTO links VALUES ('track', 'a', '1', 'g', 1, 0);
+                     ALTER TABLE playlist_tracks ADD COLUMN track_source TEXT;
+                     INSERT INTO playlists(id, server_id, name) VALUES ('mix', 'hocket', 'Mix'), ('p', 'a', 'Mine');
+                     INSERT INTO playlist_tracks VALUES ('hocket', 'mix', 0, 'v1', 'ytm'), ('a', 'p', 0, '1', NULL);
+                     DELETE FROM schema_version WHERE version >= 19;"#,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let snapshot = serde_json::to_value(crate::api::Track {
+                id: "v1".into(),
+                server_id: "ytm".into(),
+                title: "Song One".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            let records = serde_json::json!([
+                {"key": "saved:v1", "updatedAt": 5.0, "removed": false, "body": {"type": "saved", "data": {
+                    "track": {"source": "ytm", "id": "v1"}, "starred": true, "added": false,
+                    "snapshot": snapshot}}},
+                {"key": "saved:v2", "updatedAt": 6.0, "removed": false, "body": {"type": "saved", "data": {
+                    "track": {"source": "ytm", "id": "v2"}, "added": true}}},
+                {"key": "saved:v3", "updatedAt": 7.0, "removed": true, "body": {"type": "saved", "data": {
+                    "track": {"source": "ytm", "id": "v3"}}}},
+                {"key": "link:x", "updatedAt": 8.0, "removed": false, "body": {"type": "link", "data": {
+                    "a": {"source": "a", "id": "1"}, "b": {"source": "ytm", "id": "v1"}, "same": true}}},
+            ]);
+            db.saved_state_set_raw(
+                "library:scope",
+                &records.to_string(),
+                &crate::util::WallClock,
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path, &dir.path().join("backups")).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let saved = db.local_saved().unwrap();
+        assert_eq!(saved.len(), 2, "{saved:?}");
+        assert_eq!(saved[0].track, crate::api::TrackRef::new("ytm", "v1"));
+        assert!(saved[0].starred && !saved[0].added);
+        assert_eq!(
+            saved[0].snapshot.as_ref().map(|t| t.title.as_str()),
+            Some("Song One")
+        );
+        assert!(!saved[1].starred && saved[1].added);
+        assert!(saved[1].snapshot.is_none());
+        assert!(db.saved_state_keys("library:").unwrap().is_empty());
+        let (links, mixed, kept): (i64, i64, i64) = db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT (SELECT count(*) FROM sqlite_master WHERE name = 'links'),
+                            (SELECT count(*) FROM playlists WHERE server_id = 'hocket') + (SELECT count(*) FROM playlist_tracks WHERE server_id = 'hocket'),
+                            (SELECT count(*) FROM playlist_tracks WHERE server_id = 'a')",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!((links, mixed, kept), (0, 0, 1));
+    }
+
+    #[test]
     fn album_resumes_live_one_row_per_album_and_write_only_what_changed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hocket.db");
@@ -990,6 +1071,8 @@ mod tests {
                 c.execute_batch(
                     r#"DROP TABLE album_resumes;
                      ALTER TABLE pin_tracks DROP COLUMN source_tag;
+                     DROP TABLE local_saved;
+                     ALTER TABLE playlist_tracks ADD COLUMN track_source TEXT;
                      DELETE FROM schema_version WHERE version >= 17;
                      INSERT INTO saved_state VALUES ('album-resume:sc', '[]', 0);"#,
                 )?;

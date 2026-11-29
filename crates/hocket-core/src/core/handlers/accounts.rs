@@ -414,19 +414,7 @@ impl Actor {
         if self.started {
             self.register_job_runners();
         }
-        // The groups are redone once its rows are gone (`on_account_purged`).
-        self.redo_records_after_next_sync();
         self.emit_everything(false);
-    }
-
-    /// The Mixed playlists and Hocket library stars are redone over the mirror when a sync
-    /// finishes having changed it; after a change of accounts, the next one redoes them anyway.
-    fn redo_records_after_next_sync(&self) {
-        for s in self.accounts.iter() {
-            if let Some(sync) = &s.sync {
-                sync.mark_changed();
-            }
-        }
     }
 
     /// Drop what a removed account (or source) kept: its download jobs and
@@ -511,7 +499,6 @@ impl Actor {
                 if !self.purges.running.contains_key(&server_id) {
                     let _ = self.db.saved_state_delete(&purge_key(&server_id));
                 }
-                self.relink();
                 self.emit(Event::LibraryChanged {
                     server_id: String::new(),
                     tables: vec![],
@@ -571,8 +558,6 @@ impl Actor {
     pub(crate) fn reorder_accounts(&mut self, ids: Vec<AccountId>) {
         self.accounts.reorder(&ids);
         self.persist_priorities();
-        self.relink();
-        self.redo_records_after_next_sync();
         self.providers_changed();
         if self.started {
             self.register_job_runners();
@@ -1067,11 +1052,10 @@ impl Actor {
             // The last sync time.
             let accounts = self.account_infos();
             self.emit(Event::AccountsChanged { accounts });
-            // New songs may have copies elsewhere; the Hocket library's
-            // stars and the Mixed playlists' rows are redone over the mirror
-            // (as they were, when it is unchanged).
-            if changed {
-                self.apply_library_records();
+            // The local saved list's stars and snapshot rows are redone
+            // over the changed mirror.
+            if changed && !self.local_saved_sources().is_empty() {
+                self.apply_local_saved();
             }
             self.reconcile_playlist_pins();
             self.reconcile_synced_pins(&p.server_id);
@@ -1130,28 +1114,6 @@ impl Actor {
 
     pub(crate) fn reconcile_playlist_pins(&mut self) {
         let mut changed = false;
-        // A Mixed playlist that gained a song from another source: pin it
-        // there too.
-        let mut pinned_mixed: Vec<(PinTarget, bool)> = vec![];
-        for sid in self.accounts.sources() {
-            for pin in self.downloads.pins(&sid).unwrap_or_default() {
-                if matches!(&pin.target, PinTarget::Playlist { id } if self.is_mixed_playlist(id))
-                    && !pinned_mixed.iter().any(|(t, _)| *t == pin.target)
-                {
-                    pinned_mixed.push((pin.target.clone(), pin.transcoded));
-                }
-            }
-        }
-        for (target, transcode) in pinned_mixed {
-            for sid in self.pin_sources(&target) {
-                if let Ok(Some(spec)) = self.downloads.pin(&sid, &target, transcode) {
-                    changed = true;
-                    if let Err(e) = self.jobs.submit(spec) {
-                        self.error(ErrorKind::Storage, "download job", Some(e.to_string()));
-                    }
-                }
-            }
-        }
         for sid in self.accounts.sources() {
             let pins = self.downloads.pins(&sid).unwrap_or_default();
             for pin in pins {

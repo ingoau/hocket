@@ -968,8 +968,7 @@ impl Downloads {
 
     /// The songs a pin of `target` under `server_id` downloads (from the
     /// mirror, else the live catalogue): for a playlist, those from that
-    /// source (a Mixed playlist is pinned under each source its songs come
-    /// from).
+    /// source.
     fn member_ids(&self, server_id: &str, target: &PinTarget) -> DbResult<Vec<String>> {
         Ok(match target {
             PinTarget::Track { id } => vec![id.clone()],

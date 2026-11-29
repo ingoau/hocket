@@ -177,11 +177,6 @@ impl Actor {
                 tracks,
                 at_index,
             } => self.playlist_add(playlist_id, tracks, at_index),
-            Command::ConvertPlaylistToMixed { playlist_id, add } => {
-                self.convert_playlist_to_mixed(playlist_id, add)
-            }
-            Command::LinkTracks { track, to } => self.link_tracks(track, to),
-            Command::UnlinkTrack { track } => self.unlink_track(track),
             Command::SetInLibrary { tracks, added } => self.set_in_library(tracks, added),
             Command::YtmJsAnswer {
                 request_id,

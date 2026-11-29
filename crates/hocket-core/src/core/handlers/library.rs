@@ -503,9 +503,9 @@ impl Actor {
         }
     }
 
-    /// Starring a song stars every copy of it (one action in the UI): each
-    /// linked copy on an account here that keeps stars, and the Hocket
-    /// library for a copy whose account can't. Albums pass through.
+    /// Songs on an account that keeps stars pass through; one whose account
+    /// can't (anonymous YouTube Music) is starred in the local saved list.
+    /// Albums pass through.
     fn star_targets(&mut self, targets: Vec<RatingTarget>, loved: bool) -> Vec<RatingTarget> {
         let mut out: Vec<RatingTarget> = vec![];
         let mut saved = vec![];
@@ -519,25 +519,24 @@ impl Actor {
             } else {
                 source.clone()
             };
-            for copy in self.copies_of(&TrackRef::new(source, id.clone())) {
-                let Some(account) = self.accounts.for_source(&copy.source) else {
-                    continue;
+            let track = TrackRef::new(source, id.clone());
+            let Some(account) = self.accounts.for_source(&track.source) else {
+                continue;
+            };
+            if account.provider.is_none() || account.info.features.star {
+                let target = RatingTarget::Track {
+                    id: track.id,
+                    source: track.source,
                 };
-                if account.provider.is_none() || account.info.features.star {
-                    let target = RatingTarget::Track {
-                        id: copy.id.clone(),
-                        source: copy.source.clone(),
-                    };
-                    if !out.contains(&target) {
-                        out.push(target);
-                    }
-                } else {
-                    saved.push(copy);
+                if !out.contains(&target) {
+                    out.push(target);
                 }
+            } else {
+                saved.push(track);
             }
         }
         if !saved.is_empty() {
-            self.save_to_hocket_library(saved, Some(loved), None);
+            self.save_locally(saved, Some(loved), None);
         }
         out
     }
@@ -587,8 +586,7 @@ impl Actor {
         name: String,
         tracks: Vec<TrackRef>,
     ) {
-        let Some((server_id, track_ids)) = self.route_create_playlist(&account_id, &name, tracks)
-        else {
+        let Some((server_id, track_ids)) = self.route_create_playlist(&account_id, tracks) else {
             return;
         };
         if !self.accounts.contains(&server_id) {
@@ -614,10 +612,6 @@ impl Actor {
     }
 
     pub(crate) fn delete_playlist(&mut self, playlist_id: PlaylistId) {
-        if self.is_mixed_playlist(&playlist_id) {
-            self.mixed_playlist_delete(&playlist_id);
-            return;
-        }
         // Confirm-instead: no undo entry (the platform asks first).
         if !matches!(self.selection, ActionTarget::None) {
             let sel = std::mem::replace(&mut self.selection, ActionTarget::None);
@@ -644,10 +638,6 @@ impl Actor {
         comment: Option<String>,
         public: Option<bool>,
     ) {
-        if self.is_mixed_playlist(&playlist_id) {
-            self.mixed_playlist_rename(&playlist_id, name, comment);
-            return;
-        }
         self.rename_playlist_inner(playlist_id, name, comment, public, true);
     }
 
@@ -702,6 +692,66 @@ impl Actor {
         self.after_library_mutation(vec!["playlists"], vec![playlist_id]);
     }
 
+    /// `tracks` that are `source`'s. `Err` counts the others.
+    fn songs_on(&self, source: &str, tracks: &[TrackRef]) -> Result<Vec<TrackRef>, usize> {
+        let missing = tracks.iter().filter(|t| t.source != source).count();
+        if missing == 0 {
+            Ok(tracks.to_vec())
+        } else {
+            Err(missing)
+        }
+    }
+
+    /// "3 songs are not on Navidrome": a playlist takes its own account's songs only.
+    fn toast_not_on(&mut self, source: &str, missing: usize) {
+        let account = self
+            .accounts
+            .for_source(source)
+            .map(|a| a.info.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "this account".into());
+        let songs = if missing == 1 {
+            "1 song is".to_string()
+        } else {
+            format!("{missing} songs are")
+        };
+        self.toast(format!("{songs} not on {account}"), None);
+    }
+
+    /// Where `CreatePlaylist` puts the playlist, and with which songs.
+    /// `None` when it was refused (songs of another account).
+    fn route_create_playlist(
+        &mut self,
+        account_id: &str,
+        tracks: Vec<TrackRef>,
+    ) -> Option<(String, Vec<String>)> {
+        // No account named: the first song's, else the session's.
+        let account = if account_id.is_empty() {
+            // The first song's account (a source like `ytm` names no
+            // account: the one that provides it).
+            tracks
+                .first()
+                .and_then(|t| self.accounts.for_source(&t.source))
+                .map(|a| a.info.id.clone())
+                .or_else(|| self.scope_account())
+                .unwrap_or_default()
+        } else {
+            account_id.to_string()
+        };
+        let source = self
+            .accounts
+            .get(&account)
+            .map(|a| a.info.source.clone())
+            .unwrap_or_else(|| account.clone());
+        match self.songs_on(&source, &tracks) {
+            Ok(songs) => Some((account, songs.into_iter().map(|t| t.id).collect())),
+            Err(missing) => {
+                self.toast_not_on(&source, missing);
+                None
+            }
+        }
+    }
+
     fn playlist_order(&self, playlist_id: &str) -> Vec<String> {
         self.db.playlist_track_ids(playlist_id).unwrap_or_default()
     }
@@ -721,10 +771,6 @@ impl Actor {
         tracks: Vec<TrackRef>,
         at_index: Option<u32>,
     ) {
-        if self.is_mixed_playlist(&playlist_id) {
-            self.mixed_playlist_add(&playlist_id, tracks, at_index);
-            return;
-        }
         let Some(source) = self
             .db
             .playlist(&playlist_id)
@@ -734,8 +780,7 @@ impl Actor {
         else {
             return;
         };
-        // Another account's song goes in as this account's copy; with none,
-        // offer to make the playlist Mixed. No source (an undo) is this
+        // Only this account's songs go in. No source (an undo) is this
         // account's own song.
         let tracks: Vec<TrackRef> = tracks
             .into_iter()
@@ -747,14 +792,12 @@ impl Actor {
                 }
             })
             .collect();
-        match self.copies_on(&source, &tracks) {
+        match self.songs_on(&source, &tracks) {
             Ok(copies) => {
                 let track_ids = copies.into_iter().map(|t| t.id).collect();
                 self.playlist_add_inner(playlist_id, track_ids, at_index, true);
             }
-            Err(missing) => {
-                self.offer_convert_to_mixed(playlist_id, &source, missing.len(), tracks);
-            }
+            Err(missing) => self.toast_not_on(&source, missing),
         }
     }
 
@@ -814,10 +857,6 @@ impl Actor {
     }
 
     pub(crate) fn playlist_remove(&mut self, playlist_id: PlaylistId, indices: Vec<u32>) {
-        if self.is_mixed_playlist(&playlist_id) {
-            self.mixed_playlist_remove(&playlist_id, indices);
-            return;
-        }
         self.playlist_remove_inner(playlist_id, indices, true);
     }
 
@@ -882,10 +921,6 @@ impl Actor {
         from_index: u32,
         to_index: u32,
     ) {
-        if self.is_mixed_playlist(&playlist_id) {
-            self.mixed_playlist_move(&playlist_id, from_index, to_index);
-            return;
-        }
         self.playlist_move_inner(playlist_id, from_index, to_index, true);
     }
 
@@ -1191,7 +1226,6 @@ impl Actor {
 
     /// Every account's pins (kept by source: a YouTube Music song's pin is
     /// the `ytm` source's, whichever account added it).
-    /// A Mixed playlist's per-source pins list as one.
     pub(crate) fn pins(&self) -> Vec<Pin> {
         let mut out: Vec<Pin> = vec![];
         for p in self
@@ -1213,24 +1247,8 @@ impl Actor {
         out
     }
 
-    /// The sources a pin of `target` is kept under: its owner's, or for a
-    /// Mixed playlist every source its songs come from (each source's
-    /// songs download through that source's provider).
+    /// The sources a pin of `target` is kept under: its owner's.
     pub(crate) fn pin_sources(&self, target: &PinTarget) -> Vec<String> {
-        if let PinTarget::Playlist { id } = target {
-            if self.is_mixed_playlist(id) {
-                let mut out: Vec<String> = vec![];
-                for t in crate::library::playlist(&self.library_records, id)
-                    .map(|p| p.tracks)
-                    .unwrap_or_default()
-                {
-                    if !out.contains(&t.source) && self.accounts.for_source(&t.source).is_some() {
-                        out.push(t.source);
-                    }
-                }
-                return out;
-            }
-        }
         self.pin_owner(target)
             .or_else(|| self.scope_account())
             .into_iter()
