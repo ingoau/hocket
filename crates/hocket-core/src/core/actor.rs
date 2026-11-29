@@ -352,6 +352,9 @@ pub(crate) struct Actor {
     pub library_work: crate::core::handlers::identity_library::LibraryWork,
     /// Removed accounts' data being deleted off the loop.
     pub purges: crate::core::handlers::accounts::Purges,
+    /// Sources whose pins are being reconciled with a finished sync off the
+    /// loop; `true`: another sync finished meanwhile, run once more.
+    pub pin_reconciles: HashMap<String, bool>,
     /// Local ops issued from this device (undo labels).
     pub open_report: crate::db::OpenReport,
 }
@@ -677,6 +680,7 @@ impl Actor {
             net_fetches: crate::core::net_fetches::NetFetches::new(clock.clone()),
             library_work: Default::default(),
             purges: Default::default(),
+            pin_reconciles: HashMap::new(),
             open_report,
         };
         actor.undo = UndoStack::new(actor.cfg.device_id.clone(), crate::undo::DEFAULT_MAX_BYTES);
@@ -901,6 +905,7 @@ impl Actor {
                 reply,
             } => self.on_catalogue_fallback(id, want, fallback, reply),
             Internal::LibraryWorkDone(done) => self.on_library_work_done(done),
+            Internal::PinsReconciled { source, done } => self.on_pins_reconciled(source, done),
             Internal::AccountPurged {
                 server_id,
                 generation,

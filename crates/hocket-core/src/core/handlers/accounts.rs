@@ -1074,14 +1074,21 @@ impl Actor {
                 self.apply_library_records();
             }
             self.reconcile_playlist_pins();
-            self.reconcile_synced_pins(&p.server_id);
+            // Pins and the mirror are keyed by the account's source (YouTube
+            // Music's is "ytm", not the account id).
+            let source = self
+                .accounts
+                .get(&p.server_id)
+                .map(|s| s.info.source.clone())
+                .unwrap_or_else(|| p.server_id.clone());
+            self.reconcile_synced_pins(&source);
             // Pins restored from a version-10 backup come without their
             // jobs: plan their wanted tracks after the account's first
             // sync, once (a job the user cancelled or that failed since is
             // theirs to retry).
             let replan = crate::db::restore_v10::replan_key(&p.server_id);
             if matches!(self.db.saved_state_get_raw(&replan), Ok(Some(_))) {
-                match self.downloads.replan_wanted(&p.server_id) {
+                match self.downloads.replan_wanted(&source) {
                     Ok(specs) => {
                         for spec in specs {
                             if let Err(e) = self.jobs.submit(spec) {
@@ -1106,11 +1113,44 @@ impl Actor {
         self.emit(Event::SyncProgress { progress: p });
     }
 
-    /// After an account's sync: album pins take the albums' changes, and
+    /// After a source's sync: album pins take the albums' changes, and
     /// pinned tracks gone from the server or changed there are dropped or
-    /// fetched again ([`crate::downloads::Downloads::reconcile_after_sync`]).
-    fn reconcile_synced_pins(&mut self, server_id: &str) {
-        match self.downloads.reconcile_after_sync(server_id) {
+    /// fetched again ([`crate::downloads::Downloads::reconcile_after_sync`]),
+    /// on the blocking pool (it reads every album pin's songs). Asked again
+    /// while one runs for the source, it runs once more after it.
+    fn reconcile_synced_pins(&mut self, source: &str) {
+        if let Some(again) = self.pin_reconciles.get_mut(source) {
+            *again = true;
+            return;
+        }
+        self.pin_reconciles.insert(source.to_string(), false);
+        let downloads = self.downloads.clone();
+        let tx = self.tx.clone();
+        let source = source.to_string();
+        self.spawn(async move {
+            let s = source.clone();
+            let done = tokio::task::spawn_blocking(move || {
+                downloads
+                    .reconcile_after_sync(&s)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = tx.send(ActorMsg::Internal(Internal::PinsReconciled {
+                source,
+                done,
+            }));
+        });
+    }
+
+    /// `Internal::PinsReconciled`: submit the fetches, show what changed.
+    pub(crate) fn on_pins_reconciled(
+        &mut self,
+        source: String,
+        done: Result<(Vec<crate::jobs::JobSpec>, bool), String>,
+    ) {
+        let again = self.pin_reconciles.remove(&source).unwrap_or(false);
+        match done {
             Ok((specs, changed)) => {
                 for spec in specs {
                     if let Err(e) = self.jobs.submit(spec) {
@@ -1125,6 +1165,9 @@ impl Actor {
                 }
             }
             Err(e) => self.log("warn", format!("reconcile pins after sync: {e}")),
+        }
+        if again {
+            self.reconcile_synced_pins(&source);
         }
     }
 

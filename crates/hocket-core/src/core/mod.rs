@@ -290,6 +290,12 @@ pub enum Internal {
         generation: u64,
         done: Result<bool, String>,
     },
+    /// A source's pins were reconciled with its finished sync, off the loop:
+    /// the fetch jobs to submit and whether any pin changed.
+    PinsReconciled {
+        source: String,
+        done: Result<(Vec<crate::jobs::JobSpec>, bool), String>,
+    },
     /// The background library work (Hocket library stars, dedup groups) ran.
     LibraryWorkDone(handlers::identity_library::LibraryWorkDone),
     /// A spawned short task finished (bookkeeping for `settle`).
