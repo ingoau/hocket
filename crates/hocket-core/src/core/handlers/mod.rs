@@ -28,4 +28,5 @@ pub(crate) mod settings;
 pub(crate) mod snooze;
 pub(crate) mod stash;
 pub(crate) mod transitions;
+pub(crate) mod visibility;
 pub(crate) mod youtube_music;

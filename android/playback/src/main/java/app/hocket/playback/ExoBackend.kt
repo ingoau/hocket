@@ -134,7 +134,7 @@ import kotlin.math.roundToInt
  * - Errors a later `prepare()` can fix ([isRecoverable]: the connection, a timeout, a 5xx from the
  *   server, a stream handle the core closed, a stuck player) leave ExoPlayer idle with an error, so
  *   they are retried here with backoff ([recoveryDelayMs]; `prepare()` resumes at the same position)
- *   and reported as non-fatal, for at most [RECOVERY_BUDGET_MS] from the first error of a streak
+ *   and reported as non-fatal, for at most [RECOVERY_BUDGET_MS] from the start of a streak's first failing attempt
  *   (Media3's loader does not retry an unreachable server itself: [CoreStreamLoadErrorPolicy]).
  *   While the device is offline ([onConnectivityChanged]) no attempt is
  *   spent: the retry waits, and the network coming back retries at once with a fresh schedule. Only
@@ -186,9 +186,11 @@ class ExoBackend(
         internal const val LATE_FADE_LEAD_MS = 1_500L
         private val RECOVERY_DELAYS_MS = longArrayOf(1_000, 2_000, 4_000, 8_000, 15_000, 30_000)
         /**
-         * No re-prepare is scheduled past this long after an error streak's first error (time spent
-         * offline does not count: coming back online starts a fresh streak). The attempt in flight
-         * may still run its course, up to the core's `UPSTREAM_WAIT`.
+         * No re-prepare is scheduled past this long after an error streak's first failing attempt
+         * began: the core's own wait on the server in that attempt counts ([coreWaitMs]), so a server
+         * that accepts but never sends is skipped about a minute after it went silent. Time spent
+         * offline does not count: coming back online starts a fresh streak. The attempt in flight may
+         * still run its course, up to the core's `PLAYBACK_GIVE_UP` (20 s).
          */
         internal const val RECOVERY_BUDGET_MS = 60_000L
         /** Outputs that count as headphones for headphone handoff. */
@@ -196,10 +198,20 @@ class ExoBackend(
 
         /**
          * Backoff before recovery attempt [attempt] (0-based) of a network error, [elapsedMs] after
-         * the streak's first error; null when out of attempts or past [RECOVERY_BUDGET_MS].
+         * the streak began; null when out of attempts or past [RECOVERY_BUDGET_MS].
          */
         internal fun recoveryDelayMs(attempt: Int, elapsedMs: Long = 0): Long? =
             RECOVERY_DELAYS_MS.getOrNull(attempt)?.takeIf { elapsedMs + it <= RECOVERY_BUDGET_MS }
+
+        /** How long the core call that failed with [error] waited (asking the server again) first. */
+        internal fun coreWaitMs(error: Throwable): Long {
+            var t: Throwable? = error
+            while (t != null) {
+                if (t is CoreStreamWaitedException) return t.waitedMs
+                t = t.cause
+            }
+            return 0
+        }
 
         /** Errors a later `prepare()` can fix by their code alone: the connection, not the media. */
         internal fun isRecoverable(errorCode: Int): Boolean =
@@ -527,7 +539,8 @@ class ExoBackend(
                 val message = error.errorCodeName + ": " + (error.message ?: "")
                 // Any player error leaves ExoPlayer idle: "non-fatal" only holds if we bring it back.
                 val now = SystemClock.elapsedRealtime()
-                val startedAt = recoveryStartedAt ?: now
+                // A streak starts when its first failing attempt did, not when that attempt gave up.
+                val startedAt = recoveryStartedAt ?: (now - coreWaitMs(error))
                 val delayMs = if (isRecoverable(error)) recoveryDelayMs(recoveryAttempts, now - startedAt) else null
                 if (delayMs == null) {
                     cancelRecovery()

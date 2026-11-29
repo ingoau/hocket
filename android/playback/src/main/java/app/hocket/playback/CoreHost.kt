@@ -124,22 +124,51 @@ object CoreHost {
     fun prewarm(context: Context) {
         if (_handle.value != null || prewarmed != null) return
         val app = context.applicationContext
-        pendingShutdown?.let { job -> runBlocking { job.join() }; pendingShutdown = null }
+        // The previous core is still flushing: no prewarm (waiting here would hold the lock that
+        // [acquire] needs on the main thread); [acquire] defers the start instead.
+        if (pendingShutdown?.isActive == true) return
+        pendingShutdown = null
         prewarmed = createCore(app)
         if (credentials == null) credentials = KeystoreCredentialStore(app)
     }
 
-    /** Returns the running core, creating and starting it if needed. Safe to call from any thread. */
+    /**
+     * Returns the running core, creating and starting it if needed. Safe to call from any thread and
+     * never waits for a previous core's flush: while one is still flushing to the same data dir (the
+     * service re-created right after being destroyed), the handle is a [DeferredCore] that starts the
+     * new core once the flush is done. Waiting here would block the main thread in `Service.onCreate`
+     * for up to [NativeCore.SHUTDOWN_TIMEOUT_MS] (an ANR, or a missed `startForeground`).
+     */
     @Synchronized
     fun acquire(context: Context): CoreHandle {
         _handle.value?.let { return it }
         val app = context.applicationContext
-        // One core per data dir: a previous instance may still be flushing when the service is
-        // re-created quickly after being destroyed.
-        pendingShutdown?.let { job -> runBlocking { job.join() }; pendingShutdown = null }
-        val core = prewarmed?.also { prewarmed = null } ?: createCore(app)
-        val store = credentials ?: KeystoreCredentialStore(app).also { credentials = it }
         _credentialsReplayed.value = false
+        val flushing = pendingShutdown?.takeIf { it.isActive }
+        if (flushing != null) {
+            val deferred = DeferredCore(if (forceFake || !NativeCore.isAvailable()) CoreKind.Fake else CoreKind.Native)
+            _handle.value = deferred
+            scope.launch(Dispatchers.IO) {
+                flushing.join()
+                synchronized(this@CoreHost) {
+                    // Shut down again before the flush finished: nothing to start.
+                    if (_handle.value !== deferred) return@launch
+                    val core = prewarmed?.also { prewarmed = null } ?: createCore(app)
+                    if (!deferred.attach(core, scope) { run(core, app) }) core.close()
+                }
+            }
+            return deferred
+        }
+        pendingShutdown = null
+        val core = prewarmed?.also { prewarmed = null } ?: createCore(app)
+        run(core, app)
+        _handle.value = core
+        return core
+    }
+
+    /** Subscribes the credential replay and the YouTube Music JS host to [core], then starts it. */
+    private fun run(core: CoreHandle, app: Context) {
+        val store = credentials ?: KeystoreCredentialStore(app).also { credentials = it }
         replayJob?.cancel()
         // UNDISPATCHED: the collector is subscribed before Start is dispatched, so the first
         // `Started` cannot slip past it. Both collectors run inline on whichever thread delivers
@@ -149,8 +178,6 @@ object CoreHost {
         ytmJsJob?.cancel()
         ytmJsJob = scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) { serveYtmJs(core, app) }
         start(core)
-        _handle.value = core
-        return core
     }
 
     /**
@@ -410,7 +437,11 @@ object CoreHost {
         _handle.value = null
         prewarmed = null
         if (cores.isEmpty()) return
+        // A core that never started (a [DeferredCore] still waiting) closes at once, so keep waiting
+        // for the flush before it too: the next [acquire] must not open the data dir before that ends.
+        val previous = pendingShutdown
         pendingShutdown = scope.launch(Dispatchers.IO) {
+            previous?.join()
             cores.forEach { core ->
                 try {
                     core.close()

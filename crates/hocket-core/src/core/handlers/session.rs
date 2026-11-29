@@ -833,6 +833,7 @@ impl Actor {
         let resolve_tracks = resolve
             .map(|context| self.resolve_queued_context_tracks(&context.source, &context.kind))
             .filter(|tracks| !tracks.is_empty());
+        self.cancel_stale_autoplay(&document);
         if needs_autoplay && owns && resolve_tracks.is_none() {
             self.autoplay_advance = true;
             self.autoplay_prefetched = document.current.as_ref().map(|c| c.key.clone());
@@ -1018,9 +1019,17 @@ impl Actor {
             filters: self.filters(),
         };
         let tx = self.tx.clone();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        self.autoplay_inflight =
+            Some((cancel.clone(), doc.current.as_ref().map(|c| c.key.clone())));
         self.spawn(async move {
             let mut engine = engine;
-            let batch = engine.next_batch(&source, &seeds, AUTOPLAY_BATCH).await;
+            // Cancelled (the queue moved on): the engine comes back with
+            // nothing, under a generation that is no longer current.
+            let batch = tokio::select! {
+                batch = engine.next_batch(&source, &seeds, AUTOPLAY_BATCH) => batch,
+                _ = cancel.cancelled() => Default::default(),
+            };
             let _ = tx.send(crate::core::ActorMsg::Internal(
                 crate::core::Internal::Autoplay {
                     engine,
@@ -1030,6 +1039,27 @@ impl Actor {
                 },
             ));
         });
+    }
+
+    /// The batch in flight was asked for another item than the one now
+    /// current (or autoplay went off): stop it rather than let it run to
+    /// the end and be dropped. The engine comes back (`on_autoplay_picks`)
+    /// and asks again for where the queue is, if it needs to.
+    fn cancel_stale_autoplay(&mut self, doc: &SessionDocument) {
+        let current = doc.current.as_ref().map(|c| &c.key);
+        let stale = self
+            .autoplay_inflight
+            .as_ref()
+            .is_some_and(|(_, asked_at)| !doc.autoplay || asked_at.as_ref() != current);
+        if !stale {
+            return;
+        }
+        if let Some((cancel, _)) = self.autoplay_inflight.take() {
+            cancel.cancel();
+        }
+        self.autoplay_generation += 1;
+        self.autoplay_advance = false;
+        self.autoplay_prefetched = None;
     }
 
     pub(crate) fn on_autoplay_picks(
@@ -1053,6 +1083,7 @@ impl Actor {
             }
         }
         self.autoplay = Some(engine);
+        self.autoplay_inflight = None;
         if let Some(a) = &self.autoplay {
             let _ = self.db.saved_state_set(
                 "autoplay:exclusion",
@@ -1061,6 +1092,14 @@ impl Actor {
             );
         }
         if generation != self.autoplay_generation {
+            // Cancelled as stale: ask for where the queue is now. The queue
+            // ran out meanwhile (`autoplay_advance`), or its last item may
+            // want a batch fetched ahead.
+            if self.autoplay_advance && self.owns_transport() {
+                self.request_autoplay();
+            } else if let Some(doc) = self.doc().cloned().filter(|_| self.owns_transport()) {
+                self.prefetch_autoplay(&doc);
+            }
             return;
         }
         // Played as soon as it lands only when the queue ran out for it;

@@ -56,8 +56,10 @@
 //! A playback read does not wait out a dead connection: when the server
 //! has sent nothing for [`STALL_WAIT`] (or the body fails or ends short)
 //! the fetch is dropped and asked again from the read position, until the
-//! read has gone [`UPSTREAM_WAIT`] without a byte; then it fails with a
-//! network error the player reports. A fetch that can't be opened at all
+//! read has gone [`PLAYBACK_GIVE_UP`] without a byte; then it fails with a
+//! network error the player reports. The player's own retries (Android's
+//! re-prepare, on a budget that counts this wait) take it from there, so a
+//! server that accepts but never sends is skipped within about a minute. A fetch that can't be opened at all
 //! fails the read at once: the player retries. [`StreamReader::reconnect_stalled`] asks again at once
 //! (play pressed on a starved track). Background reads keep the long wait.
 
@@ -96,15 +98,23 @@ pub const MAX_HANDLES: usize = 32;
 pub const HANDLE_IDLE_MS: f64 = 10.0 * 60.0 * 1000.0;
 /// Largest chunk one read returns.
 pub const MAX_READ: usize = 256 * 1024;
-/// How long a read waits for the server's next bytes (or a fetch for its
-/// response) before the handle fails with a network error. Counted only
+/// How long a background read (and the pump ahead of the player) waits for
+/// the server's next bytes (or a fetch for its response) before it fails
+/// with a network error; playback reads give up sooner
+/// ([`PLAYBACK_GIVE_UP`]). Counted only
 /// while a read is waiting: a player that has filled its buffer and stops
 /// reading for minutes (Media3 loads in bursts) must not find the stream
 /// timed out behind its back, which the HTTP client's own read timeout did.
 pub const UPSTREAM_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a playback read goes without a byte (asking again every
+/// [`STALL_WAIT`]) before it fails with a network error. Shorter than
+/// [`UPSTREAM_WAIT`]: the player retries on top (Android re-prepares within
+/// a one-minute budget that includes this wait), and the whole of it should
+/// stay near a minute before the track is skipped.
+pub const PLAYBACK_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(20);
 /// A playback read whose fetch has sent nothing for this long drops it and
 /// asks the server again from the read position (a stalled connection
-/// would otherwise sit out the whole [`UPSTREAM_WAIT`]).
+/// would otherwise sit out the whole [`PLAYBACK_GIVE_UP`]).
 pub const STALL_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 /// How long a playback read waits for the server to answer a fetch.
 pub const RESPONSE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -119,6 +129,8 @@ const KICK_MIN_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 pub struct Waits {
     /// [`UPSTREAM_WAIT`].
     pub give_up: std::time::Duration,
+    /// [`PLAYBACK_GIVE_UP`].
+    pub give_up_playback: std::time::Duration,
     /// [`STALL_WAIT`].
     pub stall: std::time::Duration,
     /// [`RESPONSE_WAIT`].
@@ -131,6 +143,7 @@ impl Default for Waits {
     fn default() -> Self {
         Waits {
             give_up: UPSTREAM_WAIT,
+            give_up_playback: PLAYBACK_GIVE_UP,
             stall: STALL_WAIT,
             response: RESPONSE_WAIT,
             retry: RETRY_PAUSE,
@@ -1190,7 +1203,7 @@ struct CacheSource {
     /// no data.
     fetched_here: SpanSet,
     /// Since when a playback read has had no byte from the server (it
-    /// gives up at [`Waits::give_up`]).
+    /// gives up at [`Waits::give_up_playback`]).
     starved_since: Option<tokio::time::Instant>,
     /// The last fetch failed at once: wait [`Waits::retry`] before the next.
     retry_due: bool,
@@ -1454,14 +1467,14 @@ impl CacheSource {
 
     /// A playback read's fetch stalled or failed (`why`): whether to ask
     /// the server again, which it does until it has gone
-    /// [`Waits::give_up`] without a byte. Background reads don't.
+    /// [`Waits::give_up_playback`] without a byte. Background reads don't.
     fn retry_after(&mut self, why: &str) -> bool {
         if self.background || self.sh.stopped.is_cancelled() || self.api.is_none() {
             return false;
         }
         let now = tokio::time::Instant::now();
         let since = *self.starved_since.get_or_insert(now);
-        let give_up = self.sh.waits.read().give_up;
+        let give_up = self.sh.waits.read().give_up_playback;
         if now.duration_since(since) >= give_up {
             tracing::info!(target: "hocket::stream", track = %self.token.track_id, pos = self.pos, why, "no data from the server; giving up");
             self.starved_since = None;
@@ -1482,7 +1495,12 @@ impl CacheSource {
         let started = tokio::time::Instant::now();
         // Silence counts from the first wait (a retry resumes the count).
         let since = self.starved_since.unwrap_or(started);
-        let deadline = started + wait;
+        let mut deadline = started + wait;
+        if !self.background {
+            // Not past the read's give-up: the stall that ends the wait is
+            // the one that fails it (`retry_after`).
+            deadline = deadline.min((since + waits.give_up_playback).max(started));
+        }
         let next = seg.body.next();
         tokio::pin!(next);
         loop {
@@ -1774,7 +1792,14 @@ impl CacheSource {
         let wait = if self.background {
             waits.give_up
         } else {
-            waits.response
+            // A read already starved waits for an answer only as long as
+            // it has left before it gives up (a moment at least).
+            let left = self.starved_since.map(|since| {
+                (since + waits.give_up_playback)
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    .max(waits.retry)
+            });
+            left.map_or(waits.response, |l| waits.response.min(l))
         };
         let (request, gap_end) = self.segment_request(pos).await?;
         let mut up = fetch_upstream(&self.sh, request, cancel, &self.token.track_id, wait).await?;
@@ -2551,6 +2576,7 @@ mod tests {
     fn quick_waits(stall_ms: u64, give_up_ms: u64) -> Waits {
         Waits {
             give_up: std::time::Duration::from_millis(give_up_ms),
+            give_up_playback: std::time::Duration::from_millis(give_up_ms),
             stall: std::time::Duration::from_millis(stall_ms),
             response: std::time::Duration::from_millis(give_up_ms),
             retry: std::time::Duration::from_millis(50),
@@ -2679,6 +2705,49 @@ mod tests {
         );
         let calls = upstream.calls().len();
         assert!((3..=10).contains(&calls), "paced, not a hot loop: {calls}");
+        r.close(h);
+    }
+
+    /// #298: a playback read on a server that answers but never sends
+    /// fails at the playback give-up, not the long upstream wait (the
+    /// player's retries come on top), and the stall that would end past it
+    /// is cut short.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_silent_server_fails_a_playback_read_at_the_playback_give_up() {
+        use crate::core::test_support::UpstreamBehaviour;
+        let (_dir, _dl, r, upstream) = reader();
+        r.set_waits(Waits {
+            give_up: std::time::Duration::from_secs(60),
+            give_up_playback: std::time::Duration::from_millis(700),
+            stall: std::time::Duration::from_millis(500),
+            response: std::time::Duration::from_secs(60),
+            retry: std::time::Duration::from_millis(50),
+        });
+        let media: Vec<u8> = (0..100_000u32).map(|i| (i % 239) as u8).collect();
+        upstream.set_media("t0", media, "audio/flac");
+        upstream.set_behaviour("t0", UpstreamBehaviour::StallAfter(20_000));
+        let url = r.mint(target()).unwrap();
+        let h = r.open(&url, 0, None).await.unwrap().handle;
+        let mut got = 0;
+        while got < 20_000 {
+            got += r.read(h, MAX_READ).await.unwrap().len();
+        }
+        // From here every answer sends nothing.
+        upstream.set_behaviour("t0", UpstreamBehaviour::StallAfter(0));
+        let started = std::time::Instant::now();
+        let err = r.read(h, MAX_READ).await.unwrap_err();
+        assert!(matches!(err, StreamError::Network(_)), "{err:?}");
+        let took = started.elapsed();
+        assert!(
+            took >= std::time::Duration::from_millis(650)
+                && took < std::time::Duration::from_millis(950),
+            "the give-up, not a second whole stall: {took:?}"
+        );
+        let calls = upstream.calls().len();
+        assert!(
+            (2..=3).contains(&calls),
+            "asked again at the stall: {calls}"
+        );
         r.close(h);
     }
 

@@ -1278,14 +1278,22 @@ impl Actor {
             && self
                 .settings
                 .get_bool(crate::settings::keys::DOWNLOADS_WIFI_ONLY);
-        let was_held = self.jobs.hold(JobKind::Download).is_some();
+        let was_held = self.jobs.hold(JobKind::Download);
         self.jobs.set_hold(
             JobKind::Download,
             offline.or(metered.then_some(JobWait::Metered)),
         );
-        if was_held && self.jobs.hold(JobKind::Download).is_none() {
+        let held = self.jobs.hold(JobKind::Download);
+        if was_held.is_some() && held.is_none() {
             // Covers wait with the downloads they belong to.
             self.keep_download_covers();
+        }
+        if was_held != held && self.started {
+            // Pins show whether they wait, and why.
+            let pins = self.pins();
+            if pins.iter().any(|p| p.state != PinState::Done) {
+                self.emit(Event::PinsChanged { pins });
+            }
         }
     }
 

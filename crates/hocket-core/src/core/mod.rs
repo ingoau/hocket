@@ -13,6 +13,7 @@
 mod actor;
 pub(crate) mod handlers;
 pub mod io;
+pub mod net_fetches;
 mod queries;
 mod state;
 pub mod stream_reader;
@@ -193,6 +194,12 @@ pub enum Internal {
         server_id: ServerId,
         artist_id: ArtistId,
         changed: bool,
+    },
+    /// A background refresh of stale artist or album notes found them
+    /// changed.
+    ExternalInfoRefreshed {
+        server_id: ServerId,
+        id: String,
     },
     /// Artwork resolved through the image cache.
     Artwork {

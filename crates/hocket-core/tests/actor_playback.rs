@@ -1104,6 +1104,69 @@ async fn autoplay_fetched_ahead_does_not_jump_a_new_queue() {
     assert_eq!(q.total_upcoming as usize, 3);
 }
 
+/// #305: a batch fetched ahead for a song the queue has left is cancelled,
+/// not run to its end and dropped: the engine is back at once, and the new
+/// queue's last song fetches its own batch without waiting for the old one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_autoplay_batch_is_cancelled_when_the_queue_moves_on() {
+    let t = synced_core("autoplay-cancel-stale").await;
+    let sid = t.server_id.clone();
+    t.run(Command::PlayContext {
+        args: album_args(&sid, "al1"),
+    })
+    .await;
+    t.run(Command::SetAutoplay { enabled: true }).await;
+    t.server
+        .set_delay("getSimilarSongs2", Some(std::time::Duration::from_secs(6)));
+    let calls = t.server.calls_to("getSimilarSongs2");
+    let last_of = |album: &str| {
+        let mut args = album_args(&sid, album);
+        args.start_index = Some(3);
+        args
+    };
+    // al0's last song fetches ahead (held by the server)...
+    // (Dispatched, not run: running waits for every task, the held batch too.)
+    t.dispatch(Command::PlayContext {
+        args: last_of("al0"),
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while t.server.calls_to("getSimilarSongs2") == calls {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the batch is asked for: {:?}",
+            t.server.calls()
+        );
+        t.clock.advance(100.0);
+        t.core.tick().expect("tick");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // ...then al1's last song plays, and the server is quick again: the old
+    // batch stops, so the new song's batch lands long before the old one
+    // would have given the engine back.
+    t.server.set_delay("getSimilarSongs2", None);
+    t.dispatch(Command::PlayContext {
+        args: last_of("al1"),
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let q = t.queue().await;
+        if q.current.as_ref().is_some_and(|c| c.track.id == "t7")
+            && q.upcoming()
+                .any(|e| matches!(e.item.source, QueueSource::Autoplay { .. }))
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the new last song gets its batch without waiting for the stale one: {:?}",
+            q.entries
+        );
+        t.clock.advance(100.0);
+        t.core.tick().expect("tick");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 /// Autoplay asked for when the queue ran out does not skip a song the user
 /// started before the batch landed: its `Next` was for the song that ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

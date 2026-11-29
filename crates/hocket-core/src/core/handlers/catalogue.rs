@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use futures::FutureExt;
 use tokio::sync::oneshot;
 
 use crate::api::*;
@@ -83,7 +84,10 @@ impl Actor {
         }
     }
 
-    /// Answer from the catalogue, else fetch the page live.
+    /// Answer from the catalogue, else fetch the page live: not when the
+    /// provider can't answer now (offline, unreachable), and an album that
+    /// failed moments ago fails again at once. Askers of the same page share
+    /// one fetch, and it stops once they have all left.
     pub(crate) fn catalogue_query(
         &mut self,
         id: String,
@@ -95,65 +99,107 @@ impl Actor {
             let _ = reply.send(a);
             return;
         }
-        let Some(provider) = self.catalogue_provider(&id).filter(|_| !self.is_offline()) else {
+        let Some(provider) = self
+            .catalogue_provider(&id)
+            .filter(|p| !self.server_unreachable(p.source()))
+        else {
             let _ = reply.send(Self::catalogue_empty(want));
             return;
         };
+        let fetch_key = format!("catalogue/{want:?}/{count}/{id}");
+        if self.net_fetches.failed_recently(&fetch_key) {
+            if !matches!(
+                want,
+                CatalogueWant::AlbumDetail | CatalogueWant::AlbumTracks
+            ) {
+                let _ = reply.send(Self::catalogue_empty(want));
+            }
+            // Else dropped: the query fails, as the fetch did.
+            return;
+        }
         let db = self.db.clone();
         let clock = self.clock.clone();
-        self.spawn(async move {
-            let now = clock.now_ms();
-            let answer = match want {
-                CatalogueWant::AlbumDetail | CatalogueWant::AlbumTracks => {
-                    match provider.album(&id).await {
-                        Ok((album, tracks)) => {
-                            let _ = db.catalogue_put_album(&album, &tracks, now);
-                            Some(match want {
-                                CatalogueWant::AlbumDetail => QueryResult::AlbumDetail(Some(album)),
-                                _ => QueryResult::TrackList(with_mirror_state(&db, tracks)),
-                            })
-                        }
-                        Err(e) => {
-                            // Not "no such album" (that would read as not in
-                            // the library, with nothing to retry): the
-                            // reply is dropped and the query fails.
-                            tracing::debug!(target: "hocket_core", error = %e, "catalogue album");
-                            return;
-                        }
-                    }
-                }
-                CatalogueWant::ArtistDetail | CatalogueWant::ArtistAlbums => {
-                    match provider.artist(&id).await {
-                        Ok((artist, albums)) => {
-                            let _ = db.catalogue_put_artist(&artist, &albums, now);
-                            Some(match want {
-                                CatalogueWant::ArtistDetail => {
-                                    QueryResult::ArtistDetail(Some(artist))
-                                }
-                                _ => QueryResult::Albums(AlbumPage {
-                                    total: albums.len() as u32,
-                                    items: albums,
-                                    offset: 0,
-                                }),
-                            })
-                        }
-                        Err(e) => {
-                            tracing::debug!(target: "hocket_core", error = %e, "catalogue artist");
-                            None
-                        }
-                    }
-                }
-                CatalogueWant::ArtistTopSongs => match provider.artist_top_tracks(&id).await {
-                    Ok(mut tracks) => {
-                        let _ = db.catalogue_put_tracks(&tracks, now);
-                        tracks.truncate(count.max(1) as usize);
-                        Some(QueryResult::TrackList(with_mirror_state(&db, tracks)))
-                    }
-                    Err(_) => None,
-                },
-            };
-            let _ = reply.send(answer.unwrap_or_else(|| Self::catalogue_empty(want)));
+        let fetch = self.net_fetches.join(&fetch_key, move || {
+            async move { Self::fetch_catalogue(provider, db, clock, id, want, count).await }.boxed()
         });
+        let mut reply = reply;
+        self.spawn(async move {
+            let answer = tokio::select! {
+                _ = reply.closed() => return,
+                answer = fetch => answer,
+            };
+            match (answer, want) {
+                (Some(a), _) => {
+                    let _ = reply.send(a);
+                }
+                // Not "no such album" (that would read as not in the
+                // library, with nothing to retry): the reply is dropped and
+                // the query fails.
+                (None, CatalogueWant::AlbumDetail | CatalogueWant::AlbumTracks) => {}
+                (None, want) => {
+                    let _ = reply.send(Self::catalogue_empty(want));
+                }
+            }
+        });
+    }
+
+    /// One live page, kept in the catalogue. `None` when the fetch failed.
+    async fn fetch_catalogue(
+        provider: Arc<dyn Provider>,
+        db: crate::db::Db,
+        clock: Arc<dyn crate::util::Clock>,
+        id: String,
+        want: CatalogueWant,
+        count: u32,
+    ) -> Option<QueryResult> {
+        let now = clock.now_ms();
+        match want {
+            CatalogueWant::AlbumDetail | CatalogueWant::AlbumTracks => {
+                match provider.album(&id).await {
+                    Ok((album, tracks)) => {
+                        let _ = db.catalogue_put_album(&album, &tracks, now);
+                        Some(match want {
+                            CatalogueWant::AlbumDetail => QueryResult::AlbumDetail(Some(album)),
+                            _ => QueryResult::TrackList(with_mirror_state(&db, tracks)),
+                        })
+                    }
+                    Err(e) => {
+                        tracing::debug!(target: "hocket_core", error = %e, "catalogue album");
+                        None
+                    }
+                }
+            }
+            CatalogueWant::ArtistDetail | CatalogueWant::ArtistAlbums => {
+                match provider.artist(&id).await {
+                    Ok((artist, albums)) => {
+                        let _ = db.catalogue_put_artist(&artist, &albums, now);
+                        Some(match want {
+                            CatalogueWant::ArtistDetail => QueryResult::ArtistDetail(Some(artist)),
+                            _ => QueryResult::Albums(AlbumPage {
+                                total: albums.len() as u32,
+                                items: albums,
+                                offset: 0,
+                            }),
+                        })
+                    }
+                    Err(e) => {
+                        tracing::debug!(target: "hocket_core", error = %e, "catalogue artist");
+                        None
+                    }
+                }
+            }
+            CatalogueWant::ArtistTopSongs => match provider.artist_top_tracks(&id).await {
+                Ok(mut tracks) => {
+                    let _ = db.catalogue_put_tracks(&tracks, now);
+                    tracks.truncate(count.max(1) as usize);
+                    Some(QueryResult::TrackList(with_mirror_state(&db, tracks)))
+                }
+                Err(e) => {
+                    tracing::debug!(target: "hocket_core", error = %e, "catalogue top songs");
+                    None
+                }
+            },
+        }
     }
 }
 

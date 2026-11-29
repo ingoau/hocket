@@ -23,6 +23,11 @@ use crate::undo::{
     CasMutation, CasOutcome, CasResult, RemoteItem, RemoteTarget, RemoteUndo, RemoteValue,
 };
 
+/// How long a search waits for the next keystroke before asking the
+/// servers: a newer search replaces it, so typing a word sends one server
+/// search rather than one per letter.
+pub(crate) const SERVER_SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+
 impl Actor {
     /// The HTTP client for lyrics and song-link lookups: the one given, else
     /// one built on first use and kept, so each lookup reuses its pool
@@ -148,12 +153,17 @@ impl Actor {
 
     // -- telling this device's screens and the other devices ---------------------------
 
-    /// An item's rating and love as the mirror holds them now.
-    fn item_state(&self, kind: LibraryItemKind, id: &str) -> Option<LibraryItemState> {
+    /// An item's rating and love as `server_id`'s mirror holds them now.
+    fn item_state(
+        &self,
+        server_id: &str,
+        kind: LibraryItemKind,
+        id: &str,
+    ) -> Option<LibraryItemState> {
         let (rating, loved) = match kind {
             LibraryItemKind::Track => self
                 .db
-                .track(id)
+                .track_ref(&TrackRef::new(server_id, id))
                 .ok()
                 .flatten()
                 .map(|t| (t.rating, t.loved))?,
@@ -162,12 +172,22 @@ impl Actor {
                 .album(id)
                 .ok()
                 .flatten()
+                .filter(|a| a.server_id == server_id)
                 .map(|a| (a.rating, a.loved))?,
-            LibraryItemKind::Artist => (0, self.db.artist(id).ok().flatten()?.loved),
+            LibraryItemKind::Artist => (
+                0,
+                self.db
+                    .artist(id)
+                    .ok()
+                    .flatten()
+                    .filter(|a| a.server_id == server_id)?
+                    .loved,
+            ),
         };
         Some(LibraryItemState {
             kind,
             id: id.to_string(),
+            server_id: server_id.to_string(),
             rating,
             loved,
         })
@@ -189,7 +209,7 @@ impl Actor {
             if items.iter().any(|i| i.kind == *kind && &i.id == id) {
                 continue;
             }
-            if let Some(state) = self.item_state(*kind, id) {
+            if let Some(state) = self.item_state(&server_id, *kind, id) {
                 items.push(state);
             }
         }
@@ -262,24 +282,28 @@ impl Actor {
             return;
         };
         // Account ids are the same on every device: an edit names its
-        // account through the playlist row; items carry bare ids and apply
-        // wherever the mirror has them.
+        // account (an item's `serverId`, a playlist's row) and applies only
+        // to that account's rows, never another account's copy of the id.
         let known = self.accounts.ids();
+        let items: Vec<LibraryItemState> = items
+            .into_iter()
+            .filter(|it| known.contains(&it.server_id))
+            .collect();
         let applied = self.db.with_tx(|tx| {
             for it in &items {
                 let rating = it.rating.min(5);
                 match it.kind {
                     LibraryItemKind::Track => tx.execute(
-                        "UPDATE tracks SET rating = ?2, loved = ?3 WHERE id = ?1",
-                        rusqlite::params![it.id, rating, it.loved as i64],
+                        "UPDATE tracks SET rating = ?2, loved = ?3 WHERE id = ?1 AND server_id = ?4",
+                        rusqlite::params![it.id, rating, it.loved as i64, it.server_id],
                     )?,
                     LibraryItemKind::Album => tx.execute(
-                        "UPDATE albums SET rating = ?2, loved = ?3 WHERE id = ?1",
-                        rusqlite::params![it.id, rating, it.loved as i64],
+                        "UPDATE albums SET rating = ?2, loved = ?3 WHERE id = ?1 AND server_id = ?4",
+                        rusqlite::params![it.id, rating, it.loved as i64, it.server_id],
                     )?,
                     LibraryItemKind::Artist => tx.execute(
-                        "UPDATE artists SET loved = ?2 WHERE id = ?1",
-                        rusqlite::params![it.id, it.loved as i64],
+                        "UPDATE artists SET loved = ?2 WHERE id = ?1 AND server_id = ?3",
+                        rusqlite::params![it.id, it.loved as i64, it.server_id],
                     )?,
                 };
             }
@@ -316,9 +340,9 @@ impl Actor {
             return;
         }
         let mut ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
-        if !items.is_empty() {
+        if let Some(first) = items.first() {
             self.emit(Event::LibraryItemsChanged {
-                server_id: sid.clone(),
+                server_id: first.server_id.clone(),
                 items,
                 from_device: Some(from.clone()),
             });
@@ -1238,11 +1262,16 @@ impl Actor {
                 Some(o) => {
                     o.track_count += p.track_count;
                     o.downloaded_count += p.downloaded_count;
+                    o.failed_count += p.failed_count;
                     o.bytes += p.bytes;
                     o.created_at = o.created_at.min(p.created_at);
                 }
                 None => out.push(p),
             }
+        }
+        let hold = self.jobs.hold(JobKind::Download);
+        for p in &mut out {
+            p.settle_state(hold);
         }
         out
     }
@@ -1972,7 +2001,8 @@ impl Actor {
     // -- search ------------------------------------------------------------------------------
 
     /// Local batch now; when `include_server` is set, exactly one server
-    /// batch (`from_server`) follows as an event. It is empty when the
+    /// batch (`from_server`) follows as an event, asked for once
+    /// [`SERVER_SEARCH_DELAY`] passes without a newer search. It is empty when the
     /// server was not asked (offline, setting off, local results already
     /// full, no provider) or every provider failed, so the caller can stop
     /// waiting.
@@ -2063,6 +2093,9 @@ impl Actor {
                 let now = self.now();
                 let pending = (request_id.clone(), query.clone());
                 let task = self.spawn_abortable(async move {
+                    // Typing on: the next keystroke's search replaces
+                    // (aborts) this one before it has asked anyone.
+                    tokio::time::sleep(SERVER_SEARCH_DELAY).await;
                     let mut results = SearchResults {
                         request_id,
                         query: query.clone(),
