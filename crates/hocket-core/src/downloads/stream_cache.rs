@@ -24,7 +24,7 @@ use crate::db::DbResult;
 
 /// The track's server metadata a cache entry depends on, as one string:
 /// size, suffix, content type, and the change markers the mirror has.
-const SOURCE_TAG_SQL: &str = "COALESCE(CAST(t.size_bytes AS TEXT), '') || '|' || COALESCE(t.suffix, '') || '|' || COALESCE(t.content_type, '') || '|' || COALESCE(CAST(t.changed AS TEXT), '') || '|' || COALESCE(CAST(t.created AS TEXT), '')";
+pub(super) const SOURCE_TAG_SQL: &str = "COALESCE(CAST(t.size_bytes AS TEXT), '') || '|' || COALESCE(t.suffix, '') || '|' || COALESCE(t.content_type, '') || '|' || COALESCE(CAST(t.changed AS TEXT), '') || '|' || COALESCE(CAST(t.created AS TEXT), '')";
 
 const ROW_COLUMNS: &str = "server_id, track_id, profile, path, content_type, total_bytes, spans, complete, bytes, source_tag, last_used_at, gain_db, peak";
 

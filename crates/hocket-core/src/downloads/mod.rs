@@ -10,13 +10,18 @@
 //!   fetches them through a [`SubsonicApi`] with bounded concurrency and files
 //!   out-of-space as a loud `Problem`. [`Downloads::reconcile_playlist`] keeps
 //!   a playlist pin in step when the playlist changes (enqueues fetches and
-//!   removals). [`Downloads::set_gain`] stores gain computed at download
+//!   removals); [`Downloads::reconcile_after_sync`] keeps album pins in step
+//!   with their albums after each sync, drops pinned tracks the server no
+//!   longer has, and fetches again those whose file changed on the server
+//!   (`pin_tracks.source_tag`). [`Downloads::set_gain`] stores gain computed at download
 //!   time; when the server provides none, a background worker measures the
 //!   finished file on this device ([`GainScanner`], EBU R128, one thread)
 //!   and stores the result — for downloads and for complete stream-cache
 //!   entries alike, so levelling works for untagged tracks.
 //!   A track already complete in the stream cache (the pin's profile or the
-//!   original) is moved into downloads instead of fetched again.
+//!   original) is moved into downloads instead of fetched again; one a
+//!   reader is filling right now (the track playing) is waited for and
+//!   kept the same way.
 //! - Stream cache (see `stream_cache.rs`): complete and partial entries
 //!   ([`Downloads::cache_begin`] / [`Downloads::cache_merge`] with
 //!   [`spans::SpanSet`]s, promoted in place when whole), validated against
@@ -218,6 +223,14 @@ impl From<DownloadError> for JobError {
 
 /// Minimum free space kept after a download (out-of-space threshold).
 pub const MIN_FREE_BYTES: f64 = 200.0 * 1024.0 * 1024.0;
+/// A pin waits for a stream-cache entry a reader is filling (the track
+/// playing) instead of downloading it a second time, until the entry has
+/// not grown for this long. The reader merges what it fetched every few MB
+/// (`PERSIST_EVERY`), so a playback-paced fill of a low bit rate grows
+/// about this often.
+const FILL_STALL: std::time::Duration = std::time::Duration::from_secs(120);
+/// How often that wait looks at the entry again.
+const FILL_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 /// Default (and largest automatic) budget for the stream cache.
 pub const DEFAULT_CACHE_BUDGET: f64 = 2.0 * 1024.0 * 1024.0 * 1024.0;
 /// Smallest automatic budget.
@@ -979,8 +992,9 @@ impl Downloads {
         })
     }
 
-    /// Insert `wanted` rows for members not yet tracked. For album/track pins
-    /// the set is fixed at pin time; playlists re-run this on change.
+    /// Insert `wanted` rows for members not yet tracked. Playlists re-run
+    /// this on change, album pins after each sync
+    /// ([`reconcile_after_sync`](Self::reconcile_after_sync)).
     fn materialise(&self, server_id: &str, target: &PinTarget) -> Result<(), DownloadError> {
         let members = self.member_ids(server_id, target)?;
         let kind = kind_name(target);
@@ -1205,6 +1219,216 @@ impl Downloads {
         }
         self.materialise(server_id, &target)?;
         self.plan(server_id, &target, transcoded)
+    }
+
+    /// After `server_id`'s library sync finished, pins follow what changed on
+    /// the server:
+    /// - tracks gone from the library (removed, or given a new id by a path
+    ///   change) leave every pin, and their files go;
+    /// - album pins take the album's tracks as the server has them now
+    ///   (songs added since the pin, or not synced yet when it was made, are
+    ///   fetched; songs no longer on the album leave the pin);
+    /// - downloads whose file changed on the server since (re-tagged,
+    ///   upgraded, replaced: its source tag differs) are fetched again. The
+    ///   old file stays until the new one replaces it.
+    ///
+    /// Only those tracks are planned: a pin's other `wanted` or `failed`
+    /// tracks (a job the user cancelled, a retry that gave up) are left as
+    /// they are. Returns the fetch jobs and whether any pin changed.
+    pub fn reconcile_after_sync(
+        &self,
+        server_id: &str,
+    ) -> Result<(Vec<JobSpec>, bool), DownloadError> {
+        let mut changed = self.drop_vanished_tracks(server_id)?;
+        let mut fresh = self.refetch_changed_sources(server_id)?;
+        changed |= !fresh.is_empty();
+        let mut specs = vec![];
+        for pin in self.pins(server_id)? {
+            let key = (
+                kind_name(&pin.target).to_string(),
+                target_id(&pin.target).to_string(),
+            );
+            let mut plan = fresh.remove(&key).unwrap_or_default();
+            if let PinTarget::Album { id } = &pin.target {
+                let (added, removed) = self.reconcile_album(server_id, id)?;
+                changed |= removed || !added.is_empty();
+                plan.extend(added);
+            }
+            if plan.is_empty() {
+                continue;
+            }
+            let rows = format!(
+                "state = 'wanted' AND track_id IN ({})",
+                sql_text_list(&plan)
+            );
+            if let Some(spec) = self.plan_rows(server_id, &pin.target, pin.transcoded, &rows)? {
+                specs.push(spec);
+            }
+        }
+        Ok((specs, changed))
+    }
+
+    /// Album and track pin rows of `server_id` whose track the library no
+    /// longer has (nor the live catalogue) are dropped, and their files
+    /// removed unless a playlist pin still lists the track (playlist pins
+    /// follow the playlist: `reconcile_playlist`). Nothing when the
+    /// account's mirror is empty: that is a mirror being rebuilt or a
+    /// server whose library went missing, not every song deleted.
+    fn drop_vanished_tracks(&self, server_id: &str) -> Result<bool, DownloadError> {
+        let (have, gone): (i64, Vec<String>) = self.inner.db.with_conn(|c| {
+            let have = c.query_row(
+                "SELECT count(*) FROM tracks WHERE server_id = ?1",
+                [server_id],
+                |r| r.get(0),
+            )?;
+            let mut st = c.prepare_cached(
+                "SELECT DISTINCT pt.track_id FROM pin_tracks pt WHERE pt.server_id = ?1 AND pt.target_kind IN ('album', 'track')
+                 AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.server_id = pt.server_id AND t.id = pt.track_id)",
+            )?;
+            let rows = st.query_map([server_id], |r| r.get::<_, String>(0))?;
+            Ok((have, rows.collect::<Result<Vec<_>, _>>()?))
+        })?;
+        if have == 0 {
+            return Ok(false);
+        }
+        let mut dropped = false;
+        for track_id in gone {
+            if self
+                .inner
+                .db
+                .catalogue_track_ref(server_id, &track_id)?
+                .is_some()
+            {
+                continue;
+            }
+            let paths: Vec<String> = self.inner.db.with_tx(|tx| {
+                let paths: Vec<String> = {
+                    let mut st = tx.prepare_cached(
+                        "SELECT DISTINCT path FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND path IS NOT NULL",
+                    )?;
+                    let rows = st.query_map(params![server_id, track_id], |r| r.get(0))?;
+                    rows.collect::<Result<_, _>>()?
+                };
+                tx.execute(
+                    "DELETE FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND target_kind IN ('album', 'track')",
+                    params![server_id, track_id],
+                )?;
+                let kept: i64 = tx.query_row(
+                    "SELECT count(*) FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2",
+                    params![server_id, track_id],
+                    |r| r.get(0),
+                )?;
+                if kept > 0 {
+                    return Ok(vec![]);
+                }
+                Ok(paths)
+            })?;
+            tracing::info!(track = %track_id, "pinned track left the server's library; dropping its download");
+            for p in paths {
+                if let Err(e) = remove_if_exists(&p) {
+                    tracing::warn!(error = %e, path = %p, "removing a vanished track's download");
+                }
+            }
+            dropped = true;
+        }
+        Ok(dropped)
+    }
+
+    /// Finished downloads of `server_id` whose track's source tag changed
+    /// since go back to `wanted` (keeping the old file, which a finished
+    /// fetch replaces, and forgetting the old file's gain). Returns, per
+    /// pin (kind, id), the tracks to fetch again.
+    fn refetch_changed_sources(
+        &self,
+        server_id: &str,
+    ) -> Result<HashMap<(String, String), Vec<String>>, DownloadError> {
+        let (tracks, pins) = self.inner.db.with_tx(|tx| {
+            let tracks: Vec<String> = {
+                let mut st = tx.prepare_cached(&format!(
+                    "SELECT DISTINCT pt.track_id FROM pin_tracks pt
+                     JOIN tracks t ON t.server_id = pt.server_id AND t.id = pt.track_id
+                     WHERE pt.server_id = ?1 AND pt.state = 'done' AND pt.source_tag IS NOT NULL
+                       AND pt.source_tag <> ({})",
+                    stream_cache::SOURCE_TAG_SQL
+                ))?;
+                let rows = st.query_map([server_id], |r| r.get(0))?;
+                rows.collect::<Result<_, _>>()?
+            };
+            let mut pins: HashMap<(String, String), Vec<String>> = HashMap::new();
+            for track_id in &tracks {
+                let mut st = tx.prepare_cached(
+                    "SELECT target_kind, target_id FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND state = 'done'",
+                )?;
+                let rows = st.query_map(params![server_id, track_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    pins.entry(row?).or_default().push(track_id.clone());
+                }
+                tx.execute(
+                    "UPDATE pin_tracks SET state = 'wanted', gain_db = NULL, peak = NULL, error = NULL, failures = 0, permanent = 0
+                     WHERE server_id = ?1 AND track_id = ?2 AND state = 'done'",
+                    params![server_id, track_id],
+                )?;
+            }
+            Ok((tracks, pins))
+        })?;
+        for track_id in &tracks {
+            tracing::info!(track = %track_id, "pinned track changed on the server; fetching it again");
+            self.refresh_offline(server_id, track_id)?;
+        }
+        Ok(pins)
+    }
+
+    /// An album pin takes the album's tracks as the mirror (or the live
+    /// catalogue) has them now. Returns the members it gained and whether
+    /// it lost any. Members leave only while the mirror has the album with
+    /// tracks: an album the mirror lost is the vanished tracks' business.
+    fn reconcile_album(
+        &self,
+        server_id: &str,
+        album_id: &str,
+    ) -> Result<(Vec<String>, bool), DownloadError> {
+        let target = PinTarget::Album {
+            id: album_id.into(),
+        };
+        let members = self.member_ids(server_id, &target)?;
+        let tracked: Vec<(String, Option<String>)> = self.inner.db.with_conn(|c| {
+            let mut st = c.prepare_cached("SELECT track_id, path FROM pin_tracks WHERE server_id = ?1 AND target_kind = 'album' AND target_id = ?2")?;
+            let rows = st.query_map(params![server_id, album_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })?;
+        let mut removed = false;
+        if !members.is_empty() && self.inner.db.has_entity("albums", server_id, album_id)? {
+            for (track_id, path) in tracked.iter().filter(|(t, _)| !members.contains(t)) {
+                let still_used: bool = self.inner.db.with_tx(|tx| {
+                    tx.execute(
+                        "DELETE FROM pin_tracks WHERE server_id = ?1 AND target_kind = 'album' AND target_id = ?2 AND track_id = ?3",
+                        params![server_id, album_id, track_id],
+                    )?;
+                    Ok(tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND path IS ?3)",
+                        params![server_id, track_id, path],
+                        |r| r.get(0),
+                    )?)
+                })?;
+                if let (false, Some(p)) = (still_used, path) {
+                    if let Err(e) = remove_if_exists(p) {
+                        tracing::warn!(error = %e, path = %p, "removing a track that left its album");
+                    }
+                }
+                self.refresh_offline(server_id, track_id)?;
+                removed = true;
+            }
+        }
+        let added: Vec<String> = members
+            .into_iter()
+            .filter(|m| !tracked.iter().any(|(t, _)| t == m))
+            .collect();
+        if !added.is_empty() {
+            self.materialise(server_id, &target)?;
+        }
+        Ok((added, removed))
     }
 
     /// Gain for the track's downloads: computed at download time (from the
@@ -1473,6 +1697,20 @@ impl Downloads {
         // nothing of ours to remove (a file already there belongs to an
         // earlier complete download and is left alone).
         //
+        // What the server's file looked like when fetched: a later sync that
+        // sees it change plans the track again.
+        let source_tag = self.source_tag(server_id, track_id)?;
+        // A reader filling the cache entry this pin could keep (the track
+        // playing) finishes first; a second transfer of the same file
+        // would only double the traffic.
+        if self
+            .wait_for_filling_cache(server_id, track_id, profile.as_ref(), cancel)
+            .await
+            .is_err()
+        {
+            self.unclaim(server_id, track_id)?;
+            return Err(DownloadError::Cancelled);
+        }
         // A complete stream-cache copy (the profile this pin would fetch,
         // or the original) is kept instead of downloaded again.
         let adopted = match self.adopt_cached_for_pin(server_id, &track, profile.as_ref()) {
@@ -1491,14 +1729,7 @@ impl Downloads {
                         // Dropped mid-transfer: only a temp (or a resume
                         // partial) is left, which the transport and the
                         // startup sweep own. Another job may want the track.
-                        self.inner.db.with_conn(|c| {
-                            c.execute(
-                                "UPDATE pin_tracks SET state = 'wanted' WHERE server_id = ?1 AND track_id = ?2 AND state = 'downloading'",
-                                params![server_id, track_id],
-                            )?;
-                            Ok(())
-                        })?;
-                        self.refresh_offline(server_id, track_id)?;
+                        self.unclaim(server_id, track_id)?;
                         return Err(DownloadError::Cancelled);
                     }
                 };
@@ -1508,22 +1739,41 @@ impl Downloads {
         match result {
             Ok(out) => {
                 let rg = track.replay_gain.as_ref();
-                let kept = self.inner.db.with_conn(|c| {
-                    Ok(c.execute(
-                        "UPDATE pin_tracks SET state = 'done', path = ?3, bytes = ?4, suffix = ?5, content_type = ?6, gain_db = COALESCE(gain_db, ?7), peak = COALESCE(peak, ?8), downloaded_at = ?9, error = NULL, failures = 0, permanent = 0 WHERE server_id = ?1 AND track_id = ?2",
+                let dest_str = dest.to_string_lossy();
+                let (kept, replaced) = self.inner.db.with_tx(|tx| {
+                    // A copy fetched again (the server's file changed) may
+                    // have had another suffix: that file is nobody's now.
+                    let replaced: Vec<String> = {
+                        let mut st = tx.prepare_cached(
+                            "SELECT DISTINCT path FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND path IS NOT NULL AND path <> ?3",
+                        )?;
+                        let rows = st.query_map(params![server_id, track_id, dest_str.as_ref()], |r| r.get(0))?;
+                        rows.collect::<Result<_, _>>()?
+                    };
+                    let kept = tx.execute(
+                        "UPDATE pin_tracks SET state = 'done', path = ?3, bytes = ?4, suffix = ?5, content_type = ?6, gain_db = COALESCE(gain_db, ?7), peak = COALESCE(peak, ?8), downloaded_at = ?9, error = NULL, failures = 0, permanent = 0, source_tag = ?10 WHERE server_id = ?1 AND track_id = ?2",
                         params![
                             server_id,
                             track_id,
-                            dest.to_string_lossy().as_ref(),
+                            dest_str.as_ref(),
                             out.bytes as f64,
                             suffix,
                             out.content_type,
                             rg.and_then(|g| g.track_gain_db),
                             rg.and_then(|g| g.track_peak),
-                            self.now()
+                            self.now(),
+                            source_tag
                         ],
-                    )? > 0)
+                    )? > 0;
+                    Ok((kept, replaced))
                 })?;
+                if kept {
+                    for p in replaced {
+                        if let Err(e) = remove_if_exists(&p) {
+                            tracing::warn!(error = %e, path = %p, "removing a replaced download");
+                        }
+                    }
+                }
                 if !kept {
                     // Unpinned while it downloaded: no row owns the file.
                     if let Err(e) = remove_if_exists(&dest.to_string_lossy()) {
@@ -1768,6 +2018,100 @@ impl Downloads {
                 params![server_id, track_id],
             )? > 0)
         })
+    }
+
+    /// Give a claimed track back (the fetch stopped): another job may want
+    /// it.
+    fn unclaim(&self, server_id: &str, track_id: &str) -> DbResult<()> {
+        self.inner.db.with_conn(|c| {
+            c.execute(
+                "UPDATE pin_tracks SET state = 'wanted' WHERE server_id = ?1 AND track_id = ?2 AND state = 'downloading'",
+                params![server_id, track_id],
+            )?;
+            Ok(())
+        })?;
+        self.refresh_offline(server_id, track_id)
+    }
+
+    /// Bytes so far of the track's partial stream-cache entry a pin in
+    /// `profile` could keep once complete (that profile, or the original)
+    /// while a reader holds it open, i.e. is filling it. `None` when no
+    /// such entry is being filled.
+    fn filling_cache_bytes(
+        &self,
+        server_id: &str,
+        track_id: &str,
+        profile: Option<&TranscodingProfile>,
+    ) -> DbResult<Option<u64>> {
+        let want = profile_key(profile);
+        let now = self.source_tag(server_id, track_id)?;
+        Ok(self
+            .cache_rows(server_id, track_id)?
+            .into_iter()
+            .filter(|r| !r.complete && (r.profile == want || r.profile.is_empty()))
+            .filter(|r| r.source_tag.is_none() || now.is_none() || r.source_tag == now)
+            .filter(|r| self.readers_of(&r.path) > 0 && !self.is_doomed(&r.path))
+            .map(|r| r.bytes)
+            .max())
+    }
+
+    /// Whether a reader is filling a cache entry the pin's fetch of this
+    /// track could keep: the download job leaves such tracks for last.
+    pub fn cache_being_filled(
+        &self,
+        server_id: &str,
+        track_id: &str,
+        transcode: bool,
+    ) -> DbResult<bool> {
+        let profile = if transcode {
+            self.profile_for_downloads()
+                .filter(|p| p.format.is_some() || p.max_bit_rate.is_some())
+        } else {
+            None
+        };
+        Ok(self
+            .filling_cache_bytes(server_id, track_id, profile.as_ref())?
+            .is_some())
+    }
+
+    /// Wait while a reader fills a cache entry
+    /// [`adopt_cached_for_pin`](Self::adopt_cached_for_pin) could keep, so
+    /// the track is not fetched twice at once: until it completes, its
+    /// reader lets go, or it stops growing for [`FILL_STALL`]. `Err` when
+    /// cancelled.
+    async fn wait_for_filling_cache(
+        &self,
+        server_id: &str,
+        track_id: &str,
+        profile: Option<&TranscodingProfile>,
+        cancel: &CancellationToken,
+    ) -> Result<(), ()> {
+        let mut last: Option<u64> = None;
+        let mut since = tokio::time::Instant::now();
+        loop {
+            let bytes = match self.filling_cache_bytes(server_id, track_id, profile) {
+                Ok(Some(b)) => b,
+                Ok(None) => return Ok(()),
+                Err(e) => {
+                    tracing::warn!(error = %e, "looking for a cache entry being filled");
+                    return Ok(());
+                }
+            };
+            if last != Some(bytes) {
+                if last.is_none() {
+                    tracing::info!(track = %track_id, "waiting for the stream cache to finish the track instead of downloading it again");
+                }
+                last = Some(bytes);
+                since = tokio::time::Instant::now();
+            } else if since.elapsed() >= FILL_STALL {
+                tracing::info!(track = %track_id, "the stream cache stopped filling; downloading the track");
+                return Ok(());
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => return Err(()),
+                _ = tokio::time::sleep(FILL_POLL) => {}
+            }
+        }
     }
 
     /// The track's effective state across its pin rows (`downloading` wins
@@ -2608,27 +2952,37 @@ fn satisfy_wanted_from_done(
         rows.collect::<Result<_, _>>()?
     };
     for track_id in tracks {
-        let sources: Vec<(String, f64, Option<f64>, Option<f64>)> = {
+        #[allow(clippy::type_complexity)]
+        let sources: Vec<(String, f64, Option<f64>, Option<f64>, Option<String>)> = {
             let mut st = tx.prepare_cached(
-                "SELECT path, bytes, gain_db, peak FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND state = 'done' AND path IS NOT NULL",
+                "SELECT path, bytes, gain_db, peak, source_tag FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND state = 'done' AND path IS NOT NULL",
             )?;
             let rows = st.query_map(params![server_id, track_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?;
             rows.collect::<Result<_, _>>()?
         };
-        let Some((path, bytes, gain_db, peak)) =
-            sources.into_iter().find(|(p, b, _, _)| file_intact(p, *b))
+        let Some((path, bytes, gain_db, peak, source_tag)) = sources
+            .into_iter()
+            .find(|(p, b, _, _, _)| file_intact(p, *b))
         else {
             continue;
         };
         tx.execute(
-            "UPDATE pin_tracks SET state = 'done', path = ?5, bytes = ?6, gain_db = COALESCE(gain_db, ?7), peak = COALESCE(peak, ?8)
+            "UPDATE pin_tracks SET state = 'done', path = ?5, bytes = ?6, gain_db = COALESCE(gain_db, ?7), peak = COALESCE(peak, ?8), source_tag = ?10
              WHERE server_id = ?1 AND track_id = ?9 AND (?4 = 0 OR (target_kind = ?2 AND target_id = ?3)) AND state = 'wanted'",
-            params![server_id, kind, id, scoped, path, bytes, gain_db, peak, track_id],
+            params![server_id, kind, id, scoped, path, bytes, gain_db, peak, track_id, source_tag],
         )?;
     }
     Ok(())
+}
+
+/// `ids` as a list of SQL string literals, for an `IN (…)`.
+fn sql_text_list(ids: &[String]) -> String {
+    ids.iter()
+        .map(|id| format!("'{}'", id.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// A finished download is still usable: the file exists and, when a size
@@ -2730,7 +3084,19 @@ impl JobRunner for DownloadRunner {
                 }
                 return Err(JobError::Failed(error));
             };
-            let items = ctx.pending_items()?;
+            let mut items = ctx.pending_items()?;
+            // Tracks a reader is caching right now (the one playing) go
+            // last: their fetch waits for that cache entry to keep it,
+            // which shouldn't hold up the rest.
+            let filling: HashSet<String> = items
+                .iter()
+                .filter(|it| {
+                    dl.cache_being_filled(&payload.server_id, &it.item, payload.transcode)
+                        .unwrap_or(false)
+                })
+                .map(|it| it.item.clone())
+                .collect();
+            items.sort_by_key(|it| filling.contains(&it.item));
             let total = items.len() as u32;
             let mut done = 0u32;
             let cancel = ctx.cancel_token();
@@ -4901,5 +5267,214 @@ mod tests {
         assert_eq!(f.dl.auto_cache_budget(), MIN_AUTO_CACHE_BUDGET);
         *f.storage.0.lock() = Some(1.0e12);
         assert_eq!(f.dl.auto_cache_budget(), DEFAULT_CACHE_BUDGET);
+    }
+
+    // -- a pin of what the stream reader is caching (#307) -------------------
+
+    /// A partial original entry for `track` that a reader holds open (the
+    /// player streaming it), with nothing fetched yet.
+    fn filling_entry(f: &Fixture, track: &str) -> CacheRow {
+        let tag = f.dl.source_tag("srv", track).unwrap();
+        let row =
+            f.dl.cache_begin(
+                "srv",
+                track,
+                None,
+                Some("flac"),
+                Some(1000),
+                Some("audio/flac"),
+                tag.as_deref(),
+            )
+            .unwrap()
+            .unwrap();
+        f.dl.acquire_reader(&row.path);
+        row
+    }
+
+    /// The reader fetched the rest and lets go.
+    fn finish_filling(f: &Fixture, row: &CacheRow) {
+        write_at(&row.path, 0, &[b'x'; 1000]);
+        let out =
+            f.dl.cache_merge(&row.key(), &spans::SpanSet::of(0, 1000), Some(1000), None)
+                .unwrap();
+        assert!(out.accepted && out.complete);
+        f.dl.release_reader(&row.path);
+    }
+
+    async fn wait_for_downloads(f: &Fixture, n: usize) {
+        for _ in 0..400 {
+            if f.server.calls_to("download") >= n {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("{n} downloads never started");
+    }
+
+    /// Pinning the album that is playing: the playing track is not fetched
+    /// a second time next to the reader filling its cache entry. The job
+    /// fetches the album's other tracks first, then keeps the reader's copy.
+    #[tokio::test]
+    async fn pinning_the_playing_track_keeps_the_cache_entry_being_filled() {
+        let f = fixture();
+        let entry = filling_entry(&f, "t3");
+        let target = PinTarget::Album { id: "al1".into() };
+        let spec = f.dl.pin("srv", &target, false).unwrap().unwrap();
+        let (q, id, task) = spawn_job(&f, spec);
+        wait_for_downloads(&f, 2).await;
+        // The others are done; the playing one waits for its reader.
+        for _ in 0..400 {
+            if row(&f, "t4").0 == "done" && row(&f, "t5").0 == "done" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(row(&f, "t3").0, "downloading");
+        tokio::time::sleep(FILL_POLL * 2).await;
+        assert_eq!(f.server.calls_to("download"), 2);
+        finish_filling(&f, &entry);
+        task.await.unwrap().unwrap();
+        assert_eq!(q.job(&id).unwrap().unwrap().state, api::JobState::Done);
+        assert_eq!(f.server.calls_to("download"), 2, "t3 kept from the cache");
+        assert_eq!(f.server.calls_to("stream"), 0);
+        assert_eq!(row(&f, "t3").0, "done");
+        let path = f.dl.downloaded_path("srv", "t3").unwrap().unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), vec![b'x'; 1000]);
+        assert!(f.dl.cache_rows("srv", "t3").unwrap().is_empty());
+    }
+
+    /// A reader that stops filling (paused, its connection gone) does not
+    /// hold the pin up: after `FILL_STALL` without growth it downloads.
+    #[tokio::test(start_paused = true)]
+    async fn a_cache_entry_that_stops_filling_is_downloaded_after_all() {
+        let f = fixture();
+        let _entry = filling_entry(&f, "t3");
+        let target = PinTarget::Track { id: "t3".into() };
+        assert!(f.dl.cache_being_filled("srv", "t3", false).unwrap());
+        let spec = f.dl.pin("srv", &target, false).unwrap().unwrap();
+        let started = tokio::time::Instant::now();
+        let job = run_job(&f, spec).await;
+        assert_eq!(job.state, api::JobState::Done);
+        assert!(started.elapsed() >= FILL_STALL);
+        assert_eq!(f.server.calls_to("download"), 1);
+        assert_eq!(row(&f, "t3").0, "done");
+    }
+
+    // -- pins after a sync (#308) ---------------------------------------------
+
+    fn song_on(f: &Fixture, id: &str, album: &str, suffix: &str, size: usize) {
+        let mut c = FakeServer::song(id, &format!("Track {id}"), album, "ar", 100.0);
+        c.size = Some(size as f64);
+        c.suffix = Some(suffix.into());
+        f.server.add_song(c.clone());
+        f.server.set_media(id, vec![b'y'; size]);
+        f.db.upsert_tracks(
+            &[crate::subsonic::convert::track_from_child("srv", &c)],
+            &[],
+            1,
+        )
+        .unwrap();
+    }
+
+    fn pin_rows(f: &Fixture, kind: &str, id: &str) -> Vec<(String, String)> {
+        f.db.with_conn(|c| {
+            let mut st = c.prepare(
+                "SELECT track_id, state FROM pin_tracks WHERE target_kind = ?1 AND target_id = ?2 ORDER BY track_id",
+            )?;
+            let rows = st.query_map([kind, id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .unwrap()
+    }
+
+    /// An album pin follows the album: a song added on the server is
+    /// fetched, one deleted there (or given a new id) leaves with its file,
+    /// one moved to another album leaves this pin.
+    #[tokio::test]
+    async fn album_pins_follow_the_album_after_a_sync() {
+        let f = fixture();
+        let target = PinTarget::Album { id: "al0".into() };
+        let spec = f.dl.pin("srv", &target, false).unwrap().unwrap();
+        run_job(&f, spec).await;
+        let dir = f.dl.downloads_dir("srv");
+        let file = |id: &str| dir.join(format!("{id}.flac"));
+        assert!(file("t1").exists() && file("t2").exists());
+        // Nothing changed: nothing to do.
+        let (specs, changed) = f.dl.reconcile_after_sync("srv").unwrap();
+        assert!(specs.is_empty() && !changed);
+        // On the server: t6 joins the album, t1 goes, t2 moves to al1.
+        song_on(&f, "t6", "al0", "flac", 1000);
+        f.db.with_conn(|c| {
+            c.execute("DELETE FROM tracks WHERE id = 't1'", [])?;
+            c.execute("UPDATE tracks SET album_id = 'al1' WHERE id = 't2'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let (specs, changed) = f.dl.reconcile_after_sync("srv").unwrap();
+        assert!(changed);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].items, vec!["t6".to_string()]);
+        assert!(!file("t1").exists(), "a vanished track's file goes");
+        assert!(!file("t2").exists(), "a track no longer on the album goes");
+        run_job(&f, specs.into_iter().next().unwrap()).await;
+        assert_eq!(
+            pin_rows(&f, "album", "al0"),
+            vec![("t0".into(), "done".into()), ("t6".into(), "done".into())]
+        );
+        let pin = f.dl.pins("srv").unwrap().pop().unwrap();
+        assert_eq!((pin.track_count, pin.downloaded_count), (2, 2));
+        assert_eq!(pin.bytes, 2000.0, "the dropped files no longer count");
+        let (specs, changed) = f.dl.reconcile_after_sync("srv").unwrap();
+        assert!(specs.is_empty() && !changed);
+    }
+
+    /// Only what the sync changed is planned: tracks a cancelled job left
+    /// `wanted` stay as they are. And an empty mirror (rebuilt, or the
+    /// server's library missing) drops nothing.
+    #[tokio::test]
+    async fn a_sync_plans_only_what_it_changed() {
+        let f = fixture();
+        let target = PinTarget::Album { id: "al1".into() };
+        f.dl.pin("srv", &target, false).unwrap().unwrap();
+        let (specs, changed) = f.dl.reconcile_after_sync("srv").unwrap();
+        assert!(specs.is_empty() && !changed);
+        f.db.with_conn(|c| {
+            c.execute("DELETE FROM tracks", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let (specs, changed) = f.dl.reconcile_after_sync("srv").unwrap();
+        assert!(specs.is_empty() && !changed);
+        assert_eq!(pin_rows(&f, "album", "al1").len(), 3);
+    }
+
+    /// A pinned song whose file changed on the server (another format, a
+    /// new size) is fetched again; the old file stays playable until the
+    /// new one replaces it.
+    #[tokio::test]
+    async fn a_track_changed_on_the_server_is_fetched_again() {
+        let f = fixture();
+        let target = PinTarget::Track { id: "t3".into() };
+        let spec = f.dl.pin("srv", &target, false).unwrap().unwrap();
+        run_job(&f, spec).await;
+        let dir = f.dl.downloads_dir("srv");
+        assert_eq!(files_in(&dir), vec!["t3.flac".to_string()]);
+        song_on(&f, "t3", "al1", "mp3", 2000);
+        let (specs, changed) = f.dl.reconcile_after_sync("srv").unwrap();
+        assert!(changed);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(row(&f, "t3").0, "wanted");
+        assert_eq!(
+            files_in(&dir),
+            vec!["t3.flac".to_string()],
+            "kept meanwhile"
+        );
+        run_job(&f, specs.into_iter().next().unwrap()).await;
+        assert_eq!(row(&f, "t3").0, "done");
+        assert_eq!(files_in(&dir), vec!["t3.mp3".to_string()]);
+        let path = f.dl.downloaded_path("srv", "t3").unwrap().unwrap();
+        assert_eq!(std::fs::metadata(path).unwrap().len(), 2000);
+        let (specs, changed) = f.dl.reconcile_after_sync("srv").unwrap();
+        assert!(specs.is_empty() && !changed);
     }
 }

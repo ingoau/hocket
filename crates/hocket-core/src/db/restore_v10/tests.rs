@@ -827,14 +827,21 @@ async fn a_sync_does_not_restart_a_cancelled_download() {
                 [&sid],
             )?;
             c.execute(
-                "INSERT INTO pin_tracks(server_id, target_kind, target_id, track_id, state) VALUES (?1, 'album', 'al0', 't1', 'wanted')",
-                [&sid],
-            )?;
-            c.execute(
-                "INSERT INTO jobs(id, kind, label, state, payload, total, created_at, updated_at) VALUES ('cx', 'download', 'Download Album 0', 'cancelled', ?1, 1, 1.0, 1.0)",
+                "INSERT INTO jobs(id, kind, label, state, payload, total, created_at, updated_at) VALUES ('cx', 'download', 'Download Album 0', 'cancelled', ?1, 4, 1.0, 1.0)",
                 [payload.to_string()],
             )?;
-            c.execute("INSERT INTO job_items(job_id, seq, item, state) VALUES ('cx', 0, 't1', 'cancelled')", [])?;
+            // The album's songs (al0 is t0..t3), all left wanted by the
+            // cancelled job.
+            for (seq, track) in ["t0", "t1", "t2", "t3"].iter().enumerate() {
+                c.execute(
+                    "INSERT INTO pin_tracks(server_id, target_kind, target_id, track_id, state) VALUES (?1, 'album', 'al0', ?2, 'wanted')",
+                    [&sid, *track],
+                )?;
+                c.execute(
+                    "INSERT INTO job_items(job_id, seq, item, state) VALUES ('cx', ?1, ?2, 'cancelled')",
+                    rusqlite::params![seq as i64, track],
+                )?;
+            }
             Ok(())
         })
         .unwrap();
