@@ -1741,7 +1741,14 @@ impl Db {
         let tables = super::MIRROR_TABLES
             .iter()
             .copied()
-            .chain(["pin_tracks", "play_history"]);
+            // Lyrics outlive a mirror rebuild (DURABLE_TABLES), not the
+            // account.
+            .chain([
+                "pin_tracks",
+                "play_history",
+                "lyrics_cache",
+                "lyrics_search",
+            ]);
         for table in tables {
             loop {
                 let gone = self.with_tx(|tx| {
@@ -3893,6 +3900,16 @@ mod tests {
                 "INSERT INTO play_relays(history_id, log_id) SELECT id, 'L' FROM play_history",
                 [],
             )?;
+            for sid in ["s", "o"] {
+                c.execute(
+                    "INSERT INTO lyrics_cache(server_id, track_id, source, json, fetched_at, last_used_at) VALUES (?1, '1', 'server', '', 0, 0)",
+                    [sid],
+                )?;
+                c.execute(
+                    "INSERT INTO lyrics_search(server_id, track_id, source, body, lines) VALUES (?1, '1', 'server', 'words', '[]')",
+                    [sid],
+                )?;
+            }
             Ok(())
         })
         .unwrap();
@@ -3919,6 +3936,24 @@ mod tests {
             1,
             "only the other account's"
         );
+        for table in ["lyrics_cache", "lyrics_search"] {
+            assert_eq!(
+                count(
+                    &db,
+                    &format!("SELECT count(*) FROM {table} WHERE server_id = 's'")
+                ),
+                0,
+                "{table}"
+            );
+            assert_eq!(
+                count(
+                    &db,
+                    &format!("SELECT count(*) FROM {table} WHERE server_id = 'o'")
+                ),
+                1,
+                "{table}: the other account's stay"
+            );
+        }
         assert_eq!(db.track_count("o", &None).unwrap(), 1);
     }
 

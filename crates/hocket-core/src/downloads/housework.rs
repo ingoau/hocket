@@ -2,7 +2,8 @@
 //! neither the actor loop nor a stream read waits for them:
 //!
 //! - removing downloaded files no pin needs any more (unpin, a pinned
-//!   playlist losing songs), after their rows are gone;
+//!   playlist or album losing songs, a pinned track gone from the server,
+//!   a download replaced by a refetch), after their rows are gone;
 //! - bringing the stream cache under its budget. Cache writes only compare
 //!   a running byte total with the budget ([`Downloads::cache_bytes`]) and
 //!   ask for an eviction; requests that arrive while one is waiting are
@@ -213,13 +214,15 @@ impl Downloads {
         let reader = self.inner.db.reader();
         let mut errors = 0;
         for (track_id, path) in files {
-            // Pinned again since, and the file is that pin's (or its
-            // download is writing it): leave it.
+            // Pinned again since, and the file is that pin's (or a
+            // download of the track is running, and may be writing it):
+            // leave it. A finished row with another path (a download
+            // replaced by one in another format) does not hold this file.
             let path_str = path.to_string_lossy();
             let held = reader
                 .with_conn(|c| {
                     Ok(c.query_row(
-                        "SELECT 1 FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND (state IN ('done', 'downloading') OR path = ?3) LIMIT 1",
+                        "SELECT 1 FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND (state = 'downloading' OR path = ?3) LIMIT 1",
                         params![server_id, track_id, path_str.as_ref()],
                         |_| Ok(()),
                     )

@@ -1297,47 +1297,52 @@ impl Downloads {
         if have == 0 {
             return Ok(false);
         }
-        let mut dropped = false;
+        let mut vanished = vec![];
         for track_id in gone {
             if self
                 .inner
                 .db
                 .catalogue_track_ref(server_id, &track_id)?
-                .is_some()
+                .is_none()
             {
-                continue;
+                vanished.push(track_id);
             }
-            let paths: Vec<String> = self.inner.db.with_tx(|tx| {
-                let paths: Vec<String> = {
-                    let mut st = tx.prepare_cached(
-                        "SELECT DISTINCT path FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND path IS NOT NULL",
-                    )?;
-                    let rows = st.query_map(params![server_id, track_id], |r| r.get(0))?;
-                    rows.collect::<Result<_, _>>()?
-                };
-                tx.execute(
-                    "DELETE FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND target_kind IN ('album', 'track')",
-                    params![server_id, track_id],
-                )?;
-                let kept: i64 = tx.query_row(
-                    "SELECT count(*) FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2",
-                    params![server_id, track_id],
-                    |r| r.get(0),
-                )?;
-                if kept > 0 {
-                    return Ok(vec![]);
-                }
-                Ok(paths)
-            })?;
-            tracing::info!(track = %track_id, "pinned track left the server's library; dropping its download");
-            for p in paths {
-                if let Err(e) = remove_if_exists(&p) {
-                    tracing::warn!(error = %e, path = %p, "removing a vanished track's download");
-                }
-            }
-            dropped = true;
         }
-        Ok(dropped)
+        if vanished.is_empty() {
+            return Ok(false);
+        }
+        // One transaction for every vanished track; the files go on the
+        // housework thread (which leaves any a pin holds again by then).
+        let files: Vec<(String, PathBuf)> = self.inner.db.with_tx(|tx| {
+            let mut paths = tx.prepare_cached(
+                "SELECT DISTINCT path FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND path IS NOT NULL",
+            )?;
+            let mut delete = tx.prepare_cached(
+                "DELETE FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND target_kind IN ('album', 'track')",
+            )?;
+            let mut kept = tx.prepare_cached(
+                "SELECT count(*) FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2",
+            )?;
+            let mut files = vec![];
+            for track_id in &vanished {
+                let ps: Vec<String> = paths
+                    .query_map(params![server_id, track_id], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                delete.execute(params![server_id, track_id])?;
+                let n: i64 = kept.query_row(params![server_id, track_id], |r| r.get(0))?;
+                if n == 0 {
+                    files.extend(ps.into_iter().map(|p| (track_id.clone(), PathBuf::from(p))));
+                }
+            }
+            Ok(files)
+        })?;
+        tracing::info!(
+            tracks = vanished.len(),
+            "pinned tracks left the server's library; dropping their downloads"
+        );
+        self.refresh_offline_many(server_id, &vanished)?;
+        self.remove_files_later(server_id, files);
+        Ok(true)
     }
 
     /// Finished downloads of `server_id` whose track's source tag changed
@@ -1381,8 +1386,8 @@ impl Downloads {
         })?;
         for track_id in &tracks {
             tracing::info!(track = %track_id, "pinned track changed on the server; fetching it again");
-            self.refresh_offline(server_id, track_id)?;
         }
+        self.refresh_offline_many(server_id, &tracks)?;
         Ok(pins)
     }
 
@@ -1406,24 +1411,34 @@ impl Downloads {
         })?;
         let mut removed = false;
         if !members.is_empty() && self.inner.db.has_entity("albums", server_id, album_id)? {
-            for (track_id, path) in tracked.iter().filter(|(t, _)| !members.contains(t)) {
-                let still_used: bool = self.inner.db.with_tx(|tx| {
-                    tx.execute(
+            let dropped: Vec<&(String, Option<String>)> = tracked
+                .iter()
+                .filter(|(t, _)| !members.contains(t))
+                .collect();
+            if !dropped.is_empty() {
+                // One transaction for every song the album lost; a file no
+                // other pin row uses goes on the housework thread.
+                let unneeded: Vec<(String, PathBuf)> = self.inner.db.with_tx(|tx| {
+                    let mut delete = tx.prepare_cached(
                         "DELETE FROM pin_tracks WHERE server_id = ?1 AND target_kind = 'album' AND target_id = ?2 AND track_id = ?3",
-                        params![server_id, album_id, track_id],
                     )?;
-                    Ok(tx.query_row(
+                    let mut used = tx.prepare_cached(
                         "SELECT EXISTS(SELECT 1 FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND path IS ?3)",
-                        params![server_id, track_id, path],
-                        |r| r.get(0),
-                    )?)
-                })?;
-                if let (false, Some(p)) = (still_used, path) {
-                    if let Err(e) = remove_if_exists(p) {
-                        tracing::warn!(error = %e, path = %p, "removing a track that left its album");
+                    )?;
+                    let mut unneeded = vec![];
+                    for (track_id, path) in &dropped {
+                        delete.execute(params![server_id, album_id, track_id])?;
+                        let still_used: bool =
+                            used.query_row(params![server_id, track_id, path], |r| r.get(0))?;
+                        if let (false, Some(p)) = (still_used, path) {
+                            unneeded.push((track_id.clone(), PathBuf::from(p)));
+                        }
                     }
-                }
-                self.refresh_offline(server_id, track_id)?;
+                    Ok(unneeded)
+                })?;
+                let ids: Vec<&str> = dropped.iter().map(|(t, _)| t.as_str()).collect();
+                self.refresh_offline_many(server_id, &ids)?;
+                self.remove_files_later(server_id, unneeded);
                 removed = true;
             }
         }
@@ -1740,7 +1755,10 @@ impl Downloads {
         }
         // A complete stream-cache copy (the profile this pin would fetch,
         // or the original) is kept instead of downloaded again.
-        let adopted = match self.adopt_cached_for_pin(server_id, &track, profile.as_ref()) {
+        let adopted = match self
+            .adopt_cached_for_pin(server_id, &track, profile.as_ref())
+            .await
+        {
             Ok(a) => a,
             Err(e) => {
                 tracing::warn!(error = %e, "keeping the cached copy for a pin");
@@ -1795,11 +1813,11 @@ impl Downloads {
                     Ok((kept, replaced))
                 })?;
                 if kept {
-                    for p in replaced {
-                        if let Err(e) = remove_if_exists(&p) {
-                            tracing::warn!(error = %e, path = %p, "removing a replaced download");
-                        }
-                    }
+                    let replaced = replaced
+                        .into_iter()
+                        .map(|p| (track_id.to_string(), PathBuf::from(p)))
+                        .collect();
+                    self.remove_files_later(server_id, replaced);
                 }
                 if !kept {
                     // Unpinned while it downloaded: no row owns the file.
@@ -1942,7 +1960,7 @@ impl Downloads {
     /// volumes), its cache row dropped. Only the profile the pin would
     /// fetch, or the original, qualifies. Returns where it went, its suffix
     /// and what the download would have reported.
-    fn adopt_cached_for_pin(
+    async fn adopt_cached_for_pin(
         &self,
         server_id: &str,
         track: &api::Track,
@@ -1994,11 +2012,20 @@ impl Downloads {
                 .is_some_and(|n| *n > 0);
             let moved = !open && std::fs::rename(&row.path, &dest).is_ok();
             if !moved {
-                let tmp = crate::subsonic::transport::part_path(&dest);
-                if let Err(e) =
-                    std::fs::copy(&row.path, &tmp).and_then(|_| std::fs::rename(&tmp, &dest))
-                {
-                    let _ = std::fs::remove_file(&tmp);
+                // A whole track's bytes: on the blocking pool, not a
+                // runtime worker the stream reads share.
+                let (src, to) = (row.path.clone(), dest.clone());
+                let copied = tokio::task::spawn_blocking(move || {
+                    let tmp = crate::subsonic::transport::part_path(&to);
+                    let r = std::fs::copy(&src, &tmp).and_then(|_| std::fs::rename(&tmp, &to));
+                    if r.is_err() {
+                        let _ = std::fs::remove_file(&tmp);
+                    }
+                    r
+                })
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+                if let Err(e) = copied {
                     tracing::warn!(error = %e, "copying a cached file for a pin");
                     continue;
                 }
@@ -5479,6 +5506,7 @@ mod tests {
         assert!(changed);
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].items, vec!["t6".to_string()]);
+        assert!(f.dl.wait_for_housework(std::time::Duration::from_secs(5)));
         assert!(!file("t1").exists(), "a vanished track's file goes");
         assert!(!file("t2").exists(), "a track no longer on the album goes");
         run_job(&f, specs.into_iter().next().unwrap()).await;
@@ -5536,6 +5564,7 @@ mod tests {
         );
         run_job(&f, specs.into_iter().next().unwrap()).await;
         assert_eq!(row(&f, "t3").0, "done");
+        assert!(f.dl.wait_for_housework(std::time::Duration::from_secs(5)));
         assert_eq!(files_in(&dir), vec!["t3.mp3".to_string()]);
         let path = f.dl.downloaded_path("srv", "t3").unwrap().unwrap();
         assert_eq!(std::fs::metadata(path).unwrap().len(), 2000);
