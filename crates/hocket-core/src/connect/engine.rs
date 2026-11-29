@@ -1157,6 +1157,18 @@ impl Engine {
     /// Entries marked `awaiting_since` are not scrobbles but shared plays
     /// whose verdict was still deferred: they stay shared, and when the
     /// outbox asks about them again their wait resumes where it was.
+    /// The last connect `attempt_id` handed out.
+    pub fn connect_seq(&self) -> u64 {
+        self.connect_seq
+    }
+
+    /// Continue connect `attempt_id`s after `last` (an earlier engine's on
+    /// this device): a report of an old engine's attempt never matches one
+    /// of this engine's.
+    pub fn continue_connect_ids(&mut self, last: u64) {
+        self.connect_seq = self.connect_seq.max(last);
+    }
+
     pub fn restore_known_scrobbled(&mut self, known: Vec<KnownScrobble>) {
         let me = self.cfg.device.id.clone();
         let mut seed: Vec<(TrackRef, EpochMs, DeviceId)> = vec![];
@@ -8434,6 +8446,25 @@ mod tests {
             Output::Connect { attempt_id, .. } => Some(*attempt_id),
             _ => None,
         })
+    }
+
+    /// A new engine (the session reopened) continues the old one's attempt
+    /// ids, so a report of the old engine's attempt can't pass for its own.
+    #[test]
+    fn a_new_engine_continues_the_connect_ids() {
+        let (mut old, _) = engine("a");
+        let first = connect_id(&old.handle(Input::SetCoordinatorUrl(Some("wss://c/".into()))))
+            .expect("connects");
+        let (mut e, _) = engine("a");
+        e.continue_connect_ids(old.connect_seq());
+        let next = connect_id(&e.handle(Input::SetCoordinatorUrl(Some("wss://c/".into()))))
+            .expect("connects");
+        assert!(next > first);
+        e.handle(Input::ConnectFailed {
+            attempt_id: first,
+            error: "old".into(),
+        });
+        assert_eq!(in_flight(&e), next, "the old engine's report is ignored");
     }
 
     /// An attempt the engine timed out that reports much later (a socket

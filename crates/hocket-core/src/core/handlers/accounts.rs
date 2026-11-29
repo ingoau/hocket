@@ -237,6 +237,14 @@ impl Actor {
         } else {
             self.unload();
         }
+        // Its connect attempt goes with it; a report already sent names an
+        // id the next engine never hands out.
+        if let Some(task) = self.connect_task.take() {
+            task.abort();
+        }
+        if let Some(e) = &self.engine {
+            self.connect_ids_used = self.connect_ids_used.max(e.connect_seq());
+        }
         self.engine = None;
         // The next engine starts without the coordinator's store until a
         // Welcome says otherwise; a fetch in flight is never answered.
@@ -706,6 +714,22 @@ impl Actor {
             if !was_reachable {
                 // Downloads that failed while it was away are fetched now.
                 self.retry_failed_downloads(&account_id);
+                // Pages answered without the server while it was away
+                // (notes, top songs) ask again; what failed is tried again.
+                self.net_fetches.clear_failures();
+                let source = self
+                    .accounts
+                    .get(&account_id)
+                    .map(|s| s.info.source.clone())
+                    .unwrap_or_else(|| account_id.clone());
+                self.emit(Event::LibraryChanged {
+                    server_id: source,
+                    tables: vec![
+                        crate::core::queries::EXTERNAL_INFO_TABLE.into(),
+                        crate::core::queries::TOP_SONGS_TABLE.into(),
+                    ],
+                    ids: vec![],
+                });
             }
         }
     }
@@ -1430,6 +1454,8 @@ impl Actor {
         );
         self.downloads.set_network(Some(state.clone()));
         if self.network.as_ref().map(|n| n.kind) != Some(state.kind) {
+            // What failed on the old network may work on this one.
+            self.net_fetches.clear_failures();
             // A cover answered from the cache offline is asked for again.
             self.media_art = None;
         }

@@ -92,11 +92,15 @@ pub const BATCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(8
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Batch {
     pub picks: Vec<AutoplayPick>,
-    /// The server could not be reached: a call failed with a network error,
-    /// or the batch ran past [`BATCH_DEADLINE`]. The chain stopped there and
-    /// `picks` holds what came before; the caller tops up from what plays
-    /// offline.
+    /// The server could not be reached: a call failed with a network error.
+    /// The chain stopped there and `picks` holds what came before; the
+    /// caller tops up from what plays offline.
     pub unreachable: bool,
+    /// The batch ran past [`BATCH_DEADLINE`] (a slow server, not
+    /// necessarily an unreachable one): the chain stopped asking and `picks`
+    /// holds what came before. The caller tops up from what plays offline
+    /// only when that is nothing.
+    pub timed_out: bool,
 }
 
 /// One batch's allowance of server calls: they share [`BATCH_DEADLINE`],
@@ -104,6 +108,7 @@ pub struct Batch {
 struct Budget {
     deadline: tokio::time::Instant,
     unreachable: bool,
+    timed_out: bool,
 }
 
 impl Budget {
@@ -111,17 +116,23 @@ impl Budget {
         Budget {
             deadline: tokio::time::Instant::now() + BATCH_DEADLINE,
             unreachable: false,
+            timed_out: false,
         }
     }
 
-    /// Run one server call. `None` once the server is unreachable: stop
-    /// asking it anything.
+    /// Whether the chain should stop asking the server.
+    fn spent(&self) -> bool {
+        self.unreachable || self.timed_out
+    }
+
+    /// Run one server call. `None` once the server is unreachable or the
+    /// batch's time is up: stop asking it anything.
     async fn call<T>(
         &mut self,
         what: &str,
         fut: BoxFuture<'_, Result<T, AutoplayError>>,
     ) -> Option<Result<T, AutoplayError>> {
-        if self.unreachable {
+        if self.spent() {
             return None;
         }
         match tokio::time::timeout_at(self.deadline, fut).await {
@@ -133,7 +144,7 @@ impl Budget {
             Ok(r) => Some(r),
             Err(_) => {
                 tracing::warn!("autoplay: {what} ran past the batch deadline");
-                self.unreachable = true;
+                self.timed_out = true;
                 None
             }
         }
@@ -332,8 +343,8 @@ impl AutoplayEngine {
     /// Picks up to `want` tracks. Providers run in chain order; each one
     /// contributes what it can after dedupe, and the next is consulted only
     /// while the batch is short. Server errors and empties fall through; a
-    /// network error or the [`BATCH_DEADLINE`] ends the chain
-    /// ([`Batch::unreachable`]).
+    /// network error ([`Batch::unreachable`]) or the [`BATCH_DEADLINE`]
+    /// ([`Batch::timed_out`]) ends the chain.
     pub async fn next_batch(
         &mut self,
         source: &dyn AutoplaySource,
@@ -358,7 +369,7 @@ impl AutoplayEngine {
         let fetch = (want as u32).saturating_mul(2).clamp(10, 100);
 
         for provider in self.chain_for(seeds.context) {
-            if picks.len() >= want || budget.unreachable {
+            if picks.len() >= want || budget.spent() {
                 break;
             }
             let b = &mut budget;
@@ -384,6 +395,7 @@ impl AutoplayEngine {
         Batch {
             picks,
             unreachable: budget.unreachable,
+            timed_out: budget.timed_out,
         }
     }
 
@@ -695,6 +707,8 @@ mod tests {
         unreachable: bool,
         /// Every call to these never answers.
         hangs: bool,
+        /// The sonic call for this seed never answers.
+        hangs_on: Option<String>,
         filter: HashMap<String, Vec<TrackSummary>>,
         calls: Mutex<Vec<String>>,
     }
@@ -707,7 +721,7 @@ mod tests {
         ) -> BoxFuture<'a, Result<Vec<ScoredTrack>, AutoplayError>> {
             Box::pin(async move {
                 self.calls.lock().push(format!("sonic:{track_id}:{count}"));
-                if self.hangs {
+                if self.hangs || self.hangs_on.as_deref() == Some(track_id) {
                     futures::future::pending::<()>().await;
                 }
                 if self.sonic_unsupported {
@@ -1021,9 +1035,30 @@ mod tests {
         let started = tokio::time::Instant::now();
         let batch = engine.next_batch(&fake, &seeds, 5).await;
         assert_eq!(started.elapsed(), BATCH_DEADLINE);
-        assert!(batch.unreachable);
+        assert!(batch.timed_out);
+        assert!(!batch.unreachable, "slow is not unreachable");
         assert!(batch.picks.is_empty());
         assert_eq!(fake.calls.lock().clone(), vec!["sonic:s1:10"]);
+    }
+
+    /// A slow server is not an unreachable one: the batch keeps what it
+    /// got before the deadline and says it ran out of time.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_batch_keeps_its_picks() {
+        let fake = Fake {
+            sonic: [("s1".to_string(), vec![scored("x1", 0.9)])].into(),
+            hangs_on: Some("s2".into()),
+            ..Default::default()
+        };
+        let mut engine = AutoplayEngine::new(default_settings(), 1);
+        let seeds = SeedInput {
+            recent: vec![ts("s1", "A"), ts("s2", "B")],
+            ..Default::default()
+        };
+        let batch = engine.next_batch(&fake, &seeds, 5).await;
+        assert!(batch.timed_out && !batch.unreachable);
+        let ids: Vec<&str> = batch.picks.iter().map(|p| p.track.id.as_str()).collect();
+        assert_eq!(ids, vec!["x1"]);
     }
 
     #[tokio::test]

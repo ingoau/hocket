@@ -853,6 +853,7 @@ class FakeCore(
                 applyNetwork()
             }
             is Command.SetVisibility -> Unit
+            Command.RetryFailedFetches -> Unit
             is Command.SetPowerSave -> if (powerSave != c.data.enabled) { powerSave = c.data.enabled; refreshBatterySaver() }
 
             is Command.AddAccount -> when (val setup = c.data.setup) {

@@ -51,6 +51,12 @@ impl NetFetches {
         s.failed.contains_key(key)
     }
 
+    /// Forget every failure: the network changed, a server is reachable
+    /// again, or the user asked to try again.
+    pub(crate) fn clear_failures(&self) {
+        self.state.lock().failed.clear();
+    }
+
     /// Whether a fetch for `key` is running (someone still waits for it).
     #[cfg(test)]
     pub(crate) fn running(&self, key: &str) -> bool {
@@ -139,6 +145,12 @@ mod tests {
         assert!(fetches.failed_recently("k"));
         *clock.0.lock() = FAILURE_MEMORY_MS;
         assert!(!fetches.failed_recently("k"), "tried again after a while");
+        // A failure is forgotten at once when asked to (a retry, a new
+        // network, the server back).
+        fetches.join("k", || async { None }.boxed()).await;
+        assert!(fetches.failed_recently("k"));
+        fetches.clear_failures();
+        assert!(!fetches.failed_recently("k"));
     }
 
     #[tokio::test]

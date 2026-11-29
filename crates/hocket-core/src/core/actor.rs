@@ -202,6 +202,9 @@ pub(crate) struct Actor {
     pub listener_stop: Option<tokio::sync::oneshot::Sender<()>>,
     /// The upstream connect attempt in flight; a newer one replaces it.
     pub connect_task: Option<tokio::task::AbortHandle>,
+    /// The last connect attempt id a closed session's engine handed out: the
+    /// next engine's ids continue after it.
+    pub connect_ids_used: u64,
     pub discovery: Option<Box<dyn Discovery>>,
     /// The LAN adverts seen and not lost, for a session opened later (a
     /// pairing moved this device to another identity).
@@ -598,6 +601,7 @@ impl Actor {
             listener_port: None,
             listener_stop: None,
             connect_task: None,
+            connect_ids_used: 0,
             discovery: None,
             lan_adverts: HashMap::new(),
             lyrics_http: deps.lyrics_http,

@@ -289,6 +289,7 @@ export class FakeCore implements CoreHandle {
         this.applyNetwork();
         return;
       case "setVisibility":
+      case "retryFailedFetches":
         return;
       case "setPowerSave":
         this.powerSave = cmd.data.enabled;
@@ -3432,7 +3433,7 @@ export class FakeCore implements CoreHandle {
       this.later(450, () => {
         const extraTracks = tracks.slice(limit, limit + Math.max(3, Math.floor(limit / 2)));
         const extraAlbums = albums.slice(limit, limit + 3);
-        this.emit({ type: "searchResults", data: { results: { requestId, query, tracks: extraTracks.map(summary), albums: extraAlbums, artists: artists.slice(limit, limit + 3), playlists: [], fromServer: true, lyrics: [] } } });
+        this.emit({ type: "searchResults", data: { results: { requestId, query, tracks: extraTracks.map(summary), albums: extraAlbums, artists: artists.slice(limit, limit + 3), playlists: [], fromServer: true, lyrics: [], serverAnswered: true } } });
       });
     }
     return local;

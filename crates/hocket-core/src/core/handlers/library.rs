@@ -2087,9 +2087,11 @@ impl Actor {
                         playlists: vec![],
                         from_server: true,
                         lyrics: vec![],
+                        server_answered: true,
                     };
                     for p in providers {
                         let Ok(r) = p.search(&query, limit.clamp(1, 100)).await else {
+                            results.server_answered = false;
                             continue;
                         };
                         // A live catalogue's results outlive the search:

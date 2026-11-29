@@ -2859,6 +2859,10 @@ pub enum Command {
     SetNetworkState {
         state: NetworkState,
     },
+    /// The user asked to try again (Retry on a page that failed to load):
+    /// fetches that failed moments ago are tried again by the next query
+    /// instead of answering from their recent failure at once.
+    RetryFailedFetches,
     /// Whether any of the app's screens is visible (and the focused one).
     /// While none is, job progress alone reaches the platform at most every
     /// ten seconds; state changes still go out at once, and what was held
@@ -3875,6 +3879,12 @@ pub struct SearchResults {
     /// Phrases found in lyrics already cached on this device. Empty for a server batch.
     #[serde(default)]
     pub lyrics: Vec<LyricHit>,
+    /// A server batch only: the servers were asked and every one answered.
+    /// False when none was asked (the local results were enough, offline,
+    /// data saver, no account), one failed, or a newer search replaced this
+    /// one: then the batch says nothing about what the servers have.
+    #[serde(default)]
+    pub server_answered: bool,
 }
 
 #[typeshare]
