@@ -59,13 +59,20 @@ impl Host {
         let outs = self.engine.handle(input);
         for o in outs {
             match &o {
-                Output::Connect { candidates } => {
+                Output::Connect {
+                    attempt_id,
+                    candidates,
+                } => {
                     let peer = self.ids.next("up");
                     match connect_first(&self.transport, peer.clone(), candidates).await {
                         Ok(c) => {
                             let url = c.url.clone();
                             self.conn = Some(c);
-                            let outs = self.engine.handle(Input::Connected { peer, url });
+                            let outs = self.engine.handle(Input::Connected {
+                                attempt_id: *attempt_id,
+                                peer,
+                                url,
+                            });
                             self.outputs.extend(outs.clone());
                             for o in outs {
                                 self.perform(o);
@@ -73,6 +80,7 @@ impl Host {
                         }
                         Err(e) => {
                             let outs = self.engine.handle(Input::ConnectFailed {
+                                attempt_id: *attempt_id,
                                 error: e.to_string(),
                             });
                             self.outputs.extend(outs);

@@ -56,6 +56,7 @@ impl Library {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeviceEffect {
     Connect {
+        attempt_id: u64,
         candidates: Vec<String>,
     },
     Send {
@@ -434,9 +435,13 @@ impl SimDevice {
     fn react(&mut self, o: Output) {
         match o {
             Output::WireOut { peer, msg } => self.effects.push(DeviceEffect::Send { peer, msg }),
-            Output::Connect { candidates } => {
-                self.effects.push(DeviceEffect::Connect { candidates })
-            }
+            Output::Connect {
+                attempt_id,
+                candidates,
+            } => self.effects.push(DeviceEffect::Connect {
+                attempt_id,
+                candidates,
+            }),
             Output::Disconnect { peer } => self.effects.push(DeviceEffect::Close { peer }),
             Output::StartListener => self.effects.push(DeviceEffect::StartListener),
             Output::StopListener => self.effects.push(DeviceEffect::StopListener),

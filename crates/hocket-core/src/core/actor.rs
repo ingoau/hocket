@@ -196,6 +196,8 @@ pub(crate) struct Actor {
     pub conns: HashMap<PeerId, mpsc::UnboundedSender<WireMessage>>,
     pub listener_port: Option<u16>,
     pub listener_stop: Option<tokio::sync::oneshot::Sender<()>>,
+    /// The upstream connect attempt in flight; a newer one replaces it.
+    pub connect_task: Option<tokio::task::AbortHandle>,
     pub discovery: Option<Box<dyn Discovery>>,
     /// The LAN adverts seen and not lost, for a session opened later (a
     /// pairing moved this device to another identity).
@@ -576,6 +578,7 @@ impl Actor {
             conns: HashMap::new(),
             listener_port: None,
             listener_stop: None,
+            connect_task: None,
             discovery: None,
             lan_adverts: HashMap::new(),
             lyrics_http: deps.lyrics_http,
@@ -753,12 +756,21 @@ impl Actor {
                 error,
             } => self.on_remote_stream_resolved(source, track_id, error),
             Internal::LiveHomeFetched { account_id } => self.on_live_home_fetched(account_id),
-            Internal::Connected { peer, url, tx } => {
+            Internal::Connected {
+                attempt_id,
+                peer,
+                url,
+                tx,
+            } => {
                 self.conns.insert(peer.clone(), tx);
-                self.engine_input(Input::Connected { peer, url });
+                self.engine_input(Input::Connected {
+                    attempt_id,
+                    peer,
+                    url,
+                });
             }
-            Internal::ConnectFailed { error } => {
-                self.engine_input(Input::ConnectFailed { error });
+            Internal::ConnectFailed { attempt_id, error } => {
+                self.engine_input(Input::ConnectFailed { attempt_id, error });
             }
             Internal::WireIn { peer, msg } => self.engine_input(Input::WireIn { peer, msg }),
             Internal::Disconnected { peer } => {
@@ -997,6 +1009,9 @@ impl Actor {
         }
         if let Some(stop) = self.listener_stop.take() {
             let _ = stop.send(());
+        }
+        if let Some(task) = self.connect_task.take() {
+            task.abort();
         }
         let _ = self.backend.stop();
         self.cancel_prefetch();

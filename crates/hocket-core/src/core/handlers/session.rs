@@ -467,7 +467,10 @@ impl Actor {
                     let _ = tx.send(msg);
                 }
             }
-            Output::Connect { candidates } => self.io_connect(candidates),
+            Output::Connect {
+                attempt_id,
+                candidates,
+            } => self.io_connect(attempt_id, candidates),
             Output::Disconnect { peer } => {
                 self.conns.remove(&peer);
             }

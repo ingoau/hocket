@@ -106,8 +106,10 @@ pub const SOLO_CADENCE_MS: f64 = 45_000.0;
 /// Pings sent quickly after joining to converge the offset.
 const PING_BURST: u32 = 3;
 const PING_BURST_INTERVAL_MS: f64 = 300.0;
-/// Connect / handshake give up after this long.
-const CONNECT_TIMEOUT_MS: f64 = 15_000.0;
+/// Connect / handshake give up after this long. The actor also abandons the
+/// connect task itself after this long, so a socket stuck in the OS connect
+/// timeout does not linger.
+pub const CONNECT_TIMEOUT_MS: f64 = 15_000.0;
 /// While on the LAN tier with a coordinator configured, retry it this often.
 const COORDINATOR_RETRY_MS: f64 = 60_000.0;
 /// A LAN peer that failed the mutual proof (or refused our challenge) is
@@ -260,11 +262,15 @@ pub enum Input {
 
     // -- I/O reports -------------------------------------------------------
     /// The upstream socket requested by `Output::Connect` is open.
+    /// `attempt_id` echoes the request's; a report for any attempt but the
+    /// one in flight is stale.
     Connected {
+        attempt_id: u64,
         peer: PeerId,
         url: String,
     },
     ConnectFailed {
+        attempt_id: u64,
         error: String,
     },
     /// Any socket closed (upstream or inbound).
@@ -448,8 +454,9 @@ pub enum Output {
         msg: WireMessage,
     },
     /// Open one upstream socket, trying candidates in order; report with
-    /// `Connected` or `ConnectFailed`.
+    /// `Connected` or `ConnectFailed` carrying the same `attempt_id`.
     Connect {
+        attempt_id: u64,
         candidates: Vec<String>,
     },
     Disconnect {
@@ -631,6 +638,8 @@ enum RemoteState {
     Connecting {
         since: EpochMs,
         attempt: u32,
+        /// The `Output::Connect` this state waits on.
+        id: u64,
     },
     Handshaking {
         peer: PeerId,
@@ -794,6 +803,8 @@ pub struct Engine {
     last_error: Option<String>,
     coordinator_failures: u32,
     coordinator_retry_at: EpochMs,
+    /// Last `attempt_id` handed out with `Output::Connect`.
+    connect_seq: u64,
 
     lease: TransportLease,
     held: Option<HeldLease>,
@@ -984,6 +995,7 @@ impl Engine {
             last_error: None,
             coordinator_failures: 0,
             coordinator_retry_at: 0.0,
+            connect_seq: 0,
             lease: TransportLease::default(),
             held: None,
             held_from_remote: false,
@@ -1468,8 +1480,12 @@ impl Engine {
                 }
                 self.reevaluate();
             }
-            Input::Connected { peer, url } => self.on_connected(peer, url),
-            Input::ConnectFailed { error } => self.on_upstream_lost(Some(error)),
+            Input::Connected {
+                attempt_id,
+                peer,
+                url,
+            } => self.on_connected(attempt_id, peer, url),
+            Input::ConnectFailed { attempt_id, error } => self.on_connect_failed(attempt_id, error),
             Input::Disconnected { peer } => self.on_disconnected(peer),
             Input::ListenerStarted { port } => {
                 self.listener_port = Some(port);
@@ -2197,6 +2213,8 @@ impl Engine {
                 if self.remote.is_some() {
                     self.drop_remote(None);
                 }
+                self.connect_seq += 1;
+                let attempt_id = self.connect_seq;
                 self.remote = Some(Remote {
                     tier,
                     candidates: candidates.clone(),
@@ -2204,10 +2222,14 @@ impl Engine {
                     state: RemoteState::Connecting {
                         since: now,
                         attempt: 0,
+                        id: attempt_id,
                     },
                     handshake: None,
                 });
-                self.out.push(Output::Connect { candidates });
+                self.out.push(Output::Connect {
+                    attempt_id,
+                    candidates,
+                });
                 self.emit_connection();
             }
         }
@@ -2344,6 +2366,24 @@ impl Engine {
         }
     }
 
+    /// A connect attempt failed. Only the attempt in flight counts: one the
+    /// engine already timed out (or replaced) finishing late must not tear
+    /// down whatever came after it.
+    fn on_connect_failed(&mut self, attempt_id: u64, error: String) {
+        let current = matches!(
+            &self.remote,
+            Some(Remote { state: RemoteState::Connecting { id, .. }, .. }) if *id == attempt_id
+        );
+        if !current {
+            self.log(
+                "debug",
+                format!("ignoring a stale connect failure (attempt {attempt_id}): {error}"),
+            );
+            return;
+        }
+        self.on_upstream_lost(Some(error));
+    }
+
     fn on_upstream_lost(&mut self, error: Option<String>) {
         self.set_analysis_store(false);
         let now = self.now_local_ms();
@@ -2391,13 +2431,14 @@ impl Engine {
         }
     }
 
-    fn on_connected(&mut self, peer: PeerId, url: String) {
+    fn on_connected(&mut self, attempt_id: u64, peer: PeerId, url: String) {
         let now = self.now_local_ms();
         let Some(r) = &mut self.remote else {
             self.out.push(Output::Disconnect { peer });
             return;
         };
-        if !r.candidates.contains(&url) || !matches!(r.state, RemoteState::Connecting { .. }) {
+        let current = matches!(r.state, RemoteState::Connecting { id, .. } if id == attempt_id);
+        if !r.candidates.contains(&url) || !current {
             // A socket from an attempt the election has since superseded (or a
             // duplicate): it leads to the wrong room. Never adopt it.
             self.log("debug", format!("dropping a stale connection to {url}"));
@@ -5364,13 +5405,19 @@ impl Engine {
                     self.on_upstream_lost(Some("handshake timed out".into()));
                 }
                 RemoteState::Backoff { until, attempt } if now >= until => {
+                    self.connect_seq += 1;
+                    let attempt_id = self.connect_seq;
                     if let Some(r) = &mut self.remote {
                         r.state = RemoteState::Connecting {
                             since: now,
                             attempt,
+                            id: attempt_id,
                         };
                         let candidates = r.candidates.clone();
-                        self.out.push(Output::Connect { candidates });
+                        self.out.push(Output::Connect {
+                            attempt_id,
+                            candidates,
+                        });
                     }
                 }
                 RemoteState::Attached { peer } => {
@@ -5639,11 +5686,21 @@ mod tests {
         Arc::new(parking_lot::Mutex::new(test_identity(me)))
     }
 
+    /// The connect attempt the engine waits on (0, which it never hands out,
+    /// when there is none).
+    fn in_flight(e: &Engine) -> u64 {
+        match e.remote.as_ref().map(|r| &r.state) {
+            Some(RemoteState::Connecting { id, .. }) => *id,
+            _ => 0,
+        }
+    }
+
     /// Play the coordinator's side of the handshake for an engine that just
     /// connected upstream on `peer`; returns the engine's outputs once its
     /// proof and Hello went out.
     fn coordinator_proves(e: &mut Engine, peer: &str) -> Vec<Output> {
         let outs = e.handle(Input::Connected {
+            attempt_id: in_flight(&e),
             peer: peer.into(),
             url: "wss://c/".into(),
         });
@@ -5732,6 +5789,7 @@ mod tests {
     fn lan_leader_proves(e: &mut Engine, peer: &str, leader: &str) -> Vec<Output> {
         LAN.with(|l| l.borrow_mut().remove(peer));
         let outs = e.handle(Input::Connected {
+            attempt_id: in_flight(&e),
             peer: peer.into(),
             url: "ws://10.0.0.2:5/".into(),
         });
@@ -6051,9 +6109,9 @@ mod tests {
         let (mut e, _) = engine("a");
         e.handle(Input::LocalOp { op: play_op() });
         let outs = e.handle(Input::SetCoordinatorUrl(Some("wss://c/".into())));
-        assert!(outs
-            .iter()
-            .any(|o| matches!(o, Output::Connect { candidates } if candidates[0] == "wss://c/")));
+        assert!(outs.iter().any(
+            |o| matches!(o, Output::Connect { candidates, .. } if candidates[0] == "wss://c/")
+        ));
         let outs = coordinator_proves(&mut e, "up");
         let w = wire_outs(&outs);
         assert!(
@@ -8371,11 +8429,82 @@ mod tests {
         assert!(scrobble_verdicts(&e.handle(Input::Tick)).is_empty());
     }
 
+    fn connect_id(outs: &[Output]) -> Option<u64> {
+        outs.iter().find_map(|o| match o {
+            Output::Connect { attempt_id, .. } => Some(*attempt_id),
+            _ => None,
+        })
+    }
+
+    /// An attempt the engine timed out that reports much later (a socket
+    /// stuck in the OS connect timeout) knocks out neither the attempt after
+    /// it nor the room that attempt joined.
+    #[test]
+    fn a_late_report_from_an_old_connect_attempt_is_ignored() {
+        let (mut e, clock) = engine("a");
+        let first = connect_id(&e.handle(Input::SetCoordinatorUrl(Some("wss://c/".into()))))
+            .expect("connects");
+        // It hangs: the engine gives up and, after the backoff, tries again.
+        clock.0.store(10_000 + 16_000, Ordering::SeqCst);
+        e.handle(Input::Tick);
+        clock.0.store(10_000 + 17_100, Ordering::SeqCst);
+        let second = connect_id(&e.handle(Input::Tick)).expect("retries");
+        assert_ne!(first, second);
+        assert_eq!(e.coordinator_failures, 1);
+
+        // The old attempt fails, or succeeds, while the new one is in flight.
+        e.handle(Input::ConnectFailed {
+            attempt_id: first,
+            error: "timed out".into(),
+        });
+        let outs = e.handle(Input::Connected {
+            attempt_id: first,
+            peer: "old".into(),
+            url: "wss://c/".into(),
+        });
+        assert!(outs.contains(&Output::Disconnect { peer: "old".into() }));
+        assert_eq!(in_flight(&e), second);
+        assert_eq!(e.coordinator_failures, 1);
+
+        // The new attempt joins; reports for either attempt change nothing.
+        coordinator_proves(&mut e, "up");
+        lan_in(
+            &mut e,
+            Input::WireIn {
+                peer: "up".into(),
+                msg: WireMessage::new(Msg::Welcome {
+                    session_clock_ms: 10_000.0,
+                    accepted_protocol: PROTOCOL,
+                    replica: None,
+                    members: vec![],
+                    analysis_store: false,
+                    extra: Default::default(),
+                }),
+            },
+        );
+        let attached = |e: &Engine| {
+            matches!(
+                e.remote.as_ref().map(|r| &r.state),
+                Some(RemoteState::Attached { peer }) if peer == "up"
+            )
+        };
+        assert!(attached(&e));
+        for attempt_id in [first, second] {
+            let outs = e.handle(Input::ConnectFailed {
+                attempt_id,
+                error: "timed out".into(),
+            });
+            assert!(!outs.iter().any(|o| matches!(o, Output::Disconnect { .. })));
+            assert!(attached(&e));
+        }
+    }
+
     #[test]
     fn reconnect_backs_off_and_retries() {
         let (mut e, clock) = engine("a");
         e.handle(Input::SetCoordinatorUrl(Some("wss://c/".into())));
         let outs = e.handle(Input::ConnectFailed {
+            attempt_id: in_flight(&e),
             error: "refused".into(),
         });
         assert!(outs.iter().any(
@@ -8387,6 +8516,7 @@ mod tests {
         let outs = e.handle(Input::Tick);
         assert!(outs.iter().any(|o| matches!(o, Output::Connect { .. })));
         e.handle(Input::ConnectFailed {
+            attempt_id: in_flight(&e),
             error: "refused".into(),
         });
         clock.0.store(10_000 + 1_100 + 1_500, Ordering::SeqCst);
@@ -8581,7 +8711,7 @@ mod tests {
         // a peer with a higher revision wins: we connect to it
         let outs = e.handle(Input::PeerDiscovered(advert("z", 9)));
         assert!(outs.iter().any(
-            |o| matches!(o, Output::Connect { candidates } if candidates[0] == "ws://10.0.0.2:5/")
+            |o| matches!(o, Output::Connect { candidates, .. } if candidates[0] == "ws://10.0.0.2:5/")
         ));
         assert_eq!(e.connection_state().tier, ConnectionTier::Lan);
         // it disappears: we're alone again
@@ -8712,6 +8842,7 @@ mod tests {
         assert!(outs.iter().any(|o| matches!(o, Output::Connect { .. })));
         assert_eq!(e.remote.as_ref().unwrap().leader.as_deref(), Some("rogue"));
         let outs = e.handle(Input::Connected {
+            attempt_id: in_flight(&e),
             peer: "up".into(),
             url: "ws://10.0.0.2:5/".into(),
         });
@@ -8744,7 +8875,7 @@ mod tests {
         // the election moved on to the honest peer
         assert_eq!(e.remote.as_ref().unwrap().leader.as_deref(), Some("honest"));
         assert!(outs.iter().any(
-            |o| matches!(o, Output::Connect { candidates } if candidates[0] == "ws://10.0.0.2:5/")
+            |o| matches!(o, Output::Connect { candidates, .. } if candidates[0] == "ws://10.0.0.2:5/")
         ));
         // a rogue with the wrong key is rejected at the proof, likewise
         e.handle(Input::PeerLost {
@@ -8752,6 +8883,7 @@ mod tests {
         });
         e.handle(Input::PeerDiscovered(advert("rogue2", u32::MAX)));
         let outs = e.handle(Input::Connected {
+            attempt_id: in_flight(&e),
             peer: "up2".into(),
             url: "ws://10.0.0.2:5/".into(),
         });
@@ -8787,6 +8919,7 @@ mod tests {
         e.handle(Input::PeerDiscovered(advert("rogue3", u32::MAX)));
         assert_eq!(e.remote.as_ref().unwrap().leader.as_deref(), Some("rogue3"));
         let outs = e.handle(Input::Connected {
+            attempt_id: in_flight(&e),
             peer: "up3".into(),
             url: "ws://10.0.0.2:5/".into(),
         });
@@ -8828,6 +8961,7 @@ mod tests {
         for i in 0..n {
             let peer = format!("knock-{i}-{}", clock.0.load(Ordering::SeqCst));
             let o = e.handle(Input::Connected {
+                attempt_id: in_flight(&e),
                 peer: peer.clone(),
                 url: "ws://10.0.0.2:5/".into(),
             });
@@ -8882,7 +9016,7 @@ mod tests {
         let outs = e.handle(Input::Tick);
         assert!(e.lan_blocklist.is_empty());
         assert!(outs.iter().any(
-            |o| matches!(o, Output::Connect { candidates } if candidates[0] == "ws://10.0.0.2:5/")
+            |o| matches!(o, Output::Connect { candidates, .. } if candidates[0] == "ws://10.0.0.2:5/")
         ));
         // the next block is longer
         turned_away(&mut e, &clock, LAN_STRIKES as usize);
@@ -8930,6 +9064,7 @@ mod tests {
                 return None;
             }
             let outs = e.handle(Input::Connected {
+                attempt_id: in_flight(&e),
                 peer: "up".into(),
                 url: url.into(),
             });
@@ -8969,16 +9104,18 @@ mod tests {
         clock.0.store(20_000, Ordering::SeqCst);
         e.handle(Input::Tick);
         e.handle(Input::ConnectFailed {
+            attempt_id: in_flight(&e),
             error: "down".into(),
         });
         clock.0.store(40_000, Ordering::SeqCst);
         e.handle(Input::Tick);
         e.handle(Input::ConnectFailed {
+            attempt_id: in_flight(&e),
             error: "down".into(),
         });
         let outs = e.handle(Input::PeerDiscovered(advert("a", 2)));
         assert!(outs.iter().any(
-            |o| matches!(o, Output::Connect { candidates } if candidates[0] == "ws://10.0.0.2:5/")
+            |o| matches!(o, Output::Connect { candidates, .. } if candidates[0] == "ws://10.0.0.2:5/")
         ));
         lan_leader_proves(&mut e, "lan", "a");
         lan_in(
@@ -9033,9 +9170,9 @@ mod tests {
         // the leader brings the LAN state
         clock.0.store(200_000, Ordering::SeqCst);
         let outs = e.handle(Input::Tick);
-        assert!(outs
-            .iter()
-            .any(|o| matches!(o, Output::Connect { candidates } if candidates[0] == "wss://c/")));
+        assert!(outs.iter().any(
+            |o| matches!(o, Output::Connect { candidates, .. } if candidates[0] == "wss://c/")
+        ));
         coordinator_proves(&mut e, "up2");
         let outs = lan_in(
             &mut e,
@@ -9074,11 +9211,13 @@ mod tests {
         clock.0.store(20_000, Ordering::SeqCst);
         e.handle(Input::Tick);
         e.handle(Input::ConnectFailed {
+            attempt_id: in_flight(&e),
             error: "down".into(),
         });
         clock.0.store(40_000, Ordering::SeqCst);
         e.handle(Input::Tick);
         e.handle(Input::ConnectFailed {
+            attempt_id: in_flight(&e),
             error: "down".into(),
         });
         e.handle(Input::PeerDiscovered(advert("q", 0)));
@@ -9305,6 +9444,7 @@ mod tests {
             e.handle(Input::SetLanDiscovery(true));
             e.handle(Input::PeerDiscovered(advert("z", 9)));
             let outs = e.handle(Input::Connected {
+                attempt_id: in_flight(&e),
                 peer: "up".into(),
                 url: "ws://10.0.0.2:5/".into(),
             });

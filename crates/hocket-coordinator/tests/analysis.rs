@@ -100,12 +100,20 @@ impl Host {
     async fn handle(&mut self, input: Input) {
         let outs = self.engine.handle(input);
         for o in outs {
-            if let Output::Connect { candidates } = &o {
+            if let Output::Connect {
+                attempt_id,
+                candidates,
+            } = &o
+            {
                 let peer = self.ids.next("up");
                 if let Ok(c) = connect_first(&self.transport, peer.clone(), candidates).await {
                     let url = c.url.clone();
                     self.conn = Some(c);
-                    let outs = self.engine.handle(Input::Connected { peer, url });
+                    let outs = self.engine.handle(Input::Connected {
+                        attempt_id: *attempt_id,
+                        peer,
+                        url,
+                    });
                     for o in outs {
                         self.perform(&o);
                         self.outputs.push(o);

@@ -498,7 +498,7 @@ impl World {
             .into_iter()
             .chain(rendezvous.coordinator)
             .collect();
-        self.net.connect(now, &mut self.rng, &node, &candidates);
+        self.net.connect(now, &mut self.rng, &node, 0, &candidates);
     }
 
     /// One step of a pairing exchange (the new device's side).
@@ -537,7 +537,7 @@ impl World {
                 }
                 _ => {}
             },
-            NetEvent::ConnectFailed { error } => {
+            NetEvent::ConnectFailed { error, .. } => {
                 self.pairings.remove(node);
                 self.pair_results.insert(device, Err(error));
             }
@@ -772,8 +772,18 @@ impl World {
             return;
         }
         let input = match ev {
-            NetEvent::Connected { peer, url } => Input::Connected { peer, url },
-            NetEvent::ConnectFailed { error } => Input::ConnectFailed { error },
+            NetEvent::Connected {
+                attempt_id,
+                peer,
+                url,
+            } => Input::Connected {
+                attempt_id,
+                peer,
+                url,
+            },
+            NetEvent::ConnectFailed { attempt_id, error } => {
+                Input::ConnectFailed { attempt_id, error }
+            }
             NetEvent::Accepted { peer } => Input::PeerConnected { peer },
             NetEvent::Message { peer, msg } => Input::WireIn { peer, msg },
             NetEvent::Closed { peer } => Input::Disconnected { peer },
@@ -856,9 +866,12 @@ impl World {
                 let id = self.devices[i].id.clone();
                 for e in effects {
                     match e {
-                        DeviceEffect::Connect { candidates } => {
-                            self.net.connect(now, &mut self.rng, &id, &candidates)
-                        }
+                        DeviceEffect::Connect {
+                            attempt_id,
+                            candidates,
+                        } => self
+                            .net
+                            .connect(now, &mut self.rng, &id, attempt_id, &candidates),
                         DeviceEffect::Send { peer, msg } => {
                             self.check_outbound_frame(i, &peer, &msg);
                             let room_now =

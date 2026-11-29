@@ -23,13 +23,16 @@ type Parked = (usize, NodeId, NetEvent);
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum NetEvent {
-    /// A connection this node asked for is open.
+    /// A connection this node asked for is open. `attempt_id` echoes the
+    /// one the request carried.
     Connected {
+        attempt_id: u64,
         peer: PeerId,
         url: String,
     },
     /// A connection this node asked for could not be opened.
     ConnectFailed {
+        attempt_id: u64,
         error: String,
     },
     /// Someone connected to this node's listener.
@@ -312,7 +315,14 @@ impl Network {
     /// `from` opens a connection to the first candidate URL that resolves to
     /// a reachable node. Delivers `Connected` to `from` and `Accepted` to the
     /// target, or `ConnectFailed`.
-    pub fn connect(&mut self, now: f64, rng: &mut ChaCha8Rng, from: &str, candidates: &[String]) {
+    pub fn connect(
+        &mut self,
+        now: f64,
+        rng: &mut ChaCha8Rng,
+        from: &str,
+        attempt_id: u64,
+        candidates: &[String],
+    ) {
         for url in candidates {
             let Some(target) = self.urls.get(url).cloned() else {
                 continue;
@@ -342,6 +352,7 @@ impl Network {
                 now + rtt,
                 from,
                 NetEvent::Connected {
+                    attempt_id,
                     peer: a_peer,
                     url: url.clone(),
                 },
@@ -358,6 +369,7 @@ impl Network {
             now + delay,
             from,
             NetEvent::ConnectFailed {
+                attempt_id,
                 error: "unreachable".into(),
             },
         );
@@ -540,6 +552,7 @@ mod tests {
             0.0,
             &mut rng,
             "a",
+            1,
             &["wss://nope/".into(), "wss://c/".into()],
         );
         let mut evs = n.due(100.0);
@@ -608,7 +621,7 @@ mod tests {
         n.heal("a", "c");
         assert_eq!(n.stats_dropped, 1);
         n.due(300.0);
-        n.connect(150.0, &mut rng, "a", &["wss://c/".into()]);
+        n.connect(150.0, &mut rng, "a", 1, &["wss://c/".into()]);
         let (a_peer, c_peer) = {
             let evs = n.due(300.0);
             let a = evs
@@ -633,7 +646,7 @@ mod tests {
             jitter_ms: 50.0,
             drop: 0.0,
         });
-        n.connect(150.0, &mut rng, "b", &["wss://c/".into()]);
+        n.connect(150.0, &mut rng, "b", 1, &["wss://c/".into()]);
         let b_peer = n
             .due(200.0)
             .into_iter()
@@ -684,7 +697,7 @@ mod tests {
         assert!(matches!(&evs[0], (to, NetEvent::Closed { peer }) if to == "c" && peer == &c_peer));
         assert_eq!(n.link_count(), 1); // b's stream is still up
                                        // unreachable url fails
-        n.connect(400.0, &mut rng, "a", &["wss://nope/".into()]);
+        n.connect(400.0, &mut rng, "a", 1, &["wss://nope/".into()]);
         let evs = n.due(500.0);
         assert!(matches!(&evs[0], (_, NetEvent::ConnectFailed { .. })));
     }
@@ -708,8 +721,8 @@ mod tests {
                 drop: 0.0,
             },
         );
-        n.connect(0.0, &mut rng, "a", &["wss://c/".into()]);
-        n.connect(0.0, &mut rng, "b", &["wss://c/".into()]);
+        n.connect(0.0, &mut rng, "a", 1, &["wss://c/".into()]);
+        n.connect(0.0, &mut rng, "b", 1, &["wss://c/".into()]);
         let evs = n.due(2_000.0);
         let c_peer_for_a = evs
             .iter()
@@ -760,17 +773,17 @@ mod tests {
             drop: 0.0,
         });
         n.bind("wss://c/", "c");
-        n.connect(0.0, &mut rng, "a", &["wss://c/".into()]);
+        n.connect(0.0, &mut rng, "a", 1, &["wss://c/".into()]);
         n.due(10.0);
         assert_eq!(n.link_count(), 1);
         n.node_down(10.0, "a");
         let evs = n.due(100.0);
         assert!(matches!(&evs[0], (to, NetEvent::Closed { .. }) if to == "c"));
         assert!(n.is_partitioned("a", "c"));
-        n.connect(100.0, &mut rng, "a", &["wss://c/".into()]);
+        n.connect(100.0, &mut rng, "a", 1, &["wss://c/".into()]);
         assert!(n.due(200.0).is_empty()); // a is down: nothing reaches it
         n.node_up("a");
-        n.connect(200.0, &mut rng, "a", &["wss://c/".into()]);
+        n.connect(200.0, &mut rng, "a", 1, &["wss://c/".into()]);
         assert_eq!(n.due(300.0).len(), 2);
     }
 }

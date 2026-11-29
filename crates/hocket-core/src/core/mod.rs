@@ -131,11 +131,13 @@ pub enum Internal {
     },
     /// Connect I/O reports.
     Connected {
+        attempt_id: u64,
         peer: PeerId,
         url: String,
         tx: mpsc::UnboundedSender<WireMessage>,
     },
     ConnectFailed {
+        attempt_id: u64,
         error: String,
     },
     WireIn {
