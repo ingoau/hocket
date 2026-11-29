@@ -990,6 +990,9 @@ mod tests {
                 c.execute_batch(
                     r#"DROP TABLE album_resumes;
                      ALTER TABLE pin_tracks DROP COLUMN source_tag;
+                     ALTER TABLE pin_tracks DROP COLUMN refresh;
+                     ALTER TABLE pin_tracks DROP COLUMN missing_since;
+                     ALTER TABLE pin_tracks DROP COLUMN missing_syncs;
                      DELETE FROM schema_version WHERE version >= 17;
                      INSERT INTO saved_state VALUES ('album-resume:sc', '[]', 0);"#,
                 )?;

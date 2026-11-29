@@ -1597,7 +1597,9 @@ impl Downloads {
             return Ok((HashMap::new(), false));
         }
         let mut members = album_member_ids(&reader, server_id, None)?;
-        let mut by_album: HashMap<&str, Vec<(&str, Option<&str>, bool)>> = HashMap::new();
+        // Per album: (track, path, the mirror lists the track).
+        type Row<'a> = (&'a str, Option<&'a str>, bool);
+        let mut by_album: HashMap<&str, Vec<Row>> = HashMap::new();
         for (album, track, path, listed) in &tracked {
             by_album.entry(album.as_str()).or_default().push((
                 track.as_str(),
