@@ -19,11 +19,6 @@ export function isPending(j: Pick<Job, "state">): boolean {
   return j.state === "running" || j.state === "queued" || j.state === "paused";
 }
 
-/** What downloads wait for, when a download job is held (pins don't say which job is theirs). */
-export function downloadWait(jobs: readonly Pick<Job, "kind" | "state" | "waiting">[]): JobWait | undefined {
-  return jobs.find((j) => j.kind === "download" && isWaiting(j))?.waiting ?? undefined;
-}
-
 export function waitLabel(wait: JobWait): StringId {
   return wait === "metered" ? "job.waiting.metered" : "job.waiting.offline";
 }

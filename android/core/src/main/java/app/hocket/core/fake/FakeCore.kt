@@ -223,8 +223,8 @@ class FakeCore(
         filters += Filter(BUILTIN_AVAILABLE_OFFLINE, "Available offline", FilterNode.All(listOf(
             FilterNode.Rule(FilterRule(FilterField.AvailableOffline, FilterOp.IsTrue, FilterValue.Bool(true))),
         )), SortOrder.Artist, false, null)
-        pins += Pin(PinTarget.Playlist(PinTargetPlaylistInner("pl0")), "Late night", library.playlist("pl0")?.coverArt, 18u, 18u, 4.1e8, now() - 5 * 86_400_000.0, false)
-        pins += Pin(PinTarget.Album(PinTargetAlbumInner("al3")), library.album("al3")?.name ?: "Album", "al3", 9u, 6u, 2.2e8, now() - 3_600_000.0, false)
+        pins += Pin(PinTarget.Playlist(PinTargetPlaylistInner("pl0")), "Late night", library.playlist("pl0")?.coverArt, 18u, 18u, 4.1e8, now() - 5 * 86_400_000.0, false, 0u, PinState.Done, null)
+        pins += Pin(PinTarget.Album(PinTargetAlbumInner("al3")), library.album("al3")?.name ?: "Album", "al3", 9u, 6u, 2.2e8, now() - 3_600_000.0, false, 0u, PinState.Downloading, null)
         problems += Problem("p1", "job-sync-old", "Couldn't fetch artwork for 3 albums", "HTTP 502 from the server while fetching cover art.", now() - 900_000.0, true)
         jobs += Job("job-sync-old", JobKind.ArtworkPrefetch, "Artwork prefetch", JobState.Failed, 412u, 415u, 3u, now() - 1_200_000.0, now() - 1_150_000.0, false)
         library.tracks.filter { it.playCount > 0u }.take(40).forEachIndexed { i, t ->
@@ -495,8 +495,21 @@ class FakeCore(
         val recent = savedQueues.filter { !it.pinned }.sortedByDescending { it.lastInteractedAt }.take(savedQueueCap.coerceAtLeast(0)).toSet()
         return savedQueues.filter { it.pinned || it in recent }
     }
+    /** Like the core (`Pin::settle_state`): where each pin stands, with the downloads' hold. */
+    private fun shownPins(): List<Pin> {
+        val hold = holdFor(JobKind.Download)
+        return pins.map { p ->
+            val toCome = p.trackCount.toInt() - p.downloadedCount.toInt() - p.failedCount.toInt()
+            when {
+                p.trackCount > 0u && toCome <= 0 -> p.copy(state = if (p.failedCount > 0u) PinState.Failed else PinState.Done, waiting = null)
+                hold != null -> p.copy(state = PinState.Waiting, waiting = hold)
+                else -> p.copy(state = PinState.Downloading, waiting = null)
+            }
+        }
+    }
+
     private fun emitPins() {
-        emit(Event.PinsChanged(EventPinsChangedInner(pins.toList())))
+        emit(Event.PinsChanged(EventPinsChangedInner(shownPins())))
         storage = storage.copy(downloadsBytes = pins.sumOf { it.bytes }, warnThresholdBytes = warnThreshold)
         emit(Event.StorageChanged(EventStorageChangedInner(storage)))
     }
@@ -826,7 +839,7 @@ class FakeCore(
                 emit(Event.SavedQueuesChanged(EventSavedQueuesChangedInner(shownSaved())))
                 // As the real core does with every snapshot (actor.rs).
                 emit(Event.AlbumResumesChanged(EventAlbumResumesChangedInner(albumResumes.values.sortedBy { it.albumId })))
-                emit(Event.PinsChanged(EventPinsChangedInner(pins.toList())))
+                emit(Event.PinsChanged(EventPinsChangedInner(shownPins())))
                 emit(Event.StorageChanged(EventStorageChangedInner(storage)))
                 emit(Event.FiltersChanged(EventFiltersChangedInner(filters.toList())))
                 emit(Event.PlayerNotice(playerNotice ?: EventPlayerNoticeInner()))
@@ -1418,8 +1431,8 @@ class FakeCore(
     private fun emitItems(targets: List<RatingTarget>) {
         val items = targets.mapNotNull { t ->
             when (t) {
-                is RatingTarget.Track -> library.track(t.data.id)?.let { LibraryItemState(LibraryItemKind.Track, it.id, it.rating, it.loved) }
-                is RatingTarget.Album -> library.album(t.data.id)?.let { LibraryItemState(LibraryItemKind.Album, it.id, it.rating, it.loved) }
+                is RatingTarget.Track -> library.track(t.data.id)?.let { LibraryItemState(LibraryItemKind.Track, it.id, serverId, it.rating, it.loved) }
+                is RatingTarget.Album -> library.album(t.data.id)?.let { LibraryItemState(LibraryItemKind.Album, it.id, serverId, it.rating, it.loved) }
             }
         }
         if (items.isNotEmpty()) emit(Event.LibraryItemsChanged(EventLibraryItemsChangedInner(serverId, items, null)))
@@ -1439,7 +1452,7 @@ class FakeCore(
             is PinTarget.Playlist -> library.playlist(target.data.id)?.let { p -> Quad(p.name, p.coverArt, p.songCount.toInt(), (library.playlistTracks[p.id] ?: emptyList()).sumOf { library.track(it)?.sizeBytes ?: 8e6 }) } ?: return
         }
         if (pins.any { it.target == target }) return
-        pins += Pin(target, label, cover, count.toUInt(), 0u, bytes, now(), transcode)
+        pins += Pin(target, label, cover, count.toUInt(), 0u, bytes, now(), transcode, 0u, PinState.Downloading, null)
         emitPins()
         val jobId = startJob(JobKind.Download, "Downloading $label", count)
         toast("Downloading $label")
@@ -1497,6 +1510,8 @@ class FakeCore(
             }
         }
         if (changed) emitJobs()
+        // Unfinished pins say whether they wait, and why.
+        if (pins.any { it.downloadedCount < it.trackCount }) emitPins()
     }
 
     private fun updateJob(id: JobId, f: (Job) -> Job) {
@@ -2013,7 +2028,7 @@ class FakeCore(
         is Query.RecentlyPlayed -> QueryResult.History(playHistory.take(q.data.limit.toInt()))
         Query.Jobs -> QueryResult.Jobs(jobs.toList())
         Query.Problems -> QueryResult.Problems(problems.toList())
-        Query.Pins -> QueryResult.Pins(pins.toList())
+        Query.Pins -> QueryResult.Pins(shownPins())
         Query.Storage -> QueryResult.Storage(storage)
         Query.Filters -> QueryResult.Filters(filters.toList())
         is Query.FilterPreview -> {

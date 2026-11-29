@@ -888,13 +888,14 @@ impl Downloads {
                 "SELECT p.target_kind, p.target_id, p.label, p.cover_art, p.created_at, p.transcoded,
                         (SELECT count(*) FROM pin_tracks t WHERE t.server_id = p.server_id AND t.target_kind = p.target_kind AND t.target_id = p.target_id),
                         (SELECT count(*) FROM pin_tracks t WHERE t.server_id = p.server_id AND t.target_kind = p.target_kind AND t.target_id = p.target_id AND t.state = 'done'),
-                        (SELECT COALESCE(SUM(bytes), 0) FROM pin_tracks t WHERE t.server_id = p.server_id AND t.target_kind = p.target_kind AND t.target_id = p.target_id AND t.state = 'done')
+                        (SELECT COALESCE(SUM(bytes), 0) FROM pin_tracks t WHERE t.server_id = p.server_id AND t.target_kind = p.target_kind AND t.target_id = p.target_id AND t.state = 'done'),
+                        (SELECT count(*) FROM pin_tracks t WHERE t.server_id = p.server_id AND t.target_kind = p.target_kind AND t.target_id = p.target_id AND t.state = 'failed' AND (t.permanent != 0 OR t.failures >= ?2))
                  FROM pins p WHERE p.server_id = ?1 ORDER BY p.created_at DESC",
             )?;
-            let rows = st.query_map([server_id], |r| {
+            let rows = st.query_map(params![server_id, MAX_AUTO_RETRY_FAILURES], |r| {
                 let kind: String = r.get(0)?;
                 let id: String = r.get(1)?;
-                Ok(Pin {
+                let mut pin = Pin {
                     target: target_from(&kind, &id),
                     label: r.get(2)?,
                     cover_art: r.get(3)?,
@@ -903,7 +904,13 @@ impl Downloads {
                     track_count: r.get::<_, i64>(6)?.max(0) as u32,
                     downloaded_count: r.get::<_, i64>(7)?.max(0) as u32,
                     bytes: r.get::<_, f64>(8)?,
-                })
+                    failed_count: r.get::<_, i64>(9)?.max(0) as u32,
+                    state: api::PinState::Downloading,
+                    waiting: None,
+                };
+                // Without the queue's hold: the actor settles it again with it.
+                pin.settle_state(None);
+                Ok(pin)
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })

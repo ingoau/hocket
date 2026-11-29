@@ -278,7 +278,7 @@ export class FakeCore implements CoreHandle {
       case "requestSnapshot":
         this.emitSnapshot();
         // Like the core's attach: the state the snapshot doesn't carry follows as events.
-        this.emit({ type: "pinsChanged", data: { pins: this.pins } });
+        this.emit({ type: "pinsChanged", data: { pins: this.shownPins() } });
         this.emit({ type: "storageChanged", data: { storage: this.storage() } });
         this.emit({ type: "filtersChanged", data: { filters: this.filters } });
         this.emit({ type: "networkChanged", data: { network: this.network } });
@@ -1206,9 +1206,9 @@ export class FakeCore implements CoreHandle {
     this.cache = new FakeStreamCache(this.lib.tracks);
     // The seeded cache respects the budget, like one the core has been keeping.
     this.cache.evict(this.lib.tracksById, this.cacheBudget().bytes);
-    this.pins = this.lib.albums.filter((a) => a.offline === "downloaded").map((a) => ({ target: { type: "album", data: { id: a.id } }, label: `${a.artist} — ${a.name}`, coverArt: a.coverArt, trackCount: a.songCount, downloadedCount: a.songCount, bytes: a.durationMs * 120, createdAt: Date.now() - 86_400_000, transcoded: false }));
+    this.pins = this.lib.albums.filter((a) => a.offline === "downloaded").map((a) => ({ target: { type: "album", data: { id: a.id } }, label: `${a.artist} — ${a.name}`, coverArt: a.coverArt, trackCount: a.songCount, downloadedCount: a.songCount, bytes: a.durationMs * 120, createdAt: Date.now() - 86_400_000, transcoded: false, failedCount: 0, state: "done" as const }));
     const firstPl = this.lib.playlists[0];
-    if (firstPl) this.pins.push({ target: { type: "playlist", data: { id: firstPl.playlist.id } }, label: firstPl.playlist.name, coverArt: firstPl.playlist.coverArt, trackCount: firstPl.trackIds.length, downloadedCount: firstPl.trackIds.length, bytes: firstPl.playlist.durationMs * 100, createdAt: Date.now() - 3 * 86_400_000, transcoded: true });
+    if (firstPl) this.pins.push({ target: { type: "playlist", data: { id: firstPl.playlist.id } }, label: firstPl.playlist.name, coverArt: firstPl.playlist.coverArt, trackCount: firstPl.trackIds.length, downloadedCount: firstPl.trackIds.length, bytes: firstPl.playlist.durationMs * 100, createdAt: Date.now() - 3 * 86_400_000, transcoded: true, failedCount: 0, state: "done" });
     this.filters = [
       ...builtinFilters(),
       { id: "flt-1", name: "Loved, last 90 days", root: { type: "all", data: [{ type: "rule", data: { field: "loved", op: "isTrue", value: { type: "bool", data: true } } }, { type: "rule", data: { field: "lastPlayed", op: "inTheLast", value: { type: "days", data: 90 } } }] }, sort: "lastPlayed" as unknown as SortOrder, descending: true, limit: undefined },
@@ -2203,9 +2203,9 @@ export class FakeCore implements CoreHandle {
     const ids = this.pinTrackIds(target);
     const label = this.pinLabel(target);
     if (this.pins.some((p) => JSON.stringify(p.target) === JSON.stringify(target))) return;
-    const pin: Pin = { target, label, coverArt: this.lib.tracksById.get(ids[0] ?? "")?.coverArt, trackCount: ids.length, downloadedCount: 0, bytes: 0, createdAt: Date.now(), transcoded: transcode };
+    const pin: Pin = { target, label, coverArt: this.lib.tracksById.get(ids[0] ?? "")?.coverArt, trackCount: ids.length, downloadedCount: 0, bytes: 0, createdAt: Date.now(), transcoded: transcode, failedCount: 0, state: "downloading" };
     this.pins.push(pin);
-    this.emit({ type: "pinsChanged", data: { pins: this.pins } });
+    this.emit({ type: "pinsChanged", data: { pins: this.shownPins() } });
     // Like the core: a pinned track reports downloading at once (over cached, which still plays).
     for (const id of ids) {
       const t = this.lib.tracksById.get(id);
@@ -2237,11 +2237,21 @@ export class FakeCore implements CoreHandle {
         this.libraryChanged("tracks", ids);
       }
       this.emitJobs();
-      this.emit({ type: "pinsChanged", data: { pins: this.pins } });
+      this.emit({ type: "pinsChanged", data: { pins: this.shownPins() } });
       this.emit({ type: "storageChanged", data: { storage: this.storage() } });
       if (job.state === "running") this.later(120, step);
     };
     this.later(120, step);
+  }
+
+  /** Like the core (`Pin::settle_state`): where each pin stands, with what holds downloads back. */
+  private shownPins(): Pin[] {
+    const wait = this.downloadWait();
+    return this.pins.map((p): Pin => {
+      const toCome = p.trackCount - p.downloadedCount - p.failedCount;
+      if (p.trackCount > 0 && toCome <= 0) return { ...p, state: p.failedCount > 0 ? "failed" : "done", waiting: undefined };
+      return wait ? { ...p, state: "waiting", waiting: wait } : { ...p, state: "downloading", waiting: undefined };
+    });
   }
 
   private unpin(target: Pin["target"]): void {
@@ -2252,7 +2262,7 @@ export class FakeCore implements CoreHandle {
       const t = this.lib?.tracksById.get(id);
       if (t && (t.offline === "downloaded" || t.offline === "downloading")) t.offline = this.cache.isComplete(t.id) ? "cached" : "none";
     }
-    this.emit({ type: "pinsChanged", data: { pins: this.pins } });
+    this.emit({ type: "pinsChanged", data: { pins: this.shownPins() } });
     this.emit({ type: "storageChanged", data: { storage: this.storage() } });
     this.libraryChanged("tracks", ids);
   }
@@ -2318,6 +2328,8 @@ export class FakeCore implements CoreHandle {
     const changed = JSON.stringify(this.network) !== JSON.stringify(next);
     this.network = next;
     if (changed) this.emit({ type: "networkChanged", data: { network: this.network } });
+    // Unfinished pins say whether they wait, and why.
+    if (changed && this.pins.some((p) => p.downloadedCount < p.trackCount)) this.emit({ type: "pinsChanged", data: { pins: this.shownPins() } });
     if (wasOffline && !this.isOffline()) {
       this.offlineSkips = 0;
       if (this.playerNotice && OFFLINE_NOTICE_CODES.includes(this.playerNotice)) this.setNotice(undefined);
@@ -3225,7 +3237,7 @@ export class FakeCore implements CoreHandle {
       case "problems":
         return { type: "problems", data: this.problems };
       case "pins":
-        return { type: "pins", data: this.pins };
+        return { type: "pins", data: this.shownPins() };
       case "storage":
         return { type: "storage", data: this.storage() };
       case "filters":
