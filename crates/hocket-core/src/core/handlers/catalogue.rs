@@ -12,7 +12,7 @@ use crate::provider::Provider;
 
 /// What an album or artist query wants back.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum CatalogueWant {
+pub enum CatalogueWant {
     AlbumDetail,
     AlbumTracks,
     ArtistDetail,

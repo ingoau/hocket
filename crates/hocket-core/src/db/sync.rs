@@ -484,7 +484,7 @@ impl LibrarySync {
                     self.report(obs, &c, 0, None, false);
                 }
                 Phase::Reconcile => {
-                    stats.deleted += self.sweep(c.gen)?;
+                    stats.deleted += self.sweep(obs, c.gen).await?;
                     c.phase = Phase::Done;
                     self.save_cursor(&c)?;
                 }
@@ -633,7 +633,7 @@ impl LibrarySync {
         if !c.ready_tables.iter().any(|x| x == "playlists") {
             c.ready_tables.push("playlists".into());
         }
-        stats.deleted += self.sweep(gen)?;
+        stats.deleted += self.sweep(obs, gen).await?;
         let finished_at = self.clock.now_ms();
         c.phase = Phase::Done;
         c.offset = 0;
@@ -994,24 +994,28 @@ impl LibrarySync {
         Ok(before != after)
     }
 
-    /// Mark-and-sweep plus derived counts.
-    fn sweep(&self, gen: i64) -> Result<usize, SyncError> {
-        let sid = self.mirror_id();
-        let n = self.db.with_tx(|tx| {
-            let mut n = 0;
-            n += sweep(tx, "tracks", sid, gen)?;
-            n += sweep(tx, "albums", sid, gen)?;
-            n += sweep(tx, "artists", sid, gen)?;
-            tx.execute(
-                "UPDATE artists SET song_count = (SELECT count(*) FROM tracks WHERE tracks.server_id = artists.server_id AND tracks.artist_id = artists.id) WHERE server_id = ?1",
-                [sid],
-            )?;
-            tx.execute(
-                "UPDATE albums SET song_count = (SELECT count(*) FROM tracks WHERE tracks.server_id = albums.server_id AND tracks.album_id = albums.id) WHERE server_id = ?1 AND song_count = 0",
-                [sid],
-            )?;
-            Ok(n)
-        })?;
+    /// Mark-and-sweep plus derived counts. Rows go in chunks of
+    /// [`CHUNK_ROWS`](crate::db::CHUNK_ROWS), a
+    /// transaction each, with a yield between: after a server-side
+    /// reorganisation another writer (or a stream read sharing the
+    /// runtime) waits for one chunk, not the whole sweep.
+    async fn sweep(&self, obs: &dyn SyncObserver, gen: i64) -> Result<usize, SyncError> {
+        let chunk = crate::db::CHUNK_ROWS;
+        let sid = self.mirror_id().to_string();
+        let mut n = 0;
+        for table in ["tracks", "albums", "artists"] {
+            loop {
+                let gone = self.write(obs, |tx| {
+                    crate::db::queries::sweep_chunk(tx, table, &sid, gen, chunk)
+                })?;
+                n += gone;
+                if gone < chunk {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }
+        self.write(obs, |tx| crate::db::queries::update_song_counts(tx, &sid))?;
         Ok(n)
     }
 

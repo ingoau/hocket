@@ -1709,6 +1709,66 @@ impl Db {
             Ok(())
         })
     }
+
+    /// The quick half of removing an account: its row, pins and outbox go
+    /// now. The rest (its mirror, pinned tracks and play history, which can
+    /// be large) is [`purge_account_rows`](Self::purge_account_rows)'.
+    pub fn forget_account(&self, account_id: &str) -> DbResult<()> {
+        self.with_tx(|tx| {
+            for t in ["pins", "outbox"] {
+                tx.execute(
+                    &format!("DELETE FROM {t} WHERE server_id = ?1"),
+                    [account_id],
+                )?;
+            }
+            tx.execute("DELETE FROM accounts WHERE id = ?1", [account_id])?;
+            Ok(())
+        })
+    }
+
+    /// The rest of [`delete_account`](Self::delete_account) after
+    /// [`forget_account`](Self::forget_account), in chunks of
+    /// [`CHUNK_ROWS`](super::CHUNK_ROWS) rows, one transaction each, so other
+    /// writers wait for one chunk at a time. `stop` is checked inside each
+    /// transaction: once it is set, no further row goes. Returns whether
+    /// every row went (`false`: stopped).
+    pub fn purge_account_rows(
+        &self,
+        account_id: &str,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> DbResult<bool> {
+        let chunk = super::CHUNK_ROWS as i64;
+        let tables = super::MIRROR_TABLES
+            .iter()
+            .copied()
+            .chain(["pin_tracks", "play_history"]);
+        for table in tables {
+            loop {
+                let gone = self.with_tx(|tx| {
+                    if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Ok(None);
+                    }
+                    if table == "play_history" {
+                        // Its relay notes first, for the same plays.
+                        tx.execute(
+                            "DELETE FROM play_relays WHERE history_id IN (SELECT id FROM play_history WHERE server_id = ?1 ORDER BY id LIMIT ?2)",
+                            params![account_id, chunk],
+                        )?;
+                    }
+                    Ok(Some(tx.execute(
+                        &format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE server_id = ?1 ORDER BY rowid LIMIT ?2)"),
+                        params![account_id, chunk],
+                    )?))
+                })?;
+                match gone {
+                    None => return Ok(false),
+                    Some(n) if (n as i64) < chunk => break,
+                    Some(_) => {}
+                }
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// Replace `server_id`'s genres with `genres` (one sync's, `sync_gen`).
@@ -2028,6 +2088,49 @@ pub(crate) fn sweep(
         )?;
     }
     Ok(n)
+}
+
+/// One chunk of a mark-and-sweep: delete at most `limit` of `server_id`'s
+/// rows in `table` that the sync generation `sync_gen` did not see. Returns
+/// how many went (fewer than `limit`: the sweep of `table` is done).
+pub(crate) fn sweep_chunk(
+    tx: &Connection,
+    table: &str,
+    server_id: &str,
+    sync_gen: i64,
+    limit: usize,
+) -> DbResult<usize> {
+    Ok(tx.execute(
+        &format!(
+            "DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE server_id = ?1 AND sync_gen < ?2 LIMIT ?3)"
+        ),
+        params![server_id, sync_gen, limit as i64],
+    )?)
+}
+
+/// Artists' and albums' derived song counts, from one grouped pass over
+/// `server_id`'s tracks. Only rows whose count changes are written; an
+/// album keeps a count the server gave it.
+pub(crate) fn update_song_counts(tx: &Connection, server_id: &str) -> DbResult<()> {
+    tx.execute(
+        "UPDATE artists SET song_count = c.n
+         FROM (SELECT artist_id AS id, count(*) AS n FROM tracks WHERE server_id = ?1 AND artist_id IS NOT NULL GROUP BY artist_id) AS c
+         WHERE artists.server_id = ?1 AND artists.id = c.id AND artists.song_count IS NOT c.n",
+        [server_id],
+    )?;
+    tx.execute(
+        "UPDATE artists SET song_count = 0
+         WHERE server_id = ?1 AND song_count IS NOT 0
+           AND id NOT IN (SELECT artist_id FROM tracks WHERE server_id = ?1 AND artist_id IS NOT NULL)",
+        [server_id],
+    )?;
+    tx.execute(
+        "UPDATE albums SET song_count = c.n
+         FROM (SELECT album_id AS id, count(*) AS n FROM tracks WHERE server_id = ?1 AND album_id IS NOT NULL GROUP BY album_id) AS c
+         WHERE albums.server_id = ?1 AND albums.id = c.id AND albums.song_count = 0",
+        [server_id],
+    )?;
+    Ok(())
 }
 
 impl From<Vec<Value>> for WhereClause {
@@ -3719,5 +3822,187 @@ mod tests {
         let one = db.albums_of_tracks(&q, 1).unwrap();
         assert_eq!(one.items.len(), 1);
         assert_eq!(one.total, 2);
+    }
+
+    // -- chunked writes (sweep, account purge), the links diff, saved tracks --
+
+    use crate::api::TrackRef;
+
+    fn count(db: &Db, sql: &str) -> i64 {
+        db.with_conn(|c| Ok(c.query_row(sql, [], |r| r.get(0))?))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_sweep_goes_in_chunks_and_recounts_songs_in_one_pass() {
+        let db = Db::open_in_memory().unwrap();
+        let stale: Vec<Track> = (0..super::super::CHUNK_ROWS * 2 + 200)
+            .map(|i| t(&format!("old{i}"), "Old", "Gone", "A"))
+            .collect();
+        db.upsert_tracks(&stale, &[], 1).unwrap();
+        let kept: Vec<Track> = (0..3)
+            .map(|i| t(&format!("new{i}"), "New", "Kept", "A"))
+            .collect();
+        db.upsert_tracks(&kept, &[], 2).unwrap();
+        let artist = |id: &str| Artist {
+            id: id.into(),
+            server_id: "s".into(),
+            name: id.into(),
+            song_count: 99,
+            ..Default::default()
+        };
+        db.upsert_artists(&[artist("ar-A"), artist("ar-Nobody")], 2)
+            .unwrap();
+        let mut chunks = vec![];
+        loop {
+            let n = db
+                .with_tx(|tx| sweep_chunk(tx, "tracks", "s", 2, super::super::CHUNK_ROWS))
+                .unwrap();
+            chunks.push(n);
+            if n < super::super::CHUNK_ROWS {
+                break;
+            }
+        }
+        assert_eq!(chunks, vec![500, 500, 200]);
+        assert_eq!(db.track_count("s", &None).unwrap(), 3);
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM tracks_fts"),
+            3,
+            "the index followed"
+        );
+        db.with_tx(|tx| update_song_counts(tx, "s")).unwrap();
+        assert_eq!(db.artist("ar-A").unwrap().unwrap().song_count, 3);
+        assert_eq!(db.artist("ar-Nobody").unwrap().unwrap().song_count, 0);
+    }
+
+    #[test]
+    fn purging_an_account_goes_in_chunks_and_stops_when_told() {
+        let db = seeded();
+        let other = Track {
+            server_id: "o".into(),
+            ..t("x", "Other", "Elsewhere", "B")
+        };
+        db.upsert_tracks(&[other], &[], 1).unwrap();
+        for i in 0..(super::super::CHUNK_ROWS + 50) {
+            db.record_play("s", "1", i as f64, 1000, false, "dev")
+                .unwrap();
+        }
+        db.record_play("o", "x", 1.0, 1000, false, "dev").unwrap();
+        db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO play_relays(history_id, log_id) SELECT id, 'L' FROM play_history",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        assert!(!db.purge_account_rows("s", &stop).unwrap(), "stopped");
+        assert_eq!(db.track_count("s", &None).unwrap(), 3, "nothing went");
+        stop.store(false, std::sync::atomic::Ordering::SeqCst);
+        db.forget_account("s").unwrap();
+        assert!(db.purge_account_rows("s", &stop).unwrap());
+        assert_eq!(db.track_count("s", &None).unwrap(), 0);
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM albums WHERE server_id = 's'"),
+            0
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM play_history WHERE server_id = 's'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM play_relays"),
+            1,
+            "only the other account's"
+        );
+        assert_eq!(db.track_count("o", &None).unwrap(), 1);
+    }
+
+    #[test]
+    fn replacing_links_writes_only_what_changed() {
+        use crate::library::links::{EntityGroup, Group, Member};
+        let db = seeded();
+        let m = |s: &str, id: &str| Member {
+            track: TrackRef::new(s, id),
+            manual: false,
+        };
+        let groups = vec![Group {
+            id: "g1".into(),
+            members: vec![m("s", "1"), m("o", "1")],
+        }];
+        let albums = vec![EntityGroup {
+            id: "a1".into(),
+            members: vec![("s".into(), "al-x".into()), ("o".into(), "al-x".into())],
+        }];
+        assert_eq!(db.replace_links(&groups, &albums, &[]).unwrap(), 4);
+        assert_eq!(
+            db.replace_links(&groups, &albums, &[]).unwrap(),
+            0,
+            "unchanged"
+        );
+        // A third copy joins; the album group goes.
+        let grown = vec![Group {
+            id: "g1".into(),
+            members: vec![m("s", "1"), m("o", "1"), m("p", "1")],
+        }];
+        assert_eq!(db.replace_links(&grown, &[], &[]).unwrap(), 3);
+        let members = db.group_members(&TrackRef::new("o", "1")).unwrap();
+        assert_eq!(members.len(), 3);
+        assert_eq!(
+            members[0].track,
+            TrackRef::new("s", "1"),
+            "representative first"
+        );
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM links WHERE kind = 'album'"),
+            0
+        );
+        // The representative changes: both rows that differ are rewritten.
+        let flipped = vec![Group {
+            id: "g1".into(),
+            members: vec![m("o", "1"), m("s", "1"), m("p", "1")],
+        }];
+        assert_eq!(db.replace_links(&flipped, &[], &[]).unwrap(), 2);
+        assert_eq!(db.replace_links(&[], &[], &[]).unwrap(), 3);
+        assert!(!db.has_links().unwrap());
+    }
+
+    #[test]
+    fn saved_tracks_apply_in_one_transaction_and_only_what_changes() {
+        use crate::library::SavedTrack;
+        let db = seeded();
+        let saved = |id: &str, starred: bool, snapshot: Option<Track>| SavedTrack {
+            track: TrackRef::new("s", id),
+            starred,
+            added: true,
+            snapshot,
+        };
+        let sources: std::collections::HashSet<String> = ["s".to_string()].into();
+        let snap = t("9", "Snapshot Only", "Somewhere", "Someone");
+        let list = vec![saved("1", true, None), saved("9", false, Some(snap))];
+        // "1" loved, "9" listed from its snapshot, "2" (loved) is no longer saved.
+        let n = db
+            .apply_saved_tracks(&list, &[TrackRef::new("s", "2")], &sources)
+            .unwrap();
+        assert!(n >= 3, "{n}");
+        assert!(db.track("1").unwrap().unwrap().loved);
+        assert!(!db.track("2").unwrap().unwrap().loved);
+        assert_eq!(db.track("9").unwrap().unwrap().title, "Snapshot Only");
+        // Again: only the snapshot row is upserted.
+        let again = db
+            .apply_saved_tracks(&list, &[TrackRef::new("s", "2")], &sources)
+            .unwrap();
+        assert!(again <= 1, "{again}");
+        // Its record goes: so does the row only its snapshot put there.
+        db.apply_saved_tracks(&list[..1], &[], &sources).unwrap();
+        assert!(db.track("9").unwrap().is_none());
+        // A snapshot of an account this device lacks is not listed.
+        db.apply_saved_tracks(&list, &[], &Default::default())
+            .unwrap();
+        assert!(db.track("9").unwrap().is_none());
     }
 }

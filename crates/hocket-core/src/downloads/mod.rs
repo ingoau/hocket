@@ -43,6 +43,7 @@
 //! `<cache_dir>/stream/<server_id>/<track_id>[.<profile key>].<random>.<suffix>`
 //! (partial entries are sparse files of the stream's full length).
 
+mod housework;
 pub mod receivers;
 pub mod spans;
 mod stream_cache;
@@ -51,6 +52,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 
+pub use housework::ChangeNotify;
 pub use stream_cache::{
     eviction_score, CacheRow, CacheSignal, EntryKey, EvictFacts, MergeOutcome, Traffic,
     TrafficTotals,
@@ -354,6 +356,11 @@ struct Inner {
     gain_tx: mpsc::Sender<(String, String)>,
     /// What the worker has not taken yet (dedup for repeat completions).
     gain_queued: parking_lot::Mutex<HashSet<(String, String)>>,
+    /// File removals and evictions off the caller's thread (`housework`).
+    housework: housework::Housework,
+    /// `SUM(cache_entries.bytes)` and the [`Db::cache_generation`] it was
+    /// taken at (see [`Downloads::cache_bytes`]).
+    cache_total: parking_lot::Mutex<Option<(u64, f64)>>,
 }
 
 /// `(server_id, track_id)`: a track whose offline state may have changed.
@@ -418,6 +425,7 @@ impl Downloads {
             tracing::warn!(error = %e, "resetting interrupted downloads");
         }
         let (gain_tx, gain_rx) = mpsc::channel();
+        let (housework, housework_rx) = housework::Housework::new();
         Downloads {
             inner: Arc::new(Inner {
                 db,
@@ -439,9 +447,12 @@ impl Downloads {
                 gain_scanner: RwLock::new(Arc::new(NativeGainScanner)),
                 gain_tx,
                 gain_queued: parking_lot::Mutex::new(HashSet::new()),
+                housework,
+                cache_total: parking_lot::Mutex::new(None),
             }),
         }
         .spawn_gain_worker(gain_rx)
+        .spawn_housework(housework_rx)
         .sweep_stream_cache()
         .sweep_download_temps()
         .reconcile_at_start()
@@ -843,7 +854,9 @@ impl Downloads {
         self.plan(server_id, target, transcode)
     }
 
-    /// Remove a pin and delete files no other pin needs.
+    /// Remove a pin and delete files no other pin needs. The rows and the
+    /// offline states change now; the files go on the housework thread.
+    /// Returns how many files were handed over for removal.
     pub fn unpin(&self, server_id: &str, target: &PinTarget) -> Result<usize, DownloadError> {
         let kind = kind_name(target);
         let id = target_id(target);
@@ -860,25 +873,13 @@ impl Downloads {
             tx.execute("DELETE FROM pin_tracks WHERE server_id = ?1 AND target_kind = ?2 AND target_id = ?3", params![server_id, kind, id])?;
             Ok(orphans)
         })?;
-        let mut removed = 0;
-        let mut errors = 0;
-        for (track_id, path) in orphans {
-            if let Some(p) = path {
-                match remove_if_exists(&p) {
-                    Ok(true) => removed += 1,
-                    Ok(false) => {}
-                    Err(e) => {
-                        errors += 1;
-                        tracing::warn!(error = %e, path = %p, "removing unpinned file");
-                    }
-                }
-            }
-            self.refresh_offline(server_id, &track_id)?;
-        }
-        if errors > 0 {
-            tracing::warn!(errors, "unpin left files behind");
-        }
-        Ok(removed)
+        let ids: Vec<&str> = orphans.iter().map(|(t, _)| t.as_str()).collect();
+        self.refresh_offline_many(server_id, &ids)?;
+        let files = orphans
+            .into_iter()
+            .filter_map(|(t, p)| Some((t, PathBuf::from(p?))))
+            .collect();
+        Ok(self.remove_files_later(server_id, files))
     }
 
     pub fn pins(&self, server_id: &str) -> DbResult<Vec<Pin>> {
@@ -1195,28 +1196,33 @@ impl Downloads {
             .unwrap_or(0)
                 != 0)
         })?;
-        for (track_id, _) in tracked.iter().filter(|(t, _)| !members.contains(t)) {
-            let still_needed: bool = self.inner.db.with_tx(|tx| {
-                tx.execute(
-                    "DELETE FROM pin_tracks WHERE server_id = ?1 AND target_kind = 'playlist' AND target_id = ?2 AND track_id = ?3",
-                    params![server_id, playlist_id, track_id],
-                )?;
-                let n: i64 = tx.query_row("SELECT count(*) FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND state = 'done'", params![server_id, track_id], |r| r.get(0))?;
-                Ok(n > 0)
-            })?;
-            if !still_needed {
-                if let Some(p) = tracked
-                    .iter()
-                    .find(|(t, _)| t == track_id)
-                    .and_then(|(_, p)| p.clone())
-                {
-                    if let Err(e) = remove_if_exists(&p) {
-                        tracing::warn!(error = %e, path = %p, "removing dropped playlist track");
-                    }
+        let members: HashSet<&String> = members.iter().collect();
+        let dropped: Vec<&(String, Option<String>)> = tracked
+            .iter()
+            .filter(|(t, _)| !members.contains(t))
+            .collect();
+        // One transaction for every song the playlist lost: the rows go, and
+        // a file no other pin has finished is removed (off this thread).
+        let unneeded: Vec<(String, PathBuf)> = self.inner.db.with_tx(|tx| {
+            let mut delete = tx.prepare_cached(
+                "DELETE FROM pin_tracks WHERE server_id = ?1 AND target_kind = 'playlist' AND target_id = ?2 AND track_id = ?3",
+            )?;
+            let mut held = tx.prepare_cached(
+                "SELECT count(*) FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND state = 'done'",
+            )?;
+            let mut unneeded = vec![];
+            for (track_id, path) in &dropped {
+                delete.execute(params![server_id, playlist_id, track_id])?;
+                let n: i64 = held.query_row(params![server_id, track_id], |r| r.get(0))?;
+                if let (0, Some(p)) = (n, path) {
+                    unneeded.push((track_id.clone(), PathBuf::from(p)));
                 }
             }
-            self.refresh_offline(server_id, track_id)?;
-        }
+            Ok(unneeded)
+        })?;
+        let ids: Vec<&str> = dropped.iter().map(|(t, _)| t.as_str()).collect();
+        self.refresh_offline_many(server_id, &ids)?;
+        self.remove_files_later(server_id, unneeded);
         self.materialise(server_id, &target)?;
         self.plan(server_id, &target, transcoded)
     }
@@ -1607,21 +1613,42 @@ impl Downloads {
 
     /// Recompute `tracks.offline` from pins and cache.
     pub fn refresh_offline(&self, server_id: &str, track_id: &str) -> DbResult<()> {
-        let state = self.inner.db.with_conn(|c| {
-            let done: i64 = c.query_row("SELECT count(*) FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND state = 'done'", params![server_id, track_id], |r| r.get(0))?;
-            if done > 0 {
-                return Ok(OfflineState::Downloaded);
-            }
-            let wanted: i64 = c.query_row("SELECT count(*) FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND state IN ('wanted','downloading')", params![server_id, track_id], |r| r.get(0))?;
-            if wanted > 0 {
-                return Ok(OfflineState::Downloading);
-            }
-            let cached: i64 = c.query_row("SELECT count(*) FROM cache_entries WHERE server_id = ?1 AND track_id = ?2 AND complete = 1", params![server_id, track_id], |r| r.get(0))?;
-            Ok(if cached > 0 { OfflineState::Cached } else { OfflineState::None })
-        })?;
-        self.inner
-            .db
-            .set_track_offline(server_id, track_id, state)?;
+        self.refresh_offline_many(server_id, &[track_id])
+    }
+
+    /// [`refresh_offline`](Self::refresh_offline) for many tracks of one
+    /// account: one statement per [`CHUNK_ROWS`](crate::db::CHUNK_ROWS) tracks, writing only
+    /// the rows whose state changes.
+    pub fn refresh_offline_many<S: AsRef<str>>(
+        &self,
+        server_id: &str,
+        track_ids: &[S],
+    ) -> DbResult<()> {
+        use crate::db::queries::offline_to_i64 as code;
+        for chunk in track_ids.chunks(crate::db::CHUNK_ROWS) {
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "UPDATE tracks SET offline = w.state FROM (
+                    SELECT t.id AS id, CASE
+                        WHEN EXISTS (SELECT 1 FROM pin_tracks p WHERE p.server_id = t.server_id AND p.track_id = t.id AND p.state = 'done') THEN {done}
+                        WHEN EXISTS (SELECT 1 FROM pin_tracks p WHERE p.server_id = t.server_id AND p.track_id = t.id AND p.state IN ('wanted','downloading')) THEN {downloading}
+                        WHEN EXISTS (SELECT 1 FROM cache_entries e WHERE e.server_id = t.server_id AND e.track_id = t.id AND e.complete = 1) THEN {cached}
+                        ELSE {none} END AS state
+                    FROM tracks t WHERE t.server_id = ?1 AND t.id IN ({marks})
+                 ) AS w
+                 WHERE tracks.server_id = ?1 AND tracks.id = w.id AND tracks.offline IS NOT w.state",
+                done = code(OfflineState::Downloaded),
+                downloading = code(OfflineState::Downloading),
+                cached = code(OfflineState::Cached),
+                none = code(OfflineState::None),
+            );
+            let args = std::iter::once(server_id).chain(chunk.iter().map(|id| id.as_ref()));
+            self.inner.db.with_conn(|c| {
+                c.prepare_cached(&sql)?
+                    .execute(rusqlite::params_from_iter(args))?;
+                Ok(())
+            })?;
+        }
         Ok(())
     }
 
@@ -2273,14 +2300,40 @@ impl Downloads {
         }))
     }
 
+    /// Bytes the stream cache holds. A running total: summed again only
+    /// after a change to `cache_entries` it did not account for (any write
+    /// bumps [`Db::cache_generation`]; a merge adds its own difference, see
+    /// [`note_cache_delta`](Self::note_cache_delta)).
     pub fn cache_bytes(&self) -> DbResult<f64> {
-        self.inner.db.with_conn(|c| {
-            Ok(c.query_row(
+        let db = &self.inner.db;
+        if let Some((gen, total)) = *self.inner.cache_total.lock() {
+            if gen == db.cache_generation() {
+                return Ok(total);
+            }
+        }
+        // On the writer: no write lands between the sum and the generation.
+        let (gen, total) = db.with_conn(|c| {
+            let total: f64 = c.query_row(
                 "SELECT COALESCE(SUM(bytes), 0) FROM cache_entries",
                 [],
                 |r| r.get(0),
-            )?)
-        })
+            )?;
+            Ok((db.cache_generation(), total))
+        })?;
+        *self.inner.cache_total.lock() = Some((gen, total));
+        Ok(total)
+    }
+
+    /// A write that moved `cache_entries` from generation `before` to
+    /// `after` changed the total by `delta`: carry the running total along,
+    /// if it was current before the write.
+    pub(crate) fn note_cache_delta(&self, before: u64, after: u64, delta: f64) {
+        let mut t = self.inner.cache_total.lock();
+        if let Some((gen, total)) = *t {
+            if gen == before {
+                *t = Some((after, total + delta));
+            }
+        }
     }
 
     /// Evict cache entries (see [`eviction_score`]) until under budget.
@@ -2428,10 +2481,8 @@ impl Downloads {
             }
             changed.push((d.server_id, d.track_id));
         }
-        match self.evict_over_budget() {
-            Ok(evicted) => changed.extend(evicted),
-            Err(e) => tracing::warn!(error = %e, "cache budget"),
-        }
+        // Entries skipped while in use may go now.
+        self.evict_if_over_budget();
         changed
     }
 
@@ -3175,6 +3226,9 @@ impl JobRunner for DownloadRunner {
 
 #[cfg(test)]
 mod tests {
+    // Batched writes, background file removal and eviction.
+    mod housework;
+
     use super::*;
     use crate::jobs::JobQueue;
     use crate::subsonic::fake::FakeServer;
@@ -3567,8 +3621,14 @@ mod tests {
             3000.0,
             "shared files counted once"
         );
+        let paths: Vec<PathBuf> = ["t0", "t1", "t2"]
+            .iter()
+            .map(|t| f.dl.downloaded_path("srv", t).unwrap().unwrap())
+            .collect();
         let removed = f.dl.unpin("srv", &album).unwrap();
         assert_eq!(removed, 2, "t1 and t2 deleted, t0 kept for the song pin");
+        assert!(f.dl.wait_for_housework(std::time::Duration::from_secs(10)));
+        assert!(paths[0].exists() && !paths[1].exists() && !paths[2].exists());
         assert!(f.dl.downloaded_path("srv", "t0").unwrap().is_some());
         assert!(f.dl.downloaded_path("srv", "t1").unwrap().is_none());
         assert_eq!(
@@ -4931,9 +4991,14 @@ mod tests {
                 == vec!["t4".to_string()],
             "t0 is not re-downloaded"
         );
-        // L2: a file that vanished under us does not abort the loop
+        // L2: a file that vanished under us does not abort the removal
         std::fs::remove_file(&p).unwrap();
-        assert_eq!(f.dl.unpin("srv", &playlist).unwrap(), 0);
+        assert_eq!(
+            f.dl.unpin("srv", &playlist).unwrap(),
+            1,
+            "handed over; its removal finds it gone"
+        );
+        assert!(f.dl.wait_for_housework(std::time::Duration::from_secs(10)));
         assert_eq!(
             f.db.track("t0").unwrap().unwrap().offline,
             OfflineState::None

@@ -1,10 +1,13 @@
 //! SQLite mirror: schema, forward-only migrations, typed queries, library sync. Owner: core-server.
 //!
 //! Entry points:
-//! - [`Db::open`] / [`Db::open_in_memory`] — one connection, WAL, busy timeout,
-//!   migrations applied on open with the design's two policies (mirror tables
-//!   are a cache and get dropped+rebuilt when a migration fails; the
-//!   non-rebuildable tables get a file backup before any migration runs).
+//! - [`Db::open`] / [`Db::open_in_memory`] — one writer connection, WAL, busy
+//!   timeout, migrations applied on open with the design's two policies
+//!   (mirror tables are a cache and get dropped+rebuilt when a migration
+//!   fails; the non-rebuildable tables get a file backup before any
+//!   migration runs). A file database also gets a small pool of read
+//!   connections ([`Db::reader`]): WAL lets them read while the writer
+//!   writes, so a UI query never waits behind a long write.
 //! - [`Db::with_conn`] / [`Db::with_tx`] — serialised access for the typed
 //!   query layer in [`queries`] (tracks/albums/artists/genres/playlists, FTS
 //!   search, by-ids, upserts, play history) and [`saved_state`] get/set JSON.
@@ -149,21 +152,40 @@ pub struct OpenReport {
     pub restore: Option<restore_v10::RestoreReport>,
 }
 
+/// Rows per statement or transaction in batched writes and chunked deletes:
+/// short enough that another writer never waits long for the connection.
+pub const CHUNK_ROWS: usize = 500;
+
+/// Read connections a file database keeps beside its writer.
+const READERS: usize = 2;
+
 struct Inner {
+    /// The writer (and every access of an in-memory database).
     conn: Mutex<Connection>,
+    /// Read-only connections (`query_only`); empty for an in-memory
+    /// database, whose reads then go to the writer.
+    readers: Vec<Mutex<Connection>>,
+    /// Round robin over `readers` when every one is busy.
+    next_reader: std::sync::atomic::AtomicUsize,
     path: Option<PathBuf>,
     random_seed: i64,
     open_report: OpenReport,
     /// Bumped on every row change to `tracks` (see [`Db::tracks_generation`]).
     tracks_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// Bumped on every row change to `cache_entries` (see
+    /// [`Db::cache_generation`]).
+    cache_generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
-/// Handle to the database. Cheap to clone; all access is serialised through
-/// one connection (SQLite has one writer anyway, and WAL gives readers no
-/// reason to block on it in practice at the sizes a music library has).
+/// Handle to the database. Cheap to clone. Writes are serialised through one
+/// connection (SQLite has one writer anyway). A handle from [`Db::reader`]
+/// runs its statements on a read connection instead: under WAL it reads the
+/// last committed state without waiting for the writer.
 #[derive(Clone)]
 pub struct Db {
     inner: Arc<Inner>,
+    /// This handle's statements go to a read connection.
+    read: bool,
 }
 
 impl std::fmt::Debug for Db {
@@ -205,7 +227,19 @@ impl Db {
         configure(&conn)?;
         let report = migrate(&conn, Some(path), Some(backup_dir))?;
         sync_lyrics_index_on_open(&mut conn);
-        Ok(Self::wrap(conn, Some(path.to_path_buf()), report))
+        // Opened after the migration, so they see the current schema.
+        let mut readers = Vec::with_capacity(READERS);
+        for _ in 0..READERS {
+            match open_reader(path) {
+                Ok(r) => readers.push(Mutex::new(r)),
+                // Reads go to the writer instead: slower under load, still right.
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not open a database read connection");
+                    break;
+                }
+            }
+        }
+        Ok(Self::wrap(conn, readers, Some(path.to_path_buf()), report))
     }
 
     /// An in-memory database (tests).
@@ -214,29 +248,71 @@ impl Db {
         configure(&conn)?;
         let report = migrate(&conn, None, None)?;
         sync_lyrics_index_on_open(&mut conn);
-        Ok(Self::wrap(conn, None, report))
+        Ok(Self::wrap(conn, vec![], None, report))
     }
 
-    fn wrap(conn: Connection, path: Option<PathBuf>, open_report: OpenReport) -> Db {
+    fn wrap(
+        conn: Connection,
+        readers: Vec<Mutex<Connection>>,
+        path: Option<PathBuf>,
+        open_report: OpenReport,
+    ) -> Db {
         let random_seed = (now_ms() as i64) ^ 0x5DEE_CE66;
         let tracks_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let generation = tracks_generation.clone();
+        let cache_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (tracks, cache) = (tracks_generation.clone(), cache_generation.clone());
         conn.update_hook(Some(
-            move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
-                if table == "tracks" {
-                    generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| match table {
+                "tracks" => {
+                    tracks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }
+                "cache_entries" => {
+                    cache.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                _ => {}
             },
         ));
         Db {
             inner: Arc::new(Inner {
                 conn: Mutex::new(conn),
+                readers,
+                next_reader: std::sync::atomic::AtomicUsize::new(0),
                 path,
                 random_seed,
                 open_report,
                 tracks_generation,
+                cache_generation,
             }),
+            read: false,
         }
+    }
+
+    /// A handle whose statements run on a read connection: it never waits
+    /// for the writer, and sees what was committed when each statement (or
+    /// [`with_tx`](Self::with_tx) block) starts. Writes through it fail
+    /// (`query_only`). An in-memory database has no read connections: the
+    /// handle uses the writer.
+    pub fn reader(&self) -> Db {
+        Db {
+            inner: self.inner.clone(),
+            read: true,
+        }
+    }
+
+    /// The connection this handle's statements use, locked.
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        let readers = &self.inner.readers;
+        if !self.read || readers.is_empty() {
+            return self.inner.conn.lock();
+        }
+        if let Some(free) = readers.iter().find_map(|r| r.try_lock()) {
+            return free;
+        }
+        let i = self
+            .inner
+            .next_reader
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        readers[i % readers.len()].lock()
     }
 
     /// Changes whenever a row of `tracks` is inserted, updated or deleted
@@ -245,6 +321,14 @@ impl Db {
     pub fn tracks_generation(&self) -> u64 {
         self.inner
             .tracks_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// [`tracks_generation`](Self::tracks_generation) for `cache_entries`:
+    /// what the stream cache's running byte total checks.
+    pub fn cache_generation(&self) -> u64 {
+        self.inner
+            .cache_generation
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
@@ -263,13 +347,13 @@ impl Db {
 
     /// Run a closure against the connection. Serialised.
     pub fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> DbResult<T>) -> DbResult<T> {
-        let conn = self.inner.conn.lock();
+        let conn = self.conn();
         f(&conn)
     }
 
     /// Run a closure inside a transaction; commits on `Ok`, rolls back on `Err`.
     pub fn with_tx<T>(&self, f: impl FnOnce(&Transaction) -> DbResult<T>) -> DbResult<T> {
-        let mut conn = self.inner.conn.lock();
+        let mut conn = self.conn();
         let tx = conn.transaction()?;
         let out = f(&tx)?;
         tx.commit()?;
@@ -278,7 +362,7 @@ impl Db {
 
     /// Raw guard for callers that need multiple statements without a transaction.
     pub fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.inner.conn.lock()
+        self.conn()
     }
 
     // -- saved_state --------------------------------------------------------
@@ -452,6 +536,19 @@ fn configure(conn: &Connection) -> DbResult<()> {
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "cache_size", -16_000)?; // 16 MB
     Ok(())
+}
+
+/// A read connection to the (already migrated) database at `path`.
+fn open_reader(path: &Path) -> DbResult<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.pragma_update(None, "cache_size", -8_000)?; // 8 MB
+    Ok(conn)
 }
 
 fn current_version(conn: &Connection) -> rusqlite::Result<u32> {
@@ -692,6 +789,84 @@ fn drop_mirror_tables(conn: &Connection) -> DbResult<()> {
 mod tests {
     use super::*;
     use crate::util::WallClock;
+
+    fn file_db() -> (tempfile::TempDir, Db) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(
+            &dir.path().join("hocket.sqlite"),
+            &dir.path().join("backups"),
+        )
+        .unwrap();
+        (dir, db)
+    }
+
+    #[test]
+    fn a_reader_answers_while_the_writer_is_busy() {
+        let (_dir, db) = file_db();
+        db.saved_state_set_raw("k", "1", &WallClock).unwrap();
+        // A long write holds the writer (and its open transaction).
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let writer = {
+            let db = db.clone();
+            std::thread::spawn(move || {
+                db.with_tx(|tx| {
+                    tx.execute("UPDATE saved_state SET json = '2' WHERE key = 'k'", [])?;
+                    held_tx.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(1_500));
+                    Ok(())
+                })
+                .unwrap();
+            })
+        };
+        held_rx.recv().unwrap();
+        let started = std::time::Instant::now();
+        let seen = db.reader().saved_state_get_raw("k").unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "the read waited for the writer: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(seen.as_deref(), Some("1"), "the last committed state");
+        writer.join().unwrap();
+        assert_eq!(
+            db.reader().saved_state_get_raw("k").unwrap().as_deref(),
+            Some("2"),
+            "a commit is visible to the next read"
+        );
+    }
+
+    #[test]
+    fn a_reader_cannot_write() {
+        let (_dir, db) = file_db();
+        assert!(db
+            .reader()
+            .saved_state_set_raw("k", "1", &WallClock)
+            .is_err());
+        assert!(db.saved_state_get_raw("k").unwrap().is_none());
+        // In memory there is only the writer: the reader handle is it.
+        let mem = Db::open_in_memory().unwrap();
+        mem.reader()
+            .saved_state_set_raw("k", "1", &WallClock)
+            .unwrap();
+        assert_eq!(mem.saved_state_get_raw("k").unwrap().as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn cache_generation_moves_with_cache_entries_only() {
+        let db = Db::open_in_memory().unwrap();
+        let g0 = db.cache_generation();
+        db.saved_state_set_raw("k", "1", &WallClock).unwrap();
+        assert_eq!(db.cache_generation(), g0);
+        db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO cache_entries(server_id, track_id, profile, path, bytes, complete, created_at, last_used_at) VALUES ('s', 't', '', '/x', 10, 0, 0, 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(db.cache_generation() > g0);
+    }
 
     #[test]
     fn open_in_memory_applies_schema() {

@@ -613,7 +613,8 @@ impl Downloads {
     ) -> DbResult<MergeOutcome> {
         let now = self.now();
         let path = key.path.to_string_lossy().into_owned();
-        let merged: Option<(bool, bool)> = self.inner.db.with_tx(|tx| {
+        let db = &self.inner.db;
+        let merged: Option<(bool, bool, u64, u64, f64)> = db.with_tx(|tx| {
             let row = tx
                 .query_row(
                     &format!("SELECT {ROW_COLUMNS} FROM cache_entries WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3 AND path = ?4"),
@@ -625,7 +626,7 @@ impl Downloads {
                 return Ok(None);
             };
             if row.complete {
-                return Ok(Some((true, false)));
+                return Ok(Some((true, false, 0, 0, 0.0)));
             }
             let total = match (row.total, total) {
                 (Some(a), Some(b)) if a != b => return Ok(None),
@@ -640,6 +641,7 @@ impl Downloads {
             if complete {
                 spans = SpanSet::of(0, total.unwrap_or(0));
             }
+            let before = db.cache_generation();
             tx.execute(
                 "UPDATE cache_entries SET spans = ?5, bytes = ?6, complete = ?7, total_bytes = ?8, content_type = COALESCE(content_type, ?9), last_used_at = ?10 WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3 AND path = ?4",
                 params![
@@ -655,11 +657,15 @@ impl Downloads {
                     now
                 ],
             )?;
-            Ok(Some((true, complete)))
+            let delta = spans.bytes() as f64 - row.bytes as f64;
+            Ok(Some((true, complete, before, db.cache_generation(), delta)))
         })?;
-        let Some((accepted, promoted)) = merged else {
+        let Some((accepted, promoted, before, after, delta)) = merged else {
             return Ok(MergeOutcome::default());
         };
+        if after != before {
+            self.note_cache_delta(before, after, delta);
+        }
         let mut out = MergeOutcome {
             accepted,
             complete: promoted,
@@ -683,7 +689,9 @@ impl Downloads {
         {
             out.complete = row.complete;
         }
-        out.changed.extend(self.evict_over_budget()?);
+        // Over budget: the housework thread evicts (never this caller, a
+        // stream read in the middle of a file).
+        self.evict_if_over_budget();
         Ok(out)
     }
 
@@ -841,14 +849,16 @@ impl Downloads {
     }
 
     /// Evict by [`eviction_score`] until under budget. Never touches
-    /// downloads, and skips files in use. Returns the tracks evicted.
+    /// downloads, and skips files in use. Returns the tracks evicted. Runs
+    /// on the housework thread ([`schedule_eviction`](Self::schedule_eviction))
+    /// except when the user lowers the budget.
     pub fn evict_over_budget(&self) -> DbResult<Vec<TrackKey>> {
         let budget = *self.inner.cache_budget.read();
         let mut total = self.cache_bytes()?;
         if total <= budget {
             return Ok(vec![]);
         }
-        let mut removed = vec![];
+        let mut gone: Vec<CacheRow> = vec![];
         for (row, _) in self.eviction_order()? {
             if total <= budget {
                 break;
@@ -865,18 +875,34 @@ impl Downloads {
                 tracing::warn!(error = %e, "evicting cache file");
                 continue;
             }
-            self.inner.db.with_conn(|c| {
-                c.execute(
+            total -= row.bytes as f64;
+            gone.push(row);
+        }
+        for chunk in gone.chunks(crate::db::CHUNK_ROWS) {
+            self.inner.db.with_tx(|tx| {
+                let mut st = tx.prepare_cached(
                     "DELETE FROM cache_entries WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3 AND path = ?4",
-                    params![row.server_id, row.track_id, row.profile, row.path.to_string_lossy().as_ref()],
                 )?;
+                for row in chunk {
+                    st.execute(params![row.server_id, row.track_id, row.profile, row.path.to_string_lossy().as_ref()])?;
+                }
                 Ok(())
             })?;
-            self.refresh_offline(&row.server_id, &row.track_id)?;
-            total -= row.bytes as f64;
-            removed.push((row.server_id, row.track_id));
         }
-        Ok(removed)
+        let mut by_server: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+        for row in &gone {
+            by_server
+                .entry(row.server_id.as_str())
+                .or_default()
+                .push(row.track_id.as_str());
+        }
+        for (server_id, ids) in by_server {
+            self.refresh_offline_many(server_id, &ids)?;
+        }
+        Ok(gone
+            .into_iter()
+            .map(|r| (r.server_id, r.track_id))
+            .collect())
     }
 
     /// Record a fact eviction weighs about a track.
