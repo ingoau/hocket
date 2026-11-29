@@ -895,6 +895,9 @@ impl Downloads {
         transcode: bool,
     ) -> Result<Option<JobSpec>, DownloadError> {
         let (label, cover) = self.describe(server_id, target)?;
+        // A pin made before keeps how it downloads (a retry re-pins with
+        // whatever the caller says; the stored choice and profile stand).
+        let transcode = self.pin_transcoded(server_id, target)?.unwrap_or(transcode);
         if let PinTarget::Album { id } = target {
             // A catalogue album seen only in a list (search, an artist's
             // page) has no songs yet: a pin of it would download nothing.
@@ -951,16 +954,30 @@ impl Downloads {
     }
 
     pub fn pins(&self, server_id: &str) -> DbResult<Vec<Pin>> {
+        // Per row not on the device: fetched by a queued or running job of
+        // the pin (or being fetched now) → coming; pending in a paused job
+        // of it, or wanted with no job → paused; failed with no job →
+        // failed.
+        const ROW: &str = "t.server_id = p.server_id AND t.target_kind = p.target_kind AND t.target_id = p.target_id";
+        const IN_JOB: &str = "EXISTS (SELECT 1 FROM jt WHERE jt.item = t.track_id AND jt.kind = p.target_kind AND jt.tid = p.target_id AND jt.jstate IN";
         self.inner.db.with_conn(|c| {
-            let mut st = c.prepare_cached(
-                "SELECT p.target_kind, p.target_id, p.label, p.cover_art, p.created_at, p.transcoded,
-                        (SELECT count(*) FROM pin_tracks t WHERE t.server_id = p.server_id AND t.target_kind = p.target_kind AND t.target_id = p.target_id),
-                        (SELECT count(*) FROM pin_tracks t WHERE t.server_id = p.server_id AND t.target_kind = p.target_kind AND t.target_id = p.target_id AND t.state = 'done'),
-                        (SELECT COALESCE(SUM(bytes), 0) FROM pin_tracks t WHERE t.server_id = p.server_id AND t.target_kind = p.target_kind AND t.target_id = p.target_id AND t.state = 'done'),
-                        (SELECT count(*) FROM pin_tracks t WHERE t.server_id = p.server_id AND t.target_kind = p.target_kind AND t.target_id = p.target_id AND t.state = 'failed' AND (t.permanent != 0 OR t.failures >= ?2))
-                 FROM pins p WHERE p.server_id = ?1 ORDER BY p.created_at DESC",
-            )?;
-            let rows = st.query_map(params![server_id, MAX_AUTO_RETRY_FAILURES], |r| {
+            let mut st = c.prepare_cached(&format!(
+                "WITH jt AS (
+                     SELECT ji.item AS item, j.state AS jstate, json_extract(j.payload, '$.target.type') AS kind, json_extract(j.payload, '$.target.data.id') AS tid
+                     FROM job_items ji JOIN jobs j ON j.id = ji.job_id
+                     WHERE j.kind = 'download' AND j.state IN ('queued','running','paused') AND ji.state = 'pending'
+                       AND json_extract(j.payload, '$.serverId') = ?1)
+                 SELECT p.target_kind, p.target_id, p.label, p.cover_art, p.created_at, p.transcoded,
+                        (SELECT count(*) FROM pin_tracks t WHERE {ROW}),
+                        (SELECT count(*) FROM pin_tracks t WHERE {ROW} AND t.state = 'done'),
+                        (SELECT COALESCE(SUM(bytes), 0) FROM pin_tracks t WHERE {ROW} AND t.state = 'done'),
+                        (SELECT count(*) FROM pin_tracks t WHERE {ROW} AND t.state = 'failed' AND NOT {IN_JOB} ('queued','running','paused'))),
+                        (SELECT count(*) FROM pin_tracks t WHERE {ROW} AND (t.state = 'downloading' OR (t.state IN ('wanted','failed') AND {IN_JOB} ('queued','running'))))),
+                        (SELECT count(*) FROM pin_tracks t WHERE {ROW} AND t.state IN ('wanted','failed') AND NOT {IN_JOB} ('queued','running'))
+                            AND ({IN_JOB} ('paused')) OR t.state = 'wanted'))
+                 FROM pins p WHERE p.server_id = ?1 ORDER BY p.created_at DESC"
+            ))?;
+            let rows = st.query_map(params![server_id], |r| {
                 let kind: String = r.get(0)?;
                 let id: String = r.get(1)?;
                 let mut pin = Pin {
@@ -973,6 +990,8 @@ impl Downloads {
                     downloaded_count: r.get::<_, i64>(7)?.max(0) as u32,
                     bytes: r.get::<_, f64>(8)?,
                     failed_count: r.get::<_, i64>(9)?.max(0) as u32,
+                    coming_count: r.get::<_, i64>(10)?.max(0) as u32,
+                    paused_count: r.get::<_, i64>(11)?.max(0) as u32,
                     state: api::PinState::Downloading,
                     waiting: None,
                 };
@@ -981,6 +1000,19 @@ impl Downloads {
                 Ok(pin)
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// The stored pin's `transcoded`, when `target` is pinned.
+    fn pin_transcoded(&self, server_id: &str, target: &PinTarget) -> DbResult<Option<bool>> {
+        self.inner.db.with_conn(|c| {
+            Ok(c.query_row(
+                "SELECT transcoded FROM pins WHERE server_id = ?1 AND target_kind = ?2 AND target_id = ?3",
+                params![server_id, kind_name(target), target_id(target)],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(|t| t != 0))
         })
     }
 
@@ -6150,5 +6182,48 @@ mod tests {
             assert!(specs.is_empty() && !changed);
         }
         assert_eq!(pin_rows(&f, "album", "al0").len(), 3);
+    }
+
+    /// A pin says Downloading only while a job will fetch its tracks: a
+    /// download nobody runs (cancelled, never submitted) reads as paused, a
+    /// failure no job retries as failed (so Retry shows), and an empty pin
+    /// as done.
+    #[tokio::test]
+    async fn a_pin_reads_downloading_only_while_a_job_fetches_it() {
+        let f = fixture();
+        let target = PinTarget::Track { id: "t0".into() };
+        let spec = f.dl.pin("srv", &target, false).unwrap().unwrap();
+        let state = |f: &Fixture| {
+            let p = f.dl.pins("srv").unwrap().pop().unwrap();
+            (p.state, p.failed_count)
+        };
+        assert_eq!(state(&f), (api::PinState::Paused, 0), "no job fetches it");
+        let q = JobQueue::new(f.db.clone(), Arc::new(WallClock));
+        let job = q.submit(spec.clone()).unwrap();
+        assert_eq!(state(&f), (api::PinState::Downloading, 0));
+        q.cancel(&job).unwrap();
+        assert_eq!(state(&f), (api::PinState::Paused, 0), "cancelled");
+        f.server.set_offline(true);
+        run_job(&f, spec).await;
+        assert_eq!(row(&f, "t0").0, "failed");
+        assert_eq!(state(&f), (api::PinState::Failed, 1), "a retry may fix it");
+        f.db.with_conn(|c| {
+            c.execute("DELETE FROM pin_tracks", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(state(&f).0, api::PinState::Done, "nothing to fetch");
+    }
+
+    /// Pinning again (a retry) keeps how the pin downloads.
+    #[test]
+    fn a_retry_keeps_the_pins_transcoding() {
+        let f = fixture();
+        let target = PinTarget::Track { id: "t0".into() };
+        f.dl.pin("srv", &target, false).unwrap();
+        let spec = f.dl.pin("srv", &target, true).unwrap().unwrap();
+        let payload: DownloadJobPayload = serde_json::from_str(&spec.payload).unwrap();
+        assert!(!payload.transcode);
+        assert!(!f.dl.pins("srv").unwrap()[0].transcoded);
     }
 }

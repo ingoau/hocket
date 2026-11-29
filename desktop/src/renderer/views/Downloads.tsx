@@ -53,7 +53,8 @@ function Pins() {
     if (p.target.type === "album") navigate({ view: "album", id: p.target.data.id });
     else if (p.target.type === "playlist") navigate({ view: "playlist", id: p.target.data.id });
   };
-  // Pinning again retries what failed.
+  // Pinning again retries what failed (and resumes a paused download); the core keeps the pin's
+  // own transcoding.
   const retry = (p: (typeof list)[number]) => bridge().dispatch({ type: "pin", data: { target: p.target, transcode: p.transcoded } });
   return (
     <div className="view-body downloads-body">
@@ -82,10 +83,16 @@ function Pins() {
                           <span className={`dl-of ${p.state === "downloading" ? "active" : ""}`}>{t("downloads.of", { done: p.downloadedCount, total: p.trackCount })}</span>
                           {p.state === "failed" ? null : <div className="dl-meter" role="progressbar" aria-label={p.label} aria-valuemin={0} aria-valuemax={p.trackCount} aria-valuenow={p.downloadedCount}><div style={{ width: `${(p.downloadedCount / Math.max(1, p.trackCount)) * 100}%` }} /></div>}
                           {p.state === "waiting" && p.waiting ? <span className="small muted dl-waiting" data-testid="downloads-waiting"><Icon name={p.waiting === "offline" ? "offline" : "download"} size={16} />{t(waitLabel(p.waiting))}</span> : null}
+                          {p.state === "paused" ? (
+                            <span className="small muted dl-waiting" data-testid="downloads-paused">
+                              {t("downloads.paused")}
+                              <button type="button" className="btn sm text" onClick={() => retry(p)} aria-label={t("downloads.retryItem", { name: p.label })} data-testid="downloads-retry">{t("downloads.retry")}</button>
+                            </span>
+                          ) : null}
                           {p.state === "failed" ? (
                             <span className="small dl-failed" data-testid="downloads-failed">
                               <Icon name="warn" size={16} />{p.failedCount === 1 ? t("downloads.failedOne") : t("downloads.failed", { count: p.failedCount })}
-                              <button type="button" className="btn sm text" onClick={() => retry(p)} data-testid="downloads-retry">{t("downloads.retry")}</button>
+                              <button type="button" className="btn sm text" onClick={() => retry(p)} aria-label={t("downloads.retryItem", { name: p.label })} data-testid="downloads-retry">{t("downloads.retry")}</button>
                             </span>
                           ) : null}
                         </div>

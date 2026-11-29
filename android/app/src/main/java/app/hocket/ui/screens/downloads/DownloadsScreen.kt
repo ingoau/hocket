@@ -56,6 +56,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -175,12 +176,14 @@ fun DownloadsScreen(nav: NavHostController) {
 
 /**
  * Where an unfinished pin stands, from the core's [PinState]: a moving bar while it downloads, why it
- * waits (Wi-Fi only on a metered connection, offline) over a still bar, or how many songs failed with
- * a retry. A finished pin shows nothing more.
+ * waits (Wi-Fi only on a metered connection, offline) over a still bar, "Paused" over a still bar with
+ * a retry when nothing fetches it, or how many songs failed with a retry. A finished pin shows nothing
+ * more. Retry names the pin for screen readers.
  */
 @Composable
 private fun PinStatus(pin: Pin, onRetry: () -> Unit) {
     val fraction = pin.downloadedCount.toFloat() / pin.trackCount.toFloat().coerceAtLeast(1f)
+    val retryLabel = stringResource(R.string.downloads_retry_item, pin.label)
     when (pin.state) {
         PinState.Done -> Unit
         PinState.Downloading -> LinearWavyProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
@@ -194,7 +197,15 @@ private fun PinStatus(pin: Pin, onRetry: () -> Unit) {
             Spacer(Modifier.width(6.dp))
             Text(pluralStringResource(R.plurals.downloads_failed, pin.failedCount.toInt(), pin.failedCount.toInt()),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f).testTag("downloads.failed"))
-            TextButton(onClick = onRetry, modifier = Modifier.testTag("downloads.retry")) { Text(stringResource(R.string.action_retry)) }
+            TextButton(onClick = onRetry, modifier = Modifier.testTag("downloads.retry").semantics { contentDescription = retryLabel }) { Text(stringResource(R.string.action_retry)) }
+        }
+        PinState.Paused -> {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.downloads_paused),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f).testTag("downloads.paused"))
+                TextButton(onClick = onRetry, modifier = Modifier.testTag("downloads.retry").semantics { contentDescription = retryLabel }) { Text(stringResource(R.string.action_retry)) }
+            }
+            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 8.dp), drawStopIndicator = {})
         }
     }
 }

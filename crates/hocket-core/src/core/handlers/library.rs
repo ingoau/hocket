@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
+use rusqlite::OptionalExtension;
 
 use crate::api::*;
 use crate::autoplay::{AutoplayError, AutoplaySource, ScoredTrack};
@@ -167,21 +168,32 @@ impl Actor {
                 .ok()
                 .flatten()
                 .map(|t| (t.rating, t.loved))?,
+            // That account's row, not the first account's with the id.
             LibraryItemKind::Album => self
                 .db
-                .album(id)
+                .with_conn(|c| {
+                    Ok(c.query_row(
+                        "SELECT rating, loved FROM albums WHERE id = ?1 AND server_id = ?2",
+                        [id, server_id],
+                        |r| Ok((r.get::<_, i64>(0)?.max(0) as u32, r.get::<_, bool>(1)?)),
+                    )
+                    .optional()?)
+                })
                 .ok()
-                .flatten()
-                .filter(|a| a.server_id == server_id)
-                .map(|a| (a.rating, a.loved))?,
+                .flatten()?,
             LibraryItemKind::Artist => (
                 0,
                 self.db
-                    .artist(id)
+                    .with_conn(|c| {
+                        Ok(c.query_row(
+                            "SELECT loved FROM artists WHERE id = ?1 AND server_id = ?2",
+                            [id, server_id],
+                            |r| r.get::<_, bool>(0),
+                        )
+                        .optional()?)
+                    })
                     .ok()
-                    .flatten()
-                    .filter(|a| a.server_id == server_id)?
-                    .loved,
+                    .flatten()?,
             ),
         };
         Some(LibraryItemState {
@@ -197,16 +209,34 @@ impl Actor {
     /// the screens here, and the new values to the other devices in the
     /// Connect room (which apply them to their mirrors and tell theirs).
     pub(crate) fn announce_items(&mut self, targets: &[(LibraryItemKind, String)]) {
-        let Some(server_id) = targets
-            .first()
-            .and_then(|(_, id)| self.source_of_any_id(id))
-            .or_else(|| self.scope_account())
-        else {
-            return;
-        };
+        let targets: Vec<_> = targets
+            .iter()
+            .map(|(k, id)| (*k, id.clone(), None))
+            .collect();
+        self.announce_items_on(&targets);
+    }
+
+    /// [`announce_items`](Self::announce_items) with each target's source
+    /// when known (a song's copy names it); otherwise the source is looked
+    /// up per target. One `LibraryItemsChanged` per source.
+    pub(crate) fn announce_items_on(
+        &mut self,
+        targets: &[(LibraryItemKind, String, Option<SourceId>)],
+    ) {
         let mut items: Vec<LibraryItemState> = vec![];
-        for (kind, id) in targets {
-            if items.iter().any(|i| i.kind == *kind && &i.id == id) {
+        for (kind, id, source) in targets {
+            let Some(server_id) = source
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| self.source_of_any_id(id))
+                .or_else(|| self.scope_account())
+            else {
+                continue;
+            };
+            if items
+                .iter()
+                .any(|i| i.kind == *kind && &i.id == id && i.server_id == server_id)
+            {
                 continue;
             }
             if let Some(state) = self.item_state(&server_id, *kind, id) {
@@ -216,15 +246,29 @@ impl Actor {
         if items.is_empty() {
             return;
         }
-        self.emit(Event::LibraryItemsChanged {
-            server_id,
-            items: items.clone(),
-            from_device: None,
-        });
+        self.emit_items_by_source(items.clone(), None);
         self.engine_input(Input::LibraryEdited {
             items,
             playlists: vec![],
         });
+    }
+
+    /// `LibraryItemsChanged`, one per source the items are of.
+    fn emit_items_by_source(&mut self, items: Vec<LibraryItemState>, from: Option<DeviceId>) {
+        let mut groups: Vec<(ServerId, Vec<LibraryItemState>)> = vec![];
+        for it in items {
+            match groups.iter_mut().find(|(s, _)| *s == it.server_id) {
+                Some((_, g)) => g.push(it),
+                None => groups.push((it.server_id.clone(), vec![it])),
+            }
+        }
+        for (server_id, items) in groups {
+            self.emit(Event::LibraryItemsChanged {
+                server_id,
+                items,
+                from_device: from.clone(),
+            });
+        }
     }
 
     /// Playlists changed in the mirror: `PlaylistChanged` for the screens
@@ -281,10 +325,11 @@ impl Actor {
         let Some(sid) = self.scope_account() else {
             return;
         };
-        // Account ids are the same on every device: an edit names its
-        // account (an item's `serverId`, a playlist's row) and applies only
-        // to that account's rows, never another account's copy of the id.
-        let known = self.accounts.ids();
+        // Sources are the same on every device: an edit names its source
+        // (an item's `serverId`, a playlist's row) and applies only to that
+        // source's rows, never another source's copy of the id. (A source,
+        // not an account id: YouTube Music's rows are "ytm".)
+        let known = self.accounts.sources();
         let items: Vec<LibraryItemState> = items
             .into_iter()
             .filter(|it| known.contains(&it.server_id))
@@ -340,13 +385,7 @@ impl Actor {
             return;
         }
         let mut ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
-        if let Some(first) = items.first() {
-            self.emit(Event::LibraryItemsChanged {
-                server_id: first.server_id.clone(),
-                items,
-                from_device: Some(from.clone()),
-            });
-        }
+        self.emit_items_by_source(items, Some(from.clone()));
         for p in &playlists {
             ids.push(p.playlist_id.clone());
             self.emit(Event::PlaylistChanged {
@@ -402,7 +441,9 @@ impl Actor {
         let bridge = self
             .settings
             .get_bool(crate::settings::keys::RATINGS_LOVE_BRIDGE_ENABLED);
+        let mut announced: Vec<(LibraryItemKind, String, Option<SourceId>)> = vec![];
         for t in targets {
+            announced.push(announced_target(&t));
             let (prior, target, loved_now) = match &t {
                 RatingTarget::Track { id, source } => {
                     let tr = self.track_of_target(id, source);
@@ -443,12 +484,8 @@ impl Actor {
             }
         }
         let n = items.len();
-        let announced: Vec<(LibraryItemKind, String)> = items
-            .iter()
-            .filter_map(|i| announced_item(&i.target))
-            .collect();
         self.push_remote_undo("rate", rate_label(rating, n), items);
-        self.announce_items(&announced);
+        self.announce_items_on(&announced);
         self.after_library_mutation(vec!["tracks", "albums"], ids);
         if !love_targets.is_empty() {
             // Rating → love bridge: one-way, only above the threshold.
@@ -460,7 +497,9 @@ impl Actor {
         let targets = self.star_targets(targets, loved);
         let mut items = vec![];
         let mut ids = vec![];
+        let mut announced: Vec<(LibraryItemKind, String, Option<SourceId>)> = vec![];
         for t in targets {
+            announced.push(announced_target(&t));
             let (prior, target) = match &t {
                 RatingTarget::Track { id, source } => (
                     self.track_of_target(id, source)
@@ -500,10 +539,6 @@ impl Actor {
             });
         }
         let n = items.len();
-        let announced: Vec<(LibraryItemKind, String)> = items
-            .iter()
-            .filter_map(|i| announced_item(&i.target))
-            .collect();
         let label = if loved { "Love" } else { "Unlove" };
         self.push_remote_undo(
             "love",
@@ -514,7 +549,7 @@ impl Actor {
             },
             items,
         );
-        self.announce_items(&announced);
+        self.announce_items_on(&announced);
         self.after_library_mutation(vec!["tracks", "albums"], ids);
     }
 
@@ -1329,6 +1364,14 @@ impl Actor {
             // core's own retries do too from now on.
             if let Err(e) = self.downloads.reset_failures(&sid, &target) {
                 self.log("warn", format!("resetting download failures: {e}"));
+            }
+            // A paused download of it carries on (a retry of a paused pin).
+            for job in self
+                .downloads
+                .unfinished_jobs(&sid, &target)
+                .unwrap_or_default()
+            {
+                let _ = self.jobs.resume(&job);
             }
             match self.downloads.pin(&sid, &target, transcode) {
                 Ok(Some(spec)) => {
@@ -2264,6 +2307,18 @@ fn cas_target_key(m: &CasMutation) -> Option<String> {
 
 /// The rated or loved item a remote undo target names (playlists are
 /// announced by the playlist paths themselves).
+/// What an edit of `t` announces, with the copy's source when it names one.
+fn announced_target(t: &RatingTarget) -> (LibraryItemKind, String, Option<SourceId>) {
+    match t {
+        RatingTarget::Track { id, source } => (
+            LibraryItemKind::Track,
+            id.clone(),
+            Some(source.clone()).filter(|s| !s.is_empty()),
+        ),
+        RatingTarget::Album { id } => (LibraryItemKind::Album, id.clone(), None),
+    }
+}
+
 fn announced_item(target: &RemoteTarget) -> Option<(LibraryItemKind, String)> {
     match target {
         RemoteTarget::Track { id } => Some((LibraryItemKind::Track, id.clone())),
