@@ -290,4 +290,32 @@ class ExoBackendTest {
         assertEquals("every backoff step fits", 6, attempt)
         assertTrue(elapsed <= ExoBackend.RECOVERY_BUDGET_MS)
     }
+
+    @Test
+    fun theCoresWaitOnASilentServerCountsTowardTheBudget() {
+        val waited = PlaybackException(
+            "silent", HocketStreamDataSource.toDataSourceException(CoreStreamException(CoreStreamException.Kind.Network), waitedMs = 20_000),
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        )
+        assertEquals(20_000L, ExoBackend.coreWaitMs(waited))
+        assertTrue("still a recoverable network failure", ExoBackend.isRecoverable(waited))
+        val instant = PlaybackException(
+            "refused", HocketStreamDataSource.toDataSourceException(CoreStreamException(CoreStreamException.Kind.Network)),
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        )
+        assertEquals(0L, ExoBackend.coreWaitMs(instant))
+        // A server that accepts but never sends: every attempt waits out the core's 20 s give-up. The
+        // streak starts when the first attempt did, so the track is skipped about a minute in.
+        val attemptMs = 20_000L
+        var now = attemptMs
+        val startedAt = now - attemptMs
+        var attempt = 0
+        while (true) {
+            val d = ExoBackend.recoveryDelayMs(attempt, now - startedAt) ?: break
+            now += d + attemptMs
+            attempt++
+        }
+        assertTrue("fatal within about a minute: $now ms", now <= 70_000L)
+        assertTrue("but retried at least once", attempt >= 1)
+    }
 }
