@@ -89,7 +89,7 @@ describe("reducer", () => {
 
   it("returns the same state when libraryItemsChanged does not touch held copies", () => {
     const s0 = applySnapshot(initialCoreState, snapshot);
-    const s1 = reduce(s0, { type: "libraryItemsChanged", data: { server_id: "s", items: [{ kind: "track", id: "nope", rating: 5, loved: true }], from_device: "other" } });
+    const s1 = reduce(s0, { type: "libraryItemsChanged", data: { server_id: "s", items: [{ kind: "track", id: "nope", serverId: "s", rating: 5, loved: true }], from_device: "other" } });
     expect(s1).toBe(s0);
   });
 
@@ -99,7 +99,7 @@ describe("reducer", () => {
     let s = applySnapshot(initialCoreState, { ...snapshot, queue: { ...snapshot.queue, current: entry("t1"), entries: [entry("t1"), entry("t2"), entry("t1")], total: 3, currentIndex: 0, totalUpcoming: 2 } });
     s = reduce(s, { type: "searchResults", data: { results: { requestId: "r", query: "q", tracks: [track("t1"), track("t3")], albums: [], artists: [], playlists: [], fromServer: true, lyrics: [] } } });
     const version = s.libraryChanges.seq;
-    s = reduce(s, { type: "libraryItemsChanged", data: { server_id: "s", items: [{ kind: "track", id: "t1", rating: 4, loved: true }], from_device: "other" } });
+    s = reduce(s, { type: "libraryItemsChanged", data: { server_id: "s", items: [{ kind: "track", id: "t1", serverId: "s", rating: 4, loved: true }], from_device: "other" } });
     expect(s.nowPlaying?.track).toMatchObject({ rating: 4, loved: true });
     expect(s.queue.entries.map((e) => e.track.rating)).toEqual([4, 0, 4]);
     expect(s.queue.current?.track.rating).toBe(4);
