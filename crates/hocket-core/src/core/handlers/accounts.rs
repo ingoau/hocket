@@ -485,13 +485,18 @@ impl Actor {
         self.spawn(async move {
             let id = server_id.clone();
             let done = tokio::task::spawn_blocking(move || {
-                // What its removal moved aside (`trash_account_files`).
-                downloads.empty_account_trash(&id, &stop);
+                // What its removal moved aside (`trash_account_files`). A
+                // failure leaves the purge recorded, for the next start.
+                let trash = downloads
+                    .empty_account_trash(&id, &stop)
+                    .map_err(|e| format!("remove account files: {e}"));
                 if stop.load(Ordering::SeqCst) {
                     return Ok(false);
                 }
-                db.purge_account_rows(&id, &stop)
-                    .map_err(|e| format!("remove account rows: {e}"))
+                let rows = db
+                    .purge_account_rows(&id, &stop)
+                    .map_err(|e| format!("remove account rows: {e}"))?;
+                trash.map(|()| rows)
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
@@ -571,18 +576,28 @@ impl Actor {
         }
     }
 
-    /// At start: purges the app closed in the middle of carry on.
+    /// At start: purges the app closed in the middle of carry on, and the
+    /// trash no recorded purge will empty is deleted (off the loop).
     pub(crate) fn resume_purges(&mut self) {
-        let ids: Vec<String> = self
+        let recorded: HashSet<String> = self
             .db
             .saved_state_keys(PURGE_KEY_PREFIX)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|k| k.strip_prefix(PURGE_KEY_PREFIX).map(str::to_string))
-            .filter(|id| !self.accounts.contains(id))
             .collect();
-        for id in ids {
-            self.purge_later(id);
+        let downloads = self.downloads.clone();
+        let purging = recorded.clone();
+        self.spawn(async move {
+            let swept = tokio::task::spawn_blocking(move || downloads.sweep_trash(&purging)).await;
+            if let Ok(Err(e)) = swept {
+                tracing::warn!(error = %e, "deleting removed accounts' leftover files");
+            }
+        });
+        for id in recorded {
+            if !self.accounts.contains(&id) {
+                self.purge_later(id);
+            }
         }
     }
 
@@ -1184,6 +1199,11 @@ impl Actor {
         done: Result<(Vec<crate::jobs::JobSpec>, bool), String>,
     ) {
         let again = self.pin_reconciles.remove(&source).unwrap_or(false);
+        // Removed while it ran off the loop: its pins and jobs are gone, and
+        // nothing it planned may be fetched.
+        if !self.accounts.sources().contains(&source) {
+            return;
+        }
         match done {
             Ok((specs, changed)) => {
                 for spec in specs {

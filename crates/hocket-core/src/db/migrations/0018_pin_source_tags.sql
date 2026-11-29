@@ -3,8 +3,9 @@
 -- that finds the track's file changed (upgraded or replaced on the server)
 -- marks the finished row `refresh` = 1: it stays `done` and playable while
 -- a download job fetches the new file and swaps it in (2 = being fetched).
--- NULL tags (rows downloaded before this column existed, songs the mirror
--- doesn't hold) are never compared.
+-- A NULL tag (a row downloaded before this column existed, or while the
+-- mirror had no size for the song) is unknown: never compared, filled in by
+-- the first sync whose mirror row has a size.
 --
 -- `missing_since` / `missing_syncs`: when a sync first found the pinned
 -- track missing from the server's library, and in how many syncs since. The
