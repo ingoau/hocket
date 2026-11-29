@@ -2594,6 +2594,49 @@ pub struct Pin {
     pub created_at: EpochMs,
     /// Original file or transcoded per profile.
     pub transcoded: bool,
+    /// Tracks whose download failed and won't be retried by itself.
+    pub failed_count: u32,
+    pub state: PinState,
+    /// Why a [`PinState::Waiting`] pin waits.
+    pub waiting: Option<JobWait>,
+}
+
+impl Pin {
+    /// Where the pin stands from its counts, given the downloads' current
+    /// hold ([`JobQueue::hold`](crate::jobs::JobQueue::hold)).
+    pub fn settle_state(&mut self, hold: Option<JobWait>) {
+        let to_come = self
+            .track_count
+            .saturating_sub(self.downloaded_count)
+            .saturating_sub(self.failed_count);
+        (self.state, self.waiting) = if self.track_count > 0 && to_come == 0 {
+            if self.failed_count > 0 {
+                (PinState::Failed, None)
+            } else {
+                (PinState::Done, None)
+            }
+        } else if let Some(why) = hold {
+            (PinState::Waiting, Some(why))
+        } else {
+            (PinState::Downloading, None)
+        };
+    }
+}
+
+/// Where a download stands (see [`Pin`]).
+#[typeshare]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PinState {
+    /// Every track is on the device.
+    Done,
+    /// Tracks are still to come and nothing holds them back.
+    Downloading,
+    /// Tracks are still to come, but downloads wait for the network
+    /// (`Pin::waiting` says why) and start by themselves once it allows.
+    Waiting,
+    /// Nothing more is coming: some tracks failed (`Pin::failed_count`).
+    Failed,
 }
 
 #[typeshare]
@@ -2691,6 +2734,9 @@ pub enum LibraryItemKind {
 pub struct LibraryItemState {
     pub kind: LibraryItemKind,
     pub id: String,
+    /// The account whose row this is. Account ids are the same on every
+    /// device, so a receiver applies it to that account's row only.
+    pub server_id: ServerId,
     /// 0 = unrated. Always 0 for artists (Subsonic does not rate them).
     pub rating: u32,
     pub loved: bool,
@@ -2813,7 +2859,11 @@ pub enum Command {
     SetNetworkState {
         state: NetworkState,
     },
-    /// App visibility for renderer throttling and prefetch pausing.
+    /// Whether any of the app's screens is visible (and the focused one).
+    /// While none is, job progress alone reaches the platform at most every
+    /// ten seconds; state changes still go out at once, and what was held
+    /// goes out when a screen is visible again. Desktop reports the union of
+    /// its windows.
     SetVisibility {
         visible: bool,
         focused: bool,

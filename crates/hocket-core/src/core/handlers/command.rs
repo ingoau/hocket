@@ -35,10 +35,7 @@ impl Actor {
             Command::Shutdown => {}
             Command::RequestSnapshot => self.emit_everything(false),
             Command::SetNetworkState { state } => self.set_network_state(state),
-            Command::SetVisibility { visible, focused } => {
-                self.visible = visible;
-                self.focused = focused;
-            }
+            Command::SetVisibility { visible, focused } => self.set_visibility(visible, focused),
             Command::SetPowerSave { enabled } => self.set_power_save(enabled),
 
             // -- accounts --

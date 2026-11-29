@@ -1812,6 +1812,7 @@ mod tests {
             items: vec![LibraryItemState {
                 kind: LibraryItemKind::Track,
                 id: "t1".into(),
+                server_id: "s".into(),
                 rating: 4,
                 loved: true,
             }],

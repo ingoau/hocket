@@ -11,6 +11,7 @@ fn rated(id: &str, rating: u32, loved: bool) -> LibraryItemState {
     LibraryItemState {
         kind: LibraryItemKind::Track,
         id: id.into(),
+        server_id: "s".into(),
         rating,
         loved,
     }

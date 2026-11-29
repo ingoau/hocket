@@ -283,7 +283,7 @@ Everything that costs data is decided by whether the connection is **metered**, 
 | Prefetch | Off, and read-ahead limited, unless `storage.prefetchOnMobileData`. |
 | Data saver (`network.dataSaver`, default on) | No early load of a next track that would stream (one on the device still plays gaplessly), no full reconciles, no server search, lyrics only for what plays, and a larger cached cover reused rather than fetching another size. |
 
-A download keeps its covers and the server's lyrics, so playing it offline needs nothing else. Desktop has no metered signal and reports only online/offline.
+A download keeps its covers and the server's lyrics, so playing it offline needs nothing else. Desktop reads the link's kind, network id and metered flag from the OS where it can without a native module (Linux via NetworkManager, macOS for an iPhone hotspot; Windows reports only online/offline), and re-reports it on wake and unlock even when unchanged.
 
 
 ### One outbox

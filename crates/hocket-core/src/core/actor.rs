@@ -278,6 +278,10 @@ pub(crate) struct Actor {
     pub device_network: Option<NetworkState>,
     pub visible: bool,
     pub focused: bool,
+    /// The jobs as the platform last heard of them, and progress held back
+    /// since the time given while nothing is visible (`handlers::visibility`).
+    pub shown_jobs: Vec<crate::api::Job>,
+    pub held_jobs: Option<(f64, Vec<crate::api::Job>)>,
     /// The device's own power-save state (`SetPowerSave`).
     pub power_save: bool,
     /// Battery saver as engaged ([`crate::saver::resolve`]).
@@ -621,6 +625,8 @@ impl Actor {
             device_network: None,
             visible: true,
             focused: true,
+            shown_jobs: vec![],
+            held_jobs: None,
             power_save: false,
             battery_saver: crate::api::BatterySaver::default(),
             selection: ActionTarget::None,
@@ -733,7 +739,7 @@ impl Actor {
             Internal::Jobs(ev) => match ev {
                 QueueEvent::JobsChanged(jobs) => {
                     self.on_jobs_changed(&jobs);
-                    self.emit(Event::JobsChanged { jobs });
+                    self.emit_jobs_changed(jobs);
                 }
                 QueueEvent::ProblemsChanged(problems) => {
                     self.emit(Event::ProblemsChanged { problems })
@@ -1054,6 +1060,8 @@ impl Actor {
         self.emit(Event::UndoChanged {
             state: snapshot.undo.clone(),
         });
+        self.held_jobs = None;
+        self.shown_jobs = snapshot.jobs.clone();
         self.emit(Event::JobsChanged {
             jobs: snapshot.jobs.clone(),
         });
@@ -1149,6 +1157,7 @@ impl Actor {
             self.engine_input(Input::Tick);
         }
         self.diagnostics_tick(now);
+        self.flush_held_jobs(false);
         self.prefetch_tick(now);
         self.analysis_tick(now);
         self.flush_pending_load(false);
