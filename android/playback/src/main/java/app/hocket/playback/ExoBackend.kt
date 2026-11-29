@@ -135,7 +135,7 @@ import kotlin.math.roundToInt
  *   server, a stream handle the core closed, a stuck player) leave ExoPlayer idle with an error, so
  *   they are retried here with backoff ([recoveryDelayMs]; `prepare()` resumes at the same position)
  *   and reported as non-fatal, for at most [RECOVERY_BUDGET_MS] from the start of a streak's first failing attempt
- *   (Media3's loader does not retry an unreachable server itself: [CoreStreamLoadErrorPolicy]).
+ *   (Media3's loader retries an unreachable server itself only once, mid-stream: [CoreStreamLoadErrorPolicy]).
  *   While the device is offline ([onConnectivityChanged]) no attempt is
  *   spent: the retry waits, and the network coming back retries at once with a fresh schedule. Only
  *   when the attempts run out is the error fatal and the core's own retry/skip takes over.

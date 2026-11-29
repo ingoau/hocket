@@ -160,6 +160,15 @@ class HocketStreamDataSourceTest {
         )
         // The core's read and the backend's re-prepare own retries of an unreachable server.
         assertEquals("a network failure is not retried by the loader", C.TIME_UNSET, policy.getRetryDelayMsFor(network))
+        // Mid-stream (bytes read before the server went quiet): retried once, then left to the backend.
+        val midStream = androidx.media3.exoplayer.source.LoadEventInfo(
+            0, DataSpec(Uri.parse("hocket-stream://t")), Uri.parse("hocket-stream://t"), emptyMap(), 0, 0, 4096,
+        )
+        val stalled = { count: Int ->
+            androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(midStream, info.mediaLoadData, network.exception, count)
+        }
+        assertEquals(CoreStreamLoadErrorPolicy.NETWORK_RETRY_DELAY_MS, policy.getRetryDelayMsFor(stalled(1)))
+        assertEquals("only once", C.TIME_UNSET, policy.getRetryDelayMsFor(stalled(2)))
         val noServer = androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(
             info.loadEventInfo, info.mediaLoadData, HocketStreamDataSource.toDataSourceException(CoreStreamException(CoreStreamException.Kind.NoServer)), 1,
         )
