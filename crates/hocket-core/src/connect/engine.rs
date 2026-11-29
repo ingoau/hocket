@@ -626,6 +626,19 @@ struct PendingOp {
     position_ms: Ms,
 }
 
+/// Our ops the room fenced while we hold the lease, kept until its
+/// `LeaseFenced` (which always follows) says whether the lease is still ours
+/// to reclaim: a lease that only lapsed on a stalled link (nobody took over)
+/// is claimed back and the ops replayed under the new epoch, instead of
+/// rolling the queue back to the room's copy and stopping.
+#[derive(Debug, Clone)]
+struct FencedOps {
+    ops: Vec<PendingOp>,
+    /// Offline changes were in flight: a final rollback files the local
+    /// state as a saved queue.
+    had_unsynced: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum RemoteState {
     Connecting {
@@ -769,6 +782,8 @@ pub struct Engine {
     moved: HashMap<QueueKey, u32>,
     unsynced: Vec<PendingOp>,
     unsynced_overflow: bool,
+    /// See [`FencedOps`].
+    fenced: Option<FencedOps>,
     sync_base: Option<SyncBase>,
     /// Per-run part of every op id. The counter restarts at 0 with the
     /// engine, so without it a restarted device reissued op ids (and the
@@ -968,6 +983,7 @@ impl Engine {
             moved: HashMap::new(),
             unsynced: vec![],
             unsynced_overflow: false,
+            fenced: None,
             sync_base,
             op_nonce: format!("{:x}", now.max(0.0) as u64),
             op_counter: 0,
@@ -1222,9 +1238,10 @@ impl Engine {
         &self.room
     }
 
-    /// Optimistic ops awaiting the room's verdict.
+    /// Optimistic ops awaiting the room's verdict (fenced ones included,
+    /// until the lease is settled: see [`FencedOps`]).
     pub fn pending_count(&self) -> usize {
-        self.pending.len()
+        self.pending.len() + self.fenced.as_ref().map_or(0, |f| f.ops.len())
     }
 
     /// Locally confirmed ops not yet confirmed by a remote room.
@@ -1516,6 +1533,7 @@ impl Engine {
                 }
             }
             Input::ReleaseTransport => {
+                self.roll_back_fenced();
                 self.restamp_on_grant = None;
                 if let Some(h) = self.held.take() {
                     self.keep_own_stamp();
@@ -2323,7 +2341,10 @@ impl Engine {
         }
         // Pending ops will never be acked by the room that's gone: confirm them
         // through our own room instead (same ids, same keys).
-        let pending: Vec<PendingOp> = self.pending.drain(..).collect();
+        let mut pending: Vec<PendingOp> = self.pending.drain(..).collect();
+        if let Some(f) = self.fenced.take() {
+            pending.extend(f.ops);
+        }
         self.doc = self.confirmed.clone();
         self.attach_loopback();
         self.drain_loops();
@@ -3805,6 +3826,7 @@ impl Engine {
             .unwrap_or(true);
         let room_rev = room_doc.as_ref().map(|d| d.revision).unwrap_or(0);
         self.pending.clear();
+        self.fenced = None;
         if room_trivial {
             if !doc_is_trivial(&self.doc) {
                 let doc = self.doc.clone();
@@ -4244,11 +4266,39 @@ impl Engine {
                 rejected.op.summary()
             ),
         );
+        let had_unsynced = !self.unsynced.is_empty() || self.unsynced_overflow;
+        if reason == RejectReason::Fenced && self.held.is_some() {
+            // The room's `LeaseFenced` comes next and decides: a lease that
+            // only lapsed is reclaimed and these go again under it. Until
+            // then the queue stays as we have it, so the music does not jump
+            // back to the room's track. The rejected op leads `pending`
+            // (answers come in order), and every op chained after it is
+            // refused too: the room's revision did not move.
+            let ops: Vec<PendingOp> = self.pending.drain(..).collect();
+            let had_unsynced = had_unsynced || self.fenced.as_ref().is_some_and(|f| f.had_unsynced);
+            let mut all = self.fenced.take().map(|f| f.ops).unwrap_or_default();
+            all.extend(ops);
+            self.fenced = Some(FencedOps {
+                ops: all,
+                had_unsynced,
+            });
+            self.confirmed = document;
+            self.confirmed.revision = current_revision;
+            if self.records_sync_base() {
+                self.sync_base = Some(SyncPoint {
+                    session_id: self.confirmed.session_id.clone(),
+                    revision: current_revision,
+                });
+            }
+            self.unsynced.clear();
+            self.unsynced_overflow = false;
+            self.replays.remove(&op_id);
+            return;
+        }
         // Ops after the rejected one were chained on a base the room never
         // saw; the room may still accept them if the revisions line up (each
         // is answered on its own, and replayed then if refused).
         self.abandon_pending();
-        let had_unsynced = !self.unsynced.is_empty() || self.unsynced_overflow;
         self.confirmed = document.clone();
         self.doc = document;
         self.doc.revision = current_revision;
@@ -4280,6 +4330,56 @@ impl Engine {
             self.replay(rejected);
         }
         self.replays.remove(&op_id);
+    }
+
+    /// The lease came back to us: replay the fenced ops on the room's
+    /// document under the new epoch. Nothing changes here when they land
+    /// where we already are.
+    fn replay_fenced(&mut self) {
+        let Some(f) = self.fenced.take() else {
+            return;
+        };
+        let previous = self.doc.clone();
+        self.doc = self.confirmed.clone();
+        for p in f.ops {
+            self.resubmit(p);
+        }
+        if !same_session_state(&previous, &self.doc) {
+            let d = self.doc.clone();
+            self.out.push(Output::DocumentChanged {
+                document: d,
+                cause: DocChange::Sync,
+                start_position_ms: 0,
+            });
+        }
+    }
+
+    /// The lease is gone (another device holds it, or we let it go): the
+    /// fenced ops are final, so fall back to the room's document as a plain
+    /// fenced op would have at once.
+    fn roll_back_fenced(&mut self) {
+        let Some(f) = self.fenced.take() else {
+            return;
+        };
+        let previous = self.doc.clone();
+        self.doc = self.confirmed.clone();
+        let d = self.doc.clone();
+        self.out.push(Output::DocumentChanged {
+            document: d,
+            cause: DocChange::Rollback,
+            start_position_ms: 0,
+        });
+        if f.had_unsynced && !doc_is_trivial(&previous) && !same_session_state(&previous, &self.doc)
+        {
+            self.out.push(Output::FilePreviousStateAsSavedQueue {
+                document: previous,
+                reason: "offline changes could not be replayed".into(),
+            });
+        }
+        // Queue edits go again on the room's document, as after a stale refusal.
+        for p in f.ops {
+            self.replay(p);
+        }
     }
 
     /// Submit a keyed queue edit the room refused (see
@@ -4545,6 +4645,10 @@ impl Engine {
                 self.held_remote_epoch = Some(lease.epoch);
                 self.detached = false;
             }
+            if !from_loopback {
+                // Before the stamp: it names the track these ops lead to.
+                self.replay_fenced();
+            }
             if self.restamp_on_grant == Some(from_loopback) {
                 self.restamp_on_grant = None;
                 if self.pending_take.is_none() {
@@ -4672,6 +4776,7 @@ impl Engine {
     }
 
     fn lose_lease(&mut self) {
+        self.roll_back_fenced();
         self.restamp_on_grant = None;
         if self.held.take().is_some() {
             self.keep_own_stamp();
@@ -4923,6 +5028,7 @@ impl Engine {
             lease: None,
         });
         // Release locally right away: the room moves the lease atomically.
+        self.roll_back_fenced();
         self.held = None;
         self.keep_own_stamp();
         self.let_go_at = Some(self.now_local_ms());
@@ -7442,6 +7548,217 @@ mod tests {
             },
             ack_of: None,
         })
+    }
+
+    /// The owner plays t1 at room revision 2 under epoch 316, then its link
+    /// stalls: it ends t1 (an owner op) and skips t2 into the void, playing
+    /// t3. The link comes back after the room lapsed the lease and the room
+    /// fences the owner op. Returns the engine, the room's document and the
+    /// two op ids.
+    fn owner_with_ops_stuck_in_a_stall() -> (Engine, SessionDocument, Vec<String>) {
+        let (mut e, clock) = engine("a");
+        let mut room_doc = crate::session::new_document("scope", "s".into(), 0.0);
+        room_doc.revision = 1;
+        attach(&mut e, Some(replica_with(room_doc)), vec![]);
+        let outs = e.handle(Input::LocalOp { op: play_op() });
+        let play_id = wire_outs(&outs)
+            .into_iter()
+            .find_map(|(_, m)| match m {
+                Msg::Op { op_id, .. } => Some(op_id),
+                _ => None,
+            })
+            .expect("op sent");
+        lan_in(
+            &mut e,
+            Input::WireIn {
+                peer: "up".into(),
+                msg: WireMessage::new(Msg::OpAck {
+                    op_id: play_id,
+                    revision: 2,
+                }),
+            },
+        );
+        let room_doc = e.confirmed.clone();
+        assert_eq!(room_doc.current.as_ref().unwrap().track, "t1");
+        e.handle(Input::ClaimTransport { takeover: false });
+        lan_in(
+            &mut e,
+            Input::WireIn {
+                peer: "up".into(),
+                msg: WireMessage::new(Msg::LeaseGranted {
+                    lease: TransportLease {
+                        owner: Some("a".into()),
+                        epoch: 316,
+                        expires_at: 30_000.0,
+                    },
+                    ack_of: None,
+                }),
+            },
+        );
+        e.handle(Input::LocalStamp {
+            key: Some("k3".into()),
+            track_id: Some("t3".into()),
+            position: PositionStamp {
+                position_ms: 0,
+                taken_at: 12_000.0,
+                rate: 1.0,
+                is_playing: true,
+            },
+            played_ms: 0,
+            started_at: 12_000.0,
+            scrobbled: false,
+            volume: None,
+            renderer: None,
+        });
+        let mut ids = vec![];
+        for op in [SessionOp::TrackEnded, SessionOp::Next] {
+            let outs = e.handle(Input::LocalOp { op });
+            ids.extend(wire_outs(&outs).into_iter().filter_map(|(_, m)| match m {
+                Msg::Op { op_id, .. } => Some(op_id),
+                _ => None,
+            }));
+        }
+        assert_eq!(ids.len(), 2);
+        assert_eq!(e.document().current.as_ref().unwrap().track, "t3");
+        for t in (11_000..=30_000).step_by(1_000) {
+            clock.0.store(t, Ordering::SeqCst);
+            e.handle(Input::Tick);
+        }
+        assert!(e.owns_transport() && e.is_detached());
+        (e, room_doc, ids)
+    }
+
+    fn op_reject(op_id: &str, reason: RejectReason, document: &SessionDocument) -> Input {
+        Input::WireIn {
+            peer: "up".into(),
+            msg: WireMessage::new(Msg::OpReject {
+                op_id: op_id.into(),
+                current_revision: document.revision,
+                reason,
+                document: document.clone(),
+            }),
+        }
+    }
+
+    fn rolled_back(outs: &[Output]) -> bool {
+        outs.iter().any(|o| {
+            matches!(
+                o,
+                Output::DocumentChanged {
+                    cause: DocChange::Rollback,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// R-20261129-cc4e: switching from Wi-Fi to mobile data stalled the
+    /// owner's link; the room lapsed its lease and fenced the auto-advance
+    /// stuck on it. The owner rolled the queue back to the room's copy (the
+    /// previous song) and stopped. Nobody took over, so it claims the lease
+    /// back and replays its ops instead, and the music never moves.
+    #[test]
+    fn owner_replays_ops_fenced_by_a_lapsed_lease() {
+        let (mut e, room_doc, ids) = owner_with_ops_stuck_in_a_stall();
+        let outs = lan_in(&mut e, op_reject(&ids[0], RejectReason::Fenced, &room_doc));
+        assert!(
+            !rolled_back(&outs),
+            "waits for the room's word on the lease"
+        );
+        assert!(!outs.iter().any(|o| matches!(o, Output::ReleaseTransport)));
+        // The Next was chained on the refused op: stale.
+        let outs = lan_in(&mut e, op_reject(&ids[1], RejectReason::Stale, &room_doc));
+        assert!(!rolled_back(&outs));
+        assert_eq!(e.document().current.as_ref().unwrap().track, "t3");
+
+        // The fence that follows: the lease lapsed, nobody holds it.
+        let outs = lan_in(
+            &mut e,
+            Input::WireIn {
+                peer: "up".into(),
+                msg: WireMessage::new(Msg::LeaseFenced {
+                    current_epoch: 317,
+                    lease: TransportLease {
+                        owner: None,
+                        epoch: 317,
+                        expires_at: 30_000.0,
+                    },
+                }),
+            },
+        );
+        assert!(!outs.iter().any(|o| matches!(o, Output::ReleaseTransport)));
+        assert!(wire_outs(&outs).iter().any(|(_, m)| matches!(
+            m,
+            Msg::LeaseClaim {
+                epoch_expected: None,
+                takeover: false,
+                ..
+            }
+        )));
+
+        let outs = lan_in(
+            &mut e,
+            Input::WireIn {
+                peer: "up".into(),
+                msg: WireMessage::new(Msg::LeaseGranted {
+                    lease: TransportLease {
+                        owner: Some("a".into()),
+                        epoch: 318,
+                        expires_at: 60_000.0,
+                    },
+                    ack_of: None,
+                }),
+            },
+        );
+        assert!(!outs
+            .iter()
+            .any(|o| matches!(o, Output::DocumentChanged { .. })));
+        assert!(!outs.iter().any(|o| matches!(o, Output::ReleaseTransport)));
+        let resent: Vec<(String, u32, Option<u32>)> = wire_outs(&outs)
+            .into_iter()
+            .filter_map(|(_, m)| match m {
+                Msg::Op {
+                    op_id,
+                    base_revision,
+                    epoch,
+                    ..
+                } => Some((op_id, base_revision, epoch)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            resent,
+            vec![(ids[0].clone(), 2, Some(318)), (ids[1].clone(), 3, None)]
+        );
+        assert!(e.owns_transport() && !e.is_detached());
+        assert_eq!(e.document().current.as_ref().unwrap().track, "t3");
+    }
+
+    /// The same fence when another device took the lease meanwhile: the ops
+    /// are final, so the queue goes back to the room's and we let go.
+    #[test]
+    fn owner_rolls_back_ops_fenced_by_another_owner() {
+        let (mut e, room_doc, ids) = owner_with_ops_stuck_in_a_stall();
+        lan_in(&mut e, op_reject(&ids[0], RejectReason::Fenced, &room_doc));
+        lan_in(&mut e, op_reject(&ids[1], RejectReason::Stale, &room_doc));
+        let outs = lan_in(
+            &mut e,
+            Input::WireIn {
+                peer: "up".into(),
+                msg: WireMessage::new(Msg::LeaseFenced {
+                    current_epoch: 317,
+                    lease: TransportLease {
+                        owner: Some("b".into()),
+                        epoch: 317,
+                        expires_at: 60_000.0,
+                    },
+                }),
+            },
+        );
+        assert!(rolled_back(&outs));
+        assert!(outs.iter().any(|o| matches!(o, Output::ReleaseTransport)));
+        assert!(!e.owns_transport());
+        assert_eq!(e.document().current.as_ref().unwrap().track, "t1");
     }
 
     /// A paused owner has no music to keep going: it lets a lapsed lease go,
