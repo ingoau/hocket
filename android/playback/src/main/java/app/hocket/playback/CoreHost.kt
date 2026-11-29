@@ -150,12 +150,18 @@ object CoreHost {
             _handle.value = deferred
             scope.launch(Dispatchers.IO) {
                 flushing.join()
-                synchronized(this@CoreHost) {
+                val warm = synchronized(this@CoreHost) {
                     // Shut down again before the flush finished: nothing to start.
                     if (_handle.value !== deferred) return@launch
-                    val core = prewarmed?.also { prewarmed = null } ?: createCore(app)
-                    if (!deferred.attach(core, scope) { run(core, app) }) core.close()
+                    prewarmed?.also { prewarmed = null }
                 }
+                // Opened outside the lock: a [shutdown] on the main thread meanwhile must not wait
+                // for the core's open.
+                val core = warm ?: createCore(app)
+                val attached = synchronized(this@CoreHost) {
+                    _handle.value === deferred && deferred.attach(core, scope) { run(core, app) }
+                }
+                if (!attached) core.close()
             }
             return deferred
         }
