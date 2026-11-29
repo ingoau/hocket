@@ -930,6 +930,7 @@ impl Actor {
                 self.apply_library_records();
             }
             self.reconcile_playlist_pins();
+            self.reconcile_synced_pins(&p.server_id);
             // Pins restored from a version-10 backup come without their
             // jobs: plan their wanted tracks after the account's first
             // sync, once (a job the user cancelled or that failed since is
@@ -959,6 +960,28 @@ impl Actor {
         }
         self.sync_progress = Some(p.clone());
         self.emit(Event::SyncProgress { progress: p });
+    }
+
+    /// After an account's sync: album pins take the albums' changes, and
+    /// pinned tracks gone from the server or changed there are dropped or
+    /// fetched again ([`crate::downloads::Downloads::reconcile_after_sync`]).
+    fn reconcile_synced_pins(&mut self, server_id: &str) {
+        match self.downloads.reconcile_after_sync(server_id) {
+            Ok((specs, changed)) => {
+                for spec in specs {
+                    if let Err(e) = self.jobs.submit(spec) {
+                        self.error(ErrorKind::Storage, "download job", Some(e.to_string()));
+                    }
+                }
+                if changed {
+                    let pins = self.pins();
+                    self.emit(Event::PinsChanged { pins });
+                    let storage = self.storage_summary();
+                    self.emit(Event::StorageChanged { storage });
+                }
+            }
+            Err(e) => self.log("warn", format!("reconcile pins after sync: {e}")),
+        }
     }
 
     pub(crate) fn reconcile_playlist_pins(&mut self) {

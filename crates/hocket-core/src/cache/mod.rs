@@ -1492,6 +1492,87 @@ mod tests {
         assert_eq!(caches.lyrics_invalidate("srv", "x2").unwrap(), 1);
     }
 
+    fn lyrics_search_rows(db: &Db, track: &str) -> i64 {
+        db.with_conn(|c| {
+            Ok(c.query_row(
+                "SELECT count(*) FROM lyrics_search WHERE track_id = ?1",
+                [track],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+    }
+
+    /// The LRU never takes a downloaded song's lyrics, nor their search
+    /// row: they are what that song has offline.
+    #[test]
+    fn downloaded_tracks_lyrics_outlast_the_budget() {
+        let (_dir, db, caches, clock, _server) = fixture();
+        db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO pin_tracks(server_id, target_kind, target_id, track_id, state) VALUES ('srv', 'track', 't', 't', 'done')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        caches
+            .lyrics_put("srv", "t", &lyrics("t", LyricsSource::Server))
+            .unwrap();
+        caches.set_lyrics_max_entries(1);
+        for i in 0..3 {
+            *clock.0.lock() += 1.0;
+            let id = format!("x{i}");
+            caches
+                .lyrics_put("srv", &id, &lyrics(&id, LyricsSource::Server))
+                .unwrap();
+        }
+        assert!(
+            caches
+                .lyrics_get("srv", "t", LyricsSource::Server)
+                .unwrap()
+                .is_some(),
+            "the downloaded song's lyrics stay"
+        );
+        assert_eq!(lyrics_search_rows(&db, "t"), 1, "and stay searchable");
+        assert!(caches
+            .lyrics_get("srv", "x0", LyricsSource::Server)
+            .unwrap()
+            .is_none());
+        assert_eq!(lyrics_search_rows(&db, "x0"), 0);
+        assert!(caches
+            .lyrics_get("srv", "x2", LyricsSource::Server)
+            .unwrap()
+            .is_some());
+    }
+
+    /// After a download job, the downloaded songs without lyrics get them
+    /// from the server, so they show offline.
+    #[tokio::test]
+    async fn downloads_keep_their_lyrics() {
+        let (_dir, db, caches, _clock, server) = fixture();
+        server
+            .set_lyrics_json(
+                "t",
+                include_str!("../subsonic/fixtures/lyrics_enhanced.json"),
+            )
+            .unwrap();
+        db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO pin_tracks(server_id, target_kind, target_id, track_id, state) VALUES ('srv', 'album', 'al', 't', 'done')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let provider: Arc<dyn Provider> = Arc::new(server.provider());
+        assert_eq!(caches.keep_download_lyrics(provider.clone()).await, 1);
+        assert!(caches.lyrics_get_any("srv", "t").unwrap().is_some());
+        assert!(lyrics_search_rows(&db, "t") > 0);
+        // Kept already: nothing more to fetch.
+        assert_eq!(caches.keep_download_lyrics(provider).await, 0);
+    }
+
     #[test]
     fn metadata_ttl() {
         let (_dir, _db, caches, clock, _server) = fixture();

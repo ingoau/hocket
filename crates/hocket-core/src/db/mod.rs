@@ -39,7 +39,8 @@ use crate::util::{now_ms, Clock};
 /// Changes since are forward migrations on top, so a version-13 database
 /// keeps its listening history: 14 shares play history between devices; 15
 /// indexes bare ids; 16 records download failures; 17 keeps album resume
-/// points one row per album.
+/// points one row per album; 18 records the server file each download was
+/// fetched from.
 pub const MIGRATIONS: &[(u32, &str, &str)] = &[
     (13, "0013_catalogue", include_str!("schema.sql")),
     (
@@ -62,10 +63,15 @@ pub const MIGRATIONS: &[(u32, &str, &str)] = &[
         "0017_album_resumes",
         include_str!("migrations/0017_album_resumes.sql"),
     ),
+    (
+        18,
+        "0018_pin_source_tags",
+        include_str!("migrations/0018_pin_source_tags.sql"),
+    ),
 ];
 
 /// Current schema version (the last migration number).
-pub const SCHEMA_VERSION: u32 = 17;
+pub const SCHEMA_VERSION: u32 = 18;
 
 /// Tables that are a cache of the server and may be dropped and re-synced.
 pub const MIRROR_TABLES: &[&str] = &[
@@ -77,14 +83,14 @@ pub const MIRROR_TABLES: &[&str] = &[
     "playlist_tracks",
     "capabilities",
     "image_cache",
-    "lyrics_cache",
-    "lyrics_search",
     "metadata_cache",
     "cache_entries",
     "catalogue",
 ];
 
 /// Tables that cannot be rebuilt from the server (backed up before migrating).
+/// Lyrics are fetched again on demand, but downloaded songs' lyrics must
+/// last offline (and stay searchable): a mirror rebuild keeps them.
 pub const DURABLE_TABLES: &[&str] = &[
     "accounts",
     "pins",
@@ -98,6 +104,8 @@ pub const DURABLE_TABLES: &[&str] = &[
     "settings",
     "filters",
     "automix_records",
+    "lyrics_cache",
+    "lyrics_search",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -806,7 +814,8 @@ mod tests {
             db.with_conn(|c| {
                 c.execute_batch(
                     r#"DROP TABLE album_resumes;
-                     DELETE FROM schema_version WHERE version = 17;
+                     ALTER TABLE pin_tracks DROP COLUMN source_tag;
+                     DELETE FROM schema_version WHERE version >= 17;
                      INSERT INTO saved_state VALUES ('album-resume:sc', '[]', 0);"#,
                 )?;
                 Ok(())
@@ -867,6 +876,36 @@ mod tests {
         }
         let e = Db::open(&path, dir.path()).unwrap_err();
         assert!(matches!(e, DbError::TooNew { found: 999, .. }));
+    }
+
+    /// Downloaded songs' lyrics must last offline: a mirror rebuild keeps
+    /// the lyrics and their search index.
+    #[test]
+    fn a_mirror_rebuild_keeps_lyrics() {
+        let db = Db::open_in_memory().unwrap();
+        db.with_conn(|c| {
+            c.execute_batch(
+                "INSERT INTO lyrics_cache(server_id, track_id, source, json, fetched_at, last_used_at) VALUES ('s', 't', 'server', '{}', 0, 0);
+                 INSERT INTO lyrics_search(server_id, track_id, source, body, lines) VALUES ('s', 't', 'server', 'la la', '[]');",
+            )?;
+            drop_mirror_tables(c)?;
+            Ok(())
+        })
+        .unwrap();
+        let (cached, found): (i64, i64) = db
+            .with_conn(|c| {
+                Ok((
+                    c.query_row("SELECT count(*) FROM lyrics_cache", [], |r| r.get(0))?,
+                    c.query_row(
+                        "SELECT count(*) FROM lyrics_search_fts WHERE lyrics_search_fts MATCH 'la'",
+                        [],
+                        |r| r.get(0),
+                    )?,
+                ))
+            })
+            .unwrap();
+        assert_eq!((cached, found), (1, 1));
+        assert!(!MIRROR_TABLES.contains(&"lyrics_cache"));
     }
 
     #[test]

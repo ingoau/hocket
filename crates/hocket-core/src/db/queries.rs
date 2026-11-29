@@ -1692,7 +1692,14 @@ impl Db {
                 "DELETE FROM play_relays WHERE history_id IN (SELECT id FROM play_history WHERE server_id = ?1)",
                 [account_id],
             )?;
-            for t in ["pins", "pin_tracks", "outbox", "play_history"] {
+            for t in [
+                "pins",
+                "pin_tracks",
+                "outbox",
+                "play_history",
+                "lyrics_cache",
+                "lyrics_search",
+            ] {
                 tx.execute(
                     &format!("DELETE FROM {t} WHERE server_id = ?1"),
                     [account_id],
