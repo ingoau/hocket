@@ -807,7 +807,8 @@ impl Actor {
                 engine,
                 picks,
                 generation,
-            } => self.on_autoplay_picks(engine, picks, generation),
+                offline_top_up,
+            } => self.on_autoplay_picks(engine, picks, generation, offline_top_up),
             Internal::ServerSearch { seq, results } => self.on_server_search(seq, results),
             Internal::LyricsFetched {
                 server_id,

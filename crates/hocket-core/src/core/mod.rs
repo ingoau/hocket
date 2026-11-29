@@ -165,6 +165,9 @@ pub enum Internal {
         engine: Box<AutoplayEngine>,
         picks: Vec<AutoplayPick>,
         generation: u32,
+        /// The server could not be reached: top the batch up from what
+        /// plays offline, seeded from these.
+        offline_top_up: Option<crate::autoplay::SeedInput>,
     },
     /// The server half of a two-batch search.
     ServerSearch {

@@ -1011,6 +1011,7 @@ impl Actor {
                     engine,
                     picks,
                     generation,
+                    offline_top_up: None,
                 },
             ));
             return;
@@ -1026,12 +1027,13 @@ impl Actor {
         let tx = self.tx.clone();
         self.spawn(async move {
             let mut engine = engine;
-            let picks = engine.next_batch(&source, &seeds, AUTOPLAY_BATCH).await;
+            let batch = engine.next_batch(&source, &seeds, AUTOPLAY_BATCH).await;
             let _ = tx.send(crate::core::ActorMsg::Internal(
                 crate::core::Internal::Autoplay {
                     engine,
-                    picks,
+                    picks: batch.picks,
                     generation,
+                    offline_top_up: batch.unreachable.then_some(seeds),
                 },
             ));
         });
@@ -1040,9 +1042,23 @@ impl Actor {
     pub(crate) fn on_autoplay_picks(
         &mut self,
         engine: Box<crate::autoplay::AutoplayEngine>,
-        picks: Vec<crate::autoplay::AutoplayPick>,
+        mut picks: Vec<crate::autoplay::AutoplayPick>,
         generation: u32,
+        offline_top_up: Option<crate::autoplay::SeedInput>,
     ) {
+        if let Some(seeds) = offline_top_up.filter(|_| generation == self.autoplay_generation) {
+            // The server could not be reached: fill the rest of the batch
+            // from what plays without it, as when offline.
+            let short = (AUTOPLAY_BATCH as usize).saturating_sub(picks.len());
+            if short > 0 {
+                let extra = self.offline_autoplay_picks(&seeds, &engine.exclusion_ids(), short);
+                for p in extra {
+                    if !picks.iter().any(|q| q.track.id == p.track.id) {
+                        picks.push(p);
+                    }
+                }
+            }
+        }
         self.autoplay = Some(engine);
         if let Some(a) = &self.autoplay {
             let _ = self.db.saved_state_set(

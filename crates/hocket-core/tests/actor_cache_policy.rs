@@ -206,6 +206,51 @@ async fn offline_autoplay_picks_what_plays_offline() {
     t.core.shutdown().await;
 }
 
+/// Online, but the server doesn't answer: the chain stops at its first
+/// network error and the batch comes from what plays offline, instead of
+/// waiting out a timeout for every seed and provider.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn autoplay_on_an_unreachable_server_picks_what_plays_offline() {
+    let t = started("unreachable-autoplay", 6).await;
+    read_whole(&t, "t0").await;
+    pin(&t, "t3").await;
+    t.run(Command::PlayTracks {
+        tracks: TrackRef::list(&t.server_id, ["t0"]),
+        start_index: 0,
+        label: "One".into(),
+        shuffle: false,
+        start_position_ms: 0,
+    })
+    .await;
+    t.server.set_offline(true);
+    t.run(Command::SetAutoplay { enabled: true }).await;
+    t.run_for(500.0).await;
+    t.run(Command::Next).await;
+    t.run_for(1000.0).await;
+    let q = t.queue().await;
+    let current = q.current.clone().expect("autoplay continued");
+    assert_eq!(current.track.id, "t3");
+    match &current.item.source {
+        QueueSource::Autoplay { reason, .. } => assert_eq!(reason, "Available offline"),
+        other => panic!("{other:?}"),
+    }
+    let asked: usize = [
+        "getSimilarSongs2",
+        "getRandomSongs",
+        "getTopSongs",
+        "getSonicSimilarTracks",
+    ]
+    .iter()
+    .map(|e| t.server.calls_to(e))
+    .sum();
+    assert!(
+        asked <= 2,
+        "one failed call per batch: {:?}",
+        t.server.calls()
+    );
+    t.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn playback_records_skips_and_autoplay_picks_for_eviction() {
     let t = started("signals", 4).await;
