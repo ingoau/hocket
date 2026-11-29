@@ -198,13 +198,20 @@ class CoreStreamDataSourceFactory(
 }
 
 /**
- * `DefaultLoadErrorHandlingPolicy`, except that core stream failures a retry cannot fix fail at once:
- * an unknown/expired token (the core must resolve a fresh one), an offset past an end the server will
- * not name (the core reads one it knows as end of input), and a core
- * that has shut down. Media3's default retries everything but `FileNotFoundException`-typed errors,
- * which would re-open an expired token three times. A handle the core closed under the player
- * (idle for ten minutes while the player's buffer was full, or reaped) is retried: the retry opens a
- * fresh handle at the same position, which the cache serves.
+ * `DefaultLoadErrorHandlingPolicy`, except that core stream failures a loader retry cannot fix, or
+ * that another layer already retries, fail at once:
+ * - an unknown/expired token (the core must resolve a fresh one), an offset past an end the server
+ *   will not name (the core reads one it knows as end of input), and a core that has shut down.
+ *   Media3's default retries everything but `FileNotFoundException`-typed errors, which would
+ *   re-open an expired token three times.
+ * - the server unreachable ([CoreStreamException.Kind.Network], [CoreStreamException.Kind.NoServer]).
+ *   The core's playback read already asks the server again until it has gone `UPSTREAM_WAIT`
+ *   without a byte, and [ExoBackend] re-prepares on a time budget after that; a loader retry on top
+ *   would open a new handle that waits all over again, several times per re-prepare.
+ *
+ * A handle the core closed under the player (idle for ten minutes while the player's buffer was
+ * full, or reaped) is retried: the retry opens a fresh handle at the same position, which the cache
+ * serves.
  */
 class CoreStreamLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
@@ -217,6 +224,8 @@ class CoreStreamLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
             CoreStreamException.Kind.UnknownToken,
             CoreStreamException.Kind.RangeNotSatisfiable,
             CoreStreamException.Kind.ShutDown,
+            CoreStreamException.Kind.Network,
+            CoreStreamException.Kind.NoServer,
         )
 
         fun coreStreamFailure(e: Throwable?): CoreStreamException? {
