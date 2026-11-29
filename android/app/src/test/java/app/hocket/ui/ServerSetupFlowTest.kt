@@ -41,9 +41,7 @@ class ServerSetupFlowTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.url") == 0 }
         compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.continue") == 1 }
         compose.onNodeWithTag("setup.continue").performScrollTo().performClick()
-        // "Add another source?": not now.
-        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.done") == 1 }
-        compose.onNodeWithTag("setup.done").performClick()
+        // One source per install: Continue goes straight into the app.
         compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("home.screen") == 1 }
         compose.onNodeWithTag("home.screen").assertIsDisplayed()
     }
@@ -111,64 +109,25 @@ class ServerSetupFlowTest {
     }
 
     @Test
-    fun addAccountFromSettingsOffersEverySourceAndYouTubeMusicReachesItsStep() {
-        val core = TestCore(startWithServer = true, startPlaying = false)
+    fun whereIsYourMusicOffersNavidromeOrYouTubeMusicAndAnonymousEndsOnItsSummary() {
+        val core = TestCore(startWithServer = false, startPlaying = false)
         compose.setThemedContent(core) { AppRoot(core.client) }
         core.start()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm") == 1 }
+        compose.onNodeWithTag("setup.start").assertIsDisplayed()
+        // YouTube Music: its sign-in step; its Cancel comes back to the choice.
+        compose.onNodeWithTag("setup.ytm").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm.signIn") == 1 }
+        compose.onNodeWithTag("setup.ytm.back").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.start") == 1 }
+        compose.onNodeWithTag("setup.ytm").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm.anonymous") == 1 }
+        compose.onNodeWithTag("setup.ytm.anonymous").performClick()
+        // Its summary (who is signed in: nobody), then straight into the app: no second source.
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm.who") == 1 }
+        compose.onNodeWithTag("setup.continue").performScrollTo().performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("home.screen") == 1 }
-        try {
-            app.hocket.ui.screens.setup.SetupRequests.addAccount()
-            // The kinds of source first, not straight into Navidrome's form; pairing is first-run only.
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.add.ytm") == 1 }
-            compose.onNodeWithTag("setup.add.navidrome").assertIsDisplayed()
-            compose.onNodeWithTag("setup.add.ytm").assertIsDisplayed()
-            assertEquals(0, compose.onAllNodesWithTagCount("setup.url"))
-            assertEquals(0, compose.onAllNodesWithTagCount("setup.device"))
-            // YouTube Music: its sign-in step; its Cancel comes back to the choice.
-            compose.onNodeWithTag("setup.add.ytm").performClick()
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm.signIn") == 1 }
-            compose.onNodeWithTag("setup.ytm.anonymous").assertIsDisplayed()
-            compose.onNodeWithTag("setup.ytm.back").performClick()
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.add.navidrome") == 1 }
-            // Navidrome: the existing form, whose Cancel goes back to the app.
-            compose.onNodeWithTag("setup.add.navidrome").performClick()
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.url") == 1 }
-            compose.onNodeWithTag("setup.cancel").performScrollTo().performClick()
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("home.screen") == 1 }
-            // Cancel on the choice itself goes back to the app too.
-            app.hocket.ui.screens.setup.SetupRequests.addAccount()
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.add.cancel") == 1 }
-            compose.onNodeWithTag("setup.add.cancel").performClick()
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("home.screen") == 1 }
-            assertEquals(false, app.hocket.ui.screens.setup.SetupRequests.adding.value)
-        } finally {
-            app.hocket.ui.screens.setup.SetupRequests.done()
-        }
-    }
-
-    @Test
-    fun youTubeMusicAddedFromSettingsEndsOnItsOwnSummaryNotTheOldAccounts() {
-        val core = TestCore(startWithServer = true, startPlaying = false)
-        compose.setThemedContent(core) { AppRoot(core.client) }
-        core.start()
-        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("home.screen") == 1 }
-        try {
-            app.hocket.ui.screens.setup.SetupRequests.addAccount()
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.add.ytm") == 1 }
-            compose.onNodeWithTag("setup.add.ytm").performClick()
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm.anonymous") == 1 }
-            compose.onNodeWithTag("setup.ytm.anonymous").performClick()
-            // The new YouTube Music account's summary (who is signed in: nobody), never the Navidrome
-            // one that was already there, whose "Use a different server" would remove it.
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm.who") == 1 }
-            compose.onNodeWithTag("setup.continue").performScrollTo().performClick()
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.done") == 1 }
-            compose.onNodeWithTag("setup.done").performClick()
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("home.screen") == 1 }
-            assertEquals(false, app.hocket.ui.screens.setup.SetupRequests.adding.value)
-        } finally {
-            app.hocket.ui.screens.setup.SetupRequests.done()
-        }
+        assertEquals(app.hocket.core.api.AccountKind.YoutubeMusic, core.client.account.value?.kind)
     }
 
     private fun textOf(tag: String): String =

@@ -82,7 +82,7 @@ export function BareTitleBar() {
 }
 
 function SearchBox() {
-  const serverId = useApp((s) => s.accounts[0]?.id);
+  const serverId = useApp((s) => s.account?.id);
   const focusNonce = useApp((s) => s.searchFocusNonce);
   const navigate = useApp((s) => s.navigate);
   const serverBatch = useApp((s) => s.lastServerSearch);
@@ -269,8 +269,8 @@ function JobsIndicator() {
   const jobs = useApp((s) => s.jobs);
   const problems = useApp((s) => s.problems);
   const sync = useApp((s) => s.syncProgress);
-  const servers = useApp((s) => s.accounts);
-  // Library syncs are summarised per server (last result only), not listed one row per run.
+  const server = useApp((s) => s.account);
+  // Library syncs are summarised as one row (last result only), not listed one row per run.
   const others = jobs.filter((j) => j.kind !== "librarySync");
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -283,7 +283,7 @@ function JobsIndicator() {
   const setSetting = useApp((s) => s.setSetting);
   // Out of reach with the network up for a while: a quiet mark on the icon, the server's row says which.
   const unreachableIds = useUnreachableIds();
-  const unreachable = servers.find((a) => unreachableIds.includes(a.id));
+  const unreachable = server && unreachableIds.includes(server.id) ? server : undefined;
   const popover = usePresence<true, HTMLDivElement>(open || undefined);
   useEffect(() => {
     if (!open) return;
@@ -310,8 +310,8 @@ function JobsIndicator() {
             <span className="grow">{t("settings.offlineMode")}</span>
             <Switch checked={offlineMode} onChange={(checked) => setSetting(SK.networkOfflineMode, checked)} aria-label={t("settings.offlineMode")} data-testid="jobs-offline-mode" />
           </div>
-          {servers.map((server) => <SyncRow key={server.id} server={server} job={jobs.filter((j) => j.kind === "librarySync").sort((a, b) => b.createdAt - a.createdAt)[0]} sync={sync} unreachable={unreachableIds.includes(server.id)} />)}
-          {!servers.length && !others.length && !problems.length ? <div className="item muted">{t("jobs.idle")}</div> : null}
+          {server ? <SyncRow server={server} job={jobs.filter((j) => j.kind === "librarySync").sort((a, b) => b.createdAt - a.createdAt)[0]} sync={sync} unreachable={!!unreachable} /> : null}
+          {!server && !others.length && !problems.length ? <div className="item muted">{t("jobs.idle")}</div> : null}
           {others.length ? <div className="section-title">{t("jobs.jobsHeading")}</div> : null}
           {others.slice(0, 20).map((j: Job) => (
             <div key={j.id} className="item" data-testid="job-row">
@@ -386,7 +386,7 @@ function SyncRow({ server, job, sync, unreachable }: { server: AccountInfo; job:
           <div className="small muted truncate">{supporting}{unreachable ? <span data-testid="server-unreachable" style={{ color: "var(--warn)" }}>{` · ${t("settings.serverUnreachable")}`}</span> : null}</div>
         </div>
         {!active && failed ? <button type="button" className="btn sm ghost" onClick={() => dispatch({ type: "retryJob", data: { id: unsuccessful.id } })}>{t("jobs.retry")}</button>
-          : !active ? <button type="button" className="btn icon sm ghost" aria-label={t("sync.now")} title={t("sync.now")} data-testid="sync-now" onClick={() => dispatch({ type: "syncLibrary", data: { account_id: server.id, full: false } })}><Icon name="sync" size={16} /></button>
+          : !active ? <button type="button" className="btn icon sm ghost" aria-label={t("sync.now")} title={t("sync.now")} data-testid="sync-now" onClick={() => dispatch({ type: "syncLibrary", data: { full: false } })}><Icon name="sync" size={16} /></button>
           : active.state === "paused" ? <button type="button" className="btn sm ghost" onClick={() => dispatch({ type: "resumeJob", data: { id: active.id } })}>{t("jobs.resume")}</button>
           : active.cancellable ? <button type="button" className="btn sm ghost" onClick={() => dispatch({ type: "cancelJob", data: { id: active.id } })}>{t("jobs.cancel")}</button>
           : null}

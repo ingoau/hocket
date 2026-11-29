@@ -1305,12 +1305,12 @@ impl Actor {
                 .map(|i| i.track.clone())
                 .collect(),
         };
-        // On the first song's account; songs from another account are refused.
-        let Some(server_id) = refs.first().map(|t| t.source.clone()) else {
+        // On the account; songs from another source are refused.
+        if refs.is_empty() {
             self.toast("Nothing to save", None);
             return;
-        };
-        self.create_playlist(server_id, name, refs);
+        }
+        self.create_playlist(name, refs);
     }
 
     // -- undo -------------------------------------------------------------------
@@ -1540,8 +1540,8 @@ impl Actor {
         }
     }
 
-    /// A bare track id from a UI target, named by its account: the
-    /// highest-priority account whose mirror has it, else `fallback`.
+    /// A bare track id from a UI target, named by its source: the mirror's
+    /// row, else `fallback`.
     pub(crate) fn ref_for_id(&self, id: &str, fallback: &str) -> TrackRef {
         self.db
             .ref_for_id(id)
@@ -1550,11 +1550,10 @@ impl Actor {
             .unwrap_or_else(|| TrackRef::new(fallback, id))
     }
 
-    /// Platforms name a list's tracks by one account: the unified library's
-    /// (the session's account) or none. A track the named account's mirror
-    /// doesn't have is the one the account that has it means.
+    /// Platforms name a list's tracks by the account's source or none. A
+    /// track named without one is the mirror's.
     pub(crate) fn fix_refs(&self, refs: &mut [TrackRef]) {
-        if self.accounts.len() < 2 && refs.iter().all(|t| !t.source.is_empty()) {
+        if refs.iter().all(|t| !t.source.is_empty()) {
             return;
         }
         let known: HashSet<TrackRef> = self
@@ -1574,12 +1573,11 @@ impl Actor {
         }
     }
 
-    /// The library a list query covers: every account (the unified library,
-    /// one row per dedup group) for none, else the one named (the source
-    /// filter chip).
+    /// The library a list query covers: the account named (or every row,
+    /// for none).
     pub(crate) fn library_scope(&self, server_id: String) -> String {
         // A YouTube Music account's library lives under its source (`ytm`).
-        match self.accounts.get(&server_id) {
+        match self.account_with_id(&server_id) {
             Some(a) => a.info.source.clone(),
             None => server_id,
         }

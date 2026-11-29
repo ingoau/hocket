@@ -31,4 +31,30 @@ test.describe("first run", () => {
     await expect(page.getByTestId("setup-error")).toContainText("Wrong username or password");
     await expect(page.getByTestId("setup")).toBeVisible();
   });
+
+  test("logging out confirms what goes, then returns to setup", async ({ hocket }) => {
+    const { page } = hocket;
+    await completeSetup(page);
+    await page.getByTestId("nav-settings").click();
+    await page.getByTestId("settings-nav-general").click();
+    // One account, no way to add another beside it.
+    await expect(page.getByTestId("server-row")).toHaveCount(1);
+    await page.getByTestId("account-logout").click();
+    const dialog = page.getByTestId("dialog-confirm");
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("Log out of");
+    // The fake starts with downloaded albums: the dialog says how many songs go, and their size.
+    await expect(dialog).toContainText(/\d+ downloaded songs \([\d.]+ [KMG]?B\) will be deleted/);
+    await expect(dialog).not.toContainText("haven't reached the server");
+    // Cancel keeps everything.
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("app")).toBeVisible();
+    await page.getByTestId("account-logout").click();
+    await dialog.getByRole("button", { name: "Log out" }).click();
+    await expect(page.getByTestId("setup")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("setup-sources")).toBeVisible();
+    expect(((await page.evaluate(() => window.hocket.query({ type: "account" }))) as { data?: unknown }).data).toBeUndefined();
+    // And setup works again.
+    await completeSetup(page);
+  });
 });

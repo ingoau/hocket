@@ -187,16 +187,9 @@ impl Actor {
         self.engine_input(Input::PushPlays { batch, plays });
     }
 
-    /// The sources (account ids) this device keeps plays of, sorted.
+    /// The source this device keeps plays of.
     fn play_sources(&self) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .accounts
-            .iter()
-            .map(|a| a.info.source.clone())
-            .collect();
-        out.sort();
-        out.dedup();
-        out
+        self.account_source().into_iter().collect()
     }
 
     fn load_play_marks(&self) -> Marks {

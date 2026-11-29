@@ -31,8 +31,8 @@ test("album resume", async () => {
     await completeSetup(page);
     await page.addStyleTag({ content: '[data-testid="toasts"], [data-testid="dev-banner"] { display: none !important; }' });
     await resizeWindow(app, page, 1280, 800);
-    const servers = (await page.evaluate(() => window.hocket.query({ type: "accounts" }))) as { data: AccountInfo[] };
-    const serverId = servers.data[0]!.id;
+    const servers = (await page.evaluate(() => window.hocket.query({ type: "account" }))) as { data: AccountInfo };
+    const serverId = servers.data.id;
     const albumId = "al-1";
     await page.evaluate(({ serverId, albumId }) => window.hocket.dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "album", data: { id: albumId } }, label: "Album", sort: "default", tracks: [] }, startIndex: 0, shuffle: false, saveOutgoing: false } } }), { serverId, albumId });
     await page.evaluate(() => window.hocket.dispatch({ type: "next" }));

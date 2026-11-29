@@ -92,15 +92,12 @@ function Prompt({ title, label, initial, confirmLabel, onConfirm }: { title: str
 
 function NewPlaylist({ tracks, initial }: { tracks: TrackRef[]; initial?: string }) {
   const close = useApp((s) => s.closeDialog);
-  const accounts = useApp((s) => s.accounts);
+  const signedIn = useApp((s) => !!s.account);
   const [value, setValue] = useState(initial ?? "");
-  // The songs' own account when they share one, else the first account.
-  const sources = [...new Set(tracks.map((r) => r.source))];
-  const [account, setAccount] = useState(sources.length === 1 && accounts.some((a) => a.id === sources[0]) ? sources[0]! : (accounts[0]?.id ?? ""));
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!value.trim() || !account) return;
-    bridge().dispatch({ type: "createPlaylist", data: { account_id: account, name: value.trim(), tracks } });
+    if (!value.trim() || !signedIn) return;
+    bridge().dispatch({ type: "createPlaylist", data: { name: value.trim(), tracks } });
     close();
   };
   return (
@@ -110,14 +107,6 @@ function NewPlaylist({ tracks, initial }: { tracks: TrackRef[]; initial?: string
         {t("dialog.playlistName")}
         <input className="input" value={value} onChange={(e) => setValue(e.target.value)} data-testid="prompt-input" />
       </label>
-      {accounts.length > 1 ? (
-        <label>
-          {t("dialog.playlistOn")}
-          <select className="input" value={account} onChange={(e) => setAccount(e.target.value)} data-testid="new-playlist-account">
-            {accounts.map((a) => <option key={a.id} value={a.id}>{a.name || a.url}</option>)}
-          </select>
-        </label>
-      ) : null}
       <div className="buttons">
         <button type="button" className="btn" onClick={close}>{t("dialog.cancel")}</button>
         <button type="submit" className="btn primary" disabled={!value.trim()}>{t("dialog.ok")}</button>

@@ -58,22 +58,21 @@ impl Actor {
         if self.is_offline() {
             return true;
         }
-        let Some(a) = self.accounts.for_source(source) else {
+        let Some(a) = self.account_for(source) else {
             return false;
         };
         if a.info.reachable || a.probing {
             return false;
         }
-        let id = a.info.id.clone();
         let now = self.now();
         if now - self.art_probe_at >= ART_REPROBE_MS {
             self.art_probe_at = now;
-            self.probe_account(&id);
+            self.probe_account();
         }
         true
     }
 
-    /// Covers and lyrics of every account's downloads that are not kept
+    /// Covers and lyrics of the account's downloads that are not kept
     /// yet, in the background. They wait with the downloads (offline, or on
     /// a metered connection with `downloads.wifiOnly`).
     pub(crate) fn keep_download_covers(&mut self) {
@@ -81,23 +80,20 @@ impl Actor {
             return;
         }
         let sizes = crate::cache::download_cover_sizes(self.cfg.platform);
-        for sid in self.accounts.ids() {
-            if self
-                .accounts
-                .for_source(&sid)
-                .is_some_and(|a| !a.info.reachable && !a.probing)
-            {
-                continue; // its probe's success starts it
-            }
-            let Some(provider) = self.provider_for(&sid) else {
-                continue;
-            };
-            let caches = self.caches.clone();
-            self.spawn(async move {
-                caches.keep_download_covers(provider.clone(), sizes).await;
-                caches.keep_download_lyrics(provider).await;
-            });
+        let Some(a) = self.account.as_ref() else {
+            return;
+        };
+        if !a.info.reachable && !a.probing {
+            return; // its probe's success starts it
         }
+        let Some(provider) = a.provider.clone() else {
+            return;
+        };
+        let caches = self.caches.clone();
+        self.spawn(async move {
+            caches.keep_download_covers(provider.clone(), sizes).await;
+            caches.keep_download_lyrics(provider).await;
+        });
     }
 
     /// Playable with no network: downloaded, or complete in the stream

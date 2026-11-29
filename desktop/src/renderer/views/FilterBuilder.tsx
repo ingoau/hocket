@@ -147,8 +147,8 @@ type Path = number[];
 export function FilterBuilder({ id, embedded = false }: { id: string; embedded?: boolean }) {
   const filters = useApp((s) => s.filters);
   const navigate = useApp((s) => s.navigate);
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
-  const nativeApi = useApp((s) => s.accounts[0]?.capabilities.nativeApi ?? false);
+  const serverId = useApp((s) => s.account?.id ?? "");
+  const nativeApi = useApp((s) => s.account?.capabilities.nativeApi ?? false);
   const existing = filters.find((f) => f.id === id);
   const [filter, setFilter] = useState<Filter>(() => existing ?? { id: `flt-${Date.now().toString(36)}`, name: "", root: { type: "all", data: [{ type: "rule", data: defaultRule() }] }, sort: "title", descending: false, limit: undefined });
   const [preview, setPreview] = useState<FilterPreview | undefined>(undefined);

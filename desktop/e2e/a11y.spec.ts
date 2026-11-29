@@ -223,7 +223,7 @@ test.describe("axe: no violations anywhere", () => {
       await expectNoViolations(page, `${theme} add-to-playlist picker`);
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("playlist-submenu")).toHaveCount(0);
-      // Prompt dialog (new playlist), confirmation dialog (remove server), sleep timer, Connect, track info.
+      // Prompt dialog (new playlist), confirmation dialog (log out), sleep timer, Connect, track info.
       await openPlace(page, "playlists");
       await page.getByRole("button", { name: "New playlist" }).click();
       await expect(page.getByTestId("dialog-newPlaylist")).toBeVisible();
@@ -231,7 +231,7 @@ test.describe("axe: no violations anywhere", () => {
       await page.keyboard.press("Escape");
       await page.getByTestId("nav-settings").click();
       await page.getByTestId("settings-nav-general").click();
-      await page.getByTestId("server-row").getByRole("button", { name: "Remove server" }).click();
+      await page.getByTestId("account-logout").click();
       await expect(page.getByTestId("dialog-confirm")).toBeVisible();
       await expectNoViolations(page, `${theme} confirmation dialog`);
       await page.keyboard.press("Escape");

@@ -99,7 +99,7 @@ class CoreClientTest {
         client.requestSnapshot()
         runCurrent()
         assertTrue(client.started.value)
-        assertNotNull(client.server.value)
+        assertNotNull(client.account.value)
         assertNotNull(client.nowPlaying.value)
         assertTrue(client.isPlaying.value)
         assertTrue(client.savedQueues.value.isNotEmpty())

@@ -120,13 +120,33 @@ export function safeArtworkId(id: string): string {
   return clean || "_";
 }
 
+/**
+ * YouTube Music, anonymous or signed in. The fake has no YouTube Music library (search, home
+ * and the catalogue are the real core's).
+ */
+function ytmAccount(signedIn: boolean): AccountInfo {
+  return {
+    id: signedIn ? "UCfakeChannel" : "ytm:anon",
+    kind: "youtubeMusic",
+    source: "ytm",
+    features: { librarySync: signedIn, search: true, browse: true, stream: true, download: false, transcode: false, coverArt: true, star: signedIn, rate: false, playlists: signedIn, smartPlaylists: false, reportPlay: signedIn, lyrics: true, radio: true, homeShelves: true, share: true, libraryEdit: signedIn },
+    url: "https://music.youtube.com",
+    username: signedIn ? "Test User" : "",
+    name: signedIn ? "YouTube Music (Test User)" : "YouTube Music",
+    capabilities: { serverVersion: undefined, openSubsonic: false, extensions: [], transcodeOffset: false, formPost: false, songLyrics: false, sonicSimilarity: false, apiKeyAuthentication: false, transcodingExtension: false, nativeApi: false, meetsFloor: false },
+    lastSync: undefined,
+    reachable: true,
+  };
+}
+
 export class FakeCore implements CoreHandle {
   readonly kind = "fake" as const;
   private listeners = new Set<(e: Event) => void>();
   private readonly config: CoreConfig;
   private readonly opts: Required<FakeOptions>;
   private lib: FakeLibrary | undefined;
-  private servers: AccountInfo[] = [];
+  /** The one account this install is signed in to. */
+  private account: AccountInfo | undefined;
   private identity!: IdentityInfo;
   private coordinatorInvites: CoordinatorInviteInfo[] = [];
   private coordinatorYtm: string | undefined;
@@ -161,6 +181,8 @@ export class FakeCore implements CoreHandle {
   private shortcutOverrides = new Map<string, string | undefined>();
   private actionOrders = new Map<string, string[]>();
   private pins: Pin[] = [];
+  /** Changes not yet sent to the server (tests set it; the fake sends everything at once). */
+  unsentChanges = 0;
   private filters: Filter[] = [];
   private lyricsOffsets = new Map<string, number>();
   private externalLyrics = false;
@@ -214,8 +236,9 @@ export class FakeCore implements CoreHandle {
     void SEEK_STEP_MS;
     if (existsSync(stateFile) && process.env.HOCKET_FAKE_CORE_FRESH !== "1") {
       try {
-        const saved = JSON.parse(readFileSync(stateFile, "utf8")) as { server?: { url: string; username: string; name: string } };
+        const saved = JSON.parse(readFileSync(stateFile, "utf8")) as { server?: { url: string; username: string; name: string }; ytm?: { signedIn: boolean } };
         if (saved.server) this.addServer(saved.server.url, saved.server.username, saved.server.name, true);
+        else if (saved.ytm) this.account = ytmAccount(saved.ytm.signedIn);
       } catch {
         /* ignore corrupt state */
       }
@@ -294,38 +317,27 @@ export class FakeCore implements CoreHandle {
         this.powerSave = cmd.data.enabled;
         this.refreshSaver();
         return;
-      case "addAccount": {
-        if (cmd.data.setup.type === "youtubeMusic") {
-          this.addYoutubeMusic(!!cmd.data.setup.data.cookies);
+      case "signIn": {
+        const setup = cmd.data.setup;
+        if (setup.type === "youtubeMusic") {
+          const signedIn = !!setup.data.cookies;
+          if (!this.maySignIn("youtubeMusic", signedIn ? "UCfakeChannel" : "ytm:anon")) return;
+          this.addYoutubeMusic(signedIn);
           return;
         }
-        const a = cmd.data.setup.data;
+        const a = setup.data;
         const id = accountIdFor(a.url, a.username);
-        if (this.lib && this.servers.length && !this.servers.some((s) => s.id === id) && /^https?:\/\//.test(a.url)) {
-          // Another account beside the first (the New playlist dialog's account choice). The
-          // fake keeps one library, the first account's; the new one lists nothing.
-          const first = this.servers[0]!;
-          this.servers = [...this.servers, { ...first, id, source: id, url: a.url, username: a.username, name: a.name ?? new URL(a.url).host, priority: this.servers.length, lastSync: undefined }];
-          this.emit({ type: "accountsChanged", data: { accounts: this.servers } });
+        if (!this.maySignIn("navidrome", id)) return;
+        if (this.account?.id === id && this.lib) {
+          // Re-authentication (a changed password): the data stays.
+          this.emitAccount();
           return;
         }
         this.addServer(a.url, a.username, a.name ?? new URL(a.url).host, false);
         return;
       }
-      case "reorderAccounts": {
-        const order = cmd.data.account_ids;
-        this.servers = [...this.servers].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)).map((a, i) => ({ ...a, priority: i }));
-        this.emit({ type: "accountsChanged", data: { accounts: this.servers } });
-        return;
-      }
-      case "removeAccount":
-        this.servers = this.servers.filter((s) => s.id !== cmd.data.account_id);
-        this.lib = undefined;
-        // Like the core: its syncs must not read as the next server's.
-        this.jobs = this.jobs.filter((j) => j.kind !== "librarySync");
-        this.emitJobs();
-        this.emit({ type: "accountsChanged", data: { accounts: this.servers } });
-        this.persistServer(undefined);
+      case "signOut":
+        this.signOut();
         return;
       case "probeAccount":
       case "syncLibrary":
@@ -390,7 +402,7 @@ export class FakeCore implements CoreHandle {
       case "resumeAlbum": {
         const p = this.albumResumes.find((x) => x.albumId === cmd.data.album_id);
         const album = this.lib?.albums.find((x) => x.id === cmd.data.album_id);
-        const ctx: QueueContext = { source: this.servers[0]?.id ?? "", kind: { type: "album" as const, data: { id: cmd.data.album_id } }, label: album?.name ?? "", sort: "default" as const, tracks: [] };
+        const ctx: QueueContext = { source: this.account?.id ?? "", kind: { type: "album" as const, data: { id: cmd.data.album_id } }, label: album?.name ?? "", sort: "default" as const, tracks: [] };
         if (!p) this.playContext(ctx, 0, false, true);
         else {
           this.playContext(ctx, p.trackIndex, false, true);
@@ -1101,7 +1113,7 @@ export class FakeCore implements CoreHandle {
   private snapshot(): Snapshot {
     return {
       identity: this.identity,
-      accounts: this.servers,
+      account: this.account,
       session: this.sessionDocument(),
       queue: this.queueView(),
       transport: this.transport,
@@ -1122,11 +1134,11 @@ export class FakeCore implements CoreHandle {
   }
 
   private sessionDocument(): SessionDocument | undefined {
-    if (!this.servers[0]) return undefined;
+    if (!this.account) return undefined;
     return {
       schemaVersion: 1,
       sessionId: "fake-session",
-      scope: `${this.servers[0].id}:${this.servers[0].username}`,
+      scope: `${this.account.id}:${this.account.username}`,
       revision: this.session.revision,
       updatedAt: Date.now(),
       context: this.session.context,
@@ -1142,28 +1154,56 @@ export class FakeCore implements CoreHandle {
   }
 
   // ---- Servers and sync ------------------------------------------------
+  private emitAccount(): void {
+    this.emit({ type: "accountChanged", data: { account: this.account } });
+  }
+
   /**
-   * YouTube Music, anonymous or signed in: an account of its own after any other. The fake has
-   * no YouTube Music library (search, home and the catalogue are the real core's).
+   * Like the core: while signed in, only the same account (re-authentication) may sign in, or
+   * anonymous YouTube Music may move to a Google account. Anything else is refused.
    */
+  private maySignIn(kind: AccountInfo["kind"], id: string): boolean {
+    const current = this.account;
+    if (!current || current.id === id) return true;
+    if (kind === "youtubeMusic" && current.kind === "youtubeMusic" && current.id === "ytm:anon") return true;
+    const message = `You're signed in to ${current.name}. Log out first to use another account.`;
+    this.toast(message);
+    this.emit({ type: "error", data: { kind: "auth", message, detail: undefined, account_id: id } });
+    return false;
+  }
+
+  /** Log out: everything account-scoped goes (the library, pins and downloads, the queue, history); device settings stay. */
+  private signOut(): void {
+    this.account = undefined;
+    this.lib = undefined;
+    this.cache = new FakeStreamCache();
+    this.pins = [];
+    this.filters = [];
+    this.playHistory = [];
+    this.savedQueues = [];
+    this.stash = [];
+    this.snoozes.clear();
+    this.albumResumes = [];
+    this.undoStack = [];
+    this.redoStack = [];
+    this.unsentChanges = 0;
+    this.session = { list: [], ptr: 0, shuffle: false, repeat: "off", autoplay: true, revision: this.session.revision + 1 };
+    this.transport = { ...this.transport, position: { positionMs: 0, takenAt: Date.now(), rate: 1, isPlaying: false }, playedMs: 0 };
+    this.resumeOffer = undefined;
+    this.jobs = [];
+    this.problems = [];
+    this.persistState({});
+    this.emit({ type: "snapshot", data: { snapshot: this.snapshot() } });
+    this.emitAccount();
+    this.emit({ type: "storageChanged", data: { storage: this.storage() } });
+  }
+
+  /** Signs in to YouTube Music (anonymous to Google keeps nothing here: the fake has no YouTube Music data). */
   private addYoutubeMusic(signedIn: boolean): void {
-    const id = signedIn ? "UCfakeChannel" : "ytm:anon";
     this.later(300, () => {
-      const account: AccountInfo = {
-        id,
-        kind: "youtubeMusic",
-        priority: this.servers.length,
-        source: "ytm",
-        features: { librarySync: signedIn, search: true, browse: true, stream: true, download: false, transcode: false, coverArt: true, star: signedIn, rate: false, playlists: signedIn, smartPlaylists: false, reportPlay: signedIn, lyrics: true, radio: true, homeShelves: true, share: true, libraryEdit: signedIn },
-        url: "https://music.youtube.com",
-        username: signedIn ? "Test User" : "",
-        name: signedIn ? "YouTube Music (Test User)" : "YouTube Music",
-        capabilities: { serverVersion: undefined, openSubsonic: false, extensions: [], transcodeOffset: false, formPost: false, songLyrics: false, sonicSimilarity: false, apiKeyAuthentication: false, transcodingExtension: false, nativeApi: false, meetsFloor: false },
-        lastSync: undefined,
-        reachable: true,
-      };
-      this.servers = [...this.servers.filter((s) => s.kind !== "youtubeMusic"), account];
-      this.emit({ type: "accountsChanged", data: { accounts: this.servers } });
+      this.account = ytmAccount(signedIn);
+      this.persistState({ ytm: { signedIn } });
+      this.emitAccount();
     });
   }
 
@@ -1185,7 +1225,6 @@ export class FakeCore implements CoreHandle {
     const server: AccountInfo = {
       id,
       kind: "navidrome",
-      priority: 0,
       source: id,
       features: { librarySync: true, search: true, browse: true, stream: true, download: true, transcode: true, coverArt: true, star: true, rate: true, playlists: true, smartPlaylists: true, reportPlay: true, lyrics: true, radio: true, homeShelves: false, share: true },
       url,
@@ -1195,7 +1234,7 @@ export class FakeCore implements CoreHandle {
       lastSync: undefined,
       reachable: true,
     };
-    this.servers = [server];
+    this.account = server;
     this.lib = generateLibrary(id, this.opts.seed, this.opts.trackCount);
     this.cache = new FakeStreamCache(this.lib.tracks);
     // The seeded cache respects the budget, like one the core has been keeping.
@@ -1211,9 +1250,9 @@ export class FakeCore implements CoreHandle {
     this.filters.find((f) => f.id === "flt-1")!.sort = "playCount";
     this.playHistory = this.seedHistory();
     if (!silent) {
-      this.persistServer({ url, username, name });
+      this.persistState({ server: { url, username, name } });
       this.later(400, () => {
-        this.emit({ type: "accountsChanged", data: { accounts: this.servers } });
+        this.emitAccount();
         this.emit({ type: "filtersChanged", data: { filters: this.filters } });
         this.emit({ type: "storageChanged", data: { storage: this.storage() } });
         this.runSyncJob(true);
@@ -1226,16 +1265,17 @@ export class FakeCore implements CoreHandle {
     }
   }
 
-  private persistServer(server: { url: string; username: string; name: string } | undefined): void {
+  /** Remember the account across restarts, as the core's database does (never the password). */
+  private persistState(state: { server?: { url: string; username: string; name: string }; ytm?: { signedIn: boolean } }): void {
     try {
-      writeFileSync(join(this.config.dataDir, "fake-core-state.json"), JSON.stringify({ server }));
+      writeFileSync(join(this.config.dataDir, "fake-core-state.json"), JSON.stringify(state));
     } catch {
       /* best effort */
     }
   }
 
   private runSyncJob(full: boolean): void {
-    const server = this.servers[0];
+    const server = this.account;
     if (!server || !this.lib) return;
     const total = this.lib.tracks.length;
     const job: Job = { id: newId("job"), kind: "librarySync", label: full ? `Full library sync · ${server.name}` : `Library refresh · ${server.name}`, ...this.jobStart(this.serverWait()), done: 0, total, failed: 0, createdAt: Date.now(), updatedAt: Date.now(), cancellable: true };
@@ -1260,7 +1300,7 @@ export class FakeCore implements CoreHandle {
         server.lastSync = Date.now();
         server.lastSyncTracks = total;
         this.emit({ type: "syncProgress", data: { progress: { serverId: server.id, phase: "done", done: total, total, readyTables: phases, finished: true } } });
-        this.emit({ type: "accountsChanged", data: { accounts: this.servers } });
+        this.emitAccount();
         this.emit({ type: "libraryChanged", data: { server_id: server.id, tables: [], ids: [] } });
         this.emitJobs();
         return;
@@ -1273,7 +1313,7 @@ export class FakeCore implements CoreHandle {
   // ---- Queue -----------------------------------------------------------
   /** Track references for this (single-account) library's ids. */
   private refs(ids: string[]): TrackRef[] {
-    const source = this.servers[0]?.id ?? "";
+    const source = this.account?.id ?? "";
     return ids.map((id) => ({ source, id }));
   }
 
@@ -1308,7 +1348,7 @@ export class FakeCore implements CoreHandle {
   }
 
   private fresh(trackId: string, source: QueueSource, added: boolean): QueueItem {
-    return { key: newKey(), track: { source: this.servers[0]?.id ?? "", id: trackId }, source, unavailable: false, added, queued: false, ordinal: 0 };
+    return { key: newKey(), track: { source: this.account?.id ?? "", id: trackId }, source, unavailable: false, added, queued: false, ordinal: 0 };
   }
 
   private playContext(ctx: QueueContext, startIndex: number | undefined, shuffle: boolean, saveOutgoing: boolean): void {
@@ -1368,7 +1408,7 @@ export class FakeCore implements CoreHandle {
   }
 
   private adhocContext(tracks: string[]): QueueContext {
-    return { source: this.session.context?.source ?? this.servers[0]?.id ?? "", kind: { type: "adHoc", data: { label: "Queue" } }, label: "Queue", sort: "default", tracks: this.refs(tracks) };
+    return { source: this.session.context?.source ?? this.account?.id ?? "", kind: { type: "adHoc", data: { label: "Queue" } }, label: "Queue", sort: "default", tracks: this.refs(tracks) };
   }
 
   /** Move the pointer onto an entry; the list is untouched. */
@@ -2581,9 +2621,9 @@ export class FakeCore implements CoreHandle {
       settings: [...this.settings.values()],
       filters: this.filters,
       shortcuts: this.shortcuts().filter((s) => s.shortcut !== s.defaultShortcut),
-      servers: this.servers,
+      servers: this.account ? [this.account] : [],
       // Like the core (settings/config.rs): opaque keystore references that main resolves.
-      secrets: includeSecrets ? Object.fromEntries(this.servers.map((s) => [`server:${s.id}:password`, `keystore://hocket/server/${s.id}/password`])) : undefined,
+      secrets: includeSecrets && this.account ? { [`server:${this.account.id}:password`]: `keystore://hocket/server/${this.account.id}/password` } : undefined,
       audio: this.audio,
       autoplay: this.autoplaySettings,
     };
@@ -3094,8 +3134,12 @@ export class FakeCore implements CoreHandle {
     switch (q.type) {
       case "snapshot":
         return { type: "snapshotResult", data: this.snapshot() };
-      case "accounts":
-        return { type: "accounts", data: this.servers };
+      case "account":
+        return { type: "account", data: this.account };
+      case "signOutPreview": {
+        const done = this.pins.filter((p) => p.state === "done");
+        return { type: "signOutPreview", data: { unsentChanges: this.unsentChanges, downloadedTracks: done.reduce((n, p) => n + p.downloadedCount, 0), downloadedBytes: done.reduce((n, p) => n + p.bytes, 0) } };
+      }
       case "tracks": {
         const all = this.sortTracks(q.data.filter ? this.evaluateNode(q.data.filter) : (lib?.tracks ?? []), q.data.sort, q.data.descending);
         return { type: "tracks", data: { items: all.slice(q.data.page.offset, q.data.page.offset + q.data.page.limit), offset: q.data.page.offset, total: all.length } };
@@ -3272,7 +3316,7 @@ export class FakeCore implements CoreHandle {
         return { type: "path", data: this.artworkPath(q.data.id, q.data.size) };
       case "mediaSource": {
         const t = lib?.tracksById.get(q.data.track_id);
-        return { type: "source", data: t ? { key: this.cur()?.key ?? "", track: summary(t), url: `${this.servers[0]?.url ?? "https://fake"}/rest/stream?id=${t.id}`, headers: {}, mimeType: t.contentType, gainDb: 0, transcoded: false } : undefined };
+        return { type: "source", data: t ? { key: this.cur()?.key ?? "", track: summary(t), url: `${this.account?.url ?? "https://fake"}/rest/stream?id=${t.id}`, headers: {}, mimeType: t.contentType, gainDb: 0, transcoded: false } : undefined };
       }
       case "diagnostics":
         return { type: "text", data: this.diagnostics() };
@@ -3378,9 +3422,7 @@ export class FakeCore implements CoreHandle {
   private homeShelves(): HomeShelf[] {
     const lib = this.lib;
     if (!lib) return [];
-    const account = this.servers.find((s) => s.id === lib.serverId);
-    const several = this.servers.length > 1;
-    const title = (base: string) => (several && account?.name ? `${base} \u00b7 ${account.name}` : base);
+    const title = (base: string) => base;
     const recent: Album[] = [];
     for (const h of this.playHistory) {
       const a = lib.albums.find((x) => x.id === lib.tracksById.get(h.track.id)?.albumId);
@@ -3528,7 +3570,7 @@ export class FakeCore implements CoreHandle {
       `device: ${this.config.deviceName} (${this.config.deviceId})`,
       `dataDir: ${this.config.dataDir}`,
       `cacheDir: ${this.config.cacheDir}`,
-      `servers: ${this.servers.map((s) => `${s.name} ${s.url} v${s.capabilities.serverVersion}`).join(", ") || "none"}`,
+      `account: ${this.account ? `${this.account.name} ${this.account.url} v${this.account.capabilities.serverVersion}` : "none"}`,
       `tracks: ${this.lib?.tracks.length ?? 0}`,
       `jobs: ${this.jobs.length}, problems: ${this.problems.length}`,
       `undo depth: ${this.undoStack.length}`,

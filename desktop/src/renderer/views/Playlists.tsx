@@ -15,7 +15,7 @@ import { recentPlaylists } from "../lib/list-groups";
 
 /** Playlists: Pinned, the most recently changed, then all of them (the core hands them over whole, so they're sorted here). */
 export function Playlists() {
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  const serverId = useApp((s) => s.account?.id ?? "");
   const navigate = useApp((s) => s.navigate);
   const [order, setOrder] = useState<ListSort>(() => loadListSort("playlists"));
   const { data, error } = useQuery(() => ({ type: "playlists", data: { server_id: "" } }), "playlists", []);

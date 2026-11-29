@@ -78,7 +78,7 @@ const DRAG_ASIDE_PX = 48;
 export function CommandPalette() {
   const open = useApp((s) => s.paletteOpen);
   const setOpen = useApp((s) => s.setPaletteOpen);
-  const serverId = useApp((s) => s.accounts[0]?.id);
+  const serverId = useApp((s) => s.account?.id);
   // A dialog a result's menu opened (delete, rename, …) may have changed the results: search again once it closes.
   const dialogOpen = useApp((s) => !!s.dialog);
   const shortcuts = useApp((s) => s.shortcuts);

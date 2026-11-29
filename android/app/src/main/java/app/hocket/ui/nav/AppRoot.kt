@@ -166,7 +166,7 @@ fun AppRoot(
     if (client == null) { LoadingScreen(); return }
     CompositionLocalProvider(LocalCoreClient provides client, LocalNavBarPrefs provides rememberShellNavBarPrefs(client), LocalPageChrome provides remember { PageChrome() }) {
         val started by client.started.collectAsStateWithLifecycle()
-        val servers by client.accounts.collectAsStateWithLifecycle()
+        val server by client.account.collectAsStateWithLifecycle()
         // The fake core has nothing to replay; the native core waits for the keystore replay first.
         val replayed by credentialsReady.collectAsStateWithLifecycle()
         val ready = replayed || client.kind == CoreKind.Fake
@@ -178,18 +178,13 @@ fun AppRoot(
         val snackbarScope = rememberCoroutineScope()
         val appSnackbar = remember(snackbar, snackbarScope) { app.hocket.ui.components.AppSnackbar(snackbar, snackbarScope) }
         ToastCollector(snackbar)
-        // Adding an account from Settings: setup over the app, about the newest account.
-        val addingAccount by app.hocket.ui.screens.setup.SetupRequests.adding.collectAsStateWithLifecycle()
-        val first = servers.firstOrNull()
-        val firstHasLogin = first != null && (client.kind == CoreKind.Fake || CoreHost.hasLogin(first, loginKeys))
         val fakeBanner = BuildConfig.DEBUG && client.kind == CoreKind.Fake && LocalFakeCoreBanner.current
         // Set when the setup form signs in: setup stays up for the server's summary until Continue.
         var holdSetup by rememberSaveable { mutableStateOf(false) }
-        val inShell = started && ready && first != null && firstHasLogin && CoreHost.meetsFloor(first) && !holdSetup && !addingAccount
-        // Setup is about the account being set up: the newest while one is being added.
-        val server = if (holdSetup || addingAccount) servers.lastOrNull() else first
-        val hasLogin = server != null && (client.kind == CoreKind.Fake || CoreHost.hasLogin(server, loginKeys))
-        val needsRelogin = server != null && CoreHost.needsRelogin(server, unreadable)
+        val hasLogin = server?.let { client.kind == CoreKind.Fake || CoreHost.hasLogin(it, loginKeys) } == true
+        val needsRelogin = server?.let { CoreHost.needsRelogin(it, unreadable) } == true
+        // Logged out (or never set up): setup, "Where's your music?".
+        val inShell = started && ready && server?.let { hasLogin && CoreHost.meetsFloor(it) } == true && !holdSetup
         CompositionLocalProvider(app.hocket.ui.components.LocalAppSnackbar provides appSnackbar) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             // The debug banner is laid out in flow above the app (never over its top bars): it takes
@@ -204,7 +199,7 @@ fun AppRoot(
                     if (started && ready) SideEffect(onFirstScreen)
                     when {
                         !started || !ready -> LoadingScreen()
-                        !inShell -> ServerSetupScreen(existing = server, summary = server != null && !needsRelogin && (hasLogin || !CoreHost.meetsFloor(server)), needsRelogin = needsRelogin, adding = addingAccount, onConnecting = { holdSetup = true }, onContinue = { holdSetup = false; app.hocket.ui.screens.setup.SetupRequests.done() })
+                        !inShell -> ServerSetupScreen(existing = server, summary = server?.let { !needsRelogin && (hasLogin || !CoreHost.meetsFloor(it)) } == true, needsRelogin = needsRelogin, onConnecting = { holdSetup = true }, onContinue = { holdSetup = false })
                         else -> MainShell(snackbar)
                     }
                 }

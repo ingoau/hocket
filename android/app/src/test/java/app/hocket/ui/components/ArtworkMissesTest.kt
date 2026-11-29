@@ -8,8 +8,8 @@ import org.junit.Test
 
 /** One retry schedule per cover, shared by every place showing it, and none while offline. */
 class ArtworkMissesTest {
-    private val online = ArtworkReach(online = true, reachable = 1)
-    private val offline = ArtworkReach(online = false, reachable = 0)
+    private val online = ArtworkReach(online = true, reachable = true)
+    private val offline = ArtworkReach(online = false, reachable = false)
 
     @Before fun setUp() = ArtworkMisses.clear()
     @After fun tearDown() = ArtworkMisses.clear()
@@ -69,9 +69,9 @@ class ArtworkMissesTest {
 
     @Test
     fun aServerComingBackAsksAfresh() {
-        ArtworkMisses.observe(ArtworkReach(true, 0))
+        ArtworkMisses.observe(ArtworkReach(true, false))
         ArtworkMisses.missed("a@320", round = 0, now = 0)
-        ArtworkMisses.observe(ArtworkReach(true, 1))
+        ArtworkMisses.observe(ArtworkReach(true, true))
         assertEquals(0L, ArtworkMisses.waitFor("a@320", true, now = 0))
     }
 }

@@ -80,7 +80,7 @@ function useArtistCovers(serverId: string, ids: readonly string[]): [(id: string
 
 /** The library's items, as the sidebar lists them before its view (kind, sort, filter) applies. */
 export function useLibraryEntries(): LibraryEntry[] {
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  const serverId = useApp((s) => s.account?.id ?? "");
   const queues = useApp((s) => s.savedQueues);
   const nowId = useApp((s) => s.session?.current?.track.id);
   const playlists = useQuery(() => (serverId ? { type: "playlists", data: { server_id: "" } } : null), "playlists", [serverId]).data;

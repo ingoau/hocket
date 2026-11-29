@@ -43,7 +43,7 @@ export function App() {
   const ready = useApp((s) => s.ready);
   const main = useRef<HTMLElement>(null);
   // The core probes before installing: ServersChanged only arrives once a server is real.
-  const hasServer = useApp((s) => s.accounts.length > 0);
+  const hasServer = useApp((s) => !!s.account);
   const setupSummary = useSetupSummary();
   const coreKind = useApp((s) => s.meta?.coreKind);
   const panels = useApp((s) => s.panels);
@@ -218,7 +218,7 @@ function useLyricPlayerPreload(): void {
 /** A `hocket://track/<id>` link becomes a toast with a Play-next action when the id is one of the current server's tracks. */
 async function confirmDeepLinkTrack(id: string): Promise<void> {
   const b = bridge();
-  const serverId = useApp.getState().accounts[0]?.id;
+  const serverId = useApp.getState().account?.id;
   if (!serverId) return;
   try {
     const r = await b.query({ type: "track", data: { track: { source: serverId, id } } });
@@ -256,7 +256,7 @@ function useDeepLinks() {
       if (link.kind === "pair") {
         // Another device's pairing invite: the setup screen joins with it; a set-up device asks first
         // (it leaves its own devices and queue for theirs).
-        if (useApp.getState().accounts.length === 0) return useApp.getState().setPendingPair(url);
+        if (!useApp.getState().account) return useApp.getState().setPendingPair(url);
         useApp.getState().openDialog({
           kind: "confirm",
           title: t("pairDevice.joinTitle"),

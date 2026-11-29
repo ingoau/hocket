@@ -280,13 +280,6 @@ pub enum Internal {
         fallback: QueryResult,
         reply: oneshot::Sender<QueryResult>,
     },
-    /// A removed account's files and rows were deleted in the background
-    /// (`Ok(false)`: stopped, the account came back).
-    AccountPurged {
-        server_id: String,
-        generation: u64,
-        done: Result<bool, String>,
-    },
     /// The local saved list was put back on the mirror (rows changed).
     LocalSavedApplied(Result<usize, String>),
     /// A spawned short task finished (bookkeeping for `settle`).
@@ -372,16 +365,16 @@ impl LateSink {
     }
 }
 
-/// A server the core is attached to from construction (tests): the fake
-/// server plus the metadata the platform would otherwise supply through
-/// `Command::AddAccount`.
-/// A server whose credentials are being verified before it is added.
+/// A server whose credentials are being verified before it is signed in to.
 pub(crate) struct PendingAccount {
     pub info: AccountInfo,
     pub client: Arc<crate::subsonic::Client>,
     pub password: crate::api::Secret,
 }
 
+/// A server the core is attached to from construction (tests): the fake
+/// server plus the metadata the platform would otherwise supply through
+/// `Command::SignIn`.
 pub(crate) struct PresetServer {
     pub api: Arc<dyn SubsonicApi>,
     pub url: String,
@@ -396,7 +389,7 @@ pub(crate) struct Deps {
     pub io: Arc<dyn ConnectIo>,
     pub storage: Arc<dyn StorageProbe>,
     pub lyrics_http: Option<Arc<dyn LyricsHttp>>,
-    pub servers: Vec<PresetServer>,
+    pub server: Option<PresetServer>,
     /// Session entropy seed for deterministic tests (`None` = OS random).
     pub seed: Option<u64>,
     /// Drive time from the tick only (no wall-clock ticker task).
@@ -420,7 +413,7 @@ impl Deps {
             io: Arc::new(RealIo::new(config)),
             storage: Arc::new(crate::downloads::UnknownStorage),
             lyrics_http: None,
-            servers: vec![],
+            server: None,
             seed: None,
             manual_tick: false,
             stream_upstream: None,

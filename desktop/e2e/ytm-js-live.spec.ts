@@ -36,10 +36,10 @@ test.describe("YouTube Music JS host (live)", () => {
       const page = await app.firstWindow();
       await page.waitForLoadState("domcontentloaded");
       await page.evaluate(() =>
-        window.hocket.dispatch({ type: "addAccount", data: { setup: { type: "youtubeMusic", data: { cookies: undefined, js_host: true } } } }),
+        window.hocket.dispatch({ type: "signIn", data: { setup: { type: "youtubeMusic", data: { cookies: undefined, js_host: true } } } }),
       );
       await expect
-        .poll(async () => JSON.stringify(await page.evaluate(() => window.hocket.query({ type: "accounts" }))), { timeout: 30_000 })
+        .poll(async () => JSON.stringify(await page.evaluate(() => window.hocket.query({ type: "account" }))), { timeout: 30_000 })
         .toContain("youtubeMusic");
       // Daft Punk, "Get Lucky" (the spike's test track): into the catalogue by a live search, then play it.
       await page.evaluate(() =>

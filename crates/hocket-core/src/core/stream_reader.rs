@@ -83,7 +83,7 @@ use crate::downloads::spans::SpanSet;
 use crate::downloads::{
     CacheRow, Downloads, EntryKey, MergeOutcome, StreamMinter, StreamTarget, TrackKey,
 };
-use crate::provider::{Provider, ProviderError, ProviderSet, StreamRequest};
+use crate::provider::{Provider, ProviderError, StreamRequest};
 use crate::util::Clock;
 
 /// URL prefix of media sources served by the reader.
@@ -400,7 +400,7 @@ struct Shared {
     clock: Arc<dyn Clock>,
     upstream: Arc<dyn StreamUpstream>,
     notify: CacheNotify,
-    providers: RwLock<ProviderSet>,
+    provider: RwLock<Option<Arc<dyn Provider>>>,
     tokens: Mutex<HashMap<String, Token>>,
     handles: Mutex<Handles>,
     stopped: CancellationToken,
@@ -428,7 +428,7 @@ impl StreamReader {
                 clock,
                 upstream,
                 notify,
-                providers: RwLock::new(ProviderSet::default()),
+                provider: RwLock::new(None),
                 tokens: Mutex::new(HashMap::new()),
                 handles: Mutex::new(Handles::default()),
                 stopped: CancellationToken::new(),
@@ -451,15 +451,15 @@ impl StreamReader {
         self.shared.kick.notify_waiters();
     }
 
-    /// The providers upstream fetches use, by source. Tokens minted for a
-    /// source no provider serves any more are revoked.
-    pub fn set_providers(&self, providers: ProviderSet) {
-        let sources = providers.sources();
-        *self.shared.providers.write() = providers;
+    /// The provider upstream fetches use. Tokens minted for another
+    /// source (logged out of) are revoked.
+    pub fn set_provider(&self, provider: Option<Arc<dyn Provider>>) {
+        let source = provider.as_ref().map(|p| p.source().to_string());
+        *self.shared.provider.write() = provider;
         self.shared
             .tokens
             .lock()
-            .retain(|_, t| sources.contains(&t.server_id));
+            .retain(|_, t| source.as_deref() == Some(t.server_id.as_str()));
     }
 
     /// Refuse further opens, forget every token and close every handle.
@@ -859,7 +859,11 @@ impl StreamReader {
             let traffic = (!background).then(|| sh.clone());
             return open_file(p, token.mime_type.clone(), offset, length, traffic).await;
         }
-        let api = sh.providers.read().for_source(&token.server_id).cloned();
+        let api = sh
+            .provider
+            .read()
+            .clone()
+            .filter(|p| p.source() == token.server_id);
         let mut src = CacheSource::new(sh.clone(), token.clone(), api, offset, length, background);
         // 2. A complete stream-cache copy (held while open), else 3. the
         // partial spans earlier reads left.
@@ -2475,9 +2479,7 @@ mod tests {
             upstream.clone(),
             Arc::new(|_| {}),
         );
-        r.set_providers(crate::provider::ProviderSet::single(Arc::new(
-            server.provider(),
-        )));
+        r.set_provider(Some(Arc::new(server.provider())));
         (dir, dl, r, upstream)
     }
 
@@ -2901,7 +2903,7 @@ mod googlevideo_tests {
             log: Mutex::default(),
         });
         let r = StreamReader::new(dl.clone(), clock, upstream.clone(), Arc::new(|_| {}));
-        r.set_providers(crate::provider::ProviderSet::single(provider));
+        r.set_provider(Some(provider));
         let url = r
             .mint(StreamTarget {
                 server_id: "ytm".into(),
@@ -3004,7 +3006,7 @@ mod googlevideo_tests {
             log: Mutex::default(),
         });
         let r = StreamReader::new(dl.clone(), clock, upstream.clone(), Arc::new(|_| {}));
-        r.set_providers(crate::provider::ProviderSet::single(provider));
+        r.set_provider(Some(provider));
         let url = r
             .mint(StreamTarget {
                 server_id: "ytm".into(),

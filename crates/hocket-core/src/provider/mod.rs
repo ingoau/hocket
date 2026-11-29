@@ -11,7 +11,7 @@
 //! client and test seam. Subsystems whose work is Subsonic through and
 //! through (the mirror sync's endpoint walk, smart playlists over the native
 //! API, the outbox's playlist edits) reach the client through
-//! [`Provider::navidrome`] after choosing the provider by account or source.
+//! [`Provider::navidrome`].
 
 mod navidrome;
 
@@ -25,8 +25,7 @@ use url::Url;
 pub use navidrome::NavidromeProvider;
 
 use crate::api::{
-    self, AccountId, AccountKind, EpochMs, ProviderCapabilities, SourceId, TrackId,
-    TranscodingProfile,
+    self, AccountKind, EpochMs, ProviderCapabilities, SourceId, TrackId, TranscodingProfile,
 };
 use crate::subsonic::transport::DownloadOutcome;
 use crate::subsonic::types::StructuredLyrics;
@@ -328,62 +327,6 @@ pub trait Provider: Send + Sync + 'static {
     /// edits by index, the probe). `None` for every other kind.
     fn navidrome(&self) -> Option<&Arc<dyn SubsonicApi>> {
         None
-    }
-}
-
-/// The providers installed right now, by account, highest priority first.
-/// Cheap to clone; handed to background work that must route by source.
-#[derive(Clone, Default)]
-pub struct ProviderSet {
-    providers: Vec<Arc<dyn Provider>>,
-}
-
-impl ProviderSet {
-    pub fn new(providers: Vec<Arc<dyn Provider>>) -> ProviderSet {
-        ProviderSet { providers }
-    }
-
-    pub fn single(provider: Arc<dyn Provider>) -> ProviderSet {
-        ProviderSet {
-            providers: vec![provider],
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.providers.is_empty()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn Provider>> {
-        self.providers.iter()
-    }
-
-    pub fn account(&self, id: &str) -> Option<&Arc<dyn Provider>> {
-        self.providers.iter().find(|p| p.account_id() == id)
-    }
-
-    /// The provider whose ids are valid in `source`: the highest-priority
-    /// one when several share it.
-    pub fn for_source(&self, source: &str) -> Option<&Arc<dyn Provider>> {
-        self.providers.iter().find(|p| p.source() == source)
-    }
-
-    /// The Subsonic client for `source`, when it is a Navidrome account.
-    pub fn subsonic(&self, source: &str) -> Option<Arc<dyn SubsonicApi>> {
-        self.for_source(source).and_then(|p| p.navidrome().cloned())
-    }
-
-    pub fn sources(&self) -> Vec<SourceId> {
-        self.providers
-            .iter()
-            .map(|p| p.source().to_string())
-            .collect()
-    }
-
-    pub fn accounts(&self) -> Vec<AccountId> {
-        self.providers
-            .iter()
-            .map(|p| p.account_id().to_string())
-            .collect()
     }
 }
 

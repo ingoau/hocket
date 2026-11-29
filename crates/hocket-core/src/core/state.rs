@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use crate::api::*;
 use crate::db::sync::LibrarySync;
-use crate::provider::{Provider, ProviderSet};
+use crate::provider::Provider;
 use crate::subsonic::{Client, SubsonicApi};
 
-/// One installed account: its row, its provider once credentials arrived,
-/// and its sync bookkeeping.
+/// The install's one account: its row, its provider once credentials
+/// arrived, and its sync bookkeeping.
 pub(crate) struct AccountState {
     pub info: AccountInfo,
-    /// Present once the platform supplied credentials (`AddAccount`).
+    /// Present once the platform supplied credentials (`SignIn`).
     pub provider: Option<Arc<dyn Provider>>,
     /// The concrete Subsonic client, for the capability probe.
     pub client: Option<Arc<Client>>,
@@ -47,120 +47,6 @@ impl AccountState {
     /// The Subsonic client, for a Navidrome account with credentials.
     pub fn subsonic(&self) -> Option<Arc<dyn SubsonicApi>> {
         self.provider.as_ref().and_then(|p| p.navidrome().cloned())
-    }
-}
-
-/// Every account, highest priority first. Replaces the one `server` the
-/// core used to hold: library rows, pins, the outbox and queue items name
-/// their account (their source), and the registry finds its provider.
-#[derive(Default)]
-pub(crate) struct AccountRegistry {
-    accounts: Vec<AccountState>,
-}
-
-impl AccountRegistry {
-    pub fn is_empty(&self) -> bool {
-        self.accounts.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.accounts.len()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &AccountState> {
-        self.accounts.iter()
-    }
-
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut AccountState> {
-        self.accounts.iter_mut()
-    }
-
-    pub fn get(&self, id: &str) -> Option<&AccountState> {
-        self.accounts.iter().find(|a| a.info.id == id)
-    }
-
-    pub fn get_mut(&mut self, id: &str) -> Option<&mut AccountState> {
-        self.accounts.iter_mut().find(|a| a.info.id == id)
-    }
-
-    pub fn contains(&self, id: &str) -> bool {
-        self.get(id).is_some()
-    }
-
-    /// The account whose ids are valid in `source` (highest priority first).
-    pub fn for_source(&self, source: &str) -> Option<&AccountState> {
-        self.accounts.iter().find(|a| a.info.source == source)
-    }
-
-    /// The highest-priority Navidrome account: the library's default scope.
-    pub fn primary(&self) -> Option<&AccountState> {
-        self.accounts
-            .iter()
-            .find(|a| a.info.kind == AccountKind::Navidrome)
-    }
-
-    /// Add or replace (by id), keeping priority order.
-    pub fn insert(&mut self, state: AccountState) {
-        self.accounts.retain(|a| a.info.id != state.info.id);
-        self.accounts.push(state);
-        self.accounts.sort_by_key(|a| a.info.priority);
-    }
-
-    pub fn take(&mut self, id: &str) -> Option<AccountState> {
-        let i = self.accounts.iter().position(|a| a.info.id == id)?;
-        Some(self.accounts.remove(i))
-    }
-
-    /// The priority after every installed account's.
-    pub fn next_priority(&self) -> u32 {
-        self.accounts
-            .iter()
-            .map(|a| a.info.priority + 1)
-            .max()
-            .unwrap_or(0)
-    }
-
-    /// Put the named accounts first, in that order, the rest after them in
-    /// their current order; priorities become 0..n.
-    pub fn reorder(&mut self, ids: &[AccountId]) {
-        let mut rest = std::mem::take(&mut self.accounts);
-        let mut out = Vec::with_capacity(rest.len());
-        for id in ids {
-            if let Some(i) = rest.iter().position(|a| &a.info.id == id) {
-                out.push(rest.remove(i));
-            }
-        }
-        out.extend(rest);
-        for (i, a) in out.iter_mut().enumerate() {
-            a.info.priority = i as u32;
-        }
-        self.accounts = out;
-    }
-
-    /// Providers with credentials, highest priority first.
-    pub fn providers(&self) -> ProviderSet {
-        ProviderSet::new(
-            self.accounts
-                .iter()
-                .filter_map(|a| a.provider.clone())
-                .collect(),
-        )
-    }
-
-    pub fn ids(&self) -> Vec<AccountId> {
-        self.accounts.iter().map(|a| a.info.id.clone()).collect()
-    }
-
-    /// The accounts' sources (what pins, the mirror and providers are keyed
-    /// by), each once.
-    pub fn sources(&self) -> Vec<SourceId> {
-        let mut out: Vec<SourceId> = vec![];
-        for a in &self.accounts {
-            if !out.contains(&a.info.source) {
-                out.push(a.info.source.clone());
-            }
-        }
-        out
     }
 }
 

@@ -18,7 +18,8 @@ export const saverEngaged = (saver: BatterySaver): boolean => saver.features.len
 
 export interface CoreState {
   ready: boolean;
-  accounts: AccountInfo[];
+  /** The one account this install is signed in to; undefined until setup (or after logging out). */
+  account: AccountInfo | undefined;
   session: SessionDocument | undefined;
   queue: QueueView;
   transport: TransportState;
@@ -107,7 +108,7 @@ export const EMPTY_TRANSPORT: TransportState = { lease: { owner: undefined, epoc
 
 export const initialCoreState: CoreState = {
   ready: false,
-  accounts: [],
+  account: undefined,
   session: undefined,
   queue: EMPTY_QUEUE,
   transport: EMPTY_TRANSPORT,
@@ -158,7 +159,7 @@ export function applySnapshot(state: CoreState, s: Snapshot): CoreState {
   return {
     ...state,
     ready: true,
-    accounts: s.accounts,
+    account: s.account,
     identity: s.identity ?? state.identity,
     session: s.session,
     queue: s.queue,
@@ -192,8 +193,8 @@ export function reduce(state: CoreState, e: Event): CoreState {
     case "snapshot":
       // Handled above (snapshotOf); kept so the exhaustiveness check below stays.
       return applySnapshot(state, e.data.snapshot);
-    case "accountsChanged":
-      return { ...state, accounts: e.data.accounts };
+    case "accountChanged":
+      return { ...state, account: e.data.account };
     case "identityChanged":
       return { ...state, identity: e.data.identity };
     case "pairingInvite":

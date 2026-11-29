@@ -145,7 +145,7 @@ class PebbleBridge(
     private var clockOffsetMs = 0.0
     private var queue: QueueView? = null
     private var devices: List<DeviceInfo> = emptyList()
-    private var accounts: List<AccountInfo> = emptyList()
+    private var account: AccountInfo? = null
     private var network: NetworkState? = null
     /** The device holding the transport lease, and this one: offline, only songs played here are refused. */
     private var leaseOwner: String? = null
@@ -158,7 +158,7 @@ class PebbleBridge(
     private val longTrackRows = object : LinkedHashMap<String, TrackRef>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TrackRef>?) = size > SERVED_QUEUE_MAX
     }
-    /** Sources seen in rows sent to the watch, besides the accounts': a track row's tag maps back to one. */
+    /** Sources seen in rows sent to the watch, besides the account's: a track row's tag maps back to one. */
     private val seenSources = HashSet<String>()
     private var castScanJob: Job? = null
     private var resumeOffer: ResumeOffer? = null
@@ -184,7 +184,7 @@ class PebbleBridge(
             is Event.QueueChanged -> { queue = event.data.queue; nowDirty = true; pushNowSoon() }
             is Event.DevicesChanged -> devices = event.data.devices
             is Event.TransportChanged -> { volumeKnown = event.data.transport.volumeDevice != null; leaseOwner = event.data.transport.lease.owner }
-            is Event.AccountsChanged -> accounts = event.data.accounts
+            is Event.AccountChanged -> account = event.data.account
             is Event.NetworkChanged -> network = event.data.network
             is Event.IdentityChanged -> selfDeviceId = event.data.identity.deviceId
             is Event.ResumeOfferChanged -> { resumeOffer = event.data.offer; nowDirty = true; pushNowSoon() }
@@ -207,7 +207,7 @@ class PebbleBridge(
         resumeOffer = snapshot.resumeOffer
         volumeKnown = snapshot.transport.volumeDevice != null
         leaseOwner = snapshot.transport.lease.owner
-        accounts = snapshot.accounts
+        account = snapshot.account
         network = snapshot.network
         selfDeviceId = snapshot.identity.deviceId
         snapshot.settings.forEach { settings[it.key] = it.value }
@@ -516,12 +516,12 @@ class PebbleBridge(
         if (!item.startsWith("track:")) return null
         longTrackRows[item]?.let { return it }
         val (tag, id) = PebbleProtocol.parseTrackRow(item) ?: return null
-        val source = PebbleProtocol.trackRowSource(tag, accounts.map { it.source } + seenSources) ?: return null
+        val source = PebbleProtocol.trackRowSource(tag, listOfNotNull(account?.source) + seenSources) ?: return null
         return TrackRef(source, id)
     }
 
     /** A pinned download's song: pins name the id only, so the first account's, as the phone's pins do. */
-    private fun defaultSource(): String = accounts.firstOrNull()?.source ?: serverId().orEmpty()
+    private fun defaultSource(): String = account?.source ?: serverId().orEmpty()
 
     /** The songs a held row stands for (Play next / Add to queue), each in its own account. */
     private suspend fun trackRefs(rawPath: String, item: String): List<TrackRef> {

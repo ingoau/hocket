@@ -44,7 +44,8 @@ impl Actor {
     pub(crate) fn answer_query(&mut self, query: Query, reply: oneshot::Sender<QueryResult>) {
         let answer = match query {
             Query::Snapshot => QueryResult::SnapshotResult(self.snapshot()),
-            Query::Accounts => QueryResult::Accounts(self.account_infos()),
+            Query::Account => QueryResult::Account(self.account_info()),
+            Query::SignOutPreview => QueryResult::SignOutPreview(self.sign_out_preview()),
             Query::YtmJsHostScript => QueryResult::Text(crate::ytm::js_host_script()),
             Query::Identity => QueryResult::Identity(self.identity_info()),
             Query::Tracks {
@@ -1082,7 +1083,7 @@ impl Actor {
                 r.restored, r.skipped, r.errors
             ));
         }
-        for s in self.account_infos() {
+        if let Some(s) = self.account_info() {
             out.push_str(&format!(
                 "server: {} {} user={} reachable={} version={:?} extensions={:?} floor={}\n",
                 s.name,

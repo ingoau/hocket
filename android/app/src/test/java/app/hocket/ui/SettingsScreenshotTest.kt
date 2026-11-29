@@ -279,10 +279,10 @@ class SettingsScreenshotTest {
             scrollToTop()
         }
 
-        // Sign-out confirmation, over the Account screen.
+        // Log out confirmation, over the Account screen.
         compose.onNodeWithTag("settings.category.account").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-        awaitTag("setting.server.remove")
-        compose.onNodeWithTag("setting.server.remove").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        awaitTag("setting.account.logOut")
+        compose.onNodeWithTag("setting.account.logOut").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         compose.waitForIdle()
         awaitTag("confirm.ok")
         captureDialog(File(dir, "$prefix-signout-dialog"))

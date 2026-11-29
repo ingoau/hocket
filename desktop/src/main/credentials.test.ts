@@ -39,38 +39,70 @@ describe("ServerCredentialStore", () => {
     vi.restoreAllMocks();
   });
 
+  const alice = { id: accountIdFor("https://a.example", "alice"), kind: "navidrome" };
+  const ytm = { id: "UCme", kind: "youtubeMusic" };
+  const signInYtm = (cookies: string | undefined) => ({ type: "signIn", data: { setup: { type: "youtubeMusic", data: { cookies, js_host: true } } } }) as const;
+
   it("keeps this device's YouTube Music sign-in under one key and replays it", async () => {
     const store = await open(dir);
-    store.intercept({ type: "addAccount", data: { setup: { type: "youtubeMusic", data: { cookies: "SAPISID=abc; SID=x", js_host: true } } } });
+    store.intercept(signInYtm("SAPISID=abc; SID=x"));
     await vi.waitFor(() => expect(existsSync(join(dir, "credentials.json"))).toBe(true));
     expect(onDisk(dir)[0]!.blob).toBe(b64("enc:SAPISID=abc; SID=x"));
     const again = await open(dir);
-    expect(again.replayCommands()).toEqual([{ type: "addAccount", data: { setup: { type: "youtubeMusic", data: { cookies: "SAPISID=abc; SID=x", js_host: true } } } }]);
-    // Kept while any YouTube Music account is installed (its id is a channel id), dropped after.
-    again.retainOnly([{ id: "UCme", kind: "youtubeMusic" }]);
-    expect(again.replayCommands()).toHaveLength(1);
-    again.intercept({ type: "removeAccount", data: { account_id: "UCme" } });
-    again.retainOnly([]);
-    expect(again.replayCommands()).toEqual([]);
+    // Its account id is a channel id (or ytm:anon); any YouTube Music account replays the one entry.
+    expect(again.replayFor(ytm)).toEqual([signInYtm("SAPISID=abc; SID=x")]);
+    expect(again.replayFor({ id: "ytm:anon", kind: "youtubeMusic" })).toHaveLength(1);
     // Anonymous: replayed without cookies.
-    again.intercept({ type: "addAccount", data: { setup: { type: "youtubeMusic", data: { cookies: undefined, js_host: true } } } });
-    await vi.waitFor(() => expect(again.replayCommands()).toEqual([{ type: "addAccount", data: { setup: { type: "youtubeMusic", data: { cookies: undefined, js_host: true } } } }]));
+    again.intercept(signInYtm(undefined));
+    await vi.waitFor(() => expect(again.replayFor(ytm)).toEqual([signInYtm(undefined)]));
   });
 
-  it("an AccountsChanged from before the replay doesn't prune what is about to be replayed", async () => {
+  it("replays only the account the core reports and prunes the others it dropped", async () => {
     await (await open(dir)).remember("https://a.example", "alice", "pw");
-    (await open(dir)).intercept({ type: "addAccount", data: { setup: { type: "youtubeMusic", data: { cookies: "SID=x", js_host: true } } } });
-    await vi.waitFor(() => expect(onDisk(dir)).toHaveLength(2));
+    await (await open(dir)).remember("https://b.example", "bob", "pw2");
+    (await open(dir)).intercept(signInYtm("SID=x"));
+    await vi.waitFor(() => expect(onDisk(dir)).toHaveLength(3));
     const again = await open(dir);
-    // The core starts with only the Navidrome account it keeps itself.
-    again.retainOnly([{ id: accountIdFor("https://a.example", "alice") }]);
-    expect(again.replayCommands()).toHaveLength(2);
-    expect(onDisk(dir)).toHaveLength(2);
-    // Once the core has listed it, a later list without it (after a removal) prunes it.
-    again.retainOnly([{ id: accountIdFor("https://a.example", "alice") }, { id: "UCme", kind: "youtubeMusic" }]);
-    again.intercept({ type: "removeAccount", data: { account_id: "UCme" } });
-    again.retainOnly([{ id: accountIdFor("https://a.example", "alice") }]);
-    expect(again.replayCommands()).toHaveLength(1);
+    // An AccountChanged before the replay doesn't prune what is about to be replayed.
+    again.retainOnly(undefined);
+    expect(onDisk(dir)).toHaveLength(3);
+    // The core's migration kept alice: only hers is replayed; bob's and the YouTube Music sign-in go.
+    expect(again.replayFor(alice)).toEqual([{ type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://a.example", username: "alice", password: "pw", name: undefined } } } }]);
+    expect(onDisk(dir).map((e) => e.url)).toEqual(["https://a.example"]);
+    expect(again.storedKeys()).toEqual([alice.id]);
+  });
+
+  it("without an account at start nothing is replayed and nothing is pruned", async () => {
+    await (await open(dir)).remember("https://a.example", "alice", "pw");
+    const again = await open(dir);
+    // The core's account table couldn't be read: that must not log the user out.
+    expect(again.replayFor(undefined)).toEqual([]);
+    again.retainOnly(null);
+    expect(onDisk(dir)).toHaveLength(1);
+  });
+
+  it("a sign-in the core hasn't answered yet survives an AccountChanged for the current account", async () => {
+    const store = await open(dir);
+    await store.remember("https://a.example", "alice", "pw");
+    store.replayFor(alice);
+    store.intercept({ type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://b.example", username: "bob", password: "pw2", name: undefined } } } });
+    store.retainOnly(alice);
+    await vi.waitFor(() => expect(onDisk(dir)).toHaveLength(2));
+    // Bob's is never replayed while the core reports alice, and goes on the next start.
+    const again = await open(dir);
+    expect(again.replayFor(alice)).toHaveLength(1);
+    expect(again.storedKeys()).toEqual([alice.id]);
+  });
+
+  it("logging out forgets every credential, the YouTube Music sign-in too", async () => {
+    const store = await open(dir);
+    await store.remember("https://a.example", "alice", "pw");
+    store.intercept(signInYtm("SID=x"));
+    await vi.waitFor(() => expect(onDisk(dir)).toHaveLength(2));
+    store.intercept({ type: "signOut" });
+    expect(onDisk(dir)).toEqual([]);
+    expect(store.hasAny()).toBe(false);
+    expect((await open(dir)).replayFor(alice)).toEqual([]);
   });
 
   it("treats the Linux basic_text backend as no encryption at all", async () => {
@@ -85,9 +117,9 @@ describe("ServerCredentialStore", () => {
   it("with basic_text the password is volatile: nothing on disk, nothing replayed, but the UI is told", async () => {
     const store = await open(dir, "basic_text");
     expect(store.storageKind).toBe("volatile");
-    store.intercept({ type: "addAccount", data: { setup: { type: "navidrome", data: { url: "https://a.example/", username: "alice", password: "pw", name: undefined } } } });
+    store.intercept({ type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://a.example/", username: "alice", password: "pw", name: undefined } } } });
     expect(existsSync(join(dir, "credentials.json"))).toBe(false);
-    expect(store.replayCommands()).toEqual([]);
+    expect(store.replayFor(alice)).toEqual([]);
     expect(store.hasAny()).toBe(true);
     expect(store.passwordFor("https://a.example", "alice")).toBe("pw");
   });
@@ -100,16 +132,16 @@ describe("ServerCredentialStore", () => {
     expect(raw).not.toContain("pw\"");
     expect(raw).toContain(Buffer.from("enc:pw").toString("base64"));
     const again = await open(dir);
-    expect(again.replayCommands()).toEqual([{ type: "addAccount", data: { setup: { type: "navidrome", data: { url: "https://a.example", username: "alice", password: "pw", name: "Home" } } } }]);
+    expect(again.replayFor(alice)).toEqual([{ type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://a.example", username: "alice", password: "pw", name: "Home" } } } }]);
     expect(again.passwordFor("https://a.example/", "alice")).toBe("pw");
   });
 
   it("falling back to volatile removes the stale persisted entry for that server", async () => {
     await (await open(dir)).remember("https://a.example", "alice", "old");
     const store = await open(dir, "basic_text");
-    expect(store.replayCommands()).toHaveLength(1);
+    expect(store.replayFor(alice)).toHaveLength(1);
     await store.remember("https://a.example", "alice", "new");
-    expect(store.replayCommands()).toEqual([]);
+    expect(store.replayFor(alice)).toEqual([]);
     expect(store.passwordFor("https://a.example", "alice")).toBe("new");
     expect(onDisk(dir)).toEqual([]);
   });
@@ -119,7 +151,7 @@ describe("ServerCredentialStore", () => {
     await store.remember("https://a.example", "alice", "old");
     const pending = store.remember("https://a.example", "alice", "new");
     expect(store.passwordFor("https://a.example", "alice")).toBe("new");
-    expect(store.replayCommands()).toHaveLength(1);
+    expect(store.replayFor(alice)).toHaveLength(1);
     // The old blob is off disk before the new one lands.
     expect(onDisk(dir)).toEqual([]);
     await pending;
@@ -155,25 +187,10 @@ describe("ServerCredentialStore", () => {
       { url: "https://b.example", username: "bob", blob: b64("garbage") },
     ]);
     const store = await open(dir);
-    expect(store.replayCommands()).toEqual([{ type: "addAccount", data: { setup: { type: "navidrome", data: { url: "https://a.example", username: "alice", password: "pw", name: undefined } } } }]);
     expect(onDisk(dir).map((e) => e.blob).sort()).toEqual([b64("enc:pw"), b64("garbage")].sort());
     expect(store.hasAny()).toBe(true);
-    store.retainOnly([{ id: accountIdFor("https://a.example", "alice") }]);
+    // Bob's blob wouldn't decrypt; his account isn't the core's either, so it goes.
+    expect(store.replayFor(alice)).toEqual([{ type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://a.example", username: "alice", password: "pw", name: undefined } } } }]);
     expect(onDisk(dir).map((e) => e.url)).toEqual(["https://a.example"]);
-  });
-
-  it("an empty AccountsChanged only prunes after a RemoveAccount", async () => {
-    const store = await open(dir);
-    await store.remember("https://a.example", "alice", "pw");
-    // Start: the core's server table couldn't be read → ServersChanged([]) with Started.
-    store.retainOnly([]);
-    expect(store.replayCommands()).toHaveLength(1);
-    // A non-empty list still prunes others.
-    store.retainOnly([{ id: accountIdFor("https://a.example", "alice") }]);
-    expect(store.replayCommands()).toHaveLength(1);
-    store.intercept({ type: "removeAccount", data: { account_id: "s1" } });
-    store.retainOnly([]);
-    expect(store.replayCommands()).toEqual([]);
-    expect(store.hasAny()).toBe(false);
   });
 });

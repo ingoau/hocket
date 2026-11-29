@@ -4,7 +4,7 @@ import { SAVER_OFF, applySnapshot, dismissToast, initialCoreState, reduce, saver
 
 const snapshot: Snapshot = {
   identity: { id: "i", deviceId: "me", devices: [], removed: false, credentialSync: false, coordinator: undefined },
-  accounts: [],
+  account: undefined,
   session: undefined,
   queue: { contextLabel: "Album", entries: [], windowStart: 0, total: 0, historyCount: 0, currentIndex: undefined, groupCount: 0, totalUpcoming: 0, current: undefined, shuffle: true, repeat: "all", autoplay: true },
   transport: { lease: { owner: "me", epoch: 3, expiresAt: 1 }, position: { positionMs: 5000, takenAt: 0, rate: 1, isPlaying: true }, buffering: false, playedMs: 0, volume: 0.5 },

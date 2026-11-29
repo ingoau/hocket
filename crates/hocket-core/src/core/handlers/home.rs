@@ -21,18 +21,10 @@ const SHELF_SIZE: u32 = 20;
 impl Actor {
     pub(crate) fn home_shelves(&self) -> Vec<HomeShelf> {
         let mut out = vec![self.continue_listening()];
-        let several = self.accounts.iter().count() > 1;
-        for a in self.accounts.iter() {
+        for a in self.account.iter() {
             if !a.info.features.library_sync {
                 continue;
             }
-            let label = |title: &str| {
-                if several && !a.info.name.is_empty() {
-                    format!("{title} \u{b7} {}", a.info.name)
-                } else {
-                    title.to_string()
-                }
-            };
             let source = a.info.source.clone();
             let shelves = [
                 (
@@ -61,7 +53,7 @@ impl Actor {
                 out.push(HomeShelf {
                     id: format!("{}/{id}", a.info.id),
                     account_id: Some(a.info.id.clone()),
-                    title: label(title),
+                    title: title.to_string(),
                     kind: HomeShelfKind::Albums,
                     albums,
                     tracks: vec![],
@@ -72,7 +64,7 @@ impl Actor {
             out.push(HomeShelf {
                 id: format!("{}/recentlyPlayed", a.info.id),
                 account_id: Some(a.info.id.clone()),
-                title: label("Recently played"),
+                title: "Recently played".to_string(),
                 kind: HomeShelfKind::Albums,
                 albums: self
                     .db
@@ -93,12 +85,11 @@ impl Actor {
     fn live_home_shelves(&self) -> Vec<HomeShelf> {
         let now = self.now();
         let mut out = vec![];
-        let mut seen = std::collections::HashSet::new();
-        for a in self.accounts.iter() {
+        for a in self.account.iter() {
             let Some(p) = a.provider.clone() else {
                 continue;
             };
-            if !a.info.features.home_shelves || !seen.insert(a.info.source.clone()) {
+            if !a.info.features.home_shelves {
                 continue;
             }
             let cached = self.live_home.lock().get(&a.info.id).cloned();

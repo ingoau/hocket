@@ -184,9 +184,8 @@ fun PlaylistPickerBody(
     title: (@Composable () -> Unit)? = null,
 ) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycleCompat()
+    val server by client.account.collectAsStateWithLifecycleCompat()
     val serverId = server?.id ?: return
-    val accountCount = client.accounts.collectAsStateWithLifecycleCompat().value.size
     val settings by client.settings.collectAsStateWithLifecycleCompat()
     val pinnedIds = remember(settings[SettingKeys.LIBRARY_PINS]?.value) {
         LibraryPins.parse(settings[SettingKeys.LIBRARY_PINS]?.value).filter { it.kind == PinKind.Playlist.id }.map { it.id }
@@ -217,10 +216,10 @@ fun PlaylistPickerBody(
         }
     }
 
-    fun create(name: String, accountId: String) {
+    fun create(name: String) {
         val tracks = data?.tracks ?: return
         apply()
-        client.dispatch(Commands.createPlaylist(accountId, name.trim(), tracks))
+        client.dispatch(Commands.createPlaylist(name.trim(), tracks))
         onClose()
     }
 
@@ -263,8 +262,7 @@ fun PlaylistPickerBody(
                 LazyColumn(Modifier.fillMaxWidth().testTag("picker.list"), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                     item(key = "new") {
                         NewPlaylistButton(query.trim()) {
-                            // With several accounts the dialog asks where it lives.
-                            if (query.isNotBlank() && accountCount < 2) create(query, serverId) else naming = true
+                            if (query.isNotBlank()) create(query) else naming = true
                         }
                     }
                     if (query.isNotBlank() && sections.isEmpty()) item(key = "empty") {
@@ -321,7 +319,7 @@ fun PlaylistPickerBody(
         val e = edits
         if (e != null) RemoveCopiesDialog(p.name, e.copies(p.id), onRemoveAll = { edits = e.removeAll(p.id); asking = null }, onRemoveOne = { edits = e.removeOne(p.id); asking = null }, onDismiss = { asking = null })
     }
-    if (naming) NewPlaylistDialog(onCreate = { name, account -> naming = false; create(name, account) }, onDismiss = { naming = false }, songs = data?.tracks.orEmpty())
+    if (naming) NewPlaylistDialog(onCreate = { name -> naming = false; create(name) }, onDismiss = { naming = false })
 }
 
 /** The snackbar's words for what Done did. */
@@ -346,7 +344,7 @@ private suspend fun loadPicker(client: CoreClient, serverId: String, target: Act
         ids.size == 1 && first != null -> PickerSubject(first.title, first.artist, first.coverArt)
         else -> PickerSubject(resources.getQuantityString(R.plurals.menu_songs, ids.size, ids.size), null, first?.coverArt)
     }
-    // Every account's playlists: the core refuses another account's songs with a toast.
+    // The account's playlists.
     val playlists = addablePlaylists((client.query(Queries.playlists("")) as? QueryResult.Playlists)?.data.orEmpty())
     val membership = (client.query(Queries.playlistMembership("", refs)) as? QueryResult.Membership)?.data.orEmpty()
     return PickerData(refs, subject, playlists, PickerEdits.of(ids, membership))
@@ -498,31 +496,16 @@ private fun RemoveCopiesDialog(name: String, copies: Int, onRemoveAll: () -> Uni
 
 /** "New playlist" with nothing typed in the search: ask for its name. */
 @Composable
-internal fun NewPlaylistDialog(onCreate: (name: String, accountId: String) -> Unit, onDismiss: () -> Unit, songs: List<TrackRef> = emptyList()) {
-    val client = LocalCoreClient.current
-    val accounts by client.accounts.collectAsStateWithLifecycleCompat()
+internal fun NewPlaylistDialog(onCreate: (name: String) -> Unit, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
-    // With several accounts the playlist lives on one of them.
-    var account by remember(accounts, songs) { mutableStateOf(NewPlaylistChoice.initial(accounts, songs)) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.playlist_new)) },
         text = {
-            Column {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(stringResource(R.string.playlist_name)) }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("picker.newName"))
-                if (accounts.size > 1) {
-                    Text(stringResource(R.string.playlist_keep_on), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
-                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
-                        accounts.forEach { a ->
-                            androidx.compose.material3.FilterChip(selected = account == a.id, onClick = { account = a.id }, label = { Text(a.name.ifBlank { a.url }) },
-                                modifier = Modifier.testTag("picker.account.${a.id}"))
-                        }
-                    }
-                }
-            }
+            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(stringResource(R.string.playlist_name)) }, singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("picker.newName"))
         },
-        confirmButton = { TextButton(enabled = name.isNotBlank() && account.isNotEmpty(), onClick = { onCreate(name, account) }, modifier = Modifier.testTag("picker.create")) { Text(stringResource(R.string.picker_create)) } },
+        confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { onCreate(name) }, modifier = Modifier.testTag("picker.create")) { Text(stringResource(R.string.picker_create)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
     )
 }

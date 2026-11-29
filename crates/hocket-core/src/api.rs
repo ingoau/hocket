@@ -593,15 +593,13 @@ pub struct HomeShelf {
     pub default_on: bool,
 }
 
-/// One music account as the platforms list it (Settings → Accounts).
+/// The music account this install is signed in to (Settings → Account).
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountInfo {
     pub id: AccountId,
     pub kind: AccountKind,
-    /// Lower plays first; the user's drag order.
-    pub priority: u32,
     /// The source its track ids are valid in.
     pub source: SourceId,
     pub url: String,
@@ -2764,7 +2762,20 @@ pub struct Renderer {
     pub name: String,
 }
 
-/// What `AddAccount` needs for each kind of account.
+/// What logging out would lose, for the confirmation dialog.
+#[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SignOutPreview {
+    /// Changes and plays not yet sent to the server (outbox rows).
+    pub unsent_changes: u32,
+    /// Downloaded tracks (kept by pins) that will be deleted.
+    pub downloaded_tracks: u32,
+    /// Bytes on disk of downloads.
+    pub downloaded_bytes: f64,
+}
+
+/// What `SignIn` needs for each kind of account.
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", tag = "type", content = "data")]
@@ -2853,13 +2864,16 @@ pub enum Command {
         enabled: bool,
     },
 
-    // -- accounts ---------------------------------------------------------
-    /// Add (or re-authenticate) an account. Naming an account that is
-    /// already persisted installs it immediately from the stored
-    /// capabilities (so downloads play offline) and probes in the background;
-    /// a new account is only installed once the probe accepts the credentials.
-    /// A new account goes last in the priority order.
-    AddAccount {
+    // -- account ----------------------------------------------------------
+    /// Sign in to the install's one account, or re-authenticate it (a
+    /// changed password, expired cookies: its data stays). Naming the
+    /// account that is already persisted installs it immediately from the
+    /// stored capabilities (so downloads play offline) and probes in the
+    /// background; a new account is only installed once the probe accepts
+    /// the credentials. While signed in, a different account is refused
+    /// ([`Event::Error`], "log out first"); the one exception is anonymous
+    /// YouTube Music signing in to Google, which keeps the `ytm` data.
+    SignIn {
         setup: AccountSetup,
     },
     /// The platform's answer to [`Event::YtmJsRequest`]: `answer`, or `error`.
@@ -2868,18 +2882,15 @@ pub enum Command {
         answer: Option<YtmJsAnswer>,
         error: Option<String>,
     },
-    /// Forget an account: its mirror, pins, outbox and history go with it.
-    RemoveAccount {
-        account_id: AccountId,
-    },
-    /// The user's drag order, highest priority first. Accounts not named keep
-    /// their relative order after the named ones.
-    ReorderAccounts {
-        account_ids: Vec<AccountId>,
-    },
-    ProbeAccount {
-        account_id: AccountId,
-    },
+    /// Log out: everything account-scoped goes (the library mirror, the
+    /// outbox with its unsent changes, history, pins and their downloaded
+    /// files, the stream cache, image/lyrics/metadata caches, AutoMix
+    /// records, saved queues, the stash, snoozes, session state). Device
+    /// settings and the coordinator stay. [`Query::SignOutPreview`] says
+    /// what will be lost, for the confirmation.
+    SignOut,
+    /// Check the account's server again now.
+    ProbeAccount,
 
     // -- identity -----------------------------------------------------------
     /// Make a pairing invite (QR / `hocket://pair` link, good for 10 minutes):
@@ -2933,7 +2944,6 @@ pub enum Command {
     CoordinatorYtmStatus,
     /// `full` forces a reconcile that catches deletions.
     SyncLibrary {
-        account_id: AccountId,
         full: bool,
     },
     SetTranscodingProfile {
@@ -3181,9 +3191,8 @@ pub enum Command {
         artist_id: ArtistId,
         loved: bool,
     },
-    /// A playlist on `account_id`. Songs of another account are left out.
+    /// A playlist on the account. Songs of another source are left out.
     CreatePlaylist {
-        account_id: AccountId,
         name: String,
         tracks: Vec<TrackRef>,
     },
@@ -3489,7 +3498,7 @@ pub enum Command {
 }
 
 impl Command {
-    /// The variant name as it appears on the wire (`"addAccount"`), for logs
+    /// The variant name as it appears on the wire (`"signIn"`), for logs
     /// that must never carry the payload.
     pub fn kind(&self) -> String {
         serde_json::to_value(self)
@@ -3517,7 +3526,10 @@ pub struct Page {
 pub enum Query {
     /// Everything a freshly attached UI needs, in one round trip.
     Snapshot,
-    Accounts,
+    /// The signed-in account (`QueryResult::Account`).
+    Account,
+    /// What logging out would lose (`QueryResult::SignOutPreview`).
+    SignOutPreview,
     Identity,
     /// The script a platform's YouTube Music JS host runs in its hidden
     /// page on https://www.youtube.com before answering
@@ -3879,7 +3891,7 @@ pub struct ExportedAudio {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
-    pub accounts: Vec<AccountInfo>,
+    pub account: Option<AccountInfo>,
     pub session: Option<SessionDocument>,
     pub queue: QueueView,
     pub transport: TransportState,
@@ -3982,7 +3994,8 @@ pub enum QueryResult {
     SnapshotResult(Snapshot),
 
     HomeShelves(Vec<HomeShelf>),
-    Accounts(Vec<AccountInfo>),
+    Account(Option<AccountInfo>),
+    SignOutPreview(SignOutPreview),
     Identity(IdentityInfo),
     Tracks(TrackPage),
     Count(u32),
@@ -4253,13 +4266,14 @@ pub enum Event {
         snapshot: Snapshot,
     },
     /// Emitted by `RequestSnapshot` (and by anything else that re-emits the
-    /// whole state, such as `RemoveServer`) ahead of the `*Changed` replay.
+    /// whole state, such as `SignOut`) ahead of the `*Changed` replay.
     /// Same payload as `Started`, never confused with it.
     Snapshot {
         snapshot: Snapshot,
     },
-    AccountsChanged {
-        accounts: Vec<AccountInfo>,
+    /// Signed in, re-checked, synced or logged out (`None`).
+    AccountChanged {
+        account: Option<AccountInfo>,
     },
     IdentityChanged {
         identity: IdentityInfo,
@@ -4564,7 +4578,7 @@ mod redaction_tests {
 
     #[test]
     fn command_debug_never_shows_the_password_and_kind_is_the_wire_tag() {
-        let cmd = Command::AddAccount {
+        let cmd = Command::SignIn {
             setup: AccountSetup::Navidrome {
                 url: "https://music.example/".into(),
                 username: "alice".into(),
@@ -4575,7 +4589,7 @@ mod redaction_tests {
         let dbg = format!("{cmd:?}");
         assert!(!dbg.contains("hunter2"), "{dbg}");
         assert!(dbg.contains("<redacted>"), "{dbg}");
-        assert_eq!(cmd.kind(), "addAccount");
+        assert_eq!(cmd.kind(), "signIn");
         assert_eq!(Command::Start.kind(), "start");
         // The wire shape is unchanged: a plain string.
         let json = serde_json::to_string(&cmd).unwrap();

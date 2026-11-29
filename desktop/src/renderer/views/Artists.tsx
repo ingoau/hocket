@@ -14,7 +14,7 @@ import { recentFromHistory } from "../lib/list-groups";
 
 /** Artists: a grid of round portraits (Pinned, Recent, then all of them in the chosen order). */
 export function Artists() {
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  const serverId = useApp((s) => s.account?.id ?? "");
   const navigate = useApp((s) => s.navigate);
   const [order, setOrder] = useState<ListSort>(() => loadListSort("artists"));
   const sort = order.sort as SortOrder;

@@ -1,12 +1,6 @@
-// Several accounts (docs/providers.md, Phase 3): Home's shelves (Continue listening and each
-// account's) order and hide like any section; and a new playlist asks which account keeps it.
-import type { Page } from "@playwright/test";
-import { completeSetup, expect, openPlace, test } from "./fixtures";
-
-async function addSecondAccount(page: Page): Promise<void> {
-  await page.evaluate(() => window.hocket.dispatch({ type: "addAccount", data: { setup: { type: "navidrome", data: { url: "https://second.example/", username: "bob", password: "pw", name: "Second" } } } }));
-  await expect.poll(async () => ((await page.evaluate(() => window.hocket.query({ type: "accounts" }))) as { data: unknown[] }).data.length).toBe(2);
-}
+// Providers (docs/providers.md): Home's shelves (Continue listening and the account's) order and
+// hide like any section.
+import { completeSetup, expect, test } from "./fixtures";
 
 test.describe("providers", () => {
   test("Home lists the core's shelves, and they hide and move like any section", async ({ hocket }) => {
@@ -28,17 +22,5 @@ test.describe("providers", () => {
     // The layout is the synced setting.
     const stored = (await page.evaluate(() => window.hocket.query({ type: "setting", data: { key: "home.sections" } }))) as { data?: { value: string } };
     expect(stored.data?.value).toContain("/mostPlayed");
-  });
-
-  test("a second account: the New playlist dialog asks which account keeps it", async ({ hocket }) => {
-    const { page } = hocket;
-    await completeSetup(page);
-    await addSecondAccount(page);
-    await openPlace(page, "playlists");
-    await page.getByRole("button", { name: "New playlist" }).click();
-    const dialog = page.getByTestId("dialog-newPlaylist");
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByTestId("new-playlist-account").locator("option")).toHaveText([/music\.example/, "Second"]);
-    await page.keyboard.press("Escape");
   });
 });

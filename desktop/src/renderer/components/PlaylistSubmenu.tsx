@@ -53,9 +53,7 @@ type Row = { kind: "new" } | { kind: "playlist"; playlist: Playlist; state: RowS
 
 export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClose, exitProps, initialPlaylistId, variant = "flyout" }: Props) {
   const page = variant === "page";
-  const serverId = useApp((s) => s.accounts[0]?.id);
-  const several = useApp((s) => s.accounts.length > 1);
-  const openDialog = useApp((s) => s.openDialog);
+  const serverId = useApp((s) => s.account?.id);
   const trackIds = useMemo(() => tracks.map((r) => r.id), [tracks]);
   const dispatch = useApp((s) => s.dispatch);
   const pins = usePins();
@@ -167,12 +165,7 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
       return;
     }
     if (!serverId) return;
-    if (several) {
-      // Which account keeps it: the New playlist dialog asks.
-      onClose(() => openDialog({ kind: "newPlaylist", tracks, initial: typed }));
-      return;
-    }
-    dispatch({ type: "createPlaylist", data: { account_id: serverId, name: typed, tracks } });
+    dispatch({ type: "createPlaylist", data: { name: typed, tracks } });
     showToast(t("toast.addedToPlaylist", { playlist: typed }));
     setQuery("");
     setActive(-1);

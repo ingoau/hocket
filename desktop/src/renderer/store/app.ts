@@ -85,7 +85,7 @@ export type DialogState =
   | { kind: "snoozeUntil"; tracks: TrackRef[] }
   | { kind: "connect" }
   | { kind: "trackInfo"; track: TrackRef }
-  /** Name a new playlist, and with several accounts pick where it lives. */
+  /** Name a new playlist (it goes to the account). */
   | { kind: "newPlaylist"; tracks: TrackRef[]; initial?: string }
   | { kind: "albumInfo"; albumId: string }
   /** Save to Coordinator; `allDevices` as the diagnostics page's bundle options. */
@@ -477,7 +477,7 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
   let reportEventSeen = false;
   const offEvent = b.onEvent((e) => {
     if (e.type === "reportUploadChanged") reportEventSeen = true;
-    if (e.type === "networkChanged" || e.type === "accountsChanged") forgetArtwork();
+    if (e.type === "networkChanged" || e.type === "accountChanged") forgetArtwork();
     const wasOfflineMode = offlineModeOn(useApp.getState());
     useApp.getState().applyEvent(e);
     if (e.type === "networkChanged") endLeavingOfflineMode();

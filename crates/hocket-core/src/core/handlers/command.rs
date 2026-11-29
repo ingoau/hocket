@@ -38,11 +38,10 @@ impl Actor {
             Command::SetVisibility { visible, focused } => self.set_visibility(visible, focused),
             Command::SetPowerSave { enabled } => self.set_power_save(enabled),
 
-            // -- accounts --
-            Command::AddAccount { setup } => self.add_account(setup),
-            Command::RemoveAccount { account_id } => self.remove_account(account_id),
-            Command::ReorderAccounts { account_ids } => self.reorder_accounts(account_ids),
-            Command::ProbeAccount { account_id } => self.probe_account(&account_id),
+            // -- account --
+            Command::SignIn { setup } => self.sign_in(setup),
+            Command::SignOut => self.sign_out(),
+            Command::ProbeAccount => self.probe_account(),
             Command::CreatePairingInvite => self.create_pairing_invite(),
             Command::PairWithInvite { link } => self.pair_with_invite(link),
             Command::RemoveDevice { device_id } => self.remove_device(device_id),
@@ -67,9 +66,7 @@ impl Actor {
             Command::CoordinatorYtmStatus => {
                 self.coordinator_request(crate::connect::wire::Msg::CoordYtmQuery)
             }
-            Command::SyncLibrary { account_id, full } => {
-                self.maybe_start_sync_for(&account_id, full, true);
-            }
+            Command::SyncLibrary { full } => self.maybe_start_sync(full, true),
             Command::SetTranscodingProfile {
                 network_id,
                 profile,
@@ -157,11 +154,7 @@ impl Actor {
             Command::SetRating { targets, rating } => self.set_rating(targets, rating),
             Command::SetLoved { targets, loved } => self.set_loved(targets, loved),
             Command::SetArtistLoved { artist_id, loved } => self.set_artist_loved(artist_id, loved),
-            Command::CreatePlaylist {
-                account_id,
-                name,
-                tracks,
-            } => self.create_playlist(account_id, name, tracks),
+            Command::CreatePlaylist { name, tracks } => self.create_playlist(name, tracks),
             Command::DeletePlaylist { playlist_id } => self.delete_playlist(playlist_id),
             Command::RenamePlaylist {
                 playlist_id,

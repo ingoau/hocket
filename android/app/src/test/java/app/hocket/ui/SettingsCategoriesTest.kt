@@ -7,6 +7,8 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -45,7 +47,7 @@ class SettingsCategoriesTest {
      * or rows inside one (downloads, filters, stats).
      */
     private val oldPage = setOf(
-        "sync.master", "server.info", "server.syncNow", "server.fullSync", "server.remove",
+        "sync.master", "server.info", "server.syncNow", "server.fullSync", "account.logOut",
         "display.theme", "display.accent", "display.artworkColour", "display.animatedBackground",
         "open.audio", "open.transcoding", "open.connect",
         "queue.savedCap", "queue.autoplay",
@@ -71,7 +73,7 @@ class SettingsCategoriesTest {
 
     /** Registry settings the old page did not show, now in their category. */
     private val added = setOf("queue.section", "playback.resumeAlbums", "downloads.wifiOnly", "lyrics.defaultOffsetMs", "lyrics.playerLine",
-        "media.externalControl", "storage.cacheUsage", "storage.cacheMaxBytes", "storage.prefetchOnMobileData", "storage.dataSaved", "display.immersiveArtwork", "display.playerRating", "display.floatingNavBar", "display.albumTrackArtists", "battery.customise", "battery.autoLevel", "server.section", "account.add",
+        "media.externalControl", "storage.cacheUsage", "storage.cacheMaxBytes", "storage.prefetchOnMobileData", "storage.dataSaved", "display.immersiveArtwork", "display.playerRating", "display.floatingNavBar", "display.albumTrackArtists", "battery.customise", "battery.autoLevel", "server.section",
         "network.offlineMode", "network.dataSaver", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer") + pebbleRows + advancedRows
 
     /** Categories that open one of the older sub-screens: the old page's row for it. */
@@ -81,7 +83,7 @@ class SettingsCategoriesTest {
     )
 
     private val expected = mapOf(
-        SettingsCategory.Account to setOf("sync.master", "server.section", "server.info", "server.syncNow", "server.fullSync", "server.remove", "account.add"),
+        SettingsCategory.Account to setOf("sync.master", "server.section", "server.info", "server.syncNow", "server.fullSync", "account.logOut"),
         SettingsCategory.Appearance to setOf("display.theme", "display.accent", "display.artworkColour", "display.animatedBackground", "display.immersiveArtwork", "display.playerRating", "display.floatingNavBar", "display.albumTrackArtists"),
         SettingsCategory.Playback to setOf("queue.section", "queue.savedCap", "queue.autoplay", "playback.resumeAlbums", "media.externalControl"),
         SettingsCategory.Downloads to setOf("open.downloads", "downloads.wifiOnly", "storage.clearCache", "storage.warnThreshold", "storage.cacheUsage", "storage.cacheMaxBytes", "storage.prefetchOnMobileData", "storage.dataSaved", "network.offlineMode", "network.dataSaver"),
@@ -132,18 +134,24 @@ class SettingsCategoriesTest {
     }
 
     @Test
-    fun signingOutFromAccountStillAsksFirst() {
+    fun loggingOutAsksFirstSaysWhatIsLostAndReturnsToSetup() {
         val core = TestCore(startPlaying = false)
+        core.fake.unsentChanges = 2
         compose.setThemedContent(core) { AppRoot(core.client) }
         core.start()
         compose.openSettingsFromAccount()
         compose.onNodeWithTag("settings.category.account").performClick()
-        compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("setting.server.remove").assertExists() }.isSuccess }
-        compose.onNodeWithTag("setting.server.remove").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-        compose.waitForIdle()
-        // The confirmation dialog is up and the server is still there.
-        compose.onNodeWithTag("confirm.ok").assertIsDisplayed()
-        assertEquals(1, core.client.accounts.value.size)
+        compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("setting.account.logOut").assertExists() }.isSuccess }
+        compose.onNodeWithTag("setting.account.logOut").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        // The confirmation names the unsent changes once the core has said what would be lost, and
+        // the account is still there.
+        compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("logOut.unsent").assertExists() }.isSuccess }
+        compose.onNodeWithText("2 changes haven't reached the server yet and will be lost.").assertIsDisplayed()
+        org.junit.Assert.assertNotNull(core.client.account.value)
+        compose.onNodeWithTag("confirm.ok").assertIsEnabled().performClick()
+        // Logged out: back at "Where's your music?".
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("setup.start")).fetchSemanticsNodes().size == 1 }
+        org.junit.Assert.assertNull(core.client.account.value)
     }
 
     private fun openSettings(core: TestCore) {
@@ -242,8 +250,8 @@ class SettingsCategoriesTest {
         val core = TestCore(startPlaying = false)
         openSettings(core)
         open(SettingsCategory.Account)
-        // Each account's rows end with its removal; Add account and the sync switch follow the list.
-        assertEquals(listOf("server.remove", "account.add", "sync.master"), rowsOnScreen().takeLast(3))
+        // The account's rows end with Log out; the sync switch follows.
+        assertEquals(listOf("account.logOut", "sync.master"), rowsOnScreen().takeLast(2))
         // Device-local rows: no mark, nothing extra read out.
         for (tag in listOf("sync.master", "server.info")) {
             assertTrue(compose.onAllNodes(hasAnyAncestor(hasTestTag("setting.$tag")).or(hasTestTag("setting.$tag")).and(hasText("Synced", substring = true))).fetchSemanticsNodes().isEmpty())

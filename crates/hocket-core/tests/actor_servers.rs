@@ -1,5 +1,6 @@
-//! Adding a server: the probe decides. Bad credentials or an unreachable
-//! host leave no trace (no server row, no job, no problem).
+//! Signing in: the probe decides. Bad credentials or an unreachable host
+//! leave no trace (no account row, no job, no problem). One account per
+//! install: another is refused until logout, which wipes the account's data.
 
 #![cfg(feature = "sim")]
 
@@ -77,7 +78,6 @@ async fn bare_core(name: &str) -> Bare {
         TestOptions {
             backend,
             api: None,
-            more_apis: vec![],
             server_url: String::new(),
             password: String::new(),
             net: None,
@@ -114,8 +114,8 @@ async fn wait_for_error(b: &Bare) -> ErrorKind {
 }
 
 async fn assert_nothing_added(b: &Bare) {
-    match b.core.query(Query::Accounts).await.unwrap() {
-        QueryResult::Accounts(s) => assert!(s.is_empty(), "no server row: {s:?}"),
+    match b.core.query(Query::Account).await.unwrap() {
+        QueryResult::Account(s) => assert!(s.is_none(), "no account row: {s:?}"),
         other => panic!("{other:?}"),
     }
     match b.core.query(Query::Jobs).await.unwrap() {
@@ -128,10 +128,10 @@ async fn assert_nothing_added(b: &Bare) {
     }
     let events = b.events.all();
     assert!(
-        !events.iter().any(
-            |e| matches!(e, Event::AccountsChanged { accounts: servers } if !servers.is_empty())
-        ),
-        "no ServersChanged with a server"
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::AccountChanged { account: Some(_) })),
+        "no AccountChanged with an account"
     );
     assert!(!events
         .iter()
@@ -147,7 +147,7 @@ async fn add_server_with_wrong_password_adds_nothing() {
     .await;
     let b = bare_core("auth").await;
     b.core
-        .dispatch(Command::AddAccount {
+        .dispatch(Command::SignIn {
             setup: AccountSetup::Navidrome {
                 url,
                 username: "alice".into(),
@@ -168,7 +168,7 @@ async fn add_server_with_wrong_password_adds_nothing() {
         other => panic!("{other:?}"),
     };
     // The session is the identity's (open from the start), never the refused account's.
-    assert!(snap.accounts.is_empty());
+    assert!(snap.account.is_none());
     assert_eq!(snap.session.map(|d| d.scope), Some(snap.identity.id));
 }
 
@@ -176,7 +176,7 @@ async fn add_server_with_wrong_password_adds_nothing() {
 async fn add_server_that_is_unreachable_adds_nothing() {
     let b = bare_core("net").await;
     b.core
-        .dispatch(Command::AddAccount {
+        .dispatch(Command::SignIn {
             setup: AccountSetup::Navidrome {
                 url: "http://127.0.0.1:9/".into(),
                 username: "alice".into(),
@@ -199,7 +199,7 @@ async fn add_server_that_answers_the_probe_is_persisted_and_synced() {
     .await;
     let b = bare_core("old").await;
     b.core
-        .dispatch(Command::AddAccount {
+        .dispatch(Command::SignIn {
             setup: AccountSetup::Navidrome {
                 url: url.clone(),
                 username: "alice".into(),
@@ -210,15 +210,18 @@ async fn add_server_that_answers_the_probe_is_persisted_and_synced() {
         .unwrap();
     for _ in 0..600 {
         b.core.settle().await;
-        if b.events.all().iter().any(
-            |e| matches!(e, Event::AccountsChanged { accounts: servers } if !servers.is_empty()),
-        ) {
+        if b.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, Event::AccountChanged { account: Some(_) }))
+        {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    match b.core.query(Query::Accounts).await.unwrap() {
-        QueryResult::Accounts(s) => {
+    match b.core.query(Query::Account).await.unwrap() {
+        QueryResult::Account(s) => {
+            let s: Vec<_> = s.into_iter().collect();
             assert_eq!(s.len(), 1);
             assert_eq!(s[0].name, "Old");
             assert_eq!(s[0].url, url);
@@ -247,11 +250,7 @@ async fn add_server_that_answers_the_probe_is_persisted_and_synced() {
 /// Whether the sync that just finished told every screen to refresh.
 async fn sync_refreshes(t: &TestCore, full: bool) -> bool {
     t.events.clear();
-    t.run(Command::SyncLibrary {
-        account_id: t.server_id.clone(),
-        full,
-    })
-    .await;
+    t.run(Command::SyncLibrary { full }).await;
     t.wait_until(30_000.0, |t| {
         t.events
             .all()
@@ -263,7 +262,7 @@ async fn sync_refreshes(t: &TestCore, full: bool) -> bool {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, Event::AccountsChanged { .. })),
+            .any(|e| matches!(e, Event::AccountChanged { .. })),
         "the last sync time is announced either way"
     );
     events.iter().any(
@@ -297,4 +296,160 @@ async fn a_sync_that_changes_nothing_refreshes_no_screen() {
     assert!(sync_refreshes(&t, false).await);
     // A full pass always counts.
     assert!(sync_refreshes(&t, true).await);
+}
+
+async fn track_count(t: &TestCore) -> u32 {
+    match t
+        .query(Query::TrackCount {
+            server_id: String::new(),
+            filter: None,
+        })
+        .await
+    {
+        QueryResult::Count(n) => n,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn synced(name: &str) -> TestCore {
+    let server = seeded_server(4, 100.0);
+    server.set_media("t0", vec![0u8; 4096]);
+    let t = TestCore::start(name, server).await;
+    t.wait_until(30_000.0, |t| {
+        t.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, Event::SyncProgress { progress } if progress.finished))
+    })
+    .await;
+    t
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signing_in_to_another_account_is_refused_until_logout() {
+    let t = synced("lock").await;
+    t.events.clear();
+    t.run(Command::SignIn {
+        setup: AccountSetup::Navidrome {
+            url: "https://other.example/".into(),
+            username: "bob".into(),
+            password: "pw".into(),
+            name: None,
+        },
+    })
+    .await;
+    t.run_for(1_000.0).await;
+    assert!(t.events.all().iter().any(|e| matches!(
+        e,
+        Event::Error { kind: ErrorKind::Auth, message, .. } if message.contains("Log out first")
+    )));
+    // Anonymous YouTube Music is another account too.
+    t.events.clear();
+    t.run(Command::SignIn {
+        setup: AccountSetup::YoutubeMusic {
+            cookies: None,
+            js_host: false,
+        },
+    })
+    .await;
+    assert!(t.events.all().iter().any(|e| matches!(
+        e,
+        Event::Error {
+            kind: ErrorKind::Auth,
+            ..
+        }
+    )));
+    match t.query(Query::Account).await {
+        QueryResult::Account(Some(a)) => assert_eq!(a.id, t.server_id),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(track_count(&t).await, 4, "the library stays");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn logging_out_wipes_the_account_and_keeps_device_settings() {
+    let t = synced("logout").await;
+    t.run(Command::Pin {
+        target: PinTarget::Track { id: "t0".into() },
+        transcode: false,
+    })
+    .await;
+    t.wait_until(20_000.0, |t| {
+        t.events.all().iter().any(|e| {
+            matches!(e, Event::PinsChanged { pins } if pins.iter().any(|p| p.downloaded_count == 1))
+        })
+    })
+    .await;
+    t.run(Command::SetSetting {
+        key: "lyrics.external.enabled".into(),
+        value: "true".into(),
+    })
+    .await;
+    // A change the server hasn't had yet.
+    t.run(Command::SetNetworkState {
+        state: NetworkState {
+            kind: NetworkKind::Offline,
+            metered: false,
+            network_id: None,
+        },
+    })
+    .await;
+    t.run(Command::SetLoved {
+        targets: vec![RatingTarget::Track {
+            id: "t1".into(),
+            source: t.server_id.clone(),
+        }],
+        loved: true,
+    })
+    .await;
+    match t.query(Query::SignOutPreview).await {
+        QueryResult::SignOutPreview(p) => {
+            assert_eq!(p.unsent_changes, 1, "{p:?}");
+            assert_eq!(p.downloaded_tracks, 1, "{p:?}");
+            assert!(p.downloaded_bytes > 0.0, "{p:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let downloads = t.data_dir().join("downloads");
+    assert!(downloads.exists());
+
+    t.events.clear();
+    t.run(Command::SignOut).await;
+    assert!(t
+        .events
+        .all()
+        .iter()
+        .any(|e| matches!(e, Event::AccountChanged { account: None })));
+    match t.query(Query::Account).await {
+        QueryResult::Account(a) => assert!(a.is_none(), "{a:?}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(track_count(&t).await, 0);
+    match t.query(Query::Pins).await {
+        QueryResult::Pins(p) => assert!(p.is_empty(), "{p:?}"),
+        other => panic!("{other:?}"),
+    }
+    match t.query(Query::SignOutPreview).await {
+        QueryResult::SignOutPreview(p) => assert_eq!(p, SignOutPreview::default()),
+        other => panic!("{other:?}"),
+    }
+    assert!(!downloads.exists(), "downloaded files went");
+    match t.query(Query::Jobs).await {
+        QueryResult::Jobs(j) => assert!(j.is_empty(), "{j:?}"),
+        other => panic!("{other:?}"),
+    }
+    // Device settings stay.
+    match t
+        .query(Query::Setting {
+            key: "lyrics.external.enabled".into(),
+        })
+        .await
+    {
+        QueryResult::SettingDetail(Some(s)) => assert_eq!(s.value, "true"),
+        other => panic!("{other:?}"),
+    }
+    // Signed out, another account may sign in (the core stays usable).
+    let snap = t.snapshot().await;
+    assert!(snap.account.is_none());
+    assert!(snap.session.is_some(), "the session opened again, empty");
 }

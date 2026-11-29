@@ -106,7 +106,7 @@ import kotlinx.coroutines.flow.debounce
 @Composable
 fun SearchScreen(nav: NavHostController) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val serverId = server?.id ?: return
     var query by rememberSaveable { mutableStateOf("") }
     // The last results stay with the (saved) query, so coming back to Search from a result shows

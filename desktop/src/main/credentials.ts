@@ -1,6 +1,7 @@
 // ServerCredentialStore: the core keeps the password in memory only (token+salt
 // auth needs it), so the platform stores an OS-encrypted blob and replays
-// AddServer on every start. See design.md "Server baseline → Auth".
+// SignIn on every start, for the one account the core says it is signed in to.
+// See design.md "Server baseline → Auth".
 //
 // "OS-encrypted" has to mean it: on Linux, Electron's safeStorage reports
 // encryption as available even when it fell back to the `basic_text` backend
@@ -87,14 +88,14 @@ export class ServerCredentialStore {
   private undecryptable = new Map<string, StoredCredential>();
   /** Passwords entered this session when OS encryption isn't available. */
   private volatile = new Map<string, string>();
-  /** Set by a RemoveAccount on its way to the core; the next AccountsChanged may then prune. */
-  private removalPending = false;
   /**
-   * Credentials the core hasn't listed yet: loaded from disk (replayed at
-   * startup) or just remembered. An AccountsChanged that predates their
-   * AddAccount must not prune them; only one after a RemoveAccount may.
+   * Credentials the core hasn't reported yet: loaded from disk (until the
+   * startup replay picks the one to keep) or just remembered. An
+   * AccountChanged that predates their SignIn must not prune them.
    */
   private unconfirmed = new Set<string>();
+  /** Keys loaded from disk this start, settled by the startup replay. */
+  private loaded = new Set<string>();
 
   private constructor(
     private readonly path: string,
@@ -124,21 +125,23 @@ export class ServerCredentialStore {
     return kind === "ytm" ? YTM_KEY : accountIdFor(url, username);
   }
 
+  /** The key of the credential that signs in to `account`. */
+  static keyFor(account: { id: string; kind?: string }): string {
+    return account.kind === "youtubeMusic" ? YTM_KEY : account.id;
+  }
+
   /** Observe commands on their way to the core. */
   intercept(command: Command): void {
-    if (command.type === "addAccount" && command.data.setup.type === "navidrome") {
+    if (command.type === "signIn" && command.data.setup.type === "navidrome") {
       const s = command.data.setup.data;
       void this.remember(s.url, s.username, s.password, s.name);
     }
-    if (command.type === "addAccount" && command.data.setup.type === "youtubeMusic") {
+    if (command.type === "signIn" && command.data.setup.type === "youtubeMusic") {
       // This device's YouTube Music: signed in (its cookies) or anonymous ("").
       void this.remember(YTM_URL, "", command.data.setup.data.cookies ?? "", undefined, "ytm");
     }
-    if (command.type === "removeAccount") {
-      // Server ids are core-assigned; we don't know the mapping, so the
-      // removal is applied by retainOnly() once ServersChanged arrives.
-      this.removalPending = true;
-    }
+    // Logging out ends the account here too: nothing is replayed on the next start.
+    if (command.type === "signOut") this.clear();
   }
 
   /** Resolves once the password is on disk, or known not to be going there. Never rejects. */
@@ -149,6 +152,7 @@ export class ServerCredentialStore {
     const hadBlob = this.known.get(key)?.blob !== undefined || this.undecryptable.has(key);
     this.known.delete(key);
     this.undecryptable.delete(key);
+    this.loaded.delete(key);
     if (!this.usable) {
       console.warn("[credentials] OS encryption unavailable; password kept in memory for this session only");
       this.volatile.set(key, password);
@@ -179,21 +183,56 @@ export class ServerCredentialStore {
     this.flush();
   }
 
+  /** Forgets every credential, the YouTube Music sign-in included. */
+  clear(): void {
+    const had = this.known.size > 0 || this.undecryptable.size > 0;
+    this.known.clear();
+    this.undecryptable.clear();
+    this.volatile.clear();
+    this.unconfirmed.clear();
+    this.loaded.clear();
+    if (had) this.flush();
+  }
+
   /**
-   * Keep only accounts the core still knows about. An empty list is honoured
-   * only after a RemoveAccount: the core also emits an empty AccountsChanged
-   * with Started when its account table couldn't be read, and that must not
-   * log the user out.
+   * Keep only the credential for the account the core is signed in to, and
+   * those remembered this session that the core hasn't answered yet. No
+   * account prunes nothing: the core also starts without one when its account
+   * table couldn't be read, and that must not log the user out (logging out
+   * clears the store on its own, see `intercept`).
    */
-  retainOnly(accounts: { id: string; kind?: string }[]): void {
-    if (!accounts.length && !this.removalPending) return;
-    const removalPending = this.removalPending;
-    this.removalPending = false;
-    const keep = new Set(accounts.map((s) => s.id));
-    if (accounts.some((a) => a.kind === "youtubeMusic")) keep.add(YTM_KEY);
-    for (const key of [...this.unconfirmed]) if (keep.has(key)) this.unconfirmed.delete(key);
-    if (removalPending) this.unconfirmed.clear();
-    else for (const key of this.unconfirmed) keep.add(key);
+  retainOnly(account: { id: string; kind?: string } | null | undefined): void {
+    if (!account) return;
+    const key = ServerCredentialStore.keyFor(account);
+    this.unconfirmed.delete(key);
+    this.dropAllBut(new Set([key, ...this.unconfirmed]));
+  }
+
+  /**
+   * The SignIn to replay at startup: only the credential for `account`, the
+   * one the core's Started snapshot reports (after its migration to a single
+   * account, the one it kept). Any other stored credential belongs to an
+   * account the core dropped; it is pruned, never replayed (the core would
+   * refuse it: "Log out first"). Without an account nothing is replayed or pruned.
+   */
+  replayFor(account: { id: string; kind?: string } | null | undefined): Command[] {
+    if (!account) return [];
+    const key = ServerCredentialStore.keyFor(account);
+    // What was loaded from disk is settled now; only sign-ins typed since stay unconfirmed.
+    for (const k of this.loaded) this.unconfirmed.delete(k);
+    this.loaded.clear();
+    this.unconfirmed.delete(key);
+    this.dropAllBut(new Set([key, ...this.unconfirmed]));
+    const e = this.known.get(key);
+    if (!e) return [];
+    return [
+      e.kind === "ytm"
+        ? { type: "signIn", data: { setup: { type: "youtubeMusic", data: { cookies: e.password || undefined, js_host: true } } } }
+        : { type: "signIn", data: { setup: { type: "navidrome", data: { url: e.url, username: e.username, password: e.password, name: e.name } } } },
+    ];
+  }
+
+  private dropAllBut(keep: Set<string>): void {
     let dropped = false;
     for (const map of [this.known, this.undecryptable])
       for (const key of [...map.keys()])
@@ -211,13 +250,9 @@ export class ServerCredentialStore {
     return this.volatile.get(key) ?? this.known.get(key)?.password;
   }
 
-  /** AddAccount commands to replay at startup. */
-  replayCommands(): Command[] {
-    return [...this.known.values()].map((e): Command =>
-      e.kind === "ytm"
-        ? { type: "addAccount", data: { setup: { type: "youtubeMusic", data: { cookies: e.password || undefined, js_host: true } } } }
-        : { type: "addAccount", data: { setup: { type: "navidrome", data: { url: e.url, username: e.username, password: e.password, name: e.name } } } },
-    );
+  /** The credentials replayFor would choose from (tests, diagnostics). */
+  storedKeys(): string[] {
+    return [...this.known.keys()];
   }
 
   hasAny(): boolean {
@@ -259,6 +294,7 @@ export class ServerCredentialStore {
       if ("password" in e) {
         this.known.set(key, e);
         this.unconfirmed.add(key);
+        this.loaded.add(key);
       } else this.undecryptable.set(key, e);
     }
     if (reEncrypted) this.flush();

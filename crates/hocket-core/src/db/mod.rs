@@ -44,7 +44,8 @@ use crate::util::{now_ms, Clock};
 /// indexes bare ids; 16 records download failures; 17 keeps album resume
 /// points one row per album; 18 records the server file each download was
 /// fetched from; 19 drops dedup links and Mixed playlists and moves the
-/// Hocket library's saved songs into the local saved list.
+/// Hocket library's saved songs into the local saved list; 20 keeps one
+/// account and drops the others' rows.
 pub const MIGRATIONS: &[(u32, &str, &str)] = &[
     (13, "0013_catalogue", include_str!("schema.sql")),
     (
@@ -77,10 +78,30 @@ pub const MIGRATIONS: &[(u32, &str, &str)] = &[
         "0019_local_saved",
         include_str!("migrations/0019_local_saved.sql"),
     ),
+    (
+        20,
+        "0020_single_account",
+        include_str!("migrations/0020_single_account.sql"),
+    ),
 ];
 
 /// Current schema version (the last migration number).
-pub const SCHEMA_VERSION: u32 = 19;
+pub const SCHEMA_VERSION: u32 = 20;
+
+/// `saved_state` keys a logout keeps: this device's own state, not the
+/// account's ([`Db::wipe_account_data`]).
+pub const DEVICE_STATE_KEYS: &[&str] = &[
+    "settings",
+    "volumeSlider",
+    "volumeMuted",
+    "volume",
+    "storage:traffic",
+    "renderer_formats",
+    crate::identity::STORAGE_KEY,
+    crate::db::restore_v10::PENDING_KEY,
+    crate::db::restore_v10::DONE_KEY,
+    crate::db::restore_v10::RETRY_KEY,
+];
 
 /// Tables that are a cache of the server and may be dropped and re-synced.
 pub const MIRROR_TABLES: &[&str] = &[
@@ -501,6 +522,74 @@ impl Db {
         })
     }
 
+    /// Logout: every table is recreated empty, carrying over only the
+    /// settings and this device's own `saved_state` rows
+    /// ([`DEVICE_STATE_KEYS`]). Dropping tables is quick however large the
+    /// library was; it is one transaction, so a crash leaves the old data
+    /// whole. Other connections see the new tables on their next statement.
+    pub fn wipe_account_data(&self) -> DbResult<()> {
+        let conn = self.inner.conn.lock();
+        // Not inside a transaction (it would be a no-op there).
+        conn.execute_batch("PRAGMA foreign_keys = OFF")?;
+        let result = (|| -> DbResult<()> {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            let out = (|| -> DbResult<()> {
+                let settings: Vec<(String, String, String, f64)> = {
+                    let mut st =
+                        conn.prepare("SELECT key, value, scope, updated_at FROM settings")?;
+                    let rows =
+                        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+                    rows.collect::<Result<_, _>>()?
+                };
+                let state: Vec<(String, String, f64)> = {
+                    let mut st = conn.prepare("SELECT key, json, updated_at FROM saved_state")?;
+                    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                    rows.collect::<Result<Vec<(String, String, f64)>, _>>()?
+                        .into_iter()
+                        .filter(|(k, _, _)| DEVICE_STATE_KEYS.contains(&k.as_str()))
+                        .collect()
+                };
+                drop_all_tables(&conn)?;
+                for (version, _, sql) in MIGRATIONS {
+                    conn.execute_batch(sql)?;
+                    conn.execute(
+                        "INSERT INTO schema_version(version, applied_at) VALUES (?1, ?2)",
+                        rusqlite::params![version, now_ms()],
+                    )?;
+                }
+                for (key, value, scope, at) in settings {
+                    conn.execute(
+                        "INSERT OR REPLACE INTO settings(key, value, scope, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                        rusqlite::params![key, value, scope, at],
+                    )?;
+                }
+                for (key, json, at) in state {
+                    conn.execute(
+                        "INSERT OR REPLACE INTO saved_state(key, json, updated_at) VALUES (?1, ?2, ?3)",
+                        rusqlite::params![key, json, at],
+                    )?;
+                }
+                Ok(())
+            })();
+            match out {
+                Ok(()) => conn.execute_batch("COMMIT").map_err(Into::into),
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    Err(e)
+                }
+            }
+        })();
+        conn.execute_batch("PRAGMA foreign_keys = ON")?;
+        // No row hook fires for a dropped table.
+        self.inner
+            .tracks_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner
+            .cache_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        result
+    }
+
     /// Drop every mirror table's rows for a server (server removed / forced re-sync).
     pub fn clear_mirror(&self, server_id: &str) -> DbResult<()> {
         self.with_tx(|tx| {
@@ -619,7 +708,7 @@ fn migrate(
     let pending: Vec<_> = MIGRATIONS.iter().filter(|(v, _, _)| *v > from).collect();
     if pending.is_empty() {
         if path.is_some() {
-            report.restore = restore_v10::after_open(conn);
+            report.restore = after_open_restore(conn);
         }
         return Ok(report);
     }
@@ -684,9 +773,26 @@ fn migrate(
         }
     }
     if report.restore.is_none() && path.is_some() {
-        report.restore = restore_v10::after_open(conn);
+        report.restore = after_open_restore(conn);
     }
     Ok(report)
+}
+
+/// [`restore_v10::after_open`] on a database at the current version: a
+/// version-10 backup may name several accounts, and an install keeps one
+/// (migration 20's rule, applied again to what was restored).
+fn after_open_restore(conn: &Connection) -> Option<restore_v10::RestoreReport> {
+    let report = restore_v10::after_open(conn)?;
+    let sql = MIGRATIONS
+        .iter()
+        .find(|(v, _, _)| *v == 20)
+        .map(|(_, _, sql)| *sql)
+        .unwrap_or_default();
+    if let Err(e) = conn.execute_batch(&format!("BEGIN; {sql} COMMIT;")) {
+        let _ = conn.execute_batch("ROLLBACK");
+        tracing::warn!(error = %e, "keeping one restored account");
+    }
+    Some(report)
 }
 
 /// Drop everything and apply the current schema, then restore from
@@ -983,7 +1089,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!((servers, tracks), (0, 0));
-        assert!(db.accounts().unwrap().is_empty());
+        assert!(db.account().unwrap().is_none());
     }
 
     #[test]
@@ -1058,6 +1164,86 @@ mod tests {
             })
             .unwrap();
         assert_eq!((links, mixed, kept), (0, 0, 1));
+    }
+
+    #[test]
+    fn version_20_keeps_the_navidrome_account_first_in_priority_and_drops_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hocket.db");
+        {
+            // A version-19 database with three accounts: YouTube Music
+            // first in priority, then two Navidrome servers.
+            let db = Db::open(&path, &dir.path().join("backups")).unwrap();
+            db.with_conn(|c| {
+                c.execute_batch(
+                    r#"INSERT INTO accounts(id, kind, url, username, name, priority, created_at) VALUES
+                         ('UCyt', 'youtubeMusic', 'https://music.youtube.com', 'me', 'YTM', 0, 1),
+                         ('nd-b', 'navidrome', 'https://b', 'bob', 'B', 2, 2),
+                         ('nd-a', 'navidrome', 'https://a', 'alice', 'A', 1, 3);
+                     INSERT INTO capabilities(server_id, name, enabled) VALUES ('nd-a', 'nativeApi', 1), ('nd-b', 'nativeApi', 1);
+                     INSERT INTO tracks(id, server_id, title) VALUES ('1', 'nd-a', 'Kept'), ('2', 'nd-b', 'Gone'), ('v', 'ytm', 'Gone too');
+                     INSERT INTO play_history(server_id, track_id, played_at, device_id) VALUES ('nd-a', '1', 1, 'd'), ('nd-b', '2', 2, 'd');
+                     INSERT INTO play_relays(history_id, log_id) SELECT id, 'L' FROM play_history;
+                     INSERT INTO outbox(id, server_id, mutation, created_at) VALUES ('o1', 'nd-a', '{}', 1), ('o2', 'ytm', '{}', 1);
+                     INSERT INTO pins(server_id, target_kind, target_id, label, created_at) VALUES ('nd-a', 'album', 'al', 'Kept', 1), ('nd-b', 'album', 'al', 'Gone', 1);
+                     INSERT INTO jobs(id, kind, label, state, payload, created_at, updated_at) VALUES
+                         ('j1', 'download', 'Kept', 'queued', '{"serverId":"nd-a"}', 1, 1),
+                         ('j2', 'download', 'Gone', 'queued', '{"serverId":"nd-b"}', 1, 1),
+                         ('j3', 'librarySync', 'Gone', 'queued', '{"accountId":"UCyt"}', 1, 1),
+                         ('j4', 'outboxFlush', 'Kept', 'queued', '{}', 1, 1);
+                     INSERT INTO image_cache(server_id, image_id, size, path, bytes, fetched_at, last_used_at) VALUES ('', 'x', 1, '/x', 1, 1, 1);
+                     DELETE FROM schema_version WHERE version >= 20;"#,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            for key in ["sync:nd-a", "sync:nd-b", "sync:UCyt", "session:ident"] {
+                db.saved_state_set_raw(key, "{}", &crate::util::WallClock)
+                    .unwrap();
+            }
+        }
+        let db = Db::open(&path, &dir.path().join("backups")).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(db.account().unwrap().unwrap().id, "nd-a");
+        let n = |sql: &str| -> i64 {
+            db.with_conn(|c| Ok(c.query_row(sql, [], |r| r.get(0))?))
+                .unwrap()
+        };
+        assert_eq!(n("SELECT count(*) FROM accounts"), 1);
+        assert_eq!(
+            n("SELECT count(*) FROM capabilities WHERE server_id != 'nd-a'"),
+            0
+        );
+        assert_eq!(n("SELECT count(*) FROM tracks"), 1);
+        assert_eq!(
+            n("SELECT count(*) FROM tracks_fts"),
+            1,
+            "the index followed"
+        );
+        assert_eq!(n("SELECT count(*) FROM play_history"), 1);
+        assert_eq!(n("SELECT count(*) FROM play_relays"), 1);
+        assert_eq!(n("SELECT count(*) FROM outbox"), 1);
+        assert_eq!(n("SELECT count(*) FROM pins WHERE server_id = 'nd-a'"), 1);
+        assert_eq!(n("SELECT count(*) FROM pins"), 1);
+        let jobs: String = db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT group_concat(id) FROM (SELECT id FROM jobs ORDER BY id)",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(jobs, "j1,j4");
+        assert_eq!(
+            n("SELECT count(*) FROM image_cache WHERE server_id = ''"),
+            1,
+            "rows of no account stay"
+        );
+        assert!(db.saved_state_get_raw("sync:nd-a").unwrap().is_some());
+        assert!(db.saved_state_get_raw("sync:nd-b").unwrap().is_none());
+        assert!(db.saved_state_get_raw("sync:UCyt").unwrap().is_none());
+        assert!(db.saved_state_get_raw("session:ident").unwrap().is_some());
     }
 
     #[test]
@@ -1241,14 +1427,12 @@ mod tests {
 
     #[test]
     fn lookups_by_bare_id_use_an_index() {
-        use queries::{PRIORITY, TRACK_COLUMNS};
+        use queries::TRACK_COLUMNS;
         let db = Db::open_in_memory().unwrap();
-        // As `Db::track`: by id across accounts, highest priority first.
+        // As `Db::track`: by id.
         let track = plan(
             &db,
-            &format!(
-                "SELECT {TRACK_COLUMNS} FROM tracks WHERE id = 'x' ORDER BY {PRIORITY} LIMIT 1"
-            ),
+            &format!("SELECT {TRACK_COLUMNS} FROM tracks WHERE id = 'x' LIMIT 1"),
         );
         assert!(
             track

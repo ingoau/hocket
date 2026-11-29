@@ -57,11 +57,7 @@ async fn a_sync_brings_an_album_pin_up_to_date() {
     replaced.content_type = Some("audio/mpeg".into());
     t.server.add_song(replaced);
     t.events.clear();
-    t.run(Command::SyncLibrary {
-        account_id: t.server_id.clone(),
-        full: true,
-    })
-    .await;
+    t.run(Command::SyncLibrary { full: true }).await;
     synced(&t).await;
     wait_offline(&t, "t3", OfflineState::Downloaded).await;
     for _ in 0..400 {

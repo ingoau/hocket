@@ -365,7 +365,7 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
             if (generation < 0) return@produceState
             // One batch lookup, back in pin order.
             val ids = pinnedIds.take(PINNED_LIMIT)
-            val source = client.server.value?.id.orEmpty()
+            val source = client.account.value?.id.orEmpty()
             val refs = LibraryPins.parse(client.settings.value[app.hocket.core.SettingKeys.LIBRARY_PINS]?.value)
                 .filter { it.pinKind == PinKind.Track && it.id in ids }.map { it.trackRef(source) }
             val byId = (client.query(Queries.tracksByIds(refs)) as? QueryResult.TrackList)?.data.orEmpty().associateBy { it.id }
@@ -487,7 +487,7 @@ enum class LibraryList(@StringRes val title: Int) {
 @Composable
 fun LibraryListScreen(nav: NavHostController, list: LibraryList) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val serverId = server?.id ?: return
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     val (sort, setSort) = rememberListSort(list)

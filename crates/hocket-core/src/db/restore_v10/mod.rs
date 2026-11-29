@@ -10,10 +10,10 @@
 //! anything else reads the new database (the download and stream-cache
 //! sweeps in particular):
 //!
-//! - **accounts**: each old `servers` row, under the id `AddAccount` derives
+//! - **accounts**: each old `servers` row, under the id `SignIn` derives
 //!   for its URL and username (the same md5 of `scope_key` as before, so the
 //!   ids are unchanged). The platforms replay their logins at start; finding
-//!   the row, `AddAccount` installs the account at once, as it did before.
+//!   the row, `SignIn` installs the account at once, as it did before.
 //!   The account whose session was used last comes first.
 //! - **settings**: the settings document (`saved_state("settings")`; the
 //!   `settings` table was never used, its rows are copied too), minus keys

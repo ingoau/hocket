@@ -130,20 +130,21 @@ impl Actor {
         let parsed = cookies.as_ref().and_then(|c| Cookies::parse(c.expose()));
         match result {
             Ok((channel, name, premium)) => {
+                // Another Google account than the one signed in to.
+                if !self.may_sign_in(AccountKind::YoutubeMusic, Some(&channel)) {
+                    return;
+                }
                 let Some(http) = self.ytm_http() else { return };
                 let it = Arc::new(InnerTube::new(http, self.clock.clone(), parsed));
+                // Signed in from anonymous, the anonymous account goes. Its
+                // local saved list stays, and so do pins, the cache and
+                // queue items: they name the one `ytm` source.
                 self.install_youtube_music(channel, name, it, premium, js_host, cookies);
-                // Signed in now: the anonymous account goes. Its local saved
-                // list stays, and so do pins, the cache and queue items: they
-                // name the one `ytm` source.
-                if self.accounts.get(ANON).is_some() {
-                    self.remove_account(ANON.into());
-                }
             }
             Err((ErrorKind::Auth, detail)) => {
                 // Expired cookies: the persisted account asks to sign in again.
                 let known: Vec<AccountId> = self
-                    .accounts
+                    .account
                     .iter()
                     .filter(|a| a.info.kind == AccountKind::YoutubeMusic && a.info.id != ANON)
                     .map(|a| a.info.id.clone())
@@ -184,23 +185,9 @@ impl Actor {
             })));
         }
         let signed_in = provider.signed_in();
-        let priority = self
-            .accounts
-            .get(&account_id)
-            .map(|a| a.info.priority)
-            .or_else(|| {
-                self.db
-                    .accounts()
-                    .ok()?
-                    .into_iter()
-                    .find(|a| a.id == account_id)
-                    .map(|a| a.priority)
-            })
-            .unwrap_or_else(|| self.accounts.next_priority());
         let info = AccountInfo {
             id: account_id.clone(),
             kind: AccountKind::YoutubeMusic,
-            priority,
             source: crate::ytm::SOURCE.into(),
             url: "https://music.youtube.com".into(),
             username: if signed_in {

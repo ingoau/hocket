@@ -69,7 +69,7 @@ use crate::api::{
 };
 use crate::db::{Db, DbError, DbResult};
 use crate::jobs::{JobContext, JobError, JobResult, JobRunner, JobSpec, RetryAction};
-use crate::provider::{Provider, ProviderSet, ResolvedStream, StreamRequest};
+use crate::provider::{Provider, ResolvedStream, StreamRequest};
 use crate::subsonic::client::StreamOptions;
 use crate::subsonic::SubsonicError;
 use crate::util::Clock;
@@ -710,60 +710,31 @@ impl Downloads {
         self.inner.cache_dir.join("stream").join(server_id)
     }
 
-    /// Unfinished download jobs of any of `server_id`'s pins.
-    pub fn account_jobs(&self, server_id: &str) -> DbResult<Vec<String>> {
-        self.inner.db.with_conn(|c| {
-            let mut st = c.prepare_cached(
-                "SELECT id FROM jobs WHERE kind = 'download' AND state IN ('queued','running','paused')
-                 AND json_extract(payload, '$.serverId') = ?1",
-            )?;
-            let rows = st.query_map([server_id], |r| r.get::<_, String>(0))?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
-        })
-    }
-
-    /// An account is being removed: delete its downloaded and stream-cache
-    /// files, which the storage totals stop counting once its rows go (cancel
-    /// its [`account_jobs`](Self::account_jobs) first). A cache file a
-    /// reader still holds is removed when released.
-    pub fn remove_account_files(&self, server_id: &str) -> DbResult<()> {
-        // Never a path outside this account's own folders.
-        if server_id.is_empty()
-            || server_id == "."
-            || server_id == ".."
-            || server_id.contains(['/', '\\'])
-        {
-            return Ok(());
-        }
-        self.clear_stream_cache_of(Some(server_id))?;
-        let doomed = self
-            .inner
-            .cache_use
-            .lock()
-            .doomed
-            .iter()
-            .any(|d| d.server_id == server_id);
-        let mut dirs = vec![self.downloads_dir(server_id)];
+    /// Logout: every downloaded and stream-cache file goes (cancel the
+    /// download jobs first). A cache file a reader still holds is removed
+    /// when released. The rows go with the database wipe.
+    pub fn remove_all_files(&self) -> DbResult<()> {
+        self.clear_stream_cache_of(None)?;
+        let doomed = !self.inner.cache_use.lock().doomed.is_empty();
+        let mut dirs = vec![self.inner.data_dir.join("downloads")];
         if !doomed {
-            dirs.push(self.stream_cache_dir(server_id));
+            dirs.push(self.inner.cache_dir.join("stream"));
         }
         for dir in dirs {
-            match std::fs::remove_dir_all(&dir) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    tracing::warn!(error = %e, dir = %dir.display(), "removing a removed account's files")
-                }
-            }
+            remove_dir_logged(&dir);
         }
-        self.inner.db.with_conn(|c| {
-            c.execute(
-                "DELETE FROM cache_signals WHERE server_id = ?1",
-                [server_id],
-            )?;
-            Ok(())
-        })?;
         Ok(())
+    }
+
+    /// At start: the folders of accounts other than `keep` (dropped when
+    /// the install went down to one account, or logged out of) go.
+    pub fn remove_foreign_files(&self, keep: &[&str]) {
+        for root in [
+            self.inner.data_dir.join("downloads"),
+            self.inner.cache_dir.join("stream"),
+        ] {
+            remove_foreign_dirs(&root, keep);
+        }
     }
 
     pub fn set_cache_budget(&self, bytes: f64) {
@@ -3078,6 +3049,31 @@ fn file_intact(path: &str, bytes: f64) -> bool {
     }
 }
 
+/// Remove a folder and everything in it; a missing one is fine.
+pub(crate) fn remove_dir_logged(dir: &Path) {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(error = %e, dir = %dir.display(), "removing an account's files"),
+    }
+}
+
+/// Remove `root`'s subfolders (one per account) not named in `keep`. Files
+/// directly in `root` stay.
+pub(crate) fn remove_foreign_dirs(root: &Path, keep: &[&str]) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if is_dir && !keep.iter().any(|k| std::ffi::OsStr::new(k) == name) {
+            tracing::info!(dir = %entry.path().display(), "removing a dropped account's files");
+            remove_dir_logged(&entry.path());
+        }
+    }
+}
+
 /// `remove_file` that treats "already gone" as success. `Ok(true)` when a
 /// file was removed.
 fn remove_if_exists(path: &str) -> std::io::Result<bool> {
@@ -3126,16 +3122,16 @@ pub fn file_url(p: &Path) -> String {
 /// silently unpinning.
 pub struct DownloadRunner {
     downloads: Downloads,
-    providers: ProviderSet,
+    provider: Option<Arc<dyn Provider>>,
     /// Where a finished job keeps its covers, and at which sizes.
     covers: Option<(crate::cache::Caches, &'static [u32])>,
 }
 
 impl DownloadRunner {
-    pub fn new(downloads: Downloads, providers: ProviderSet) -> Self {
+    pub fn new(downloads: Downloads, provider: Option<Arc<dyn Provider>>) -> Self {
         DownloadRunner {
             downloads,
-            providers,
+            provider,
             covers: None,
         }
     }
@@ -3151,13 +3147,13 @@ impl DownloadRunner {
 impl JobRunner for DownloadRunner {
     fn run(&self, ctx: JobContext) -> BoxFuture<'static, JobResult<()>> {
         let dl = self.downloads.clone();
-        let providers = self.providers.clone();
+        let provider = self.provider.clone();
         let covers = self.covers.clone();
         Box::pin(async move {
             let payload: DownloadJobPayload = serde_json::from_str(&ctx.payload)
                 .map_err(|e| JobError::Failed(format!("bad payload: {e}")))?;
             // The pin's account: its provider fetches every track of it.
-            let Some(provider) = providers.for_source(&payload.server_id).cloned() else {
+            let Some(provider) = provider.filter(|p| p.source() == payload.server_id) else {
                 let error = format!("account {} is not signed in", payload.server_id);
                 // Its tracks fail rather than wait as "downloading" for a
                 // job that ended; signing in (the account reachable again)
@@ -3418,7 +3414,7 @@ mod tests {
             2,
             Arc::new(DownloadRunner::new(
                 f.dl.clone(),
-                crate::provider::ProviderSet::single(Arc::new(f.server.provider())),
+                Some(Arc::new(f.server.provider())),
             )),
         );
         let id = q.submit(spec).unwrap();
@@ -3906,7 +3902,7 @@ mod tests {
             1,
             Arc::new(DownloadRunner::new(
                 f.dl.clone(),
-                crate::provider::ProviderSet::single(Arc::new(f.server.provider())),
+                Some(Arc::new(f.server.provider())),
             )),
         );
         let id = q.submit(spec).unwrap();
@@ -4164,10 +4160,7 @@ mod tests {
         q.register(
             api::JobKind::Download,
             1,
-            Arc::new(DownloadRunner::new(
-                f.dl.clone(),
-                crate::provider::ProviderSet::new(vec![]),
-            )),
+            Arc::new(DownloadRunner::new(f.dl.clone(), None)),
         );
         let id = q.submit(spec).unwrap();
         q.run_until_idle().await.unwrap();
@@ -4233,42 +4226,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn removing_an_account_removes_its_files_and_finds_its_jobs() {
+    async fn logout_removes_every_file_and_a_start_removes_dropped_accounts_folders() {
         let f = fixture();
         let spec =
             f.dl.pin("srv", &PinTarget::Album { id: "al0".into() }, false)
                 .unwrap()
                 .unwrap();
         assert_eq!(run_job(&f, spec).await.state, api::JobState::Done);
-        let pending =
-            f.dl.pin("srv", &PinTarget::Album { id: "al1".into() }, false)
-                .unwrap()
-                .unwrap();
-        let q = JobQueue::new(f.db.clone(), Arc::new(WallClock));
-        let job = q.submit(pending).unwrap();
-        assert_eq!(f.dl.account_jobs("srv").unwrap(), vec![job]);
-        assert!(f.dl.account_jobs("other").unwrap().is_empty());
         let p = f.dl.cache_path("srv", "t5", None, Some("flac"));
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, vec![0u8; 1000]).unwrap();
         f.dl.cache_put("srv", "t5", None, &p, 1000.0, None).unwrap();
-        // Another account's cached file stays.
+        // A dropped account's cached file, and a file of no account.
         let other = f.dl.cache_path("other", "t5", None, Some("flac"));
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
         std::fs::write(&other, vec![0u8; 10]).unwrap();
-        f.dl.cache_put("other", "t5", None, &other, 10.0, None)
-            .unwrap();
+        let loose = f.dl.stream_cache_dir("").join("loose");
+        std::fs::write(&loose, b"x").unwrap();
 
-        f.dl.remove_account_files("srv").unwrap();
+        f.dl.remove_foreign_files(&["srv"]);
+        assert!(f.dl.downloads_dir("srv").exists());
+        assert!(f.dl.stream_cache_dir("srv").exists());
+        assert!(!f.dl.stream_cache_dir("other").exists());
+        assert!(loose.exists());
+
+        f.dl.remove_all_files().unwrap();
         assert!(!f.dl.downloads_dir("srv").exists());
         assert!(!f.dl.stream_cache_dir("srv").exists());
         assert!(f.dl.cache_get("srv", "t5", None).unwrap().is_none());
-        assert!(other.exists());
-        assert!(f.dl.cache_get("other", "t5", None).unwrap().is_some());
-        // Never anything outside an account's own folders.
-        f.dl.remove_account_files("").unwrap();
-        f.dl.remove_account_files("..").unwrap();
-        assert!(f.dl.stream_cache_dir("other").exists());
     }
 
     /// A queue running `spec` in the background, and the job's id.
@@ -4282,7 +4267,7 @@ mod tests {
             2,
             Arc::new(DownloadRunner::new(
                 f.dl.clone(),
-                crate::provider::ProviderSet::single(Arc::new(f.server.provider())),
+                Some(Arc::new(f.server.provider())),
             )),
         );
         let id = q.submit(spec).unwrap();
@@ -4867,9 +4852,7 @@ mod tests {
             2,
             Arc::new(DownloadRunner::new(
                 f.dl.clone(),
-                crate::provider::ProviderSet::single(Arc::new(
-                    crate::provider::NavidromeProvider::new(api),
-                )),
+                Some(Arc::new(crate::provider::NavidromeProvider::new(api))),
             )),
         );
         let album = PinTarget::Album { id: "al0".into() };

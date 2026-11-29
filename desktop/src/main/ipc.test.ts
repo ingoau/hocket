@@ -208,14 +208,14 @@ describe("ipc", () => {
     await expect(handlers.get(IPC.configExport)!(ours, "[]")).rejects.toThrow("rejected");
   });
 
-  it("config import adds each server carried in the file, then imports the document without the secrets", async () => {
+  it("config import signs in to the server carried in the file, then imports the document without the secrets", async () => {
     const { dispatch } = setup();
     dialogs.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: ["/home/u/cfg.json"] });
     fsMock.readFile.mockResolvedValue(JSON.stringify({ version: 1, servers: [{ id: "s1", url: "https://a.example", username: "alice", name: "A" }], secrets: { "server:s1:password": "pw" } }));
     dialogs.showMessageBox.mockResolvedValue({ response: 0 });
     expect(await handlers.get(IPC.configImport)!(ours)).toBe(true);
     expect(dispatch.mock.calls.map((c) => c[0])).toEqual([
-      { type: "addAccount", data: { setup: { type: "navidrome", data: { url: "https://a.example", username: "alice", password: "pw", name: "A" } } } },
+      { type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://a.example", username: "alice", password: "pw", name: "A" } } } },
       { type: "importConfig", data: { document: JSON.stringify({ version: 1, servers: [{ id: "s1", url: "https://a.example", username: "alice", name: "A" }] }) } },
     ]);
     dialogs.showMessageBox.mockResolvedValue({ response: 1 });

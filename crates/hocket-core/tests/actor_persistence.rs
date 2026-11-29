@@ -168,18 +168,17 @@ async fn started_is_emitted_once_and_snapshot_requests_emit_snapshot() {
         .rposition(|e| matches!(e, Event::Snapshot { .. }))
         .unwrap();
     assert!(
-        events[snap_idx..].iter().any(
-            |e| matches!(e, Event::AccountsChanged { accounts: servers } if servers.len() == 1)
-        ),
-        "ServersChanged follows the Snapshot"
+        events[snap_idx..]
+            .iter()
+            .any(|e| matches!(e, Event::AccountChanged { account: Some(_) })),
+        "AccountChanged follows the Snapshot"
     );
 
-    // A repeated Start and a server removal are replays too.
+    // A repeated Start and a logout are replays too.
     t.run(Command::Start).await;
     assert_eq!(started(&t), 1);
     assert_eq!(snapshots(&t), 2);
-    let sid = t.server_id.clone();
-    t.run(Command::RemoveAccount { account_id: sid }).await;
+    t.run(Command::SignOut).await;
     assert_eq!(started(&t), 1);
     assert_eq!(snapshots(&t), 3);
 }

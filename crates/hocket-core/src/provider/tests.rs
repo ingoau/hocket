@@ -11,15 +11,9 @@ fn provider(sid: &str) -> (FakeServer, Arc<dyn Provider>) {
 }
 
 #[tokio::test]
-async fn navidrome_answers_in_core_types_and_routes_by_source() {
-    let (fake_a, a) = provider("srv-a");
-    let (fake_b, b) = provider("srv-b");
-    let set = ProviderSet::new(vec![a.clone(), b.clone()]);
-    assert_eq!(
-        set.sources(),
-        vec!["srv-a".to_string(), "srv-b".to_string()]
-    );
-    let p = set.for_source("srv-b").unwrap();
+async fn navidrome_answers_in_core_types() {
+    let (fake_b, p) = provider("srv-b");
+    assert_eq!(p.source(), "srv-b");
     assert_eq!(p.kind(), AccountKind::Navidrome);
     let page = p.library_page(0, 10).await.unwrap();
     assert_eq!(page.tracks.len(), 1);
@@ -28,7 +22,6 @@ async fn navidrome_answers_in_core_types_and_routes_by_source() {
 
     p.report_play("t1", Some(5.0), true).await.unwrap();
     assert_eq!(fake_b.scrobbles().len(), 1);
-    assert!(fake_a.scrobbles().is_empty());
 
     let s = p
         .resolve_stream(
@@ -43,8 +36,7 @@ async fn navidrome_answers_in_core_types_and_routes_by_source() {
     assert!(s.url.as_str().contains("stream"), "{s:?}");
     assert!(s.range_capable && !s.transcoded);
     assert_eq!(s.container.as_deref(), Some("flac"));
-    assert!(set.subsonic("srv-a").is_some());
-    assert!(set.subsonic("ytm").is_none());
+    assert!(p.navidrome().is_some());
 }
 
 #[tokio::test]

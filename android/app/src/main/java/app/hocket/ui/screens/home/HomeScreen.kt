@@ -154,7 +154,7 @@ private val CellWidth = 150.dp
 @Composable
 fun HomeScreen(nav: NavHostController) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val serverId = server?.id ?: return
     val settings by client.settings.collectAsStateWithLifecycle()
     val libraryGen = rememberSettledGeneration()
@@ -169,7 +169,7 @@ fun HomeScreen(nav: NavHostController) {
     // it stays seen for this visit.
     var resumesSeen by remember { mutableStateOf(resumePoints.isNotEmpty()) }
     LaunchedEffect(resumePoints.isNotEmpty()) { if (resumePoints.isNotEmpty()) resumesSeen = true }
-    // The core's shelves (Continue listening and each account's) are sections too.
+    // The core's shelves (Continue listening and the account's) are sections too.
     var shelves by rememberCachedState<List<HomeShelf>?>(listOf("home.shelves", serverId)) { null }
     LaunchedEffect(serverId, libraryGen, nowPlayingId) {
         if (libraryGen < 0) return@LaunchedEffect

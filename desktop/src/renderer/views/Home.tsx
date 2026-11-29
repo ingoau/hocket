@@ -218,7 +218,7 @@ interface SectionData {
 
 /** A section's items from the core's existing queries (each section only runs its own). */
 function useSectionData(id: string): SectionData {
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  const serverId = useApp((s) => s.account?.id ?? "");
   const navigate = useApp((s) => s.navigate);
   const filters = useApp((s) => s.filters);
   const saved = useApp((s) => s.savedQueues);

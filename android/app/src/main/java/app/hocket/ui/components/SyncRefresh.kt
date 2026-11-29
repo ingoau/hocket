@@ -55,7 +55,7 @@ class SyncRefresh internal constructor(
 @Composable
 fun rememberSyncRefresh(): SyncRefresh {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycleCompat()
+    val server by client.account.collectAsStateWithLifecycleCompat()
     val jobs by client.activeJobs.collectAsStateWithLifecycleCompat()
     val syncing by rememberUpdatedState(jobs.any { it.kind == JobKind.LibrarySync })
     val currentServer by rememberUpdatedState(server)
@@ -73,7 +73,7 @@ fun rememberSyncRefresh(): SyncRefresh {
     return remember(state, requested, client) {
         SyncRefresh(state, requested) {
             val s = currentServer ?: return@SyncRefresh false
-            client.dispatch(Commands.syncLibrary(s.id, full = false))
+            client.dispatch(Commands.syncLibrary(full = false))
             true
         }
     }

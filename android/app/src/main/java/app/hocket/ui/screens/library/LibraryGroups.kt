@@ -81,7 +81,7 @@ internal fun rememberSettledGeneration(): Int {
 
 /** The signed-in server's id, for keying [rememberCachedState] (null before sign-in). */
 @Composable
-internal fun rememberServerId(): String? = LocalCoreClient.current.server.collectAsStateWithLifecycle().value?.id
+internal fun rememberServerId(): String? = LocalCoreClient.current.account.collectAsStateWithLifecycle().value?.id
 
 /**
  * This account's latest plays, newest first (as Home's Recently played reads them); null while

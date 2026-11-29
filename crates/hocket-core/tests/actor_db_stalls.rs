@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use hocket_core::api::*;
 use hocket_core::core::test_support::{seeded_server, TestCore};
 use hocket_core::core::Internal;
-use hocket_core::util::WallClock;
 
 async fn synced(name: &str) -> TestCore {
     let t = TestCore::start(name, seeded_server(12, 200.0)).await;
@@ -99,69 +98,9 @@ async fn library_queries_answer_while_the_database_writer_is_busy() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn removing_an_account_purges_its_rows_in_the_background() {
-    let t = synced("stall-remove").await;
+async fn logging_out_empties_the_library_at_once() {
+    let t = synced("stall-logout").await;
     assert_eq!(track_count(&t).await, 12);
-    let sid = t.server_id.clone();
-    t.run(Command::RemoveAccount { account_id: sid }).await;
+    t.run(Command::SignOut).await;
     assert_eq!(track_count(&t).await, 0, "the mirror went");
-    let db = t.open_db();
-    assert!(
-        db.saved_state_keys("purge:").unwrap().is_empty(),
-        "the purge is recorded until done"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_purge_cut_short_carries_on_at_the_next_start() {
-    let t = synced("stall-resume").await;
-    let sid = t.server_id.clone();
-    t.core.shutdown().await;
-    // A removed account's rows the app closed before deleting, and this
-    // account recorded as having rows still to go (removed, then added back).
-    let db = t.open_db();
-    db.with_conn(|c| {
-        c.execute_batch(
-            "INSERT INTO tracks(id, server_id, title, duration_ms, sync_gen) VALUES
-               ('g1', 'ghost', 'Ghost 1', 1000, 1), ('g2', 'ghost', 'Ghost 2', 1000, 1);
-             INSERT INTO play_history(server_id, track_id, played_at, played_ms, scrobbled, device_id)
-               VALUES ('ghost', 'g1', 1.0, 1000, 0, 'dev');",
-        )?;
-        Ok(())
-    })
-    .unwrap();
-    db.saved_state_set_raw("purge:ghost", "true", &WallClock)
-        .unwrap();
-    db.saved_state_set_raw(&format!("purge:{sid}"), "true", &WallClock)
-        .unwrap();
-    drop(db);
-    let TestCore {
-        clock, server, dir, ..
-    } = t;
-    let t = TestCore::start_in("stall-resume", server, None, 1, clock, dir).await;
-    t.core.settle().await;
-    let db = t.open_db();
-    let ghosts: i64 = db
-        .with_conn(|c| {
-            Ok(c.query_row(
-                "SELECT (SELECT count(*) FROM tracks WHERE server_id = 'ghost') + (SELECT count(*) FROM play_history WHERE server_id = 'ghost')",
-                [],
-                |r| r.get(0),
-            )?)
-        })
-        .unwrap();
-    assert_eq!(ghosts, 0, "the ghost account's rows went");
-    assert!(db.saved_state_keys("purge:").unwrap().is_empty());
-    // The account installed again finished its own purge inline, before
-    // anything of it was written: none of its old rows is left.
-    let stale: i64 = db
-        .with_conn(|c| {
-            Ok(c.query_row(
-                "SELECT count(*) FROM tracks WHERE server_id = ?1",
-                [&sid],
-                |r| r.get(0),
-            )?)
-        })
-        .unwrap();
-    assert_eq!(stale, 0);
 }

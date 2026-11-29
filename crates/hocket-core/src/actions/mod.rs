@@ -192,8 +192,8 @@ impl LibraryPin {
 /// [`NoResolver`] answers nothing (tests, pure descriptors).
 pub trait Resolver {
     fn track_for_key(&self, key: &QueueKey) -> Option<TrackRef>;
-    /// A bare track id from a UI target, named by its account: the
-    /// highest-priority account whose mirror has it, else `fallback`.
+    /// A bare track id from a UI target, named by its source: the mirror's
+    /// row, else `fallback`.
     fn track_ref(&self, id: &TrackId, fallback: &str) -> TrackRef {
         TrackRef::new(fallback, id.clone())
     }

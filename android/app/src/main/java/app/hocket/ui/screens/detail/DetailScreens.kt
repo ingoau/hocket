@@ -591,7 +591,7 @@ private val ArtistViewSaver = androidx.compose.runtime.saveable.Saver<ArtistView
 @Composable
 fun ArtistDetailScreen(nav: NavHostController, id: String, embedded: Boolean = false) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val shareKey = ArtworkShare.artist(id)
     val flyingCover = flyingCoverArt(shareKey)
     var artist by rememberCachedState<Artist?>(listOf("detail.artist", id)) { null }
@@ -1056,7 +1056,7 @@ private fun HeroBadge(text: String) {
 @Composable
 fun GenreDetailScreen(nav: NavHostController, name: String, embedded: Boolean = false) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val serverId = server?.id ?: return
     var albums by rememberCachedState<List<Album>?>(listOf("detail.genreAlbums", serverId, name)) { null }
     var tracks by rememberCachedState<List<Track>?>(listOf("detail.genreTracks", serverId, name)) { null }

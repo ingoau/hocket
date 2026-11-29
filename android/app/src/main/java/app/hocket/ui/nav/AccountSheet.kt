@@ -78,7 +78,7 @@ private fun Avatar(server: AccountInfo?, size: Dp) {
 fun AccountButton(modifier: Modifier = Modifier) {
     val shell = LocalShellNavigator.current ?: return
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val description = stringResource(R.string.account_button)
     OfflineIndicator()
     IconButton(onClick = shell.openAccount, modifier = modifier.semantics { contentDescription = description }.testTag("account.button")) {
@@ -141,7 +141,7 @@ fun AccountSheetContent(
     onEditBar: () -> Unit,
 ) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val network by client.network.collectAsStateWithLifecycle()
     val offlineMode = setting(SettingKeys.NETWORK_OFFLINE_MODE)
     // Online but the server doesn't answer: worth a word, since only offline music plays then. Not

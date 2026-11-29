@@ -7,11 +7,11 @@ use crate::core::actor::Actor;
 use crate::core::{ActorMsg, Internal};
 
 impl Actor {
-    /// Sources whose stars and adds stay in the local saved list: accounts
-    /// here that keep no library of their own. Navidrome's library is the
-    /// server's files, and it keeps stars itself.
+    /// Sources whose stars and adds stay in the local saved list: the
+    /// account's, when it keeps no library of its own. Navidrome's library
+    /// is the server's files, and it keeps stars itself.
     pub(crate) fn local_saved_sources(&self) -> std::collections::HashSet<String> {
-        self.accounts
+        self.account
             .iter()
             .filter(|a| {
                 a.provider.is_some()
@@ -60,8 +60,7 @@ impl Actor {
         let own: Vec<RatingTarget> = tracks
             .iter()
             .filter(|t| {
-                self.accounts
-                    .for_source(&t.source)
+                self.account_for(&t.source)
                     .is_some_and(|a| a.info.features.library_edit)
             })
             .map(|t| RatingTarget::Track {

@@ -14,7 +14,7 @@ import { recentFromHistory } from "../lib/list-groups";
 
 /** Albums: the library's (Pinned, Recent, then all of them), or one genre's or artist's when given. */
 export function Albums({ artistId, genre, title }: { artistId?: string; genre?: string; title?: string } = {}) {
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  const serverId = useApp((s) => s.account?.id ?? "");
   const navigate = useApp((s) => s.navigate);
   const [order, setOrder] = useState<ListSort>(() => loadListSort("albums"));
   const sort = order.sort as SortOrder;

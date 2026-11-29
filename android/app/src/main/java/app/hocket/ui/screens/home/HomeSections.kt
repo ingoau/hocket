@@ -90,7 +90,7 @@ object HomeSections {
 
     fun shelfOf(id: String): HomeShelf? = if (id.startsWith("shelf:")) shelves.firstOrNull { shelfSectionId(it.id) == id } else null
 
-    /** The default list with the shelves: Continue listening after Spotlight, the accounts' shelves after the sections that are on. */
+    /** The default list with the shelves: Continue listening after Spotlight, the account's shelves after the sections that are on. */
     fun defaults(): kotlin.collections.List<SectionPref> {
         val shelfPrefs = shelves.map { SectionPref(shelfSectionId(it.id), it.defaultOn, SectionStyle.Row.id) }
         val (cont, rest) = shelfPrefs.partition { it.id == CONTINUE_LISTENING }

@@ -80,10 +80,10 @@ import app.hocket.ui.LocalCoreClient
 import app.hocket.ui.icons.HocketIcons
 
 /**
- * Where setup is: the welcome, the sign-in form, the summary of the server just connected, "Add
- * another source?", YouTube Music's sign-in, or Settings' Add account choosing a kind of source.
+ * Where setup is: "Where's your music?" (one source per install: a Navidrome server or YouTube
+ * Music), the sign-in form, YouTube Music's sign-in, or the summary of the account just connected.
  */
-private enum class SetupStep { Welcome, Form, Summary, Another, Ytm, Add }
+private enum class SetupStep { Welcome, Form, Summary, Ytm }
 
 /**
  * Server setup is the entire first screen (design: empty states, the Setup board): a welcome (the
@@ -94,10 +94,10 @@ private enum class SetupStep { Welcome, Form, Summary, Another, Ytm, Add }
  * Continue ([onContinue]), or the clear error for servers below 0.63.0. [needsRelogin]: a login is
  * stored but unreadable right now; the form says so instead of looking like a sign-out.
  * [summary]: show the summary for [existing] (signed in, or too old) rather than the form. [onConnecting] runs when the form signs in, so the app holds setup open for the summary.
- * [adding]: Settings > Add account; the source cards (Navidrome, YouTube Music) come first, and Cancel goes back to the app.
+ * The account stays until the user logs out (Settings > Account); setup never adds a second one.
  */
 @Composable
-fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, summary: Boolean = existing != null && !needsRelogin, adding: Boolean = false, onConnecting: () -> Unit = {}, onContinue: () -> Unit = {}) {
+fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, summary: Boolean = existing != null && !needsRelogin, onConnecting: () -> Unit = {}, onContinue: () -> Unit = {}) {
     val client = LocalCoreClient.current
     var url by rememberSaveable { mutableStateOf(existing?.url ?: "") }
     var username by rememberSaveable { mutableStateOf(existing?.username ?: "") }
@@ -107,23 +107,16 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
     var connecting by rememberSaveable { mutableStateOf(false) }
     var urlError by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
-    var started by rememberSaveable { mutableStateOf(needsRelogin || adding) }
-    // Adding another account: the one installed when the form opened, until a new one arrives.
-    var addingFrom by rememberSaveable { mutableStateOf(if (adding) existing?.id ?: "" else null) }
-    // Adding from Settings, before a kind of source is picked: the source cards come first.
-    var choosing by rememberSaveable { mutableStateOf(adding) }
-    // "Add another source?", after the summary's Continue.
-    var another by rememberSaveable { mutableStateOf(false) }
+    var started by rememberSaveable { mutableStateOf(needsRelogin) }
     // The other device's card: the form says to paste its setup link.
     var fromDevice by rememberSaveable { mutableStateOf(false) }
     // YouTube Music's card: sign in, or carry on without an account.
     var ytm by rememberSaveable { mutableStateOf(false) }
     var ytmError by rememberSaveable { mutableStateOf(false) }
-    // Adding from Settings: YouTube Music asked for, its step held (busy) until the account arrives
-    // or the core says why not, never falling back to the summary of an account already there.
+    // YouTube Music asked for: its step held (busy) until the account arrives or the core says why not.
     var ytmBusy by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(existing?.id) {
-        if (addingFrom != null && existing != null && existing.id != addingFrom) { addingFrom = null; choosing = false; ytm = false; ytmBusy = false }
+        if (existing != null && ytmBusy) { ytm = false; ytmBusy = false }
     }
     // Pairing with another device (its link scanned, pasted or opened), until the core answers.
     var pairing by rememberSaveable { mutableStateOf(false) }
@@ -145,10 +138,7 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
     LaunchedEffect(existing) { if (existing != null) connecting = false }
 
     val step = when {
-        another -> SetupStep.Another
         ytm -> SetupStep.Ytm
-        choosing -> SetupStep.Add
-        addingFrom != null -> SetupStep.Form
         existing != null && summary -> SetupStep.Summary
         started -> SetupStep.Form
         else -> SetupStep.Welcome
@@ -172,7 +162,6 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
         pairing = true
         fromDevice = true
         started = true
-        choosing = false
         ytm = false
         ytmBusy = false
         error = null
@@ -197,15 +186,13 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
         onResult = { text -> PairingLinks.pair(text)?.let(::pairWith) ?: run { started = true; error = invalidCode } },
         onError = { started = true; error = scanFailed })
     // A pairing link opened from outside (the camera, a shared link, a web page), while the form can
-    // take it: asked first, since pairing moves this device (and on Settings > Add account, an
-    // already set-up one) to another identity. The in-app scanner and paste pair at once.
+    // take it: asked first, since pairing moves this device to another identity. The in-app scanner and paste pair at once.
     val pendingLink by app.hocket.AppLinks.pair.collectAsStateWithLifecycle()
     pendingLink?.takeIf { step != SetupStep.Summary }?.let { link -> app.hocket.ui.nav.PairLinkPrompt(link) { pairWith(link) } }
     fun ytmAdd(cookies: String?) {
         error = null
-        // Adding from Settings keeps this step until the new account arrives (see ytmBusy).
-        if (addingFrom != null) ytmBusy = true
-        else { ytm = false; choosing = false }
+        // This step stays until the account arrives (see ytmBusy).
+        ytmBusy = true
         onConnecting()
         CoreHost.ytmLogin(client::dispatch, cookies)
     }
@@ -215,9 +202,8 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
         else ytmError = true
     }
     fun ytmAnonymous() = ytmAdd(null)
-    // Back on Settings' source choice goes back to the app, as its Cancel does; on YouTube Music's step, to the choice.
-    androidx.activity.compose.BackHandler(enabled = step == SetupStep.Add) { choosing = false; addingFrom = null; onContinue() }
-    androidx.activity.compose.BackHandler(enabled = step == SetupStep.Ytm && choosing) { ytm = false; ytmBusy = false }
+    // Back on YouTube Music's step goes back to the choice of source, as its Cancel does.
+    androidx.activity.compose.BackHandler(enabled = step == SetupStep.Ytm) { ytm = false; ytmBusy = false }
     val cleartext = url.trim().startsWith("http://", ignoreCase = true)
     val ground = Brush.verticalGradient(listOf(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.surfaceContainer))
 
@@ -226,9 +212,9 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
         // Room for the username and password side by side (each with room for its label and icon).
         val wideForm = maxWidth >= 520.dp
         // The mark: centred and large on the welcome, small over the form, mid-size over the summary.
-        val tile by animateDpAsState(when (step) { SetupStep.Welcome -> 104.dp; SetupStep.Form -> 72.dp; SetupStep.Summary, SetupStep.Another, SetupStep.Ytm, SetupStep.Add -> 104.dp }, label = "setupTile")
-        val mark by animateDpAsState(when (step) { SetupStep.Welcome -> 40.dp; SetupStep.Form -> 26.dp; SetupStep.Summary, SetupStep.Another, SetupStep.Ytm, SetupStep.Add -> 30.dp }, label = "setupMark")
-        val top by animateDpAsState(when (step) { SetupStep.Welcome -> maxHeight * 0.14f; SetupStep.Form -> 40.dp; SetupStep.Summary, SetupStep.Another, SetupStep.Ytm, SetupStep.Add -> 72.dp }, label = "setupTop")
+        val tile by animateDpAsState(when (step) { SetupStep.Welcome -> 104.dp; SetupStep.Form -> 72.dp; SetupStep.Summary, SetupStep.Ytm -> 104.dp }, label = "setupTile")
+        val mark by animateDpAsState(when (step) { SetupStep.Welcome -> 40.dp; SetupStep.Form -> 26.dp; SetupStep.Summary, SetupStep.Ytm -> 30.dp }, label = "setupMark")
+        val top by animateDpAsState(when (step) { SetupStep.Welcome -> maxHeight * 0.14f; SetupStep.Form -> 40.dp; SetupStep.Summary, SetupStep.Ytm -> 72.dp }, label = "setupTop")
         Column(Modifier.fillMaxWidth().systemBarsPadding().padding(top = top).alpha(if (tooOld) 0.45f else 1f), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(if (step == SetupStep.Welcome) 28.dp else 14.dp)) {
             AppTile(tile)
@@ -239,37 +225,11 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
             SetupStep.Welcome -> Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().widthIn(max = 480.dp).systemBarsPadding().padding(start = 24.dp, end = 24.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.setup_sources_title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { heading() })
                 SourceCard(HocketIcons.Filled.LibraryMusic, stringResource(R.string.setup_source_navidrome), stringResource(R.string.setup_source_navidrome_body), "setup.start") { fromDevice = false; started = true }
-                SourceCard(HocketIcons.Filled.PlayCircle, stringResource(R.string.setup_source_ytm), stringResource(R.string.setup_source_ytm_body), "setup.ytm") { ytmError = false; ytm = true }
+                SourceCard(HocketIcons.Filled.PlayCircle, stringResource(R.string.setup_source_ytm), stringResource(R.string.setup_source_ytm_body), "setup.ytm") { ytmError = false; error = null; ytm = true }
                 SourceCard(HocketIcons.Filled.Devices, stringResource(R.string.setup_source_device), stringResource(R.string.setup_source_device_body), "setup.device") {
                     fromDevice = true
                     if (app.hocket.SetupScanner.available) scan() else started = true
                 }
-            }
-            SetupStep.Another -> Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().widthIn(max = 480.dp).systemBarsPadding().padding(start = 24.dp, end = 24.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.setup_another_title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().semantics { heading() })
-                Text(stringResource(R.string.setup_another_body), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
-                SourceCard(HocketIcons.Filled.LibraryMusic, stringResource(R.string.setup_source_navidrome), stringResource(R.string.setup_source_navidrome_body), "setup.another.navidrome") {
-                    url = ""; username = ""; password = ""; error = null; urlError = false; fromDevice = false
-                    addingFrom = existing?.id ?: ""
-                    another = false
-                    started = true
-                }
-                SourceCard(HocketIcons.Filled.PlayCircle, stringResource(R.string.setup_source_ytm), stringResource(R.string.setup_source_ytm_body), "setup.another.ytm") {
-                    another = false
-                    ytmError = false
-                    ytm = true
-                }
-                Button(onClick = { another = false; onContinue() }, shapes = ButtonDefaults.shapes(), modifier = Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.LargeContainerHeight).padding(top = 8.dp).testTag("setup.done"),
-                    contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.LargeContainerHeight)) { Text(stringResource(R.string.setup_another_done), style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight)) }
-            }
-            // Settings > Add account: a card per kind of source this set-up device can add (pairing
-            // with another device is first-run only), and Cancel back to the app.
-            SetupStep.Add -> Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().widthIn(max = 480.dp).systemBarsPadding().padding(start = 24.dp, end = 24.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.setup_add_title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().semantics { heading() })
-                Text(stringResource(R.string.setup_another_body), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
-                SourceCard(HocketIcons.Filled.LibraryMusic, stringResource(R.string.setup_source_navidrome), stringResource(R.string.setup_source_navidrome_body), "setup.add.navidrome") { fromDevice = false; choosing = false }
-                SourceCard(HocketIcons.Filled.PlayCircle, stringResource(R.string.setup_source_ytm), stringResource(R.string.setup_source_ytm_body), "setup.add.ytm") { ytmError = false; error = null; ytm = true }
-                TextButton(onClick = { choosing = false; addingFrom = null; onContinue() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(top = 4.dp).testTag("setup.add.cancel")) { Text(stringResource(R.string.setup_cancel)) }
             }
             SetupStep.Form -> Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
@@ -343,14 +303,12 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
                         } else Text(stringResource(R.string.setup_connect), style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
                     }
                     if (app.hocket.SetupScanner.available && !connecting) ScanButton(::scan, Modifier.fillMaxWidth().padding(top = 8.dp))
-                    // Adding from Settings: back to the app without one.
-                    if (addingFrom != null && existing != null && !connecting) TextButton(onClick = { addingFrom = null; onContinue() }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 48.dp).testTag("setup.cancel")) { Text(stringResource(R.string.setup_cancel)) }
                 }
             }
             SetupStep.Ytm -> Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().widthIn(max = 480.dp).systemBarsPadding().padding(start = 24.dp, end = 24.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.setup_ytm_title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().semantics { heading() })
                 Text(stringResource(R.string.setup_ytm_body), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
-                val ytmMessage = if (ytmError) stringResource(R.string.setup_ytm_cancelled) else error.takeIf { addingFrom != null }
+                val ytmMessage = if (ytmError) stringResource(R.string.setup_ytm_cancelled) else error
                 if (ytmMessage != null) Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().testTag("setup.error")) {
                     Text(ytmMessage, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
                 }
@@ -363,15 +321,16 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
                     } else Text(stringResource(R.string.setup_ytm_sign_in), style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
                 }
                 TextButton(onClick = ::ytmAnonymous, enabled = !ytmBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup.ytm.anonymous")) { Text(stringResource(R.string.setup_ytm_anonymous)) }
-                TextButton(onClick = { ytm = false; ytmBusy = false; if (!choosing && existing != null && summary) another = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup.ytm.back")) { Text(stringResource(R.string.setup_cancel)) }
+                TextButton(onClick = { ytm = false; ytmBusy = false }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup.ytm.back")) { Text(stringResource(R.string.setup_cancel)) }
             }
             SetupStep.Summary -> existing?.let { server ->
                 Column(
                     Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, top = 72.dp + 104.dp + 14.dp + 48.dp, bottom = 32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    if (server.kind == app.hocket.core.api.AccountKind.YoutubeMusic) YtmSummary(server, sync, onContinue = { another = true }, onRemove = { CoreHost.removeAccount(client::dispatch, server); ytm = true })
-                    else ServerSummary(server, sync, onContinue = { another = true }, onDifferentServer = { CoreHost.removeAccount(client::dispatch, server); started = true })
+                    // Just set up: nothing to lose yet, so a different account is a plain log out.
+                    if (server.kind == app.hocket.core.api.AccountKind.YoutubeMusic) YtmSummary(server, sync, onContinue = onContinue, onRemove = { CoreHost.signOut(client::dispatch); ytm = true })
+                    else ServerSummary(server, sync, onContinue = onContinue, onDifferentServer = { CoreHost.signOut(client::dispatch); started = true })
                 }
             }
         }

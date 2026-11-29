@@ -303,13 +303,15 @@ async function main(): Promise<void> {
     // Every snapshot (an imported configuration answers with one) is the core's word on offline mode.
     if (snapshot) showOfflineMode(snapshot.settings.some((s) => s.key === SK.networkOfflineMode && s.value === "true"));
     if (snapshot && !replayed) {
-      // Replay stored credentials once per process: the core never persists
-      // passwords. Later snapshots (RequestSnapshot from a re-attaching
-      // renderer, whether the core answers with `snapshot` or a second
-      // `started`) must not add the server again.
+      // Replay the stored credential once per process: the core never persists
+      // passwords. Only the account the core reports is signed in again; any
+      // other stored credential is pruned. Later snapshots (RequestSnapshot from
+      // a re-attaching renderer, whether the core answers with `snapshot` or a
+      // second `started`) must not sign in again.
       replayed = true;
+      const account = snapshot.account;
       void credentialsOpen.then((c) => {
-        for (const cmd of c.replayCommands()) core.dispatch(cmd);
+        for (const cmd of c.replayFor(account)) core.dispatch(cmd);
       });
       applySettingsFromSnapshot(snapshot.settings);
       applyBattery();
@@ -322,9 +324,9 @@ async function main(): Promise<void> {
         for (const s of synced) void c.remember(s.url, s.username, s.password);
       });
     }
-    if (event.type === "accountsChanged") {
-      const accounts = event.data.accounts;
-      void credentialsOpen.then((c) => c.retainOnly(accounts));
+    if (event.type === "accountChanged") {
+      const account = event.data.account;
+      void credentialsOpen.then((c) => c.retainOnly(account));
     }
     if (event.type === "settingChanged") applySettingsFromSnapshot([event.data.setting]);
   });

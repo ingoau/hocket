@@ -192,19 +192,19 @@ internal const val ARTWORK_RETRY_MS = 2_000L
 
 /**
  * What decides whether covers are worth asking for: [online] (the core's network isn't offline) and
- * how many servers are [reachable]. Metered or network-id changes don't change it, so they don't
+ * whether the account is [reachable]. Metered or network-id changes don't change it, so they don't
  * restart lookups.
  */
 @androidx.compose.runtime.Immutable
-data class ArtworkReach(val online: Boolean, val reachable: Int)
+data class ArtworkReach(val online: Boolean, val reachable: Boolean)
 
 @Composable
 fun rememberArtworkReach(client: CoreClient = LocalCoreClient.current): ArtworkReach {
     val network by client.network.collectAsStateWithLifecycleCompat()
-    val accounts by client.accounts.collectAsStateWithLifecycleCompat()
+    val account by client.account.collectAsStateWithLifecycleCompat()
     val online = network?.kind != app.hocket.core.api.NetworkKind.Offline
-    // Which accounts answer: a server coming back on the same network changes it.
-    val reachable = accounts.count { it.reachable }
+    // Whether the account answers: a server coming back on the same network changes it.
+    val reachable = account?.reachable == true
     return remember(online, reachable) { ArtworkReach(online, reachable) }
 }
 
@@ -254,7 +254,7 @@ internal object ArtworkMisses {
     fun observe(reach: ArtworkReach) {
         synchronized(map) {
             val was = last
-            if (was != null && ((reach.online && !was.online) || reach.reachable > was.reachable)) map.clear()
+            if (was != null && ((reach.online && !was.online) || (reach.reachable && !was.reachable))) map.clear()
             last = reach
         }
     }

@@ -355,15 +355,13 @@ fn a_v10_database_is_restored_once() {
     assert_eq!(r.skipped["outbox"], 1, "the finished row");
     assert!(db.saved_state_get_raw(DONE_KEY).unwrap().is_some());
 
-    // Accounts: same ids, the last-used session's first, awaiting logins.
-    let accounts = db.accounts().unwrap();
-    assert_eq!(
-        accounts.iter().map(|x| x.id.clone()).collect::<Vec<_>>(),
-        vec![a(), b()]
-    );
-    assert_eq!(accounts[0].source, a());
-    assert!(accounts[0].capabilities.meets_floor);
-    assert_eq!(accounts[1].name, "NAS");
+    // Accounts: same ids, awaiting logins; one install keeps one account
+    // (migration 20): the last-used session's.
+    let account = db.account().unwrap().unwrap();
+    assert_eq!(account.id, a());
+    assert_eq!(account.source, a());
+    assert!(account.capabilities.meets_floor);
+    assert_eq!(count(&db, "SELECT count(*) FROM accounts"), 1);
     assert_eq!(
         count(&db, "SELECT count(*) FROM tracks"),
         0,
@@ -389,9 +387,10 @@ fn a_v10_database_is_restored_once() {
     // Durable rows.
     assert_eq!(count(&db, "SELECT count(*) FROM pin_tracks"), 3);
     assert_eq!(count(&db, "SELECT count(*) FROM cache_entries"), 1);
+    // Play 8 was the other account's, which migration 20 drops.
     assert_eq!(
         count(&db, "SELECT count(*) FROM play_history WHERE id IN (7, 8)"),
-        2
+        1
     );
     assert_eq!(count(&db, "SELECT count(*) FROM filters"), 1);
     assert_eq!(
@@ -469,7 +468,7 @@ fn a_v10_database_is_restored_once() {
     let db = f.open();
     assert_eq!(db.open_report().from_version, SCHEMA_VERSION);
     assert!(db.open_report().restore.is_none());
-    assert_eq!(count(&db, "SELECT count(*) FROM accounts"), 2);
+    assert_eq!(count(&db, "SELECT count(*) FROM accounts"), 1);
     assert_eq!(count(&db, "SELECT count(*) FROM pins"), 1);
     assert_eq!(finish(&db, "other", &WallClock), 0);
 }
@@ -514,7 +513,7 @@ fn a_partial_backup_restores_what_it_has() {
     assert_eq!(r.restored["accounts"], 1);
     assert_eq!(r.skipped["filters"], 1);
     assert_eq!(r.skipped["deferred"], 1, "the session that doesn't parse");
-    assert_eq!(db.accounts().unwrap().len(), 1);
+    assert!(db.account().unwrap().is_some());
     assert_eq!(
         db.saved_state_get::<f64>("volumeSlider").unwrap(),
         Some(0.25)
@@ -642,7 +641,7 @@ fn a_database_that_never_was_version_10_restores_nothing() {
         assert!(db.open_report().restore.is_none());
         assert!(db.saved_state_get_raw(DONE_KEY).unwrap().is_some());
         assert!(db.saved_state_get_raw(RETRY_KEY).unwrap().is_none());
-        assert!(db.accounts().unwrap().is_empty());
+        assert!(db.account().unwrap().is_none());
     }
 }
 
@@ -689,7 +688,7 @@ fn a_restore_sqlite_rolled_back_is_retried_on_the_next_open() {
     let r = db.open_report().restore.clone().expect("retried");
     assert!(r.errors.is_empty(), "{r:?}");
     assert_eq!(r.skipped["outbox"], 2, "the unsent rows");
-    assert_eq!(count(&db, "SELECT count(*) FROM accounts"), 2);
+    assert_eq!(count(&db, "SELECT count(*) FROM accounts"), 1);
     assert_eq!(count(&db, "SELECT count(*) FROM pin_tracks"), 3);
     assert_eq!(count(&db, "SELECT count(*) FROM outbox"), 0);
     assert!(db.saved_state_get_raw(DONE_KEY).unwrap().is_some());
@@ -762,10 +761,9 @@ async fn the_core_starts_where_the_old_build_left_off() {
         crate::api::QueryResult::StashItems(items) => assert_eq!(items.len(), 1),
         other => panic!("{other:?}"),
     }
-    match t.query(crate::api::Query::Accounts).await {
-        crate::api::QueryResult::Accounts(list) => {
-            assert_eq!(list.len(), 2);
-            assert_eq!(list[0].id, a());
+    match t.query(crate::api::Query::Account).await {
+        crate::api::QueryResult::Account(account) => {
+            assert_eq!(account.map(|a| a.id), Some(a()));
         }
         other => panic!("{other:?}"),
     }
@@ -843,11 +841,7 @@ async fn a_sync_does_not_restart_a_cancelled_download() {
             Ok(())
         })
         .unwrap();
-    t.run(crate::api::Command::SyncLibrary {
-        account_id: sid.clone(),
-        full: true,
-    })
-    .await;
+    t.run(crate::api::Command::SyncLibrary { full: true }).await;
     t.run_for(5_000.0).await;
     let db = t.open_db();
     assert!(

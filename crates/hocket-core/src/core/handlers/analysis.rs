@@ -186,7 +186,7 @@ impl Actor {
             self.analysis.busy = None;
         }
         match result {
-            Ok(record) if self.accounts.for_source(&server_id).is_some() => {
+            Ok(record) if self.account_for(&server_id).is_some() => {
                 tracing::info!(target: "hocket::automix", track = %track_id, bpm = ?record.bpm, confidence = record.beat_confidence, "analysed");
                 // Shared only when kept: a record the store refused (another
                 // file, a better one held) is no use to other devices either.

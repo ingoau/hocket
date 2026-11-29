@@ -51,7 +51,7 @@ export function Songs() {
 
 /** Pinned songs, then the songs played lately; a click plays that one song. */
 function SongGroups() {
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  const serverId = useApp((s) => s.account?.id ?? "");
   const pins = usePinsOf("track");
   const pinned = usePinnedIds("track");
   const history = useRecentHistory();

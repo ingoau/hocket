@@ -895,6 +895,20 @@ impl JobQueue {
         self.inner.notify.notify_one();
     }
 
+    /// [`forget_kind`](Self::forget_kind) for every kind (logout), and
+    /// every problem.
+    pub fn forget_all(&self) -> DbResult<usize> {
+        let mut n = 0;
+        for (kind, _) in KIND_NAMES {
+            n += self.forget_kind(*kind)?;
+        }
+        self.inner.db.with_conn(|c| {
+            c.execute("DELETE FROM problems", [])?;
+            Ok(())
+        })?;
+        Ok(n)
+    }
+
     /// Cancel and delete every job of `kind`, with the problems they raised (a removed server's
     /// syncs, which would otherwise show as the next server's). Returns the number removed.
     pub fn forget_kind(&self, kind: JobKind) -> DbResult<usize> {

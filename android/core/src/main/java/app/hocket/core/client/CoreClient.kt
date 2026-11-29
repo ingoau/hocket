@@ -72,9 +72,9 @@ class CoreClient(
     val kind: CoreKind get() = core.kind
 
     // -- snapshot pieces ---------------------------------------------------------------------------
-    private val _servers = MutableStateFlow<List<AccountInfo>>(emptyList())
-    /** Every account, highest priority first. */
-    val accounts: StateFlow<List<AccountInfo>> = _servers.asStateFlow()
+    private val _account = MutableStateFlow<AccountInfo?>(null)
+    /** The account this install is signed in to; null before setup and after logging out. */
+    val account: StateFlow<AccountInfo?> = _account.asStateFlow()
     private val _session = MutableStateFlow<SessionDocument?>(null)
     val session: StateFlow<SessionDocument?> = _session.asStateFlow()
     private val _queue = MutableStateFlow(emptyQueue())
@@ -258,8 +258,6 @@ class CoreClient(
     val actionsChanged: SharedFlow<String> = _actionsChanged.asSharedFlow()
 
     // -- derived -----------------------------------------------------------------------------------
-    /** The first account: the session's, and the one list queries name for the unified library. */
-    val server: StateFlow<AccountInfo?> = _servers.mapState(scope) { it.firstOrNull() }
     val isPlaying: StateFlow<Boolean> = _transport.mapState(scope) { it.position.isPlaying }
     /** Buffering only: the mini player should not recompose on every transport stamp. */
     val buffering: StateFlow<Boolean> = _transport.mapState(scope) { it.buffering }
@@ -391,7 +389,7 @@ class CoreClient(
     }
 
     private fun trackRefs(ids: List<String>): List<TrackRef> {
-        val fallback = accounts.value.firstOrNull()?.id.orEmpty()
+        val fallback = _account.value?.id.orEmpty()
         return ids.map { selectedRefs[it] ?: TrackRef(fallback, it) }
     }
 
@@ -625,7 +623,7 @@ class CoreClient(
     suspend fun menuItems(): List<MenuItemInfo> = (query(Queries.menuItems()) as? QueryResult.MenuItems)?.data ?: emptyList()
 
     fun applySnapshot(s: Snapshot) {
-        _servers.value = s.accounts
+        _account.value = s.account
         _identity.value = s.identity
         _session.value = s.session
         setQueue(s.queue)
@@ -654,7 +652,7 @@ class CoreClient(
             // `Started` once per core; `Snapshot` on every RequestSnapshot (UI attach, service reconnect).
             is Event.Started -> { applySnapshot(event.data.snapshot); refreshReportUpload(); refreshStash(); refreshSnoozes() }
             is Event.Snapshot -> { applySnapshot(event.data.snapshot); refreshReportUpload(); refreshStash(); refreshSnoozes() }
-            is Event.AccountsChanged -> _servers.value = event.data.accounts
+            is Event.AccountChanged -> _account.value = event.data.account
             is Event.IdentityChanged -> _identity.value = event.data.identity
             is Event.PairingInvite -> _pairingInvite.value = event.data
             is Event.CoordinatorInvites -> _coordinatorInvites.value = event.data

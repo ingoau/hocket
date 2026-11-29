@@ -188,7 +188,7 @@ impl Actor {
             return;
         }
         let accounts: Vec<InviteAccount> = self
-            .accounts
+            .account
             .iter()
             .map(|a| a.info.clone())
             .map(|a| InviteAccount {
@@ -254,7 +254,7 @@ impl Actor {
             }
         }
         let have: Vec<(String, String)> = self
-            .accounts
+            .account
             .iter()
             .map(|a| a.info.clone())
             .map(|a| (crate::connect::wire::server_key(&a.url), a.username))
@@ -378,7 +378,7 @@ impl Actor {
 
     fn local_secrets(&self) -> SyncedSecrets {
         let mut entries: Vec<SyncedSecret> = self
-            .accounts
+            .account
             .iter()
             .filter(|a| a.info.kind == AccountKind::Navidrome)
             .filter_map(|a| {
@@ -432,7 +432,7 @@ impl Actor {
                 merged.entries.push(e);
             }
             // Accounts removed here leave the blob too.
-            let ids: Vec<String> = self.accounts.ids();
+            let ids: Vec<String> = self.account_id().into_iter().collect();
             merged.entries.retain(|s| ids.contains(&s.account_id));
             merged
                 .entries
@@ -455,11 +455,16 @@ impl Actor {
             if e.kind != SecretKind::Navidrome {
                 continue;
             }
+            // One account per install: another one than the one signed in
+            // to (or than the first adopted) stays on the other devices.
+            let other = self
+                .account
+                .as_ref()
+                .is_some_and(|a| a.info.id != e.account_id);
             let has_password = self
-                .accounts
-                .get(&e.account_id)
+                .account_with_id(&e.account_id)
                 .is_some_and(|a| a.password.is_some());
-            if has_password {
+            if has_password || other || !credentials.is_empty() {
                 continue;
             }
             credentials.push(SyncedAccountCredential {
@@ -468,7 +473,7 @@ impl Actor {
                 username: e.username.clone(),
                 password: Secret(e.secret.clone()),
             });
-            self.add_account(AccountSetup::Navidrome {
+            self.sign_in(AccountSetup::Navidrome {
                 url: e.url,
                 username: e.username,
                 password: Secret(e.secret),

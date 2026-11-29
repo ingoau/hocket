@@ -69,7 +69,10 @@ class FakeCore(
     val deviceId = "fake-device"
 
     // -- state -------------------------------------------------------------------------------------
-    private var servers = ArrayList<AccountInfo>()
+    /** The one account (null before setup and after logging out). */
+    private var account: AccountInfo? = null
+    /** Changes not yet sent to the server, as the core's outbox would count them (tests set it). */
+    var unsentChanges: Int = 0
     private var context: QueueContext? = null
     private var contextTracks: List<TrackId> = emptyList()
     /** The queue: one flat list with a pointer ("Queue model" in docs/design.md). */
@@ -232,7 +235,7 @@ class FakeCore(
         }
         if (startWithServer) {
             // Last synced an hour ago.
-            servers += fakeAccount("https://music.example.net", "ada", "music.example.net", capabilities(), lastSync = now() - 3_600_000.0,
+            account = fakeAccount("https://music.example.net", "ada", "music.example.net", capabilities(), lastSync = now() - 3_600_000.0,
                 lastSyncTracks = library.tracks.size.toUInt())
             if (startPlaying) {
                 val album = library.albums[5]
@@ -359,12 +362,12 @@ class FakeCore(
         return lyrics
     }
 
-    /** Test helper: replace the jobs, sync progress and/or servers, announced as the core would. */
-    fun stageSync(jobs: List<Job>? = null, progress: SyncProgress? = null, servers: List<AccountInfo>? = null) {
+    /** Test helper: replace the jobs, sync progress and/or the account, announced as the core would. */
+    fun stageSync(jobs: List<Job>? = null, progress: SyncProgress? = null, account: AccountInfo? = null) {
         scope.launch {
             jobs?.let { this@FakeCore.jobs.clear(); this@FakeCore.jobs += it; emitJobs() }
             progress?.let { syncProgress = it; emit(Event.SyncProgress(EventSyncProgressInner(it))) }
-            servers?.let { this@FakeCore.servers.clear(); this@FakeCore.servers += it; emit(Event.AccountsChanged(EventAccountsChangedInner(it))) }
+            account?.let { this@FakeCore.account = it; emitAccount() }
         }
     }
 
@@ -382,7 +385,7 @@ class FakeCore(
 
     // -- snapshot ----------------------------------------------------------------------------------
     private fun snapshot() = Snapshot(
-        accounts = servers.toList(), session = sessionDocument(), queue = queueView(), transport = transport(), connection = connection,
+        account = account, session = sessionDocument(), queue = queueView(), transport = transport(), connection = connection,
         devices = devices.toList(), jobs = jobs.toList(), problems = problems.toList(), undo = undoState(), settings = settings.values.toList(),
         audio = audio, mediaSession = mediaSessionState(), resumeOffer = resumeOffer, sleepTimer = sleepTimer, network = network,
         batterySaver = batterySaver, syncProgress = syncProgress, identity = identity,
@@ -855,18 +858,9 @@ class FakeCore(
             is Command.SetVisibility -> Unit
             is Command.SetPowerSave -> if (powerSave != c.data.enabled) { powerSave = c.data.enabled; refreshBatterySaver() }
 
-            is Command.AddAccount -> when (val setup = c.data.setup) {
-                is AccountSetup.Navidrome -> addServer(setup.data)
-                is AccountSetup.YoutubeMusic -> addYoutubeMusic(setup.data.cookies != null)
-            }
-            is Command.ReorderAccounts -> {
-                val order = c.data.account_ids
-                val sorted = servers.sortedBy { order.indexOf(it.id) }.mapIndexed { i, a -> a.copy(priority = i.toUInt()) }
-                servers.clear(); servers += sorted
-                emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList())))
-            }
-            is Command.RemoveAccount -> { servers.clear(); jobs.removeAll { it.kind == JobKind.LibrarySync }; emitJobs(); emit(Event.AccountsChanged(EventAccountsChangedInner(emptyList()))) }
-            is Command.ProbeAccount -> emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList())))
+            is Command.SignIn -> signIn(c.data.setup)
+            Command.SignOut -> signOut()
+            Command.ProbeAccount -> emitAccount()
             is Command.SyncLibrary -> startSync(c.data.full)
             is Command.SetTranscodingProfile -> {
                 // Like the core: one JSON map keyed by network id, "default" when none.
@@ -1536,25 +1530,75 @@ class FakeCore(
                 if (jobs[i].kind == JobKind.LibrarySync) {
                     syncProgress = SyncProgress(serverId, if (done < total / 2u) "tracks" else "albums", done, total, if (done > total / 3u) listOf("artists", "albums") else listOf("artists"), done >= total)
                     emit(Event.SyncProgress(EventSyncProgressInner(syncProgress!!)))
-                    if (done >= total) { servers[0] = servers[0].copy(lastSync = now(), lastSyncTracks = total); emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList()))); emitLibrary(emptyList()) }
+                    if (done >= total) { account = account?.copy(lastSync = now(), lastSyncTracks = total); emitAccount(); emitLibrary(emptyList()) }
                 }
                 if (done >= total) return@launch
             }
         }
     }
 
+    private fun emitAccount() = emit(Event.AccountChanged(EventAccountChangedInner(account)))
+
+    /**
+     * Like the core: one account per install. While signed in, only the same account signs in again
+     * (re-auth) and anonymous YouTube Music may become a signed-in one; anything else is refused.
+     */
+    private fun signIn(setup: AccountSetup) {
+        val current = account
+        if (current != null) {
+            val same = when (setup) {
+                is AccountSetup.Navidrome -> current.kind == AccountKind.Navidrome && current.url.trimEnd('/') == setup.data.url.trimEnd('/') && current.username == setup.data.username
+                is AccountSetup.YoutubeMusic -> current.kind == AccountKind.YoutubeMusic && (current.id == ANON_YTM || setup.data.cookies != null)
+            }
+            if (!same) {
+                val message = "You're signed in to ${current.name}. Log out first to use another account."
+                toast(message)
+                // Like the core: the error names the account tried (none for a Google sign-in not checked yet).
+                val tried = when (setup) {
+                    is AccountSetup.Navidrome -> "${setup.data.username}@${setup.data.url.trimEnd('/')}"
+                    is AccountSetup.YoutubeMusic -> if (setup.data.cookies == null) ANON_YTM else null
+                }
+                emit(Event.Error(EventErrorInner(ErrorKind.Auth, message, null, tried)))
+                return
+            }
+        }
+        when (setup) {
+            is AccountSetup.Navidrome -> addServer(setup.data)
+            is AccountSetup.YoutubeMusic -> addYoutubeMusic(setup.data.cookies != null)
+        }
+    }
+
+    /** Like the core: everything account-scoped goes, device settings stay; a snapshot replay follows. */
+    private fun signOut() {
+        account = null
+        unsentChanges = 0
+        jobs.removeAll { it.kind == JobKind.LibrarySync }
+        pins.clear()
+        playHistory.clear()
+        syncProgress = null
+        emitJobs()
+        emitPins()
+        emit(Event.Snapshot(EventSnapshotInner(snapshot())))
+        emitAccount()
+    }
+
+    private fun signOutPreview(): SignOutPreview {
+        val downloaded = library.tracks.filter { it.offline == OfflineState.Downloaded }
+        return SignOutPreview(unsentChanges.toUInt(), downloaded.size.toUInt(), downloaded.sumOf { it.sizeBytes ?: 0.0 })
+    }
+
     private fun addServer(a: AccountSetupNavidromeInner) {
         when {
             a.password == "wrong" -> emit(Event.Error(EventErrorInner(ErrorKind.Auth, "Wrong username or password", "The server refused the credentials.")))
             a.url.contains("old") -> {
-                servers.clear(); servers += fakeAccount(a.url, a.username, a.name ?: a.url.removePrefix("https://"), capabilities(false), null)
-                emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList())))
+                account = fakeAccount(a.url, a.username, a.name ?: a.url.removePrefix("https://"), capabilities(false), null)
+                emitAccount()
                 emit(Event.Error(EventErrorInner(ErrorKind.Server, "Navidrome 0.58.0 is too old", "Hocket needs Navidrome 0.63.0 or newer for synced lyrics and fast library sync.")))
             }
             a.url.contains("down") -> emit(Event.Error(EventErrorInner(ErrorKind.Network, "Couldn't reach ${a.url}", null)))
             else -> {
-                servers.clear(); servers += fakeAccount(a.url, a.username, a.name ?: a.url.removePrefix("https://").removePrefix("http://"), capabilities(), null)
-                emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList())))
+                account = fakeAccount(a.url, a.username, a.name ?: a.url.removePrefix("https://").removePrefix("http://"), capabilities(), null)
+                emitAccount()
                 startSync(true)
             }
         }
@@ -1566,22 +1610,21 @@ class FakeCore(
 
     /** The fake's one Navidrome account (its library is `fake-server`'s). */
     private fun fakeAccount(url: String, username: String, name: String, caps: ServerCapabilities, lastSync: Double?, lastSyncTracks: UInt? = null) =
-        AccountInfo("fake-server", AccountKind.Navidrome, 0u, "fake-server", url, username, name,
+        AccountInfo("fake-server", AccountKind.Navidrome, "fake-server", url, username, name,
             ProviderCapabilities(librarySync = true, search = true, browse = true, stream = true, download = true, transcode = true, coverArt = true, star = true,
                 rate = true, playlists = true, smartPlaylists = caps.nativeApi, reportPlay = true, lyrics = true, radio = true, homeShelves = false, share = true),
             caps, lastSync, lastSyncTracks, reachable = true)
 
-    /** YouTube Music, anonymous or signed in, after any other account (the fake has no YouTube Music library). */
+    /** YouTube Music, anonymous or signed in (the fake has no YouTube Music library). */
     private fun addYoutubeMusic(signedIn: Boolean) {
         val caps = ServerCapabilities(null, false, emptyList(), false, false, false, false, false, false, false, false)
-        val account = AccountInfo(if (signedIn) "UCfakeChannel" else "ytm:anon", AccountKind.YoutubeMusic, servers.size.toUInt(), "ytm", "https://music.youtube.com",
+        val ytm = AccountInfo(if (signedIn) "UCfakeChannel" else ANON_YTM, AccountKind.YoutubeMusic, "ytm", "https://music.youtube.com",
             if (signedIn) "Test User" else "", if (signedIn) "YouTube Music (Test User)" else "YouTube Music",
             ProviderCapabilities(librarySync = signedIn, search = true, browse = true, stream = true, download = false, transcode = false, coverArt = true, star = signedIn,
                 rate = false, playlists = signedIn, smartPlaylists = false, reportPlay = signedIn, lyrics = true, radio = true, homeShelves = true, share = true, libraryEdit = signedIn),
             caps, null, null, reachable = true)
-        servers.removeAll { it.kind == AccountKind.YoutubeMusic }
-        servers += account
-        emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList())))
+        account = ytm
+        emitAccount()
     }
 
     private fun startSync(full: Boolean) {
@@ -1593,7 +1636,7 @@ class FakeCore(
             updateJob(id) { it.copy(state = JobState.Done, done = total.toUInt()) }
             syncProgress = syncProgress!!.copy(done = total.toUInt(), finished = true, readyTables = listOf("artists", "albums", "tracks"))
             emit(Event.SyncProgress(EventSyncProgressInner(syncProgress!!)))
-            if (servers.isNotEmpty()) { servers[0] = servers[0].copy(lastSync = now(), lastSyncTracks = total.toUInt()); emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList()))) }
+            if (account != null) { account = account?.copy(lastSync = now(), lastSyncTracks = total.toUInt()); emitAccount() }
         }
     }
 
@@ -1688,7 +1731,7 @@ class FakeCore(
         for ((key, value) in obj) if (settings[key]?.scope == SettingScope.AccountSynced) setSetting(key, value.toString())
     }
 
-    private fun configDocument(secrets: Boolean) = HocketJson.json.encodeToString(ConfigDocument.serializer(), ConfigDocument(2u, now(), settings.values.toList(), filters.toList(), emptyList(), servers.toList(),
+    private fun configDocument(secrets: Boolean) = HocketJson.json.encodeToString(ConfigDocument.serializer(), ConfigDocument(2u, now(), settings.values.toList(), filters.toList(), emptyList(), listOfNotNull(account),
         if (secrets) hashMapOf("fake-server.password" to "••••") else null, audio, autoplaySettings, null))
 
     private var preview: PreviewState? = null
@@ -1949,7 +1992,8 @@ class FakeCore(
     // -- queries -----------------------------------------------------------------------------------
     private fun answer(q: Query): QueryResult = when (q) {
         Query.Snapshot -> QueryResult.SnapshotResult(snapshot())
-        Query.Accounts -> QueryResult.Accounts(servers.toList())
+        Query.Account -> QueryResult.Account(account)
+        Query.SignOutPreview -> QueryResult.SignOutPreview(signOutPreview())
         // The fake never sends YtmJsRequest.
         Query.YtmJsHostScript -> QueryResult.Text("")
         is Query.Tracks -> {
@@ -2047,7 +2091,7 @@ class FakeCore(
         Query.Shortcuts -> QueryResult.Shortcuts(emptyList())
         is Query.Artwork -> QueryResult.Path(artworkFile?.invoke(q.data.id, q.data.size.toInt()))
         is Query.MediaSource -> QueryResult.Source(library.track(q.data.track_id)?.let { MediaSource("k", it.toSummary(), "https://music.example.net/rest/stream?id=${it.id}", hashMapOf(), "audio/flac", -3.0, false) })
-        Query.Diagnostics -> QueryResult.Text("Hocket fake core\ndevice=$deviceId\nserver=${servers.firstOrNull()?.url}\ntracks=${library.tracks.size}\n")
+        Query.Diagnostics -> QueryResult.Text("Hocket fake core\ndevice=$deviceId\nserver=${account?.url}\ntracks=${library.tracks.size}\n")
         Query.RoomDiagnostics -> error("RoomDiagnostics is answered by query()")
         Query.ReportUpload -> QueryResult.ReportUpload(reportUpload)
         is Query.ConfigDocument -> QueryResult.Text(configDocument(q.data.include_secrets))
@@ -2064,15 +2108,15 @@ class FakeCore(
     /** As the native core: every playlist, in name order, with the indices holding any of [trackIds]. */
     /** Like the core's: Continue listening, then the account's Recently added, Most played and Recently played. */
     private fun homeShelves(): List<HomeShelf> {
-        val account = servers.firstOrNull()?.id ?: serverId
+        val accountId = account?.id ?: serverId
         fun shelf(id: String, title: String, albums: List<Album>, on: Boolean, owner: String?) =
             HomeShelf(id, owner, title, HomeShelfKind.Albums, albums.take(20), emptyList(), emptyList(), on)
         val recent = library.albums.take(6)
         return listOf(
             shelf("hocket/continueListening", "Continue listening", recent, true, null),
-            shelf("$account/recentlyAdded", "Recently added", library.sortedAlbums(library.albums, SortOrder.DateAdded, true), true, account),
-            shelf("$account/mostPlayed", "Most played", library.sortedAlbums(library.albums, SortOrder.PlayCount, true), false, account),
-            shelf("$account/recentlyPlayed", "Recently played", recent, false, account),
+            shelf("$accountId/recentlyAdded", "Recently added", library.sortedAlbums(library.albums, SortOrder.DateAdded, true), true, accountId),
+            shelf("$accountId/mostPlayed", "Most played", library.sortedAlbums(library.albums, SortOrder.PlayCount, true), false, accountId),
+            shelf("$accountId/recentlyPlayed", "Recently played", recent, false, accountId),
         )
     }
 
@@ -2156,6 +2200,7 @@ class FakeCore(
     companion object {
         /** The account the fake coordinator's YouTube Music analysis is signed in as. */
         const val FAKE_COORDINATOR_YTM_ACCOUNT = "Coordinator Account"
+        private const val ANON_YTM = "ytm:anon"
         /** Rows the queue view carries on each side of the pointer, as the core's `QUEUE_VIEW_BEFORE` / `_AFTER`. */
         const val QUEUE_VIEW_SIDE = 100
         /** The core's protocol constants (`HISTORY_CAP`, `MAX_QUEUE_LEN`; "Limits" in docs/design.md). */

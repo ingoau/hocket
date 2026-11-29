@@ -62,7 +62,7 @@ val SETTINGS_INDEX: List<SettingEntry> = listOf(
     SettingEntry("server.syncNow", SettingsCategory.Account, R.string.settings_sync_now, keywords = R.string.settings_search_kw_server),
     SettingEntry("server.fullSync", SettingsCategory.Account, R.string.settings_full_sync, keywords = R.string.settings_search_kw_server),
     SettingEntry("sync.master", SettingsCategory.Account, R.string.settings_sync_master, R.string.settings_sync_master_body),
-    SettingEntry("server.remove", SettingsCategory.Account, R.string.settings_remove_server, keywords = R.string.settings_search_kw_server),
+    SettingEntry("account.logOut", SettingsCategory.Account, R.string.settings_log_out, keywords = R.string.settings_search_kw_server),
     SettingEntry("display.theme", SettingsCategory.Appearance, R.string.settings_theme, keywords = R.string.settings_search_kw_theme),
     SettingEntry("display.accent", SettingsCategory.Appearance, R.string.settings_accent, keywords = R.string.settings_search_kw_accent),
     SettingEntry("display.artworkColour", SettingsCategory.Appearance, R.string.settings_accent_artwork, keywords = R.string.settings_search_kw_accent),

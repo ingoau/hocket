@@ -216,7 +216,7 @@ fun rememberResolvedPins(): List<ResolvedPin>? {
                 PinKind.Album -> (client.query(Queries.album(p.id)) as? QueryResult.AlbumDetail)?.data?.let { ResolvedPin(p, PinKind.Album, it.name, it.coverArt, Commands.albums(listOf(it.id))) }
                 PinKind.Artist -> (client.query(Queries.artist(p.id)) as? QueryResult.ArtistDetail)?.data?.let { ResolvedPin(p, PinKind.Artist, it.name, it.coverArt, Commands.artists(listOf(it.id))) }
                 PinKind.Playlist -> (client.query(Queries.playlist(p.id)) as? QueryResult.PlaylistDetail)?.data?.let { ResolvedPin(p, PinKind.Playlist, it.name, it.coverArt, Commands.playlists(listOf(it.id))) }
-                PinKind.Track -> (client.query(Queries.track(p.trackRef(client.server.value?.id.orEmpty()))) as? QueryResult.TrackDetail)?.data?.let { ResolvedPin(p, PinKind.Track, it.title, it.coverArt, Commands.tracks(listOf(it.ref))) }
+                PinKind.Track -> (client.query(Queries.track(p.trackRef(client.account.value?.id.orEmpty()))) as? QueryResult.TrackDetail)?.data?.let { ResolvedPin(p, PinKind.Track, it.title, it.coverArt, Commands.tracks(listOf(it.ref))) }
                 PinKind.Genre -> ResolvedPin(p, PinKind.Genre, p.id, null, null)
                 PinKind.Filter -> filters.firstOrNull { it.id == p.id }?.let { ResolvedPin(p, PinKind.Filter, it.name, null, null) }
                 null -> null

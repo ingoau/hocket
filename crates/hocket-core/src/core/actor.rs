@@ -30,7 +30,7 @@ use crate::undo::UndoStack;
 use crate::util::Clock;
 
 use super::io::ConnectIo;
-use super::state::{AccountRegistry, AccountState, PendingCas, Playback, SavedPosition};
+use super::state::{AccountState, PendingCas, Playback, SavedPosition};
 use super::{ActorMsg, BackendChoice, CoreError, Deps, EventSink, Internal, PollFn};
 
 /// Session document persistence debounce.
@@ -208,9 +208,10 @@ pub(crate) struct Actor {
     pub lan_adverts: HashMap<DeviceId, crate::connect::discovery::PeerAdvert>,
     pub lyrics_http: Option<Arc<dyn crate::lyrics::LyricsHttp>>,
 
-    pub accounts: AccountRegistry,
-    /// Accounts added but not yet verified by a probe.
-    pub pending_accounts: HashMap<AccountId, super::PendingAccount>,
+    /// The install's one account (`None`: signed out, setup shows).
+    pub account: Option<AccountState>,
+    /// An account signed in to but not yet verified by a probe.
+    pub pending_account: Option<super::PendingAccount>,
     /// Live home shelves by account, with when they were fetched.
     pub live_home: LiveHome,
     pub live_home_fetching: Arc<Mutex<std::collections::HashSet<String>>>,
@@ -345,8 +346,6 @@ pub(crate) struct Actor {
     pub top_songs_refreshing: HashSet<ArtistId>,
     /// Network answers to queries, shared by their askers; recent failures.
     pub net_fetches: Arc<crate::core::net_fetches::NetFetches>,
-    /// Removed accounts' data being deleted off the loop.
-    pub purges: crate::core::handlers::accounts::Purges,
     /// Local ops issued from this device (undo labels).
     pub open_report: crate::db::OpenReport,
 }
@@ -593,8 +592,8 @@ impl Actor {
             discovery: None,
             lan_adverts: HashMap::new(),
             lyrics_http: deps.lyrics_http,
-            accounts: AccountRegistry::default(),
-            pending_accounts: HashMap::new(),
+            account: None,
+            pending_account: None,
             ytm_js_pending: HashMap::new(),
             ytm_http: deps.ytm_http.clone(),
             live_home: Arc::default(),
@@ -669,7 +668,6 @@ impl Actor {
             last_meta_prune: now,
             top_songs_refreshing: HashSet::new(),
             net_fetches: crate::core::net_fetches::NetFetches::new(clock.clone()),
-            purges: Default::default(),
             open_report,
         };
         actor.undo = UndoStack::new(actor.cfg.device_id.clone(), crate::undo::DEFAULT_MAX_BYTES);
@@ -687,7 +685,7 @@ impl Actor {
             &crate::saver::parse_custom(&actor.settings.get(crate::settings::keys::BATTERY_CUSTOM)),
         );
         crate::devlog::set_detailed(actor.settings.get_bool(keys::DEVELOPER_MODE));
-        for preset in deps.servers {
+        if let Some(preset) = deps.server {
             actor.attach_preset_server(preset);
         }
         Ok(actor)
@@ -893,11 +891,6 @@ impl Actor {
                 reply,
             } => self.on_catalogue_fallback(id, want, fallback, reply),
             Internal::LocalSavedApplied(done) => self.on_local_saved_applied(done),
-            Internal::AccountPurged {
-                server_id,
-                generation,
-                done,
-            } => self.on_account_purged(server_id, generation, done),
             Internal::TaskDone => {
                 self.in_flight = self.in_flight.saturating_sub(1);
             }
@@ -986,18 +979,30 @@ impl Actor {
                 "coordinator mode: no audio, no credentials, room served by hocket-coordinator",
             );
         }
-        // Servers (metadata only; credentials arrive with AddAccount).
-        match self.db.accounts() {
-            Ok(list) => {
-                for info in list {
-                    if !self.accounts.contains(&info.id) {
-                        self.accounts.insert(AccountState::new(info));
-                    }
-                }
+        // The account (metadata only; credentials arrive with SignIn).
+        let loaded = match self.db.account() {
+            Ok(Some(info)) if self.account.is_none() => {
+                self.account = Some(AccountState::new(info));
+                true
             }
-            Err(e) => self.error(ErrorKind::Storage, "load accounts", Some(e.to_string())),
+            Ok(_) => true,
+            Err(e) => {
+                self.error(ErrorKind::Storage, "load account", Some(e.to_string()));
+                false
+            }
+        };
+        // Files of accounts no longer here (dropped when the install went
+        // down to one account, or logged out of before a crash) go.
+        if loaded && self.cfg.coordinator_listen.is_none() {
+            let keep: Vec<String> = self
+                .account
+                .iter()
+                .flat_map(|a| [a.info.id.clone(), a.info.source.clone()])
+                .collect();
+            let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+            self.downloads.remove_foreign_files(&keep);
+            self.caches.remove_foreign_images(&keep);
         }
-        self.resume_purges();
         if self.engine.is_none() {
             self.open_session();
         }
@@ -1080,8 +1085,8 @@ impl Actor {
                 snapshot: snapshot.clone(),
             });
         }
-        self.emit(Event::AccountsChanged {
-            accounts: snapshot.accounts.clone(),
+        self.emit(Event::AccountChanged {
+            account: snapshot.account.clone(),
         });
         if let Some(doc) = &snapshot.session {
             self.emit(Event::SessionChanged {
@@ -1506,18 +1511,46 @@ impl Actor {
         });
     }
 
-    /// The account the session is scoped to (Phase 1: the highest-priority
-    /// Navidrome account). Session-wide state (the document, the stash,
-    /// snoozes, album resume points, shared analysis) lives under it.
+    /// The account the session is scoped to when it is a Navidrome one.
+    /// Session-wide state (the document, the stash, snoozes, album resume
+    /// points, shared analysis) lives under it.
     pub(crate) fn scope_account(&self) -> Option<String> {
-        self.accounts.primary().map(|s| s.info.id.clone())
+        self.account
+            .as_ref()
+            .filter(|a| a.info.kind == AccountKind::Navidrome)
+            .map(|s| s.info.id.clone())
     }
 
-    /// The provider whose ids are valid in `source`, once it has credentials.
+    /// The account, when its id is `id` (an answer for an account that has
+    /// gone since finds none).
+    pub(crate) fn account_with_id(&self, id: &str) -> Option<&AccountState> {
+        self.account.as_ref().filter(|a| a.info.id == id)
+    }
+
+    pub(crate) fn account_with_id_mut(&mut self, id: &str) -> Option<&mut AccountState> {
+        self.account.as_mut().filter(|a| a.info.id == id)
+    }
+
+    /// The account, when its ids are valid in `source` (a queue item or pin
+    /// of an account logged out of finds none).
+    pub(crate) fn account_for(&self, source: &str) -> Option<&AccountState> {
+        self.account.as_ref().filter(|a| a.info.source == source)
+    }
+
+    /// The account's id (`None` while signed out).
+    pub(crate) fn account_id(&self) -> Option<AccountId> {
+        self.account.as_ref().map(|a| a.info.id.clone())
+    }
+
+    /// The account's source (`None` while signed out).
+    pub(crate) fn account_source(&self) -> Option<SourceId> {
+        self.account.as_ref().map(|a| a.info.source.clone())
+    }
+
+    /// The provider, when its ids are valid in `source` and it has
+    /// credentials.
     pub(crate) fn provider_for(&self, source: &str) -> Option<Arc<dyn crate::provider::Provider>> {
-        self.accounts
-            .for_source(source)
-            .and_then(|a| a.provider.clone())
+        self.account_for(source).and_then(|a| a.provider.clone())
     }
 
     /// The Subsonic client for `source`, when it is a Navidrome account
@@ -1526,17 +1559,17 @@ impl Actor {
         &self,
         source: &str,
     ) -> Option<Arc<dyn crate::subsonic::SubsonicApi>> {
-        self.accounts.for_source(source).and_then(|a| a.subsonic())
+        self.account_for(source).and_then(|a| a.subsonic())
     }
 
-    /// Every provider with credentials, highest priority first.
-    pub(crate) fn providers(&self) -> crate::provider::ProviderSet {
-        self.accounts.providers()
+    /// The account's provider, once it has credentials.
+    pub(crate) fn provider(&self) -> Option<Arc<dyn crate::provider::Provider>> {
+        self.account.as_ref().and_then(|a| a.provider.clone())
     }
 
-    /// Whether any account can reach its server right now.
+    /// Whether the account has credentials right now.
     pub(crate) fn any_provider(&self) -> bool {
-        self.accounts.iter().any(|a| a.provider.is_some())
+        self.account.as_ref().is_some_and(|a| a.provider.is_some())
     }
 
     /// The gain the backend applies: the volume slider, scaled by the sleep
@@ -1556,7 +1589,7 @@ impl Actor {
     }
 
     pub(crate) fn snapshot(&mut self) -> Snapshot {
-        let accounts = self.account_infos();
+        let account = self.account_info();
         let session = self.engine.as_ref().map(|e| e.document().clone());
         let queue = self.queue_view();
         let transport = self.transport_state();
@@ -1566,7 +1599,7 @@ impl Actor {
         };
         let media_session = self.media_session_state(&queue, &transport);
         Snapshot {
-            accounts,
+            account,
             session,
             queue,
             transport,

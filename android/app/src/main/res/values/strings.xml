@@ -116,10 +116,6 @@
     <string name="setup_source_device_paste">Paste the pairing link from your other device (Settings → Connect → Add a device) into Server URL, or scan its code. Both devices need the same network or the same coordinator.</string>
     <string name="setup_pairing">Pairing with your other device…</string>
     <string name="setup_paired_password">Paired. Enter the password for %1$s on %2$s to finish.</string>
-    <string name="setup_another_title">Add another source?</string>
-    <string name="setup_add_title">Add a source</string>
-    <string name="setup_another_body">Songs from every source share one library and one queue.</string>
-    <string name="setup_another_done">Not now</string>
     <string name="setup_source_ytm">YouTube Music</string>
     <string name="setup_source_ytm_body">Sign in, or use it without an account</string>
     <string name="setup_ytm_title">YouTube Music</string>
@@ -133,11 +129,6 @@
     <string name="setup_ytm_cap_library">Your library and playlists</string>
     <string name="setup_ytm_cap_premium">Premium quality</string>
     <string name="setup_cancel">Cancel</string>
-    <string name="settings_accounts_add">Add account</string>
-    <string name="settings_accounts_add_body">A Navidrome server or YouTube Music. Its songs join the same library.</string>
-    <string name="settings_accounts_order_hint">The first account plays first and holds this device\'s session.</string>
-    <string name="settings_accounts_up">Move %1$s up</string>
-    <string name="settings_accounts_down">Move %1$s down</string>
     <string name="setup_subtitle">Hocket needs Navidrome 0.63.0 or newer.</string>
     <string name="setup_url">Server URL</string>
     <string name="setup_url_hint">https://music.example.com</string>
@@ -712,7 +703,7 @@
         <item quantity="one">%d setting</item>
         <item quantity="other">%d settings</item>
     </plurals>
-    <string name="settings_search_kw_server">server navidrome resync sync library account sign out</string>
+    <string name="settings_search_kw_server">server navidrome youtube resync sync library account sign out log out logout</string>
     <string name="settings_search_kw_theme">dark light mode night system colours colors</string>
     <string name="settings_search_kw_accent">colour color tint wallpaper material you</string>
     <string name="settings_search_kw_artwork">album art cover fullscreen player</string>
@@ -912,7 +903,7 @@
     <string name="settings_copy_diagnostics">Copy diagnostics</string>
     <string name="settings_diagnostics_copied">Diagnostics copied</string>
     <string name="settings_section_about">About</string>
-    <string name="settings_category_account">Accounts</string>
+    <string name="settings_category_account">Account</string>
     <string name="settings_category_playback">Playback &amp; queue</string>
     <string name="settings_category_streaming">Streaming &amp; transcoding</string>
     <string name="settings_category_downloads">Downloads &amp; storage</string>
@@ -1043,8 +1034,18 @@
     <string name="settings_licences_body">Hocket is free software under the GNU Affero General Public License v3.0. It uses Jetpack Compose, Media3, Coil, Kotlin coroutines and kotlinx.serialization (Apache-2.0), JNA (Apache-2.0 / LGPL-2.1), Reorderable (Apache-2.0), and a Rust core with UniFFI (MPL-2.0) and Symphonia (MPL-2.0).</string>
     <string name="settings_server">Server</string>
     <string name="settings_server_body">%1$s as %2$s</string>
-    <string name="settings_remove_server">Sign out</string>
-    <string name="settings_remove_server_confirm">Sign out of %1$s? Downloads and the library stored on this device are removed.</string>
+    <string name="settings_log_out">Log out</string>
+    <string name="settings_log_out_title">Log out of %1$s?</string>
+    <string name="settings_log_out_body">Hocket removes everything it keeps for this account on this device: the library, history, queues and caches. This device\'s settings stay. To use another account, log out first.</string>
+    <string name="settings_log_out_checking">Checking what\'s on this device…</string>
+    <plurals name="settings_log_out_downloads">
+        <item quantity="one">%1$d downloaded song (%2$s) will be deleted.</item>
+        <item quantity="other">%1$d downloaded songs (%2$s) will be deleted.</item>
+    </plurals>
+    <plurals name="settings_log_out_unsent">
+        <item quantity="one">%1$d change hasn\'t reached the server yet and will be lost.</item>
+        <item quantity="other">%1$d changes haven\'t reached the server yet and will be lost.</item>
+    </plurals>
     <string name="settings_scope_synced">Synced</string>
     <string name="settings_scope_local">This device</string>
     <string name="settings_synced_legend">Syncs to your other devices</string>
@@ -1659,6 +1660,5 @@
         <item quantity="other">Playing %d songs next</item>
     </plurals>
     <!-- Several accounts (docs/providers.md, Phase 3) -->
-    <string name="playlist_keep_on">Keep it on</string>
     <string name="home_section_shelf_desc">A shelf from your music service</string>
 </resources>

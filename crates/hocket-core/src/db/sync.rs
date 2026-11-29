@@ -18,7 +18,7 @@
 //! table-by-table while the mirror builds. It runs as `JobKind::LibrarySync`
 //! via [`LibrarySyncRunner`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -1042,42 +1042,37 @@ impl SyncCursor {
 #[serde(rename_all = "camelCase", default)]
 pub struct SyncJobPayload {
     pub full: bool,
-    /// The account to sync (`None`: the first one the runner knows).
+    /// The account to sync (`None`: the one signed in).
     pub account_id: Option<String>,
 }
 
 /// `JobRunner` adapter: `payload = {"full": bool, "accountId": ".."}`. Holds
-/// the sync of every account with credentials.
+/// the account's sync (`None`: signed out, or an account without one).
 pub struct LibrarySyncRunner {
-    syncs: HashMap<String, Arc<LibrarySync>>,
+    sync: Option<Arc<LibrarySync>>,
 }
 
 impl LibrarySyncRunner {
-    pub fn new(syncs: HashMap<String, Arc<LibrarySync>>) -> Self {
-        LibrarySyncRunner { syncs }
+    pub fn new(sync: Option<Arc<LibrarySync>>) -> Self {
+        LibrarySyncRunner { sync }
     }
 
     pub fn single(sync: Arc<LibrarySync>) -> Self {
-        let id = sync.server_id().to_string();
-        LibrarySyncRunner {
-            syncs: [(id, sync)].into(),
-        }
+        LibrarySyncRunner { sync: Some(sync) }
     }
 }
 
 impl JobRunner for LibrarySyncRunner {
     fn run(&self, ctx: JobContext) -> BoxFuture<'static, JobResult<()>> {
         let payload: SyncJobPayload = serde_json::from_str(&ctx.payload).unwrap_or_default();
-        let sync = match &payload.account_id {
-            Some(id) => self.syncs.get(id).cloned(),
-            None => {
-                let mut ids: Vec<&String> = self.syncs.keys().collect();
-                ids.sort();
-                ids.first().and_then(|id| self.syncs.get(*id).cloned())
-            }
-        };
+        // A job for an account logged out of finds no sync.
+        let sync = self.sync.clone().filter(|s| {
+            payload
+                .account_id
+                .as_deref()
+                .is_none_or(|id| id == s.server_id())
+        });
         Box::pin(async move {
-            // The account was removed (or lost its credentials) meanwhile.
             let Some(sync) = sync else {
                 return Err(JobError::Cancelled);
             };
@@ -1225,7 +1220,7 @@ mod tests {
             (12, Some(12))
         );
         assert!(
-            db.accounts().unwrap().is_empty(),
+            db.account().unwrap().is_none(),
             "sync doesn't create server rows"
         );
     }

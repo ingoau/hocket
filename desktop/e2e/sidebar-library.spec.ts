@@ -6,8 +6,8 @@ import type { AccountInfo } from "../src/core/api";
 import { completeSetup, expect, resizeWindow, test } from "./fixtures";
 
 async function playAlbum(page: Page, id: string): Promise<void> {
-  const servers = (await page.evaluate(() => window.hocket.query({ type: "accounts" }))) as { data: AccountInfo[] };
-  const serverId = servers.data[0]!.id;
+  const servers = (await page.evaluate(() => window.hocket.query({ type: "account" }))) as { data: AccountInfo };
+  const serverId = servers.data.id;
   await page.evaluate(({ serverId, id }) => window.hocket.dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "album", data: { id } }, label: "Album", sort: "default" }, shuffle: false, saveOutgoing: true } } } as never), { serverId, id });
   await expect.poll(async () => ((await page.evaluate(() => window.hocket.query({ type: "snapshot" }))) as { data: { queue: { current?: { track: { albumId?: string } } } } }).data.queue.current?.track.albumId).toBe(id);
 }

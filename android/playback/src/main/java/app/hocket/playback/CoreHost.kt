@@ -106,7 +106,7 @@ object CoreHost {
     private var pendingLogin: ServerCredential? = null
 
     @Volatile
-    private var lastServers: List<AccountInfo> = emptyList()
+    private var lastAccount: AccountInfo? = null
 
     val current: CoreHandle? get() = _handle.value
     val kind: CoreKind? get() = _handle.value?.kind
@@ -244,11 +244,13 @@ object CoreHost {
 
     /**
      * The core never persists passwords. Once per core instance, when the first `Started` arrives,
-     * replay `AddAccount` for each stored login that matches a persisted server (or, when the core has
-     * no server yet, every stored login). The core emits `Started` once per instance (`RequestSnapshot`
-     * and `RemoveAccount` re-emit everything as `Snapshot`); should a second `Started` ever arrive it
-     * is not replayed either. `AccountsChanged` prunes logins for servers that were
-     * removed and confirms a pending setup login (saved only once the server is reachable with it);
+     * replay `SignIn` for the stored login of the core's one account (or, when the core has none
+     * yet, for one stored login: Navidrome first, as the core's single-account migration keeps it).
+     * Stored logins of any other account are dropped then: the core would refuse them ("log out
+     * first"). The core emits `Started` once per instance (`RequestSnapshot` and `SignOut` re-emit
+     * everything as `Snapshot`); should a second `Started` ever arrive it is not replayed either.
+     * `AccountChanged` prunes logins of any other account (all of them once signed out) and
+     * confirms a pending setup login (saved only once the account is reachable with it);
      * `Error{auth}` drops a pending login, or removes the stored one the server now refuses.
      *
      * Events are collected in the caller's context; the ones acted on are handled in [work] (the
@@ -260,15 +262,20 @@ object CoreHost {
             if (!replayActsOn(event)) return@collect
             withContext<Unit>(work) { when (event) {
                 is Event.Started -> {
-                    val known = event.data.snapshot.accounts
-                    lastServers = known
+                    val known = event.data.snapshot.account
+                    lastAccount = known
                     if (!replayed) {
                         replayed = true
                         // One keystore pass serves the replay and the login flows.
-                        val lookups = store.lookupAll()
+                        var lookups = store.lookupAll()
                         val stored = lookups.values.mapNotNull { (it as? CredentialLookup.Found)?.credential }
-                        val toReplay = if (known.isEmpty()) stored else stored.filter { c -> known.any { matches(it, c) } }
-                        toReplay.forEach { c ->
+                        val login = if (known != null) stored.firstOrNull { matches(known, it) }
+                            else stored.firstOrNull { !YtmLogin.isYtm(it) } ?: stored.firstOrNull()
+                        if (known != null && lookups.keys.any { it !in loginKeys(known) }) {
+                            store.retainOnly(loginKeys(known))
+                            lookups = store.lookupAll()
+                        }
+                        login?.let { c ->
                             if (YtmLogin.isYtm(c)) {
                                 Log.i(TAG, "replaying the YouTube Music sign-in")
                                 core.dispatch(Commands.addYoutubeMusic(c.password.ifEmpty { null }))
@@ -281,34 +288,34 @@ object CoreHost {
                         _credentialsReplayed.value = true
                     }
                 }
-                // RequestSnapshot (every UI attach, every service reconnect) and RemoveServer re-emit
-                // the state as `Snapshot`, never as a second `Started`: nothing to replay here.
-                is Event.Snapshot -> lastServers = event.data.snapshot.accounts
-                is Event.AccountsChanged -> {
-                    val servers = event.data.accounts
-                    lastServers = servers
+                // RequestSnapshot (every UI attach, every service reconnect) and SignOut re-emit the
+                // state as `Snapshot`, never as a second `Started`: nothing to replay here.
+                is Event.Snapshot -> lastAccount = event.data.snapshot.account
+                is Event.AccountChanged -> {
+                    val account = event.data.account
+                    lastAccount = account
                     pendingLogin?.let { p ->
-                        if (servers.any { it.reachable && matches(it, p) }) {
+                        if (account != null && account.reachable && matches(account, p)) {
                             store.save(p)
                             pendingLogin = null
                         }
                     }
-                    // Only after the replay: the start-up list is what the replay is keyed on. An
-                    // emptied list (RemoveAccount) drops everything. YouTube Music keeps one sign-in
-                    // per device under a fixed key while any of its accounts is installed.
-                    if (replayed) store.retainOnly(servers.filter { it.kind != AccountKind.YoutubeMusic }.map { it.url.trimEnd('/') to it.username } +
-                        listOfNotNull(YtmLogin.KEY.takeIf { servers.any { it.kind == AccountKind.YoutubeMusic } }))
+                    // Only after the replay: the start-up account is what the replay is keyed on.
+                    // Signed out (no account) drops everything.
+                    if (replayed) store.retainOnly(account?.let(::loginKeys).orEmpty())
                     refreshLogins(store)
                 }
-                // Credential sync brought passwords (the core already added the accounts): keep them
-                // as if typed here.
+                // Credential sync brought a password (the core already signed in): keep the one for
+                // this install's account as if typed here.
                 is Event.CredentialsSynced -> {
-                    event.data.credentials.forEach { c -> store.save(ServerCredential(c.url.trimEnd('/'), c.username, c.password, null)) }
+                    event.data.credentials.map { c -> ServerCredential(c.url.trimEnd('/'), c.username, c.password, null) }
+                        .filter { c -> lastAccount.let { it == null || matches(it, c) } }
+                        .forEach(store::save)
                     refreshLogins(store)
                 }
                 is Event.Error -> if (event.data.kind == ErrorKind.Auth) {
                     val pending = pendingLogin
-                    val refused = refusedAccount(event.data.account_id, lastServers)
+                    val refused = refusedAccount(event.data.account_id, lastAccount)
                     // A setup login is refused unless the error names another account.
                     if (pending != null && (event.data.account_id == null || refused == null || matches(refused, pending))) {
                         pendingLogin = null // refused: never saved
@@ -326,9 +333,14 @@ object CoreHost {
         }
     }
 
+    /** The store keys [account]'s login lives under: YouTube Music keeps its one sign-in under [YtmLogin.KEY]. */
+    private fun loginKeys(account: AccountInfo): List<Pair<String, String>> =
+        if (account.kind == AccountKind.YoutubeMusic) listOf(YtmLogin.KEY)
+        else listOf(account.url.trimEnd('/') to account.username)
+
     /** The events [replayCredentials] handles; everything else is skipped without leaving the collector's thread. */
     private fun replayActsOn(event: Event): Boolean = when (event) {
-        is Event.Started, is Event.Snapshot, is Event.AccountsChanged, is Event.CredentialsSynced, is Event.YtmSignInExpired -> true
+        is Event.Started, is Event.Snapshot, is Event.AccountChanged, is Event.CredentialsSynced, is Event.YtmSignInExpired -> true
         is Event.Error -> event.data.kind == ErrorKind.Auth
         else -> false
     }
@@ -345,12 +357,13 @@ object CoreHost {
     }
 
     /**
-     * The account an `auth` error is about: [accountId] when the core named one, else the only
-     * Navidrome account (an error without an id can't be pinned on one of several).
+     * The account an `auth` error is about: [account] when the core named it (an error naming
+     * another account, such as a refused second sign-in, is not about it), or when it is Navidrome
+     * and the error names none.
      */
-    internal fun refusedAccount(accountId: String?, servers: List<AccountInfo>): AccountInfo? =
-        if (accountId != null) servers.firstOrNull { it.id == accountId }
-        else servers.filter { it.kind == AccountKind.Navidrome }.singleOrNull()
+    internal fun refusedAccount(accountId: String?, account: AccountInfo?): AccountInfo? =
+        if (accountId != null) account?.takeIf { it.id == accountId }
+        else account?.takeIf { it.kind == AccountKind.Navidrome }
 
     /** The [logins] key YouTube Music's one sign-in per device is stored under. */
     val ytmLoginKey: String get() = ServerCredentialStore.key(YtmLogin.KEY.first, YtmLogin.KEY.second)
@@ -371,8 +384,8 @@ object CoreHost {
     fun needsRelogin(server: AccountInfo, unreadable: Set<String>): Boolean = server.id in unreadable
 
     /**
-     * Setup: dispatch `AddAccount` and hold the login until the core confirms it. It is saved on the
-     * first `AccountsChanged` listing the server as reachable and dropped on `Error{auth}`, so a
+     * Setup: dispatch `SignIn` and hold the login until the core confirms it. It is saved on the
+     * first `AccountChanged` naming the account as reachable and dropped on `Error{auth}`, so a
      * mistyped password or url is never stored and replayed on every later launch.
      */
     fun login(dispatch: (Command) -> Unit, credential: ServerCredential) {
@@ -381,18 +394,17 @@ object CoreHost {
     }
 
     /**
-     * Sign out, for every screen that offers it: the stored login goes first, then `RemoveAccount`.
-     * The core re-emits `Started` while clearing the server; with the login already gone (and the
-     * replay done once per core anyway) nothing can resurrect the server.
+     * Log out: the stored logins go first (the YouTube Music sign-in too), then `SignOut`, which
+     * wipes everything account-scoped in the core. With the logins already gone (and the replay done
+     * once per core anyway) nothing can sign the account back in.
      */
-    fun removeAccount(dispatch: (Command) -> Unit, server: AccountInfo) {
+    fun signOut(dispatch: (Command) -> Unit) {
         pendingLogin = null
-        credentials?.let {
-            if (server.kind == AccountKind.YoutubeMusic) it.remove(YtmLogin.KEY.first, YtmLogin.KEY.second)
-            else it.remove(server.url, server.username)
-            refreshLogins(it)
+        credentials?.let { store ->
+            store.retainOnly(emptyList())
+            refreshLogins(store)
         }
-        dispatch(Commands.removeAccount(server.id))
+        dispatch(Commands.signOut)
     }
 
     /**
@@ -408,7 +420,7 @@ object CoreHost {
     /** Clears the login bookkeeping between tests (the object is process-global). */
     internal fun resetForTests() {
         pendingLogin = null
-        lastServers = emptyList()
+        lastAccount = null
         _logins.value = emptySet()
         _unreadableLogins.value = emptySet()
         _credentialsReplayed.value = false

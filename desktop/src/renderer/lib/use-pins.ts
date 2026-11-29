@@ -60,14 +60,14 @@ export function useResolvedPins(kind?: PinKind): ResolvedPin[] | undefined {
 
 /** A song pin's reference: its `source` (the account), else the first account's. */
 function pinTrack(p: LibraryPin): TrackRef {
-  const source = typeof p.source === "string" ? p.source : (useApp.getState().accounts[0]?.id ?? "");
+  const source = typeof p.source === "string" ? p.source : (useApp.getState().account?.id ?? "");
   return { source, id: p.id };
 }
 
 /** Does what clicking a pin does: open it, or play / shuffle it. */
 export function performPin(rp: ResolvedPin, tap: PinTap = pinTap(rp.pin)): void {
   const app = useApp.getState();
-  const serverId = app.accounts[0]?.id ?? "";
+  const serverId = app.account?.id ?? "";
   const id = rp.pin.id;
   const play = (kind: "album" | "artist" | "playlist", shuffle: boolean) =>
     bridge().dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: kind, data: { id } } as never, label: rp.title, sort: "default", tracks: [] }, shuffle, saveOutgoing: true } } });

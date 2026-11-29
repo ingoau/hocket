@@ -8,8 +8,8 @@ import type { Page } from "@playwright/test";
 import { completeSetup, expect, launchFake, openPlace, resizeWindow, test } from "./fixtures";
 
 async function serverId(page: Page): Promise<string> {
-  const s = (await page.evaluate(() => window.hocket.query({ type: "accounts" }))) as { data: { id: string }[] };
-  return s.data[0]!.id;
+  const s = (await page.evaluate(() => window.hocket.query({ type: "account" }))) as { data: { id: string } };
+  return s.data.id;
 }
 
 /** The titles of the first [n] tiles of a grid, in order. */

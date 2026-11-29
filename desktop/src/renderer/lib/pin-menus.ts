@@ -73,7 +73,7 @@ export function pinMenuItems(pin: LibraryPin, title: string, withUnpin: boolean,
   }
   if (pin.kind === "genre" || pin.kind === "filter") {
     const app = useApp.getState();
-    const serverId = app.accounts[0]?.id ?? "";
+    const serverId = app.account?.id ?? "";
     const filter = pin.kind === "filter" ? app.filters.find((f) => f.id === pin.id) : undefined;
     const play = (shuffle: boolean) => (filter ? playFilter(serverId, filter, shuffle) : playGenre(serverId, pin.id, shuffle));
     items.push({ id: "open", label: t("library.tap.open"), icon: "openInFull", enabled: true, run: () => useApp.getState().navigate(pin.kind === "genre" ? { view: "genre", id: pin.id } : { view: "filter", id: pin.id }) });

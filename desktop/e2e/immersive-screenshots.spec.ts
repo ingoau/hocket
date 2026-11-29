@@ -50,8 +50,8 @@ test("fullscreen player with real covers", async () => {
       await page.addStyleTag({ content: '[data-testid="toasts"] { display: none !important; }' });
       const theme = process.env.HOCKET_SCREENSHOT_THEME;
       if (theme === "light" || theme === "dark") await page.evaluate((value) => window.hocket.dispatch({ type: "setSetting", data: { key: "display.theme", value: JSON.stringify(value) } }), theme);
-      const servers = (await page.evaluate(() => window.hocket.query({ type: "accounts" }))) as { data: AccountInfo[] };
-      const serverId = servers.data[0]!.id;
+      const servers = (await page.evaluate(() => window.hocket.query({ type: "account" }))) as { data: AccountInfo };
+      const serverId = servers.data.id;
       const albums = ((await page.evaluate((id) => window.hocket.query({ type: "albums", data: { server_id: id, sort: "default", descending: false, page: { offset: 0, limit: 1000 } } }), serverId)) as { data: AlbumPage }).data.items;
       const count = Math.min(albums.length, total - offset);
       for (let i = 0; i < count; i++) {

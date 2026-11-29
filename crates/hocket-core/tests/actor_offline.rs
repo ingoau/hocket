@@ -1,7 +1,7 @@
 //! Offline launch: a server this device already authenticated with is
 //! installed immediately from its persisted row (downloads play with no
 //! network), verified in the background, and re-probed when the network
-//! comes back. Plus: `AddAccount` rejects URLs that are not plain http(s).
+//! comes back. Plus: `SignIn` rejects URLs that are not plain http(s).
 
 #![cfg(feature = "sim")]
 
@@ -71,8 +71,8 @@ fn network(kind: NetworkKind) -> Command {
 async fn wait_for_probe_result(t: &TestCore, want_reachable: bool) {
     for _ in 0..400 {
         t.core.settle().await;
-        let servers = match t.query(Query::Accounts).await {
-            QueryResult::Accounts(s) => s,
+        let servers = match t.query(Query::Account).await {
+            QueryResult::Account(s) => s.into_iter().collect::<Vec<_>>(),
             other => panic!("{other:?}"),
         };
         let reached = servers.first().is_some_and(|s| s.reachable);
@@ -136,13 +136,13 @@ async fn persisted_server_installs_offline_plays_downloads_and_reprobes_online()
     let TestCore { dir, .. } = t;
 
     // Second run, offline, the way a platform starts: the persisted row is
-    // there but no API until the keystore replays `AddAccount`.
+    // there but no API until the keystore replays `SignIn`.
     online.store(false, Ordering::SeqCst);
     let t =
         TestCore::start_in_with("second", server, None, 1, clock, dir, false, &url, "secret").await;
     t.run(network(NetworkKind::Offline)).await;
     t.events.clear();
-    t.run(Command::AddAccount {
+    t.run(Command::SignIn {
         setup: AccountSetup::Navidrome {
             url: url.clone(),
             username: "alice".into(),
@@ -152,8 +152,8 @@ async fn persisted_server_installs_offline_plays_downloads_and_reprobes_online()
     })
     .await;
     // Installed at once, marked unreachable, announced.
-    let servers = match t.query(Query::Accounts).await {
-        QueryResult::Accounts(s) => s,
+    let servers = match t.query(Query::Account).await {
+        QueryResult::Account(s) => s.into_iter().collect::<Vec<_>>(),
         other => panic!("{other:?}"),
     };
     assert_eq!(servers.len(), 1);
@@ -163,7 +163,7 @@ async fn persisted_server_installs_offline_plays_downloads_and_reprobes_online()
         .events
         .all()
         .iter()
-        .any(|e| matches!(e, Event::AccountsChanged { accounts: servers } if servers.len() == 1)));
+        .any(|e| matches!(e, Event::AccountChanged { account: Some(_) })));
     // The pinned download plays with no network at all.
     match t
         .query(Query::MediaSource {
@@ -197,8 +197,8 @@ async fn persisted_server_installs_offline_plays_downloads_and_reprobes_online()
         )),
         "no probe while offline"
     );
-    let servers = match t.query(Query::Accounts).await {
-        QueryResult::Accounts(s) => s,
+    let servers = match t.query(Query::Account).await {
+        QueryResult::Account(s) => s.into_iter().collect::<Vec<_>>(),
         other => panic!("{other:?}"),
     };
     assert_eq!(servers.len(), 1, "an unverified server stays");
@@ -210,15 +210,17 @@ async fn persisted_server_installs_offline_plays_downloads_and_reprobes_online()
     t.events.clear();
     t.run(network(NetworkKind::Wifi)).await;
     wait_for_probe_result(&t, true).await;
-    let servers = match t.query(Query::Accounts).await {
-        QueryResult::Accounts(s) => s,
+    let servers = match t.query(Query::Account).await {
+        QueryResult::Account(s) => s.into_iter().collect::<Vec<_>>(),
         other => panic!("{other:?}"),
     };
     assert!(servers[0].reachable);
     assert!(servers[0].capabilities.open_subsonic);
-    assert!(t.events.all().iter().any(
-        |e| matches!(e, Event::AccountsChanged { accounts: servers } if servers[0].reachable)
-    ));
+    assert!(t
+        .events
+        .all()
+        .iter()
+        .any(|e| matches!(e, Event::AccountChanged { account: Some(a) } if a.reachable)));
     t.core.shutdown().await;
 }
 
@@ -234,7 +236,7 @@ async fn add_server_rejects_urls_that_are_not_plain_http() {
         "not a url",
     ] {
         t.events.clear();
-        t.run(Command::AddAccount {
+        t.run(Command::SignIn {
             setup: AccountSetup::Navidrome {
                 url: url.into(),
                 username: "alice".into(),
@@ -256,13 +258,14 @@ async fn add_server_rejects_urls_that_are_not_plain_http() {
             !t.events
                 .all()
                 .iter()
-                .any(|e| matches!(e, Event::AccountsChanged { .. } | Event::Error { .. })),
+                .any(|e| matches!(e, Event::AccountChanged { .. } | Event::Error { .. })),
             "{url}: nothing was probed or installed"
         );
     }
     // The preset server is untouched.
-    match t.query(Query::Accounts).await {
-        QueryResult::Accounts(s) => {
+    match t.query(Query::Account).await {
+        QueryResult::Account(s) => {
+            let s: Vec<_> = s.into_iter().collect();
             assert_eq!(s.len(), 1);
             assert_eq!(s[0].id, "srv");
         }

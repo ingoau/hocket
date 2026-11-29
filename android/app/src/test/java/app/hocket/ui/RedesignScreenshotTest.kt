@@ -247,7 +247,7 @@ class RedesignScreenshotTest {
     fun setupSummary() {
         val core = TestCore(startWithServer = true, startPlaying = false)
         capture("light-setup-summary", core = core) {
-            val server by core.client.server.collectAsState()
+            val server by core.client.account.collectAsState()
             ServerSetupScreen(existing = server, summary = server != null)
         }
     }

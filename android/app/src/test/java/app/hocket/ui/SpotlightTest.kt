@@ -62,7 +62,7 @@ class SpotlightTest {
         // The playing album's own point is never offered: it's what's on.
         playing.albumId?.let { id -> core.fake.albumResumes[id] = AlbumResumePoint(source = "fake-server", albumId = id, playing.id, 0u, 1000u, playing.durationMs, 2.0) }
         core.start()
-        val serverId = core.client.server.value!!.id
+        val serverId = core.client.account.value!!.id
         val stats = (core.client.query(Queries.stats(365)) as? QueryResult.Stats)?.data
         val resumes = core.fake.albumResumes.values.toList()
         for (seed in 0 until 20) {

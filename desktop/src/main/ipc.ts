@@ -323,7 +323,7 @@ export function installIpc(deps: IpcDeps): void {
     const cookies = await signInToYouTubeMusic(parent);
     if (cookies === "busy") return "busy";
     if (!cookies) return "cancelled";
-    dispatch({ type: "addAccount", data: { setup: { type: "youtubeMusic", data: { cookies, js_host: true } } } });
+    dispatch({ type: "signIn", data: { setup: { type: "youtubeMusic", data: { cookies, js_host: true } } } });
     return "signedIn";
   });
 
@@ -364,10 +364,12 @@ export function installIpc(deps: IpcDeps): void {
       defaultId: 0,
       cancelId: 1,
       message: t("settings.importConfirm"),
-      detail: servers.length ? t("config.importServers", { n: servers.length }) : undefined,
+      detail: servers[0] ? t("config.importServer", { server: servers[0].name ?? servers[0].url }) : undefined,
     });
     if (confirm.response !== 0) return false;
-    for (const s of servers) dispatch({ type: "addAccount", data: { setup: { type: "navidrome", data: { url: s.url, username: s.username, password: s.password, name: s.name } } } });
+    // One account per install: the document's first server signs in (the core refuses another while signed in).
+    const server = servers[0];
+    if (server) dispatch({ type: "signIn", data: { setup: { type: "navidrome", data: { url: server.url, username: server.username, password: server.password, name: server.name } } } });
     dispatch({ type: "importConfig", data: { document } });
     return true;
   });

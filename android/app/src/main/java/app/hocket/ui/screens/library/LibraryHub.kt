@@ -108,7 +108,7 @@ private const val RECENT_ALBUMS = 60
 @Composable
 fun LibraryScreen(nav: NavHostController) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val serverId = server?.id ?: return
     val pins = rememberResolvedPins()
     var editing by rememberSaveable { mutableStateOf(false) }
