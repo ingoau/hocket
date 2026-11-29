@@ -1346,6 +1346,11 @@ async fn artist_top_songs_are_cached_and_refreshed_in_the_background() {
     assert_eq!(track_ids(t.query(top(10)).await).len(), 10);
     let calls = calls + 1;
     assert_eq!(server.calls_to("getTopSongs"), calls);
+    // The failure is remembered for a while: the mirror answers at once.
+    assert_eq!(track_ids(t.query(top(10)).await).len(), 10);
+    assert_eq!(server.calls_to("getTopSongs"), calls);
+    t.clock
+        .advance(hocket_core::core::net_fetches::FAILURE_MEMORY_MS + 1.0);
 
     // First visit asks the server and caches the answer.
     let first = track_ids(t.query(top(10)).await);
@@ -1439,6 +1444,7 @@ async fn artist_and_album_info_come_from_the_server_and_are_cached() {
         external(t.query(Query::ArtistInfo { id: "ar0".into() }).await),
         Some(artist.clone())
     );
+    t.core.settle().await;
     assert_eq!(
         server.calls_to("getArtistInfo2"),
         2,
@@ -1449,6 +1455,93 @@ async fn artist_and_album_info_come_from_the_server_and_are_cached() {
         external(t.query(Query::AlbumInfo { id: "al1".into() }).await),
         None
     );
+}
+
+/// #303: a stale answer comes at once and is refreshed behind it (UIs are
+/// told when it changed); askers of the same notes share one fetch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_artist_info_answers_at_once_and_refreshes_behind_it() {
+    let server = seeded_server(12, 180.0);
+    let t = synced("info-swr", server.clone()).await;
+    let ask = || t.query(Query::ArtistInfo { id: "ar0".into() });
+    let slow = std::time::Duration::from_secs(2);
+    server.set_delay("getArtistInfo2", Some(slow));
+    let (a, b) = tokio::join!(ask(), ask());
+    let first = external(a).unwrap();
+    assert_eq!(external(b), Some(first.clone()));
+    assert_eq!(server.calls_to("getArtistInfo2"), 1, "one fetch for both");
+
+    // The server's notes change; the cached ones go stale.
+    server.state.lock().artists.get_mut("ar0").unwrap().name = "Renamed".into();
+    t.clock.advance(8.0 * 86_400_000.0);
+    t.events.clear();
+    let started = std::time::Instant::now();
+    assert_eq!(external(ask().await), Some(first.clone()));
+    assert!(started.elapsed() < slow, "answered from the cache at once");
+    t.core.settle().await;
+    assert_eq!(server.calls_to("getArtistInfo2"), 2);
+    assert!(t.events.all().iter().any(|e| matches!(
+        e,
+        Event::LibraryChanged { tables, ids, .. }
+            if tables == &["externalInfo".to_string()] && ids == &["ar0".to_string()]
+    )));
+    server.set_delay("getArtistInfo2", None);
+    let fresh = external(ask().await).unwrap();
+    assert_eq!(fresh.text.as_deref(), Some("About Renamed"));
+    assert_eq!(server.calls_to("getArtistInfo2"), 2, "fresh again");
+}
+
+/// #303: a failed fetch is not tried again at once, and a server marked
+/// unreachable is not asked: notes and top songs answer at once from what
+/// is here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_backed_queries_fail_fast_and_remember_failures() {
+    let server = seeded_server(12, 180.0);
+    let t = synced("info-fail-fast", server.clone()).await;
+    let info = || t.query(Query::ArtistInfo { id: "ar0".into() });
+    server.fail_next(
+        hocket_core::subsonic::SubsonicError::Network("down".into()),
+        1,
+    );
+    assert_eq!(external(info().await), None);
+    assert_eq!(server.calls_to("getArtistInfo2"), 1);
+    assert_eq!(external(info().await), None);
+    assert_eq!(
+        server.calls_to("getArtistInfo2"),
+        1,
+        "not asked again at once"
+    );
+    t.clock
+        .advance(hocket_core::core::net_fetches::FAILURE_MEMORY_MS + 1.0);
+    assert!(external(info().await).is_some());
+    assert_eq!(server.calls_to("getArtistInfo2"), 2);
+
+    // The server stops answering and a probe says so.
+    server.set_offline(true);
+    t.core
+        .post_internal(hocket_core::core::Internal::Probed {
+            account_id: t.server_id.clone(),
+            result: Err((ErrorKind::Network, "no route".into())),
+        })
+        .unwrap();
+    t.core.settle().await;
+    let album_calls = server.calls_to("getAlbumInfo2");
+    let top_calls = server.calls_to("getTopSongs");
+    assert_eq!(
+        external(t.query(Query::AlbumInfo { id: "al0".into() }).await),
+        None
+    );
+    let top = t
+        .query(Query::ArtistTopSongs {
+            id: "ar0".into(),
+            count: 10,
+        })
+        .await;
+    assert_eq!(track_ids(top).len(), 10, "the most played, from the mirror");
+    assert_eq!(server.calls_to("getAlbumInfo2"), album_calls);
+    assert_eq!(server.calls_to("getTopSongs"), top_calls);
+    // The notes fetched before are still there.
+    assert!(external(info().await).is_some());
 }
 
 /// Deezer by URL: the answer for the first key the URL contains, else 404. Records each URL.
@@ -1710,7 +1803,13 @@ async fn a_newer_search_replaces_the_one_still_asking_the_server() {
         .await;
     }
     t.core.settle().await;
-    assert_eq!(api.calls_to("search3"), asked + 2, "both asked the server");
+    // The first was replaced while it waited for more typing (#305): only
+    // the second asked the server.
+    assert_eq!(
+        api.calls_to("search3"),
+        asked + 1,
+        "only the latest asked the server"
+    );
     let server: Vec<SearchResults> = t
         .events
         .all()

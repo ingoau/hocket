@@ -23,6 +23,11 @@ use crate::undo::{
     CasMutation, CasOutcome, CasResult, RemoteItem, RemoteTarget, RemoteUndo, RemoteValue,
 };
 
+/// How long a search waits for the next keystroke before asking the
+/// servers: a newer search replaces it, so typing a word sends one server
+/// search rather than one per letter.
+pub(crate) const SERVER_SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+
 impl Actor {
     /// The HTTP client for lyrics and song-link lookups: the one given, else
     /// one built on first use and kept, so each lookup reuses its pool
@@ -1954,7 +1959,8 @@ impl Actor {
     // -- search ------------------------------------------------------------------------------
 
     /// Local batch now; when `include_server` is set, exactly one server
-    /// batch (`from_server`) follows as an event. It is empty when the
+    /// batch (`from_server`) follows as an event, asked for once
+    /// [`SERVER_SEARCH_DELAY`] passes without a newer search. It is empty when the
     /// server was not asked (offline, setting off, local results already
     /// full, no provider) or every provider failed, so the caller can stop
     /// waiting.
@@ -2045,6 +2051,9 @@ impl Actor {
                 let now = self.now();
                 let pending = (request_id.clone(), query.clone());
                 let task = self.spawn_abortable(async move {
+                    // Typing on: the next keystroke's search replaces
+                    // (aborts) this one before it has asked anyone.
+                    tokio::time::sleep(SERVER_SEARCH_DELAY).await;
                     let mut results = SearchResults {
                         request_id,
                         query: query.clone(),

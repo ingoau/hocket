@@ -48,15 +48,17 @@ impl Actor {
             .is_some_and(|n| n.kind == NetworkKind::Offline)
     }
 
-    /// Artwork for this account can't come from the server now: the device
-    /// is offline, or the server didn't answer its last probe. An artwork
-    /// ask then answers from what is cached instead of waiting out a
-    /// connect timeout.
+    /// This account's server can't answer now: the device is offline, or
+    /// the server didn't answer its last probe. An ask that would need it
+    /// (artwork, artist and album notes, top songs, a live catalogue page,
+    /// an export) then answers from what is cached, or with nothing, at
+    /// once instead of waiting out a connect timeout. Only a fail-fast
+    /// signal: what counts as offline elsewhere is not this.
     ///
     /// Only a probe marks an account reachable again, so an ask that finds
-    /// it unreachable probes it (at most every [`ART_REPROBE_MS`]): art comes
-    /// back with the server rather than with the next network change.
-    pub(crate) fn artwork_unreachable(&mut self, source: &str) -> bool {
+    /// it unreachable probes it (at most every [`ART_REPROBE_MS`]): answers
+    /// come back with the server rather than with the next network change.
+    pub(crate) fn server_unreachable(&mut self, source: &str) -> bool {
         if self.is_offline() {
             return true;
         }

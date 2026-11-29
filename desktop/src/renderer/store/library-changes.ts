@@ -124,8 +124,9 @@ export function queryLibraryDeps(q: Query): LibraryDeps {
       return [T("artistTopSongs", { id: q.data.id }), TRACK_ROWS];
     case "artistInfo":
     case "albumInfo":
-      // The server's notes: nothing in the mirror changes them, only a full sync asks again.
-      return [];
+      // The server's notes: nothing in the mirror changes them. A stale cached answer the core
+      // refreshed in the background is `externalInfo` with the artist's or album's id.
+      return [T("externalInfo", { id: q.data.id })];
     case "genres":
       return [T("genres")];
     case "playlists":

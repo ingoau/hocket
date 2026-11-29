@@ -108,7 +108,10 @@ impl Actor {
             if let Some((_, shelves)) = cached {
                 out.extend(shelves);
             }
-            if stale && self.live_home_fetching.lock().insert(a.info.id.clone()) {
+            if stale
+                && !self.is_offline()
+                && self.live_home_fetching.lock().insert(a.info.id.clone())
+            {
                 let account = a.info.id.clone();
                 let cache = self.live_home.clone();
                 let fetching = self.live_home_fetching.clone();
@@ -117,7 +120,19 @@ impl Actor {
                 self.rt.spawn(async move {
                     let got = p.home_shelves().await;
                     fetching.lock().remove(&account);
-                    let Ok(shelves) = got else { return };
+                    let Ok(shelves) = got else {
+                        // Kept as it was, and not asked again for a while:
+                        // Home is read on every library change.
+                        let mut cache = cache.lock();
+                        let kept = cache
+                            .get(&account)
+                            .map(|(_, s)| s.clone())
+                            .unwrap_or_default();
+                        let retry_at =
+                            now - LIVE_HOME_TTL_MS + crate::core::net_fetches::FAILURE_MEMORY_MS;
+                        cache.insert(account, (retry_at, kept));
+                        return;
+                    };
                     let mut list = vec![];
                     for s in shelves {
                         let _ = db.catalogue_put_tracks(&s.tracks, now);

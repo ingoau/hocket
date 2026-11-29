@@ -19,6 +19,7 @@ import { isActive, isPending, isWaiting, jobStateLabel } from "../lib/jobs";
 import { useUnreachableIds } from "../lib/unreachable";
 import { SK } from "@shared/settings-keys";
 import { Switch } from "./controls";
+import { BOX_LIMIT, noteBoxSearch } from "../lib/search-handoff";
 
 export function TopBar() {
   const platform = useApp((s) => s.meta?.platform ?? "linux");
@@ -121,7 +122,9 @@ function SearchBox() {
     const id = `s-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     reqId.current = id;
     const h = setTimeout(() => {
-      void bridge().query({ type: "search", data: { server_id: "", query: q, limit: 6, include_server: true, request_id: id } }).then((r) => {
+      // The core asks the servers once typing pauses (a newer search replaces this one).
+      noteBoxSearch(id, q);
+      void bridge().query({ type: "search", data: { server_id: "", query: q, limit: BOX_LIMIT, include_server: true, request_id: id } }).then((r) => {
         if (reqId.current !== id || r.type !== "search") return;
         setLocal(r.data);
         // Drop the previous query's server batch, but not this request's: an

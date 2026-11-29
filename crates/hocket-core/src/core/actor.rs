@@ -180,6 +180,10 @@ pub(crate) struct Actor {
     /// it): a batch that found nothing is not asked for again on every
     /// change, and one that lands after the queue moved on is dropped.
     pub autoplay_prefetched: Option<QueueKey>,
+    /// The batch being fetched: what to cancel it with, and the item
+    /// playing when it was asked for. Cancelled once the queue moves to
+    /// another item (or autoplay goes off): its picks would be dropped.
+    pub autoplay_inflight: Option<(tokio_util::sync::CancellationToken, Option<QueueKey>)>,
     /// Stands in for [`crate::connect::session_adapter::RealReducer`] when set (tests: a room running
     /// another build).
     pub reducer_override: Option<crate::connect::ReducerHandle>,
@@ -338,6 +342,8 @@ pub(crate) struct Actor {
     /// Artists whose cached top songs are being refreshed in the background
     /// (one `getTopSongs` at a time per artist, however often the page asks).
     pub top_songs_refreshing: HashSet<ArtistId>,
+    /// Network answers to queries, shared by their askers; recent failures.
+    pub net_fetches: Arc<crate::core::net_fetches::NetFetches>,
     /// The Hocket library's stars and the dedup groups, redone off the loop.
     pub library_work: crate::core::handlers::identity_library::LibraryWork,
     /// Removed accounts' data being deleted off the loop.
@@ -565,12 +571,13 @@ impl Actor {
             cache: Default::default(),
             caches,
             scrobbler: Scrobbler::new(clock.clone()),
-            sleep: SleepTimerMachine::new(clock),
+            sleep: SleepTimerMachine::new(clock.clone()),
             autoplay: Some(Box::new(autoplay)),
             autoplay_generation: 0,
             autoplay_wanted: false,
             autoplay_advance: false,
             autoplay_prefetched: None,
+            autoplay_inflight: None,
             reducer_override: deps.reducer.clone(),
             entropy,
             backend,
@@ -661,6 +668,7 @@ impl Actor {
             last_sync_check: 0.0,
             last_meta_prune: now,
             top_songs_refreshing: HashSet::new(),
+            net_fetches: crate::core::net_fetches::NetFetches::new(clock.clone()),
             library_work: Default::default(),
             purges: Default::default(),
             open_report,
@@ -825,6 +833,9 @@ impl Actor {
                 failed,
                 generation,
             } => self.on_lyrics_fetched(server_id, track_id, lyrics, announce, failed, generation),
+            Internal::ExternalInfoRefreshed { server_id, id } => {
+                self.on_external_info_refreshed(server_id, id)
+            }
             Internal::TopSongsRefreshed {
                 server_id,
                 artist_id,

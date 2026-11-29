@@ -2158,7 +2158,7 @@ impl Actor {
                 self.media_art = Some((cover, size, Some(path.clone())));
                 Some(path)
             }
-            _ if self.artwork_unreachable(&server_id) => {
+            _ if self.server_unreachable(&server_id) => {
                 // Whatever size is kept (a download's cover), not a fetch
                 // that can only time out. Asked again when the track or
                 // network changes.
@@ -2224,7 +2224,7 @@ impl Actor {
         let Some(server_id) = self.playback.track.as_ref().map(|t| t.server_id.clone()) else {
             return;
         };
-        if self.artwork_unreachable(&server_id)
+        if self.server_unreachable(&server_id)
             || matches!(
                 self.caches.artwork_cached(&server_id, &cover, size),
                 Ok(Some(_))

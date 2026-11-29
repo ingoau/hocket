@@ -15,6 +15,7 @@ import { openContextMenu } from "../components/ContextMenu";
 import { playContext } from "./Home";
 import { refOf, refKey } from "../lib/track-ref";
 import { SourceChips, useLibrarySource } from "../components/SourceChips";
+import { boxBatchComplete, boxSearchFor } from "../lib/search-handoff";
 
 type Kind = "all" | "songs" | "lyrics" | "albums" | "artists" | "playlists";
 const KINDS: Kind[] = ["all", "songs", "lyrics", "albums", "artists", "playlists"];
@@ -24,13 +25,23 @@ const PREVIEW = 5;
 export function SearchView({ query }: { query: string }) {
   const navigate = useApp((s) => s.navigate);
   const serverBatch = useApp((s) => s.lastServerSearch);
-  // One request id per query, so a late server batch for the previous query is ignored.
-  const reqId = useMemo(() => `sv-${Date.now()}-${query}`, [query]);
   const [kind, setKind] = useState<Kind>("all");
   const source = useLibrarySource();
-  const local = useQuery(() => ({ type: "search", data: { server_id: source, query, limit: 100, include_server: true, request_id: reqId } }), "search", [query, source], { static: true });
-  const [server, setServer] = useState<SearchResults | undefined>(undefined);
-  useEffect(() => { setKind("all"); setServer(undefined); }, [query]);
+  // Opened from the search box on its query (all accounts): take its request over. Its server
+  // batch shows at once, and when it was the whole answer the servers aren't asked again;
+  // otherwise this page's larger search replaces the box's under the same id.
+  const box = useMemo(() => boxSearchFor(query), [query]);
+  const reuse = source === "" ? box : undefined;
+  const boxBatch = useMemo(() => {
+    const b = useApp.getState().lastServerSearch;
+    return reuse && b?.fromServer && b.requestId === reuse.id ? b : undefined;
+  }, [reuse]);
+  const askServer = !(boxBatch && boxBatchComplete(boxBatch));
+  // One request id per query, so a late server batch for the previous query is ignored.
+  const reqId = useMemo(() => reuse?.id ?? `sv-${Date.now()}-${query}`, [query, reuse]);
+  const local = useQuery(() => ({ type: "search", data: { server_id: source, query, limit: 100, include_server: askServer, request_id: reqId } }), "search", [query, source, askServer], { static: true });
+  const [server, setServer] = useState<SearchResults | undefined>(boxBatch);
+  useEffect(() => { setKind("all"); setServer(boxBatch); }, [query, boxBatch]);
   useEffect(() => { if (serverBatch?.requestId === reqId && serverBatch.fromServer) setServer(serverBatch); }, [serverBatch, reqId]);
   const found = local.data;
   const refs = [...(found?.tracks ?? []), ...(server?.tracks ?? [])].map(refOf);

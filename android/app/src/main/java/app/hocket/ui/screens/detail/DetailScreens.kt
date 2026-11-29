@@ -289,11 +289,20 @@ internal const val PRIME_DWELL_MS = 2_000L
 /** `LibraryChanged` for a refreshed cached top-songs answer; its ids are the artists'. */
 private const val TOP_SONGS = "artistTopSongs"
 
+/** `LibraryChanged` for refreshed cached artist or album notes; its ids are the artists' and albums'. */
+private const val EXTERNAL_INFO = "externalInfo"
+
 /**
- * Tables a detail page doesn't show: Home's live shelves, the play log (a play changes `tracks` too)
- * and top songs (an artist's page watches those itself).
+ * Tables a detail page doesn't show: Home's live shelves, the play log (a play changes `tracks` too),
+ * top songs and the notes (the pages watch those themselves, [rememberNotesGeneration]).
  */
-private val DETAIL_IGNORED = setOf("home", "play_history", TOP_SONGS)
+private val DETAIL_IGNORED = setOf("home", "play_history", TOP_SONGS, EXTERNAL_INFO)
+
+/** Moves when the core refreshed [id]'s cached notes (artist biography, album notes) behind the page. */
+@Composable
+private fun rememberNotesGeneration(id: String): Int = rememberLibraryGeneration(id) { change ->
+    EXTERNAL_INFO in change.tables && (change.ids.isEmpty() || id in change.ids)
+}
 
 /**
  * Whether a `LibraryChanged` can change what a detail page shows. Tables in [ignored] never do. A
@@ -374,7 +383,8 @@ fun AlbumDetailScreen(nav: NavHostController, id: String, embedded: Boolean = fa
     var more by rememberCachedState(listOf("detail.albumMore", id)) { emptyList<Album>() }
     // The album's notes (Last.fm, through the server), under Play and Shuffle.
     var notes by rememberCachedState<String?>(listOf("detail.albumNotes", id)) { null }
-    LaunchedEffect(id) { notes = (client.query(Queries.albumInfo(id)) as? QueryResult.ExternalInfo)?.data?.text?.takeIf { it.isNotBlank() } ?: notes }
+    val notesGen = rememberNotesGeneration(id)
+    LaunchedEffect(id, notesGen) { notes = (client.query(Queries.albumInfo(id)) as? QueryResult.ExternalInfo)?.data?.text?.takeIf { it.isNotBlank() } ?: notes }
     // Set once the core answered without the album, or couldn't answer: the page says so.
     var unavailable by remember(id) { mutableStateOf<DetailUnavailable?>(null) }
     var attempt by remember(id) { mutableIntStateOf(0) }
@@ -602,7 +612,7 @@ fun ArtistDetailScreen(nav: NavHostController, id: String, embedded: Boolean = f
     // The top songs: their own refresh, any of them changing, and any play (with no server answer
     // the core ranks them by local plays).
     val topGen = rememberLibraryGeneration(id) { change ->
-        touches(change, setOf("home")) { item -> item == id || top?.any { it.id == item } != false }
+        touches(change, setOf("home", EXTERNAL_INFO)) { item -> item == id || top?.any { it.id == item } != false }
     }
     // The artist and its albums come from the local mirror: show them as soon as they are read.
     // They used to wait for the top songs too, which on a first visit means a server round trip.
@@ -623,7 +633,8 @@ fun ArtistDetailScreen(nav: NavHostController, id: String, embedded: Boolean = f
         top = t ?: top ?: emptyList()
     }
     // About: the server's biography (Last.fm), when the artist record has none of its own.
-    LaunchedEffect(id) { about = (client.query(Queries.artistInfo(id)) as? QueryResult.ExternalInfo)?.data?.text ?: about }
+    val aboutGen = rememberNotesGeneration(id)
+    LaunchedEffect(id, aboutGen) { about = (client.query(Queries.artistInfo(id)) as? QueryResult.ExternalInfo)?.data?.text ?: about }
     val ar = artist
     if (ar == null) {
         DetailScaffold(nav, embedded, null, flyingCover, roundArtwork = true, shareKey = shareKey, loading = !missing) {
