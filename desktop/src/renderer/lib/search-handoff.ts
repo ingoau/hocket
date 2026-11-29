@@ -24,11 +24,15 @@ export function boxSearchFor(query: string): BoxSearch | undefined {
 }
 
 /**
- * Whether the box's server batch is the whole answer: fewer than [BOX_LIMIT] of every kind means
- * each server had no more to give, so a larger page would get the same back.
+ * Whether the box's server batch is the whole answer: the servers were asked and all answered, with
+ * fewer than [BOX_LIMIT] of every kind, so each had no more to give and a larger page would get the
+ * same back. A batch the servers never answered (not asked, one failed, replaced) is no answer.
  */
 export function boxBatchComplete(batch: SearchResults): boolean {
-  return [batch.tracks, batch.albums, batch.artists, batch.playlists].every((l) => l.length < BOX_LIMIT);
+  return (
+    batch.serverAnswered === true &&
+    [batch.tracks, batch.albums, batch.artists, batch.playlists].every((l) => l.length < BOX_LIMIT)
+  );
 }
 
 /** Tests. */

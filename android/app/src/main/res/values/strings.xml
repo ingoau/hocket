@@ -520,6 +520,8 @@
     <string name="downloads_storage_no_free">%1$s of downloads · %2$s cache</string>
     <string name="downloads_warn">Downloads are past your %1$s limit.</string>
     <string name="downloads_progress">%1$d of %2$d</string>
+    <string name="downloads_paused">Paused</string>
+    <string name="downloads_retry_item">Retry %1$s</string>
     <plurals name="downloads_failed"><item quantity="one">%d song couldn\'t download</item><item quantity="other">%d songs couldn\'t download</item></plurals>
     <string name="downloads_transcoded">Transcoded</string>
     <string name="downloads_original">Original files</string>

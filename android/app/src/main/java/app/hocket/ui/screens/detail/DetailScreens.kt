@@ -49,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import app.hocket.core.api.Command
 import app.hocket.core.api.EventLibraryChangedInner
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -406,7 +407,12 @@ fun AlbumDetailScreen(nav: NavHostController, id: String, embedded: Boolean = fa
     val a = album
     if (a == null) {
         val why = unavailable
-        if (why != null) UnavailableDetail(nav, embedded, flyingCover, shareKey, immersive = true, why, R.string.album_missing_body, R.string.album_failed_title, onRetry = { unavailable = null; attempt++ })
+        if (why != null) UnavailableDetail(nav, embedded, flyingCover, shareKey, immersive = true, why, R.string.album_missing_body, R.string.album_failed_title, onRetry = {
+            unavailable = null
+            // A retry asks the server again, even moments after it failed.
+            client.dispatch(Command.RetryFailedFetches)
+            attempt++
+        })
         else DetailScaffold(nav, embedded, null, flyingCover, shareKey = shareKey, loading = true) {}
         return
     }
@@ -933,6 +939,7 @@ fun PlaylistDetailScreen(nav: NavHostController, id: String, embedded: Boolean =
             unavailable = null
             // The part-list goes too: the retry shows the load from the start, not the same cut.
             if (incomplete) { incomplete = false; entries = null }
+            client.dispatch(Command.RetryFailedFetches)
             attempt++
         })
         else DetailScaffold(nav, embedded, null, flyingCover, immersive = false, shareKey = shareKey, loading = true, listState = listState) {}

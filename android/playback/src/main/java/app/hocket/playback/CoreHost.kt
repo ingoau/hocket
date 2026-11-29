@@ -101,6 +101,17 @@ object CoreHost {
     private var replayJob: Job? = null
     private var pendingShutdown: Job? = null
 
+    /**
+     * A [DeferredCore]'s opener: waits for the previous flush, then opens the real core outside the
+     * lock. [shutdown] chains its own flush on this, so the next open (or [resetData] deleting the
+     * data dir) never overlaps a stale open that is still touching the database.
+     */
+    private var opening: Job? = null
+
+    /** Replaces [createCore] (tests). */
+    @Volatile
+    internal var coreFactory: ((Context) -> CoreHandle)? = null
+
     /** A login entered in setup, held until the core confirms it (see [replayCredentials]). */
     @Volatile
     private var pendingLogin: ServerCredential? = null
@@ -148,14 +159,22 @@ object CoreHost {
         if (flushing != null) {
             val deferred = DeferredCore(if (forceFake || !NativeCore.isAvailable()) CoreKind.Fake else CoreKind.Native)
             _handle.value = deferred
-            scope.launch(Dispatchers.IO) {
+            opening = scope.launch(Dispatchers.IO) {
                 flushing.join()
-                synchronized(this@CoreHost) {
+                val warm = synchronized(this@CoreHost) {
                     // Shut down again before the flush finished: nothing to start.
                     if (_handle.value !== deferred) return@launch
-                    val core = prewarmed?.also { prewarmed = null } ?: createCore(app)
-                    if (!deferred.attach(core, scope) { run(core, app) }) core.close()
+                    prewarmed?.also { prewarmed = null }
                 }
+                // Opened outside the lock: a [shutdown] on the main thread meanwhile must not wait
+                // for the core's open.
+                val core = warm ?: createCore(app)
+                val attached = synchronized(this@CoreHost) {
+                    _handle.value === deferred && deferred.attach(core, scope) { run(core, app) }
+                }
+                // Shut down while opening: this job is what that shutdown's flush waits for, so the
+                // stale core is closed here before anything else opens the data dir.
+                if (!attached) closeQuietly(core)
             }
             return deferred
         }
@@ -218,6 +237,7 @@ object CoreHost {
     }
 
     private fun createCore(app: Context): CoreHandle {
+        coreFactory?.let { return it(app) }
         if (forceFake) return FakeCore(startWithServer = false, startPlaying = false)
         val debuggable = (app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (!NativeCore.isAvailable()) {
@@ -448,19 +468,25 @@ object CoreHost {
         val cores = listOfNotNull(_handle.value, prewarmed)
         _handle.value = null
         prewarmed = null
-        if (cores.isEmpty()) return
+        val opener = opening?.takeIf { it.isActive }
+        opening = null
+        if (cores.isEmpty() && opener == null) return
         // A core that never started (a [DeferredCore] still waiting) closes at once, so keep waiting
-        // for the flush before it too: the next [acquire] must not open the data dir before that ends.
+        // for the flush before it too, and for its opener (which closes the core it opened once it
+        // sees this shutdown): the next [acquire] must not open the data dir before both end.
         val previous = pendingShutdown
         pendingShutdown = scope.launch(Dispatchers.IO) {
             previous?.join()
-            cores.forEach { core ->
-                try {
-                    core.close()
-                } catch (t: Throwable) {
-                    Log.e(TAG, "core shutdown failed", t)
-                }
-            }
+            opener?.join()
+            cores.forEach(::closeQuietly)
+        }
+    }
+
+    private fun closeQuietly(core: CoreHandle) {
+        try {
+            core.close()
+        } catch (t: Throwable) {
+            Log.e(TAG, "core shutdown failed", t)
         }
     }
 

@@ -143,6 +143,7 @@ async fn search_answers_locally_first_then_from_the_server() {
     assert_eq!(batches.len(), 2, "local batch then server batch");
     assert!(!batches[0].from_server);
     assert!(batches[1].from_server);
+    assert!(batches[1].server_answered, "the server answered");
     assert!(batches[1].tracks.iter().any(|t| t.id == "later"));
 }
 
@@ -718,6 +719,37 @@ async fn a_forced_lyrics_fetch_asks_a_server_marked_unreachable() {
     assert!(t.events.all().iter().any(
         |e| matches!(e, Event::LyricsChanged { track_id, lyrics: Some(_) } if track_id == "t0")
     ));
+}
+
+/// A server reachable again: pages answered without it (notes, top songs)
+/// are told to ask again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_reachable_again_has_its_pages_refetched() {
+    let t = synced("reachable-again", seeded_server(2, 180.0)).await;
+    let caps = match t.query(Query::Account).await {
+        QueryResult::Account(Some(a)) => a.capabilities.clone(),
+        other => panic!("{other:?}"),
+    };
+    t.core
+        .post_internal(hocket_core::core::Internal::Probed {
+            account_id: t.server_id.clone(),
+            result: Err((ErrorKind::Network, "no route".into())),
+        })
+        .unwrap();
+    t.core.settle().await;
+    t.events.clear();
+    t.core
+        .post_internal(hocket_core::core::Internal::Probed {
+            account_id: t.server_id.clone(),
+            result: Ok(caps),
+        })
+        .unwrap();
+    t.core.settle().await;
+    assert!(t.events.all().iter().any(|e| matches!(
+        e,
+        Event::LibraryChanged { tables, .. }
+            if tables.iter().any(|t| t == "externalInfo") && tables.iter().any(|t| t == "artistTopSongs")
+    )));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1824,8 +1856,10 @@ async fn a_newer_search_replaces_the_one_still_asking_the_server() {
     let k1 = server.iter().find(|b| b.request_id == "k1").unwrap();
     assert_eq!(k1.query, "Tra");
     assert!(k1.tracks.is_empty(), "replaced, answered empty: {k1:?}");
+    assert!(!k1.server_answered, "the server never answered k1");
     let k2 = server.iter().find(|b| b.request_id == "k2").unwrap();
     assert_eq!(k2.query, "Track");
+    assert!(k2.server_answered);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1859,6 +1893,7 @@ async fn a_newer_search_not_asking_the_server_stops_the_one_still_asking() {
         .collect();
     assert_eq!(server.len(), 1, "one server batch for the id: {server:?}");
     assert_eq!(server[0].query, "", "the newer search's");
+    assert!(!server[0].server_answered, "not asked");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

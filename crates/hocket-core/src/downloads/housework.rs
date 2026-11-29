@@ -211,31 +211,34 @@ impl Downloads {
     }
 
     pub(super) fn remove_files_now(&self, server_id: &str, files: Vec<(String, PathBuf)>) {
-        let reader = self.inner.db.reader();
         let mut errors = 0;
         for (track_id, path) in files {
-            // Pinned again since, and the file is that pin's (or a
-            // download of the track is running, and may be writing it):
-            // leave it. A finished row with another path (a download
-            // replaced by one in another format) does not hold this file.
+            // Pinned again since, and the file is that pin's (any row at
+            // this path, `wanted` ones included: a row the file went
+            // missing under keeps it), or a download of the track is
+            // running and may be writing it: leave it. A finished row with
+            // another path (a download replaced by one in another format)
+            // does not hold this file. Checked and removed under the
+            // writer, so no pin takes the file in between.
             let path_str = path.to_string_lossy();
-            let held = reader
-                .with_conn(|c| {
-                    Ok(c.query_row(
-                        "SELECT 1 FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND (state = 'downloading' OR path = ?3) LIMIT 1",
+            let removed = self.inner.db.with_conn(|c| {
+                let held = c
+                    .query_row(
+                        "SELECT 1 FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND (state = 'downloading' OR refresh = 2 OR path = ?3) LIMIT 1",
                         params![server_id, track_id, path_str.as_ref()],
                         |_| Ok(()),
                     )
                     .optional()?
-                    .is_some())
-                })
-                .unwrap_or(true);
-            if held {
-                continue;
-            }
-            if let Err(e) = remove_if_exists(&path_str) {
-                errors += 1;
-                tracing::warn!(error = %e, path = %path.display(), "removing an unpinned file");
+                    .is_some();
+                Ok((!held).then(|| remove_if_exists(&path_str)))
+            });
+            match removed {
+                Ok(Some(Err(e))) => {
+                    errors += 1;
+                    tracing::warn!(error = %e, path = %path.display(), "removing an unpinned file");
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(error = %e, "checking an unpinned file"),
             }
         }
         if errors > 0 {

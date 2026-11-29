@@ -249,6 +249,14 @@ impl Actor {
         } else {
             self.unload();
         }
+        // Its connect attempt goes with it; a report already sent names an
+        // id the next engine never hands out.
+        if let Some(task) = self.connect_task.take() {
+            task.abort();
+        }
+        if let Some(e) = &self.engine {
+            self.connect_ids_used = self.connect_ids_used.max(e.connect_seq());
+        }
         self.engine = None;
         // The next engine starts without the coordinator's store until a
         // Welcome says otherwise; a fetch in flight is never answered.
@@ -413,6 +421,7 @@ impl Actor {
             self.log("warn", format!("remove downloads: {e}"));
         }
         self.caches.remove_all_images();
+        self.sweep_trash();
         if let Err(e) = self.db.wipe_account_data() {
             self.error(ErrorKind::Storage, "log out", Some(e.to_string()));
         }
@@ -424,6 +433,17 @@ impl Actor {
         self.emit_everything(false);
         let storage = self.storage_summary();
         self.emit(Event::StorageChanged { storage });
+    }
+
+    /// Delete what a logout moved into the trash folders, off the loop.
+    pub(crate) fn sweep_trash(&mut self) {
+        let downloads = self.downloads.clone();
+        self.spawn(async move {
+            let swept = tokio::task::spawn_blocking(move || downloads.sweep_trash()).await;
+            if let Ok(Err(e)) = swept {
+                tracing::warn!(error = %e, "deleting a logout's files");
+            }
+        });
     }
 
     /// What the actor remembers of the account's data, gone with it.
@@ -574,6 +594,19 @@ impl Actor {
             if !was_reachable {
                 // Downloads that failed while it was away are fetched now.
                 self.retry_all_failed_downloads();
+                // Pages answered without the server while it was away
+                // (notes, top songs) ask again; what failed is tried again.
+                self.net_fetches.clear_failures();
+                if let Some(source) = self.account_source() {
+                    self.emit(Event::LibraryChanged {
+                        server_id: source,
+                        tables: vec![
+                            crate::core::queries::EXTERNAL_INFO_TABLE.into(),
+                            crate::core::queries::TOP_SONGS_TABLE.into(),
+                        ],
+                        ids: vec![],
+                    });
+                }
             }
         }
     }
@@ -933,14 +966,20 @@ impl Actor {
                 self.apply_local_saved();
             }
             self.reconcile_playlist_pins();
-            self.reconcile_synced_pins(&p.server_id);
+            // Pins and the mirror are keyed by the account's source (YouTube
+            // Music's is "ytm", not the account id).
+            let source = self
+                .account_with_id(&p.server_id)
+                .map(|s| s.info.source.clone())
+                .unwrap_or_else(|| p.server_id.clone());
+            self.reconcile_synced_pins(&source);
             // Pins restored from a version-10 backup come without their
             // jobs: plan their wanted tracks after the account's first
             // sync, once (a job the user cancelled or that failed since is
             // theirs to retry).
             let replan = crate::db::restore_v10::replan_key(&p.server_id);
             if matches!(self.db.saved_state_get_raw(&replan), Ok(Some(_))) {
-                match self.downloads.replan_wanted(&p.server_id) {
+                match self.downloads.replan_wanted(&source) {
                     Ok(specs) => {
                         for spec in specs {
                             if let Err(e) = self.jobs.submit(spec) {
@@ -965,11 +1004,49 @@ impl Actor {
         self.emit(Event::SyncProgress { progress: p });
     }
 
-    /// After an account's sync: album pins take the albums' changes, and
+    /// After a source's sync: album pins take the albums' changes, and
     /// pinned tracks gone from the server or changed there are dropped or
-    /// fetched again ([`crate::downloads::Downloads::reconcile_after_sync`]).
-    fn reconcile_synced_pins(&mut self, server_id: &str) {
-        match self.downloads.reconcile_after_sync(server_id) {
+    /// fetched again ([`crate::downloads::Downloads::reconcile_after_sync`]),
+    /// on the blocking pool (it reads every album pin's songs). Asked again
+    /// while one runs for the source, it runs once more after it.
+    fn reconcile_synced_pins(&mut self, source: &str) {
+        if let Some(again) = self.pin_reconciles.get_mut(source) {
+            *again = true;
+            return;
+        }
+        self.pin_reconciles.insert(source.to_string(), false);
+        let downloads = self.downloads.clone();
+        let tx = self.tx.clone();
+        let source = source.to_string();
+        self.spawn(async move {
+            let s = source.clone();
+            let done = tokio::task::spawn_blocking(move || {
+                downloads
+                    .reconcile_after_sync(&s)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = tx.send(ActorMsg::Internal(Internal::PinsReconciled {
+                source,
+                done,
+            }));
+        });
+    }
+
+    /// `Internal::PinsReconciled`: submit the fetches, show what changed.
+    pub(crate) fn on_pins_reconciled(
+        &mut self,
+        source: String,
+        done: Result<(Vec<crate::jobs::JobSpec>, bool), String>,
+    ) {
+        let again = self.pin_reconciles.remove(&source).unwrap_or(false);
+        // Logged out while it ran off the loop: its pins and jobs are gone,
+        // and nothing it planned may be fetched.
+        if self.account_source().as_deref() != Some(source.as_str()) {
+            return;
+        }
+        match done {
             Ok((specs, changed)) => {
                 for spec in specs {
                     if let Err(e) = self.jobs.submit(spec) {
@@ -984,6 +1061,9 @@ impl Actor {
                 }
             }
             Err(e) => self.log("warn", format!("reconcile pins after sync: {e}")),
+        }
+        if again {
+            self.reconcile_synced_pins(&source);
         }
     }
 
@@ -1203,6 +1283,8 @@ impl Actor {
         );
         self.downloads.set_network(Some(state.clone()));
         if self.network.as_ref().map(|n| n.kind) != Some(state.kind) {
+            // What failed on the old network may work on this one.
+            self.net_fetches.clear_failures();
             // A cover answered from the cache offline is asked for again.
             self.media_art = None;
         }

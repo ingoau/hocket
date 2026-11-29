@@ -656,6 +656,8 @@ const STRINGS = {
   "downloads.failed": "{count} songs couldn't download",
   "downloads.failedOne": "1 song couldn't download",
   "downloads.retry": "Retry",
+  "downloads.retryItem": "Retry {name}",
+  "downloads.paused": "Paused",
   "downloads.original": "Original files",
   "downloads.warnAbove": "Warn above",
   "stats.title": "Listening stats",

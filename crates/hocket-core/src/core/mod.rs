@@ -282,6 +282,12 @@ pub enum Internal {
     },
     /// The local saved list was put back on the mirror (rows changed).
     LocalSavedApplied(Result<usize, String>),
+    /// A source's pins were reconciled with its finished sync, off the loop:
+    /// the fetch jobs to submit and whether any pin changed.
+    PinsReconciled {
+        source: String,
+        done: Result<(Vec<crate::jobs::JobSpec>, bool), String>,
+    },
     /// A spawned short task finished (bookkeeping for `settle`).
     TaskDone,
     /// Test barrier: answered once every message before it was handled, with

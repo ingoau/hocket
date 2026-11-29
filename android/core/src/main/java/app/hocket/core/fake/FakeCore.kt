@@ -498,15 +498,21 @@ class FakeCore(
         val recent = savedQueues.filter { !it.pinned }.sortedByDescending { it.lastInteractedAt }.take(savedQueueCap.coerceAtLeast(0)).toSet()
         return savedQueues.filter { it.pinned || it in recent }
     }
-    /** Like the core (`Pin::settle_state`): where each pin stands, with the downloads' hold. */
+    /**
+     * Like the core (`Pin::settle_state`): where each pin stands, with the downloads' hold. The fake's
+     * jobs fetch every track not done, failed or paused.
+     */
     private fun shownPins(): List<Pin> {
         val hold = holdFor(JobKind.Download)
         return pins.map { p ->
-            val toCome = p.trackCount.toInt() - p.downloadedCount.toInt() - p.failedCount.toInt()
+            val paused = p.pausedCount?.toInt() ?: 0
+            val coming = p.comingCount?.toInt() ?: (p.trackCount.toInt() - p.downloadedCount.toInt() - p.failedCount.toInt() - paused)
             when {
-                p.trackCount > 0u && toCome <= 0 -> p.copy(state = if (p.failedCount > 0u) PinState.Failed else PinState.Done, waiting = null)
-                hold != null -> p.copy(state = PinState.Waiting, waiting = hold)
-                else -> p.copy(state = PinState.Downloading, waiting = null)
+                p.trackCount == 0u -> p.copy(state = PinState.Done, waiting = null)
+                coming > 0 && hold != null -> p.copy(state = PinState.Waiting, waiting = hold)
+                coming > 0 -> p.copy(state = PinState.Downloading, waiting = null)
+                paused > 0 -> p.copy(state = PinState.Paused, waiting = null)
+                else -> p.copy(state = if (p.failedCount > 0u) PinState.Failed else PinState.Done, waiting = null)
             }
         }
     }
@@ -856,6 +862,7 @@ class FakeCore(
                 applyNetwork()
             }
             is Command.SetVisibility -> Unit
+            Command.RetryFailedFetches -> Unit
             is Command.SetPowerSave -> if (powerSave != c.data.enabled) { powerSave = c.data.enabled; refreshBatterySaver() }
 
             is Command.SignIn -> signIn(c.data.setup)

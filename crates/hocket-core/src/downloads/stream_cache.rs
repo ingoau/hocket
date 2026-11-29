@@ -871,13 +871,12 @@ impl Downloads {
             if busy {
                 continue;
             }
-            if let Err(e) = remove_if_exists(&row.path.to_string_lossy()) {
-                tracing::warn!(error = %e, "evicting cache file");
-                continue;
-            }
             total -= row.bytes as f64;
             gone.push(row);
         }
+        // Rows first, then their files: a stream opened meanwhile finds no
+        // entry (and fetches) rather than a complete entry without a file.
+        // A file a reader took in between goes when it lets go.
         for chunk in gone.chunks(crate::db::CHUNK_ROWS) {
             self.inner.db.with_tx(|tx| {
                 let mut st = tx.prepare_cached(
@@ -888,6 +887,27 @@ impl Downloads {
                 }
                 Ok(())
             })?;
+            for row in chunk {
+                {
+                    let mut u = self.inner.cache_use.lock();
+                    if u.in_use(&row.server_id, &row.track_id, &row.path) {
+                        if !u.doomed.iter().any(|d| d.path == row.path) {
+                            u.doomed.push(Doomed {
+                                server_id: row.server_id.clone(),
+                                track_id: row.track_id.clone(),
+                                profile: row.profile.clone(),
+                                path: row.path.clone(),
+                            });
+                        }
+                        continue;
+                    }
+                }
+                // Left behind on failure: no row names it, so the startup
+                // sweep removes it.
+                if let Err(e) = remove_if_exists(&row.path.to_string_lossy()) {
+                    tracing::warn!(error = %e, "evicting cache file");
+                }
+            }
         }
         let mut by_server: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
         for row in &gone {

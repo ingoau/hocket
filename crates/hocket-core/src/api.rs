@@ -2570,31 +2570,39 @@ pub struct Pin {
     pub created_at: EpochMs,
     /// Original file or transcoded per profile.
     pub transcoded: bool,
-    /// Tracks whose download failed and won't be retried by itself.
+    /// Tracks whose download failed and that no download job is fetching
+    /// (a retry, or the server back, may fetch them).
     pub failed_count: u32,
     pub state: PinState,
     /// Why a [`PinState::Waiting`] pin waits.
     pub waiting: Option<JobWait>,
+    /// Tracks a queued or running download job is fetching (or fetching
+    /// now): what is still to come by itself.
+    #[serde(default)]
+    pub coming_count: u32,
+    /// Tracks not on the device that no running job fetches: their job was
+    /// paused or cancelled ([`PinState::Paused`]).
+    #[serde(default)]
+    pub paused_count: u32,
 }
 
 impl Pin {
     /// Where the pin stands from its counts, given the downloads' current
     /// hold ([`JobQueue::hold`](crate::jobs::JobQueue::hold)).
     pub fn settle_state(&mut self, hold: Option<JobWait>) {
-        let to_come = self
-            .track_count
-            .saturating_sub(self.downloaded_count)
-            .saturating_sub(self.failed_count);
-        (self.state, self.waiting) = if self.track_count > 0 && to_come == 0 {
-            if self.failed_count > 0 {
-                (PinState::Failed, None)
-            } else {
-                (PinState::Done, None)
+        (self.state, self.waiting) = if self.track_count == 0 {
+            (PinState::Done, None)
+        } else if self.coming_count > 0 {
+            match hold {
+                Some(why) => (PinState::Waiting, Some(why)),
+                None => (PinState::Downloading, None),
             }
-        } else if let Some(why) = hold {
-            (PinState::Waiting, Some(why))
+        } else if self.paused_count > 0 {
+            (PinState::Paused, None)
+        } else if self.failed_count > 0 {
+            (PinState::Failed, None)
         } else {
-            (PinState::Downloading, None)
+            (PinState::Done, None)
         };
     }
 }
@@ -2613,6 +2621,10 @@ pub enum PinState {
     Waiting,
     /// Nothing more is coming: some tracks failed (`Pin::failed_count`).
     Failed,
+    /// Tracks are still to come, but their download was paused or
+    /// cancelled (`Pin::paused_count`): nothing fetches them until the job
+    /// is resumed or the pin retried.
+    Paused,
 }
 
 #[typeshare]
@@ -2710,8 +2722,9 @@ pub enum LibraryItemKind {
 pub struct LibraryItemState {
     pub kind: LibraryItemKind,
     pub id: String,
-    /// The account whose row this is. Account ids are the same on every
-    /// device, so a receiver applies it to that account's row only.
+    /// The source whose row this is (an account's source: a Navidrome
+    /// account's id, `"ytm"` for YouTube Music). Sources are the same on
+    /// every device, so a receiver applies it to that source's row only.
     pub server_id: ServerId,
     /// 0 = unrated. Always 0 for artists (Subsonic does not rate them).
     pub rating: u32,
@@ -2848,6 +2861,10 @@ pub enum Command {
     SetNetworkState {
         state: NetworkState,
     },
+    /// The user asked to try again (Retry on a page that failed to load):
+    /// fetches that failed moments ago are tried again by the next query
+    /// instead of answering from their recent failure at once.
+    RetryFailedFetches,
     /// Whether any of the app's screens is visible (and the focused one).
     /// While none is, job progress alone reaches the platform at most every
     /// ten seconds; state changes still go out at once, and what was held
@@ -3838,6 +3855,12 @@ pub struct SearchResults {
     /// Phrases found in lyrics already cached on this device. Empty for a server batch.
     #[serde(default)]
     pub lyrics: Vec<LyricHit>,
+    /// A server batch only: the servers were asked and every one answered.
+    /// False when none was asked (the local results were enough, offline,
+    /// data saver, no account), one failed, or a newer search replaced this
+    /// one: then the batch says nothing about what the servers have.
+    #[serde(default)]
+    pub server_answered: bool,
 }
 
 #[typeshare]

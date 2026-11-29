@@ -615,6 +615,7 @@ mod ffi_tests {
                 playlists: vec![],
                 from_server,
                 lyrics: vec![],
+                server_answered: from_server,
             },
         };
         assert!(android_reads(&search(true)));

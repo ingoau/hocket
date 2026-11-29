@@ -225,7 +225,7 @@ impl Caches {
     /// database wipe), and what this session learned about images.
     pub fn remove_all_images(&self) {
         let mut image_bytes = self.inner.image_bytes.lock();
-        crate::downloads::remove_dir_logged(&self.inner.cache_dir.join("images"));
+        let _ = crate::downloads::remove_dir_logged(&self.inner.cache_dir.join("images"));
         *image_bytes = None;
         *self.inner.kept_bytes.lock() = None;
         self.inner.image_missing.lock().clear();

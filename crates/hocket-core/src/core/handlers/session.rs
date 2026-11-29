@@ -124,6 +124,7 @@ impl Actor {
         let mut engine = Engine::new(cfg, self.clock.clone(), reducer, doc.clone(), sync_base);
         // The scrobble dedupe log survives restarts (review connect #16).
         engine.restore_known_scrobbled(known_scrobbled);
+        engine.continue_connect_ids(self.connect_ids_used);
         self.last_saved_queues = doc.saved_queues.clone();
         self.last_doc = Some(doc.clone());
         self.engine = Some(engine);
@@ -1030,12 +1031,15 @@ impl Actor {
                 batch = engine.next_batch(&source, &seeds, AUTOPLAY_BATCH) => batch,
                 _ = cancel.cancelled() => Default::default(),
             };
+            // Unreachable: top up from what plays offline. Only slow: keep
+            // what came, unless nothing did.
+            let top_up = batch.unreachable || (batch.timed_out && batch.picks.is_empty());
             let _ = tx.send(crate::core::ActorMsg::Internal(
                 crate::core::Internal::Autoplay {
                     engine,
                     picks: batch.picks,
                     generation,
-                    offline_top_up: batch.unreachable.then_some(seeds),
+                    offline_top_up: top_up.then_some(seeds),
                 },
             ));
         });

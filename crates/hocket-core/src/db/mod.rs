@@ -1257,6 +1257,9 @@ mod tests {
                 c.execute_batch(
                     r#"DROP TABLE album_resumes;
                      ALTER TABLE pin_tracks DROP COLUMN source_tag;
+                     ALTER TABLE pin_tracks DROP COLUMN refresh;
+                     ALTER TABLE pin_tracks DROP COLUMN missing_since;
+                     ALTER TABLE pin_tracks DROP COLUMN missing_syncs;
                      DROP TABLE local_saved;
                      ALTER TABLE playlist_tracks ADD COLUMN track_source TEXT;
                      DELETE FROM schema_version WHERE version >= 17;

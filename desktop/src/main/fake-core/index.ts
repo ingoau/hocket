@@ -312,6 +312,7 @@ export class FakeCore implements CoreHandle {
         this.applyNetwork();
         return;
       case "setVisibility":
+      case "retryFailedFetches":
         return;
       case "setPowerSave":
         this.powerSave = cmd.data.enabled;
@@ -2278,13 +2279,19 @@ export class FakeCore implements CoreHandle {
     this.later(120, step);
   }
 
-  /** Like the core (`Pin::settle_state`): where each pin stands, with what holds downloads back. */
+  /**
+   * Like the core (`Pin::settle_state`): where each pin stands, with what holds downloads back. The
+   * fake's jobs fetch every track not done, failed or paused.
+   */
   private shownPins(): Pin[] {
     const wait = this.downloadWait();
     return this.pins.map((p): Pin => {
-      const toCome = p.trackCount - p.downloadedCount - p.failedCount;
-      if (p.trackCount > 0 && toCome <= 0) return { ...p, state: p.failedCount > 0 ? "failed" : "done", waiting: undefined };
-      return wait ? { ...p, state: "waiting", waiting: wait } : { ...p, state: "downloading", waiting: undefined };
+      const paused = p.pausedCount ?? 0;
+      const coming = p.comingCount ?? p.trackCount - p.downloadedCount - p.failedCount - paused;
+      if (p.trackCount === 0) return { ...p, state: "done", waiting: undefined };
+      if (coming > 0) return wait ? { ...p, state: "waiting", waiting: wait } : { ...p, state: "downloading", waiting: undefined };
+      if (paused > 0) return { ...p, state: "paused", waiting: undefined };
+      return { ...p, state: p.failedCount > 0 ? "failed" : "done", waiting: undefined };
     });
   }
 
@@ -3459,7 +3466,7 @@ export class FakeCore implements CoreHandle {
       this.later(450, () => {
         const extraTracks = tracks.slice(limit, limit + Math.max(3, Math.floor(limit / 2)));
         const extraAlbums = albums.slice(limit, limit + 3);
-        this.emit({ type: "searchResults", data: { results: { requestId, query, tracks: extraTracks.map(summary), albums: extraAlbums, artists: artists.slice(limit, limit + 3), playlists: [], fromServer: true, lyrics: [] } } });
+        this.emit({ type: "searchResults", data: { results: { requestId, query, tracks: extraTracks.map(summary), albums: extraAlbums, artists: artists.slice(limit, limit + 3), playlists: [], fromServer: true, lyrics: [], serverAnswered: true } } });
       });
     }
     return local;

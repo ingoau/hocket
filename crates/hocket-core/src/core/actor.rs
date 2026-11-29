@@ -202,6 +202,9 @@ pub(crate) struct Actor {
     pub listener_stop: Option<tokio::sync::oneshot::Sender<()>>,
     /// The upstream connect attempt in flight; a newer one replaces it.
     pub connect_task: Option<tokio::task::AbortHandle>,
+    /// The last connect attempt id a closed session's engine handed out: the
+    /// next engine's ids continue after it.
+    pub connect_ids_used: u64,
     pub discovery: Option<Box<dyn Discovery>>,
     /// The LAN adverts seen and not lost, for a session opened later (a
     /// pairing moved this device to another identity).
@@ -346,6 +349,9 @@ pub(crate) struct Actor {
     pub top_songs_refreshing: HashSet<ArtistId>,
     /// Network answers to queries, shared by their askers; recent failures.
     pub net_fetches: Arc<crate::core::net_fetches::NetFetches>,
+    /// Sources whose pins are being reconciled with a finished sync off the
+    /// loop; `true`: another sync finished meanwhile, run once more.
+    pub pin_reconciles: HashMap<String, bool>,
     /// Local ops issued from this device (undo labels).
     pub open_report: crate::db::OpenReport,
 }
@@ -589,6 +595,7 @@ impl Actor {
             listener_port: None,
             listener_stop: None,
             connect_task: None,
+            connect_ids_used: 0,
             discovery: None,
             lan_adverts: HashMap::new(),
             lyrics_http: deps.lyrics_http,
@@ -668,6 +675,7 @@ impl Actor {
             last_meta_prune: now,
             top_songs_refreshing: HashSet::new(),
             net_fetches: crate::core::net_fetches::NetFetches::new(clock.clone()),
+            pin_reconciles: HashMap::new(),
             open_report,
         };
         actor.undo = UndoStack::new(actor.cfg.device_id.clone(), crate::undo::DEFAULT_MAX_BYTES);
@@ -891,6 +899,7 @@ impl Actor {
                 reply,
             } => self.on_catalogue_fallback(id, want, fallback, reply),
             Internal::LocalSavedApplied(done) => self.on_local_saved_applied(done),
+            Internal::PinsReconciled { source, done } => self.on_pins_reconciled(source, done),
             Internal::TaskDone => {
                 self.in_flight = self.in_flight.saturating_sub(1);
             }
@@ -1002,6 +1011,8 @@ impl Actor {
             let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
             self.downloads.remove_foreign_files(&keep);
             self.caches.remove_foreign_images(&keep);
+            // A logout's files, moved aside, that weren't deleted yet.
+            self.sweep_trash();
         }
         if self.engine.is_none() {
             self.open_session();

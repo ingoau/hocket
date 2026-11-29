@@ -220,7 +220,11 @@ class CoreStreamDataSourceFactory(
  *   The core's playback read already asks the server again until it has gone `PLAYBACK_GIVE_UP`
  *   without a byte, and [ExoBackend] re-prepares on a time budget (which counts that wait) after
  *   that; a loader retry on top
- *   would open a new handle that waits all over again, several times per re-prepare.
+ *   would open a new handle that waits all over again, several times per re-prepare. Except once
+ *   mid-stream: a load that had already read bytes ([LoadEventInfo.bytesLoaded] > 0) when the
+ *   server stopped answering is retried once, after [NETWORK_RETRY_DELAY_MS], from where it got
+ *   to. With the player's buffer full, a stall shorter than the backend's budget then costs no
+ *   audible restart. An open that never got a byte still fails at once.
  *
  * A handle the core closed under the player (idle for ten minutes while the player's buffer was
  * full, or reaped) is retried: the retry opens a fresh handle at the same position, which the cache
@@ -228,11 +232,18 @@ class CoreStreamDataSourceFactory(
  */
 class CoreStreamLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-        if (coreStreamFailure(loadErrorInfo.exception)?.kind in NOT_RETRYABLE) return C.TIME_UNSET
+        val kind = coreStreamFailure(loadErrorInfo.exception)?.kind
+        if (kind == CoreStreamException.Kind.Network && loadErrorInfo.errorCount == 1 && loadErrorInfo.loadEventInfo.bytesLoaded > 0) {
+            return NETWORK_RETRY_DELAY_MS
+        }
+        if (kind in NOT_RETRYABLE) return C.TIME_UNSET
         return super.getRetryDelayMsFor(loadErrorInfo)
     }
 
     companion object {
+        /** The wait before a mid-stream load the server stopped answering is retried, once. */
+        const val NETWORK_RETRY_DELAY_MS = 1_000L
+
         private val NOT_RETRYABLE = setOf(
             CoreStreamException.Kind.UnknownToken,
             CoreStreamException.Kind.RangeNotSatisfiable,
