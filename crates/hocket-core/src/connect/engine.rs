@@ -636,6 +636,9 @@ struct FencedOps {
     /// In order: the fenced op, those chained after it, and local ops made
     /// since (held back rather than sent on a base the room never saw).
     ops: Vec<PendingOp>,
+    /// How many of `ops` (from the front) went to the room; the rest were
+    /// made since and never sent.
+    sent: usize,
     /// The room that fenced them is our own: only its grant replays them.
     from_loopback: bool,
     /// Offline changes were in flight: a final rollback files the local
@@ -3830,9 +3833,7 @@ impl Engine {
         self.pending.clear();
         if let Some(f) = self.fenced.take() {
             // Still in our document but never in a room: offline changes.
-            let mut ops = f.ops;
-            ops.append(&mut self.unsynced);
-            self.unsynced = ops;
+            self.unsynced.extend(f.ops);
         }
         if room_trivial {
             if !doc_is_trivial(&self.doc) {
@@ -4211,6 +4212,9 @@ impl Engine {
                 // else's op moved the room): it is in the session now, and
                 // already in our document. Never replay it.
                 let p = f.ops.remove(pos);
+                if pos < f.sent {
+                    f.sent -= 1;
+                }
                 let ctx = op_context(&p.op_id, p.at, p.position_ms);
                 match apply_op(
                     self.reducer.as_ref(),
@@ -4320,6 +4324,7 @@ impl Engine {
             let mut all = self.fenced.take().map(|f| f.ops).unwrap_or_default();
             all.extend(ops);
             self.fenced = Some(FencedOps {
+                sent: all.len(),
                 ops: all,
                 from_loopback,
                 had_unsynced,
@@ -4332,8 +4337,8 @@ impl Engine {
                     revision: current_revision,
                 });
             }
-            self.unsynced.clear();
-            self.unsynced_overflow = false;
+            // `unsynced` stays until the lease is settled: a replay adds to
+            // it, a rollback ends it.
             self.replays.remove(&op_id);
             return;
         }
@@ -4418,9 +4423,17 @@ impl Engine {
                 reason: "offline changes could not be replayed".into(),
             });
         }
-        // Queue edits go again on the room's document, as after a stale refusal.
-        for p in f.ops {
+        self.unsynced.clear();
+        self.unsynced_overflow = false;
+        // Queue edits the room refused go again on its document, as after a
+        // stale refusal; ops made since it never saw go as made.
+        let mut ops = f.ops;
+        let unsent = ops.split_off(f.sent.min(ops.len()));
+        for p in ops {
             self.replay(p);
+        }
+        for p in unsent {
+            self.resubmit(p);
         }
     }
 
@@ -7868,6 +7881,39 @@ mod tests {
             .iter()
             .any(|o| matches!(o, Output::DocumentChanged { .. })));
         assert_eq!(e.document().current, shown);
+    }
+
+    /// A local op made while the fence was unsettled never reached the room:
+    /// when the lease turns out lost it still goes, on the room's document.
+    #[test]
+    fn a_local_op_during_a_lost_fence_still_goes() {
+        let (mut e, room_doc, ids) = owner_with_ops_stuck_in_a_stall();
+        lan_in(&mut e, op_reject(&ids[0], RejectReason::Fenced, &room_doc));
+        let outs = e.handle(Input::LocalOp {
+            op: SessionOp::Previous,
+        });
+        let later = e.pending.back().map(|p| p.op_id.clone());
+        assert!(sent_ops(&outs).is_empty() && later.is_none());
+        lan_in(&mut e, op_reject(&ids[1], RejectReason::Stale, &room_doc));
+        let outs = lan_in(
+            &mut e,
+            Input::WireIn {
+                peer: "up".into(),
+                msg: WireMessage::new(Msg::LeaseFenced {
+                    current_epoch: 317,
+                    lease: TransportLease {
+                        owner: Some("b".into()),
+                        epoch: 317,
+                        expires_at: 60_000.0,
+                    },
+                }),
+            },
+        );
+        assert!(rolled_back(&outs));
+        let sent = sent_ops(&outs);
+        assert_eq!(sent.len(), 1);
+        assert!(!ids.contains(&sent[0].0));
+        assert_eq!(sent[0].1, 2);
     }
 
     /// The same fence when another device took the lease meanwhile: the ops
