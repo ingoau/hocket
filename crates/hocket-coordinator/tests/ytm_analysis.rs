@@ -1,9 +1,9 @@
 //! YouTube Music analysis on the coordinator (docs/providers.md, Phase 4
 //! follow-up): misses are queued by video id, the worker resolves its own
 //! googlevideo URL (never a device's), analyses itag 140 and stores the
-//! record under `AnalysisKey::ytm`; the owner can sign it in with a session
-//! sealed to its key, nobody else can. InnerTube and googlevideo are a fake
-//! transport answering from recorded fixtures; no network.
+//! record under `AnalysisKey::ytm`; `--analysis-ytm-cookies` signs it in.
+//! InnerTube and googlevideo are a fake transport answering from recorded
+//! fixtures; no network.
 
 mod common;
 
@@ -13,7 +13,7 @@ use parking_lot::Mutex;
 
 use common::*;
 use hocket_coordinator::analysis::AnalysisStore;
-use hocket_coordinator::ytm::{YtmAnalysis, SESSION_FILE};
+use hocket_coordinator::ytm::{read_cookie_file, YtmAnalysis};
 use hocket_coordinator::{serve, App, Args};
 use hocket_core::connect::wire::{AnalysisKey, Msg};
 use hocket_core::ytm::fake::{fake, fx};
@@ -244,19 +244,17 @@ async fn a_members_youtube_music_miss_is_queued_by_video_id() {
     assert!(!http.endpoints().iter().any(|e| e == "player"));
 }
 
-/// The coordinator signed in, its session in `ytm-session.json`, its
-/// puzzles solved by the embedded EJS over [`PREPROCESSED`].
+/// The coordinator signed in with a cookie file (`--analysis-ytm-cookies`),
+/// its puzzles solved by the embedded EJS over [`PREPROCESSED`].
 fn signed_in(http: &FakeYtmHttp, dir: &std::path::Path) -> YtmAnalysis {
-    std::fs::write(
-        dir.join(SESSION_FILE),
-        r#"{"cookies":"SAPISID=abc; SID=x","channel":"UCme","name":"Test User"}"#,
-    )
-    .unwrap();
+    let file = dir.join("cookies.txt");
+    std::fs::write(&file, "Cookie: SAPISID=abc; SID=x\n").unwrap();
+    let cookies = read_cookie_file(&file).unwrap();
     let http: Arc<dyn hocket_core::ytm::http::YtmHttp> = Arc::new(http.clone());
     let clock: Arc<dyn hocket_core::util::Clock> = Arc::new(hocket_core::util::WallClock);
     let js = hocket_coordinator::ytm_js::EmbeddedJsHost::new(http.clone(), clock.clone())
         .with_preprocessed("fakeplay", 20_500, PREPROCESSED);
-    YtmAnalysis::open_with_js(http, clock, Some(dir), Arc::new(js))
+    YtmAnalysis::open_with_js(http, clock, Some(cookies), Arc::new(js))
 }
 
 fn player_calls(http: &FakeYtmHttp) -> Vec<HttpRequest> {
@@ -273,7 +271,7 @@ async fn signed_in_the_worker_streams_with_its_session_through_the_tv_app() {
     let (http, fetched) = transport_tv(click_wav(6.0), false);
     let dir = tempfile::tempdir().unwrap();
     let ytm = signed_in(&http, dir.path());
-    assert!(ytm.status().signed_in);
+    assert!(ytm.signed_in());
     let store = AnalysisStore::in_memory().unwrap();
     let tmp = tempfile::tempdir().unwrap();
     ytm.analyse_one(&mut None, &store, VIDEO, tmp.path())
@@ -329,4 +327,48 @@ async fn signed_in_the_worker_falls_back_to_the_anonymous_chain_when_the_tv_app_
     assert_eq!(clients, ["TVHTML5", "VISIONOS"]);
     assert!(player_calls(&http)[1].header("Cookie").is_none());
     assert!(fetched.lock().iter().all(|u| u.contains("c=VISIONOS")));
+}
+
+/// `--analysis-ytm` alone is anonymous; `--analysis-ytm-cookies` reads the
+/// file at start and signs it in; a file that isn't a signed-in cookie
+/// header stops the coordinator from starting; the flag needs
+/// `--analysis-ytm`.
+#[test]
+fn the_cookie_file_signs_the_analysis_in() {
+    use clap::Parser;
+    let http = || -> Option<Arc<dyn hocket_core::ytm::http::YtmHttp>> {
+        Some(Arc::new(FakeYtmHttp::new(|_| None)))
+    };
+    let clock = || -> hocket_coordinator::Clock { Arc::new(|| 0) };
+    let mut args = Args::for_tests();
+    args.analysis_ytm = true;
+    let app = App::with_ytm_http(args.clone(), clock(), http()).unwrap();
+    assert!(!app.ytm().unwrap().signed_in(), "anonymous by default");
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cookies.txt");
+    std::fs::write(&file, "SID=x; SAPISID=abc\n").unwrap();
+    args.analysis_ytm_cookies = Some(file.clone());
+    let app = App::with_ytm_http(args.clone(), clock(), http()).unwrap();
+    assert!(app.ytm().unwrap().signed_in());
+
+    std::fs::write(&file, "PREF=f6=8; YSC=abc").unwrap();
+    let err = App::with_ytm_http(args.clone(), clock(), http())
+        .err()
+        .expect("refused")
+        .to_string();
+    assert!(err.contains("SAPISID"), "{err}");
+    args.analysis_ytm_cookies = Some(dir.path().join("missing"));
+    assert!(App::with_ytm_http(args, clock(), http()).is_err());
+
+    let f = file.to_str().unwrap();
+    assert!(Args::try_parse_from(["hocket-coordinator", "--analysis-ytm-cookies", f]).is_err());
+    let parsed = Args::try_parse_from([
+        "hocket-coordinator",
+        "--analysis-ytm",
+        "--analysis-ytm-cookies",
+        f,
+    ])
+    .unwrap();
+    assert_eq!(parsed.analysis_ytm_cookies.as_deref(), Some(file.as_path()));
 }

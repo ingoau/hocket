@@ -65,11 +65,14 @@
 //! [`AnalysisKey`]) in `<data-dir>/analysis.sqlite`, says so in `Welcome`,
 //! and answers members' `AnalysisFetch` / takes their `AnalysisUpload`
 //! itself (never through the room). Every admitted account using the same
-//! server shares its records. The opt-in [`worker`] (`--analysis-server`)
-//! logs in with its own account to analyse that library, and its progress
-//! shows in `/health` under `analysis`, next to the analysis `version` this
-//! build stores and serves (records of other versions are kept but never
-//! served, and the worker analyses their tracks again).
+//! server shares its records. The opt-in [`worker`] (`--analysis-user`, on
+//! `--analysis-server` or else the `--navidrome-url` server) logs in with
+//! its own account to analyse that library, and its progress shows in
+//! `/health` under `analysis`, next to the analysis `version` this build
+//! stores and serves (records of other versions are kept but never served,
+//! and the worker analyses their tracks again). With `--analysis-ytm` the
+//! [`ytm`] worker analyses the YouTube Music tracks members asked for and
+//! missed, anonymously or signed in with `--analysis-ytm-cookies`.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -186,10 +189,16 @@ pub struct Args {
     /// memory without a data dir) for clients to share.
     #[arg(long, default_value_t = false)]
     pub no_analysis_store: bool,
-    /// Analyse YouTube Music tracks clients ask for (anonymously, or with
-    /// the session kept in `<data-dir>/ytm-session.json`). Off when not given.
+    /// Analyse YouTube Music tracks clients ask for (anonymously unless
+    /// `--analysis-ytm-cookies`). Off when not given.
     #[arg(long, default_value_t = false)]
     pub analysis_ytm: bool,
+    /// File holding a `music.youtube.com` cookie header (`SAPISID=…; …`,
+    /// optionally after `Cookie:`), read at start: the YouTube Music
+    /// analysis streams signed in with it, so uploads and account- or
+    /// region-only tracks can be analysed.
+    #[arg(long, value_name = "FILE", requires = "analysis_ytm")]
+    pub analysis_ytm_cookies: Option<PathBuf>,
     /// Most AutoMix records kept per provider (one Navidrome server); the
     /// least recently updated go first.
     #[arg(long, default_value_t = 400_000)]
@@ -201,7 +210,7 @@ pub struct Args {
     /// Cap on all AutoMix records together, in MiB.
     #[arg(long, default_value_t = 8192)]
     pub analysis_quota_mb: u64,
-    /// The opt-in analysis worker (see `--analysis-server`).
+    /// The opt-in Navidrome analysis worker (see `--analysis-user`).
     #[command(flatten)]
     pub worker: worker::WorkerArgs,
     /// Without a subcommand the coordinator serves.
@@ -257,6 +266,7 @@ impl Args {
             reports_quota_mb: 20480,
             no_analysis_store: false,
             analysis_ytm: false,
+            analysis_ytm_cookies: None,
             analysis_records_per_server: 400_000,
             analysis_mb_per_server: 2048,
             analysis_quota_mb: 8192,
@@ -491,12 +501,11 @@ impl App {
             (None, false) => Some(analysis::AnalysisStore::in_memory()?),
         }
         .map(|s| Arc::new(s.with_limits(limits)));
-        if args.worker.analysis_server.is_some() && analysis.is_none() {
-            anyhow::bail!("--analysis-server needs the analysis store: drop --no-analysis-store");
+        let worker_server = args.worker.server(args.navidrome_url.as_deref());
+        if worker_server.is_some() && analysis.is_none() {
+            anyhow::bail!("the analysis worker needs the analysis store: drop --no-analysis-store");
         }
-        let worker_priority = args
-            .worker
-            .analysis_server
+        let worker_priority = worker_server
             .as_deref()
             .map(|server| Arc::new(worker::PriorityQueue::new(server)));
         if args.analysis_ytm && analysis.is_none() {
@@ -511,11 +520,12 @@ impl App {
             };
             let ytm_clock: Arc<dyn hocket_core::util::Clock> =
                 Arc::new(hocket_core::util::WallClock);
-            Some(Arc::new(ytm::YtmAnalysis::open(
-                http,
-                ytm_clock,
-                args.data_dir.as_deref(),
-            )))
+            let cookies = args
+                .analysis_ytm_cookies
+                .as_deref()
+                .map(ytm::read_cookie_file)
+                .transpose()?;
+            Some(Arc::new(ytm::YtmAnalysis::open(http, ytm_clock, cookies)))
         } else {
             None
         };
@@ -1620,6 +1630,40 @@ mod tests {
         assert_eq!(
             adm.try_admit(b, &args, t0),
             Err(Refused::TooManyConnections)
+        );
+    }
+
+    /// `--analysis-user` with `--navidrome-url` runs the worker against that
+    /// server (its priority queue keyed by it); `--analysis-server` wins;
+    /// `--navidrome-url` alone runs no worker.
+    #[test]
+    fn the_worker_server_defaults_to_the_navidrome_url() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec![
+                "hocket-coordinator",
+                "--navidrome-url",
+                "https://music.example",
+            ];
+            argv.extend_from_slice(extra);
+            Args::try_parse_from(argv).expect("parses")
+        };
+        let queue_of = |args: Args| {
+            App::new(args)
+                .unwrap()
+                .worker_priority()
+                .map(|q| q.push(&worker::provider_of("https://music.example"), ["t1"]))
+        };
+        assert_eq!(queue_of(parse(&[])), None);
+        assert_eq!(queue_of(parse(&["--analysis-user", "worker"])), Some(1));
+        assert_eq!(
+            queue_of(parse(&[
+                "--analysis-user",
+                "worker",
+                "--analysis-server",
+                "http://navidrome:4533"
+            ])),
+            Some(0),
+            "keyed by --analysis-server"
         );
     }
 

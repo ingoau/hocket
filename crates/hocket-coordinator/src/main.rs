@@ -45,13 +45,17 @@ async fn main() -> anyhow::Result<()> {
         None => std::env::temp_dir().join(format!("hocket-analysis-{}", std::process::id())),
     };
     let cancel = tokio_util::sync::CancellationToken::new();
-    let worker = match (args.worker.resolve(tmp_dir)?, app.analysis_store()) {
+    let worker = match (
+        args.worker
+            .resolve(args.navidrome_url.as_deref(), tmp_dir)?,
+        app.analysis_store(),
+    ) {
         (Some(settings), Some(store)) => Some(worker::spawn(
             settings,
             store.clone(),
             app.worker_status_slot(),
             app.worker_priority()
-                .expect("--analysis-server gives the app a priority queue"),
+                .expect("a worker server gives the app a priority queue"),
             cancel.clone(),
         )?),
         _ => None,
