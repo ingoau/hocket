@@ -121,19 +121,29 @@ fun AccountSettingsScreen(nav: NavHostController) {
     loggingOut?.let { s -> LogOutDialog(s, onDismiss = { loggingOut = null }) }
 }
 
+/** What [LogOutDialog] knows of what would be lost: still asking, the core's count, or nothing (the query failed). */
+private sealed interface LogOutLoss {
+    data object Checking : LogOutLoss
+    data class Known(val preview: app.hocket.core.api.SignOutPreview) : LogOutLoss
+    data object Unknown : LogOutLoss
+}
+
 /**
  * Asks before logging out of [account]: what goes (downloads, by count and size, and any changes
- * not yet sent to the server), from the core's `SignOutPreview`. Log out goes through
- * [CoreHost.signOut]: the stored logins go before `SignOut`, so nothing can sign the account back in.
+ * not yet sent to the server), from the core's `SignOutPreview`; when the core can't say, it warns
+ * that downloads and any unsent changes go, whatever there is. Log out goes through
+ * [CoreHost.signOut]: the stored logins go before `SignOut`, so nothing can sign the account back
+ * in. [onLoggedOut] runs once it has, before [onDismiss]. Every log out (Settings, setup) asks here.
  */
 @Composable
-internal fun LogOutDialog(account: AccountInfo, onDismiss: () -> Unit) {
+internal fun LogOutDialog(account: AccountInfo, onDismiss: () -> Unit, onLoggedOut: () -> Unit = {}) {
     val client = LocalCoreClient.current
-    // Null while the core is asked; logging out waits for the answer, so the warning is never skipped.
-    val preview by androidx.compose.runtime.produceState<app.hocket.core.api.SignOutPreview?>(null, client) {
+    // Logging out waits for the answer, so the warning is never skipped.
+    val loss by androidx.compose.runtime.produceState<LogOutLoss>(LogOutLoss.Checking, client) {
         value = (client.query(app.hocket.core.Queries.signOutPreview) as? app.hocket.core.api.QueryResult.SignOutPreview)?.data
-            ?: app.hocket.core.api.SignOutPreview(0u, 0u, 0.0)
+            ?.let { LogOutLoss.Known(it) } ?: LogOutLoss.Unknown
     }
+    val ready = loss != LogOutLoss.Checking
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(HocketIcons.AutoMirrored.Filled.Logout, null) },
@@ -141,19 +151,23 @@ internal fun LogOutDialog(account: AccountInfo, onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.testTag("logOut.text")) {
                 Text(stringResource(R.string.settings_log_out_body))
-                val p = preview
-                if (p == null) Text(stringResource(R.string.settings_log_out_checking), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                else {
-                    val downloads = p.downloadedTracks.toInt()
-                    if (downloads > 0) Text(pluralStringResource(R.plurals.settings_log_out_downloads, downloads, downloads, formatBytes(p.downloadedBytes)), modifier = Modifier.testTag("logOut.downloads"))
-                    val unsent = p.unsentChanges.toInt()
-                    if (unsent > 0) Text(pluralStringResource(R.plurals.settings_log_out_unsent, unsent, unsent), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("logOut.unsent"))
+                when (val l = loss) {
+                    LogOutLoss.Checking -> Text(stringResource(R.string.settings_log_out_checking), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // Not known: assume the worst rather than say nothing.
+                    LogOutLoss.Unknown -> Text(stringResource(R.string.settings_log_out_unknown), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("logOut.unknown"))
+                    is LogOutLoss.Known -> {
+                        val p = l.preview
+                        val downloads = p.downloadedTracks.toInt()
+                        if (downloads > 0) Text(pluralStringResource(R.plurals.settings_log_out_downloads, downloads, downloads, formatBytes(p.downloadedBytes)), modifier = Modifier.testTag("logOut.downloads"))
+                        val unsent = p.unsentChanges.toInt()
+                        if (unsent > 0) Text(pluralStringResource(R.plurals.settings_log_out_unsent, unsent, unsent), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("logOut.unsent"))
+                    }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { CoreHost.signOut(client::dispatch); onDismiss() }, enabled = preview != null, modifier = Modifier.testTag("confirm.ok")) {
-                Text(stringResource(R.string.settings_log_out), color = if (preview != null) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified)
+            TextButton(onClick = { CoreHost.signOut(client::dispatch); onLoggedOut(); onDismiss() }, enabled = ready, modifier = Modifier.testTag("confirm.ok")) {
+                Text(stringResource(R.string.settings_log_out), color = if (ready) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified)
             }
         },
         dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.testTag("confirm.cancel")) { Text(stringResource(R.string.action_cancel)) } },

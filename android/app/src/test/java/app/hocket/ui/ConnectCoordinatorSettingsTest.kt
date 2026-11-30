@@ -124,6 +124,36 @@ class ConnectCoordinatorSettingsTest {
         compose.waitUntil(5_000) { !exists("coordinator.forgetKey") }
     }
 
+    private fun paste(link: String) {
+        click("coordinator.paste")
+        await("coordinator.pasteField")
+        compose.onNodeWithTag("coordinator.pasteField").performScrollTo().performTextInput(link)
+        click("coordinator.pasteUse")
+        compose.waitUntil(5_000) { !exists("coordinator.pasteField") }
+    }
+
+    private fun shown(text: String) = compose.onAllNodes(androidx.compose.ui.test.hasText(text, substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+    @Test
+    fun aJoinLinkTheCoreRefusesNeverSaysCoordinatorSet() {
+        val core = openConnect()
+        val set = context.getString(R.string.coordinator_join_set)
+        // Plain ws:// to a public host: the core refuses it and says why (its toast), and nothing claims success.
+        paste("hocket://coordinator?url=ws%3A%2F%2Fmusic.example.com%2Fws&key=$key")
+        compose.waitUntil(5_000) { shown("That coordinator address can't be used") }
+        assertFalse(shown(set))
+        compose.mainClock.advanceTimeBy(6_000)
+        compose.waitForIdle()
+        assertFalse(shown(set))
+        assertEquals(null, core.client.connection.value.coordinatorUrl)
+        // A private ws:// one is taken only with connect.allowInsecureCoordinator on, and then it says so.
+        core.client.dispatch(app.hocket.core.Commands.setSetting(app.hocket.core.SettingKeys.CONNECT_ALLOW_INSECURE_COORDINATOR, "true"))
+        paste("hocket://coordinator?url=ws%3A%2F%2F192.168.1.5%3A7600%2Fws&key=$key")
+        compose.waitUntil(5_000) { shown(set) }
+        assertEquals("ws://192.168.1.5:7600/ws", core.client.connection.value.coordinatorUrl)
+        assertEquals(true, core.client.connection.value.joinKey)
+    }
+
     @Test
     fun aDifferentAddressForgetsTheJoinKey() {
         val core = TestCore(startPlaying = false)

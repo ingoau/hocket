@@ -1,6 +1,9 @@
 package app.hocket.ui
 
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -90,9 +93,18 @@ class ServerSetupFlowTest {
         compose.onNodeWithTag("setup.connect").performScrollTo().performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.tooOld") == 1 }
         compose.onNodeWithTag("setup.tooOld").performScrollTo().assertIsDisplayed()
-        // The only way on from a server that is too old: another server, back on the form.
+        // The only way on from a server that is too old: another server, back on the form. That is a
+        // log out, so it asks first (an established account can drop below the floor), and Cancel keeps it.
         compose.onNodeWithTag("setup.differentServer").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("logOut.dialog") == 1 }
+        compose.onNodeWithTag("confirm.cancel").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("logOut.dialog") == 0 }
+        org.junit.Assert.assertNotNull(core.client.account.value)
+        compose.onNodeWithTag("setup.differentServer").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("logOut.text") == 1 }
+        compose.onNodeWithTag("confirm.ok").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.url") == 1 }
+        org.junit.Assert.assertNull(core.client.account.value)
         // Still on setup: the URL field is there, not the shell.
         compose.onNodeWithTag("setup.url").performScrollTo().assertIsDisplayed()
     }
@@ -174,6 +186,76 @@ class ServerSetupFlowTest {
         compose.onNodeWithTag("setup.url").performTextClearance()
         compose.onNodeWithTag("setup.url").performTextInput("http://192.168.1.20:4533")
         compose.onNodeWithTag("setup.cleartextWarning").performScrollTo().assertIsDisplayed()
+    }
+    /** Setup as AppRoot shows it for an account whose login is missing: [existing] follows the core, no summary. */
+    @androidx.compose.runtime.Composable
+    private fun SigningInAgain(core: TestCore) {
+        val account by core.client.account.collectAsState()
+        app.hocket.ui.screens.setup.ServerSetupScreen(existing = account, summary = false)
+    }
+
+    @Test
+    fun aServerAccountWithoutItsLoginSignsInAgainOrLogsOutAfterAsking() {
+        val core = TestCore(startPlaying = false)
+        compose.setThemedContent(core) { SigningInAgain(core) }
+        core.start()
+        compose.waitUntil(5_000) { core.client.account.value != null }
+        val account = core.client.account.value!!
+        // Not "Where's your music?" (the core would refuse another account): that account's form.
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.relogin") == 1 }
+        assertEquals(0, compose.onAllNodesWithTagCount("setup.start"))
+        assertEquals(account.url, textOf("setup.url"))
+        assertEquals(account.username, textOf("setup.username"))
+        // Log out asks first, then setup starts over.
+        compose.onNodeWithTag("setup.logOut").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("logOut.text") == 1 }
+        org.junit.Assert.assertNotNull(core.client.account.value)
+        compose.onNodeWithTag("confirm.ok").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.start") == 1 }
+        org.junit.Assert.assertNull(core.client.account.value)
+    }
+
+    @Test
+    fun theCoreRefusingAnotherAccountShowsItsOwnWordsNotAWrongPassword() {
+        val auth = app.hocket.core.api.ErrorKind.Auth
+        // Signed in to "a": an auth error about another account (or one not known yet) is "log out first".
+        assertEquals(null, app.hocket.ui.screens.setup.setupFriendlyError(auth, "b", formAccount = "a", ytm = false))
+        assertEquals(null, app.hocket.ui.screens.setup.setupFriendlyError(auth, null, formAccount = "a", ytm = false))
+        // The account's own refusal is a wrong password, as with no account yet.
+        assertEquals(app.hocket.R.string.setup_error_auth, app.hocket.ui.screens.setup.setupFriendlyError(auth, "a", formAccount = "a", ytm = false))
+        assertEquals(app.hocket.R.string.setup_error_auth, app.hocket.ui.screens.setup.setupFriendlyError(auth, "b", formAccount = null, ytm = false))
+        assertEquals(null, app.hocket.ui.screens.setup.setupFriendlyError(auth, "a", formAccount = "a", ytm = true))
+    }
+
+    @Test
+    fun signingInToTheSameYouTubeMusicAccountAgainFinishes() {
+        val core = TestCore(startWithServer = false, startPlaying = false)
+        core.start()
+        core.client.dispatch(app.hocket.core.Commands.addYoutubeMusic("SAPISID=abc"))
+        // The Google sign-in comes straight back with cookies for the same account.
+        var launches = 0
+        val owner = object : androidx.activity.result.ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : androidx.activity.result.ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: androidx.activity.result.contract.ActivityResultContract<I, O>, input: I, options: androidx.core.app.ActivityOptionsCompat?) {
+                    launches++
+                    dispatchResult(requestCode, android.app.Activity.RESULT_OK, android.content.Intent().putExtra(app.hocket.YtmSignInActivity.EXTRA_COOKIES, "SAPISID=abc"))
+                }
+            }
+        }
+        compose.setThemedContent(core) {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.activity.compose.LocalActivityResultRegistryOwner provides owner) { SigningInAgain(core) }
+        }
+        compose.waitUntil(5_000) { core.client.account.value?.kind == app.hocket.core.api.AccountKind.YoutubeMusic }
+        // YouTube Music's step for that account: sign in again or log out, not "without an account".
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm.signIn") == 1 }
+        assertEquals(1, compose.onAllNodesWithTagCount("setup.logOut"))
+        assertEquals(0, compose.onAllNodesWithTagCount("setup.ytm.anonymous"))
+        compose.onNodeWithTag("setup.ytm.signIn").performClick()
+        compose.waitForIdle()
+        assertEquals(1, launches)
+        // The core answered with the same account: not held busy any more.
+        compose.onNodeWithTag("setup.ytm.signIn").assertIsEnabled()
+        compose.onNodeWithTag("setup.logOut").assertIsEnabled()
     }
 }
 

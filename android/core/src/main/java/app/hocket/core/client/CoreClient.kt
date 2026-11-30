@@ -177,6 +177,15 @@ class CoreClient(
     val searchResults: SharedFlow<SearchResults> = _searchResults.asSharedFlow()
     private val _errors = MutableSharedFlow<EventErrorInner>(extraBufferCapacity = 16)
     val errors: SharedFlow<EventErrorInner> = _errors.asSharedFlow()
+    private val _accountUpdates = MutableSharedFlow<AccountInfo?>(extraBufferCapacity = 16)
+    /**
+     * Every `AccountChanged`, even one equal to the last ([account] skips those): a re-sign-in to the
+     * same account (same id, same details) still answers here.
+     */
+    val accountUpdates: SharedFlow<AccountInfo?> = _accountUpdates.asSharedFlow()
+    private val _ytmSignInExpired = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    /** `YtmSignInExpired`: the account id whose YouTube Music sign-in the core no longer accepts. */
+    val ytmSignInExpired: SharedFlow<String> = _ytmSignInExpired.asSharedFlow()
     private val _libraryChanged = MutableSharedFlow<EventLibraryChangedInner>(extraBufferCapacity = 16)
     val libraryChanged: SharedFlow<EventLibraryChangedInner> = _libraryChanged.asSharedFlow()
     private val _libraryItemsChanged = MutableSharedFlow<EventLibraryItemsChangedInner>(extraBufferCapacity = 16)
@@ -627,7 +636,7 @@ class CoreClient(
             // `Started` once per core; `Snapshot` on every RequestSnapshot (UI attach, service reconnect).
             is Event.Started -> { applySnapshot(event.data.snapshot); refreshReportUpload(); refreshStash(); refreshSnoozes() }
             is Event.Snapshot -> { applySnapshot(event.data.snapshot); refreshReportUpload(); refreshStash(); refreshSnoozes() }
-            is Event.AccountChanged -> _account.value = event.data.account
+            is Event.AccountChanged -> { _account.value = event.data.account; _accountUpdates.tryEmit(event.data.account) }
             is Event.SyncProgress -> _syncProgress.value = event.data.progress
             is Event.LibraryChanged -> {
                 val sid = event.data.server_id
@@ -724,7 +733,8 @@ class CoreClient(
             is Event.Error -> _errors.tryEmit(event.data)
             is Event.Log -> Unit
             // CoreHost answers the JS host (a hidden WebView); the core toasts an expired sign-in itself.
-            is Event.YtmJsRequest, is Event.YtmSignInExpired -> Unit
+            is Event.YtmJsRequest -> Unit
+            is Event.YtmSignInExpired -> _ytmSignInExpired.tryEmit(event.data.account_id)
         }
     }
 

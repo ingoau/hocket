@@ -149,6 +149,9 @@
     <string name="setup_remove_server">Use a different server</string>
     <string name="setup_cleartext_warning">This address starts with http://, so your password and everything you play travel unencrypted and can be read or changed by anyone on the network. Use https:// unless the server is on a network you trust.</string>
     <string name="setup_relogin_notice">Your saved password could not be read from this device’s secure storage right now. Enter it again to continue; nothing has been deleted.</string>
+    <string name="setup_ytm_relogin_notice">Your YouTube Music sign-in could not be read from this device’s secure storage right now. Sign in again to continue; nothing has been deleted.</string>
+    <string name="setup_reauth_notice">Sign in to %1$s again to continue. Your library and downloads stay on this device.</string>
+    <string name="setup_ytm_refused">YouTube Music didn’t accept that sign-in. Try again.</string>
     <string name="cap_yes">available</string>
     <string name="cap_no">not available</string>
 
@@ -1033,6 +1036,7 @@
     <string name="settings_log_out_title">Log out of %1$s?</string>
     <string name="settings_log_out_body">Hocket removes everything it keeps for this account on this device: the library, history, queues and caches. This device\'s settings stay. To use another account, log out first.</string>
     <string name="settings_log_out_checking">Checking what\'s on this device…</string>
+    <string name="settings_log_out_unknown">Hocket couldn\'t check what\'s on this device. Any downloads will be deleted, and any changes not yet sent to the server will be lost.</string>
     <plurals name="settings_log_out_downloads">
         <item quantity="one">%1$d downloaded song (%2$s) will be deleted.</item>
         <item quantity="other">%1$d downloaded songs (%2$s) will be deleted.</item>

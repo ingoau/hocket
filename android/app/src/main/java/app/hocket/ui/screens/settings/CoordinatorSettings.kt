@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -51,6 +52,9 @@ import app.hocket.ui.LocalCoreClient
 import app.hocket.ui.components.LocalAppSnackbar
 import app.hocket.ui.components.SnackbarRedirect
 import app.hocket.ui.icons.HocketIcons
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Settings → Connect's Coordinator section: its address (typed and saved by hand; a different one
@@ -74,10 +78,12 @@ fun ColumnScope.CoordinatorSettings() {
     var problem by rememberSaveable { mutableIntStateOf(0) }
     var pasting by rememberSaveable { mutableStateOf(false) }
     val setText = stringResource(R.string.coordinator_join_set)
+    val scope = rememberCoroutineScope()
     fun use(link: JoinLink) {
         problem = 0
         applyJoinLink(client, link)
-        snackbar?.showOnce(setText)
+        // Only once the core took it: it refuses an address it can't use (with its own toast).
+        scope.launch { if (awaitJoinApplied(client, link)) snackbar?.showOnce(setText) }
     }
     fun save() {
         val typed = url.trim()
@@ -187,9 +193,18 @@ private fun CoordinatorStatus(connection: ConnectionState) {
 fun applyJoinLink(client: CoreClient, link: JoinLink) { client.dispatch(link.command()) }
 
 /**
+ * Whether the core took [link] after [applyJoinLink]: its connection state names the link's address
+ * and holds a join key within [timeoutMs]. False when the core refused it (an address it can't use,
+ * such as `ws://` to a public host, or to a private one without `connect.allowInsecureCoordinator`).
+ */
+suspend fun awaitJoinApplied(client: CoreClient, link: JoinLink, timeoutMs: Long = 5_000): Boolean =
+    withTimeoutOrNull(timeoutMs) { client.connection.first { it.coordinatorUrl == link.url.trim() && it.joinKey == true } } != null
+
+/**
  * A join link opened from outside the app (the system camera, a shared link; [AppLinks.coordinator]):
  * never switches coordinator without asking. "Use this coordinator?" names its address; Use applies
- * it, then "Coordinator set" in [host] (or the sheet's that redirects snackbars). Cancel drops it.
+ * it, then "Coordinator set" in [host] (or the sheet's that redirects snackbars) once the core has
+ * taken it ([awaitJoinApplied]). Cancel drops it.
  */
 @Composable
 fun CoordinatorLinkCollector(host: SnackbarHostState) {
@@ -199,8 +214,9 @@ fun CoordinatorLinkCollector(host: SnackbarHostState) {
     // Set once the user answers, so the snackbar shows after the dialog closes.
     var applied by remember { mutableStateOf<JoinLink?>(null) }
     LaunchedEffect(applied) {
-        if (applied == null) return@LaunchedEffect
-        (SnackbarRedirect.host ?: host).showSnackbar(setText)
+        val link = applied ?: return@LaunchedEffect
+        // Only once the core took it: a refused link leaves the core's toast saying why.
+        if (awaitJoinApplied(client, link)) (SnackbarRedirect.host ?: host).showSnackbar(setText)
         applied = null
     }
     val link = pending ?: return

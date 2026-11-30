@@ -154,6 +154,25 @@ class SettingsCategoriesTest {
         org.junit.Assert.assertNull(core.client.account.value)
     }
 
+    @Test
+    fun whenTheCoreCannotSayWhatIsLostLoggingOutStillWarnsAboutDownloadsAndUnsentChanges() {
+        val core = TestCore(startPlaying = false)
+        core.fake.signOutPreviewFails = true
+        compose.setThemedContent(core) { AppRoot(core.client) }
+        core.start()
+        compose.openSettingsFromAccount()
+        compose.onNodeWithTag("settings.category.account").performClick()
+        compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("setting.account.logOut").assertExists() }.isSuccess }
+        compose.onNodeWithTag("setting.account.logOut").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        // Not zeros (which would say nothing): the worst case, in words.
+        compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("logOut.unknown").assertExists() }.isSuccess }
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        compose.onNodeWithText(context.getString(app.hocket.R.string.settings_log_out_unknown)).assertIsDisplayed()
+        compose.onNodeWithTag("confirm.ok").assertIsEnabled()
+        compose.onNodeWithTag("confirm.cancel").performClick()
+        org.junit.Assert.assertNotNull(core.client.account.value)
+    }
+
     private fun openSettings(core: TestCore) {
         compose.setThemedContent(core) { AppRoot(core.client) }
         core.start()

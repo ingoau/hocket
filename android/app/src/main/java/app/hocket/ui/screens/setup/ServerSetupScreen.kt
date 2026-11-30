@@ -92,7 +92,10 @@ private enum class SetupStep { Welcome, Form, Summary, Ytm }
  * Continue ([onContinue]), or the clear error for servers below 0.63.0. [needsRelogin]: a login is
  * stored but unreadable right now; the form says so instead of looking like a sign-out.
  * [summary]: show the summary for [existing] (signed in, or too old) rather than the form. [onConnecting] runs when the form signs in, so the app holds setup open for the summary.
- * The account stays until the user logs out (Settings > Account); setup never adds a second one.
+ * The account stays until the user logs out; setup never adds a second one. With [existing] but no
+ * summary (its login is missing or unreadable), setup signs in to that account again (its server
+ * form, or YouTube Music's Google sign-in) and offers Log out. Every log out from setup asks first
+ * ([LogOutDialog]), as Settings does.
  */
 @Composable
 fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, summary: Boolean = existing != null && !needsRelogin, onConnecting: () -> Unit = {}, onContinue: () -> Unit = {}) {
@@ -111,28 +114,52 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
     var ytmError by rememberSaveable { mutableStateOf(false) }
     // YouTube Music asked for: its step held (busy) until the account arrives or the core says why not.
     var ytmBusy by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(existing?.id) {
-        if (existing != null && ytmBusy) { ytm = false; ytmBusy = false }
-    }
+    // The account to log out of once the user confirms, and where setup goes after it.
+    var loggingOut by remember { mutableStateOf<AccountInfo?>(null) }
+    var afterLogOut by remember { mutableStateOf<() -> Unit>({}) }
+    fun logOut(account: AccountInfo, then: () -> Unit) { afterLogOut = then; loggingOut = account }
     val sync by client.syncProgress.collectAsStateWithLifecycle()
+    // An account whose login is missing or unreadable: setup signs in to it again (or logs out).
+    val reauthAccount = existing?.takeIf { !summary }
+    val reauth = reauthAccount != null
+    val ytmStep = ytm || reauthAccount?.kind == app.hocket.core.api.AccountKind.YoutubeMusic
 
     val loginContext = androidx.compose.ui.platform.LocalContext.current
     val formAccount by androidx.compose.runtime.rememberUpdatedState(existing?.id)
+    val onYtmStep by androidx.compose.runtime.rememberUpdatedState(ytmStep)
     LaunchedEffect(client) {
         client.errors.collect { e ->
             // Another account's background trouble (a server of its gone unreachable) isn't this form's.
             if (!isSetupError(e.account_id, attempting = connecting || ytmBusy, formAccount)) return@collect
             connecting = false; ytmBusy = false
-            // The server form says what went wrong in words; YouTube Music's step keeps the core's text.
-            error = setupErrorText(if (ytm) null else loginErrorText(e.kind)?.let(loginContext::getString), e.message, e.detail)
+            // The server form says what went wrong in words; YouTube Music's step, and the core
+            // refusing another account ("log out first"), keep the core's text.
+            error = setupErrorText(setupFriendlyError(e.kind, e.account_id, formAccount, onYtmStep)?.let(loginContext::getString), e.message, e.detail)
+        }
+    }
+    // A YouTube Music sign-in is done once the core names a YouTube Music account, even the same one
+    // as before (signing in again): `account` skips an unchanged value, these updates don't.
+    LaunchedEffect(client) {
+        client.accountUpdates.collect { a ->
+            if (ytmBusy && a?.kind == app.hocket.core.api.AccountKind.YoutubeMusic) { ytmBusy = false; ytm = false }
+        }
+    }
+    // ...or failed: the core no longer accepts it (it toasts why).
+    LaunchedEffect(client) {
+        client.ytmSignInExpired.collect {
+            if (ytmBusy) { ytmBusy = false; error = loginContext.getString(R.string.setup_ytm_refused) }
         }
     }
     LaunchedEffect(existing) { if (existing != null) connecting = false }
+    // Signing in again: the form is that account's, as it is.
+    LaunchedEffect(reauthAccount?.id) {
+        reauthAccount?.takeIf { it.kind == app.hocket.core.api.AccountKind.Navidrome }?.let { url = it.url; username = it.username }
+    }
 
     val step = when {
-        ytm -> SetupStep.Ytm
+        ytmStep -> SetupStep.Ytm
         existing != null && summary -> SetupStep.Summary
-        started -> SetupStep.Form
+        reauth || started -> SetupStep.Form
         else -> SetupStep.Welcome
     }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -161,7 +188,8 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
     }
     fun ytmAnonymous() = ytmAdd(null)
     // Back on YouTube Music's step goes back to the choice of source, as its Cancel does.
-    androidx.activity.compose.BackHandler(enabled = step == SetupStep.Ytm) { ytm = false; ytmBusy = false }
+    // Not while signing in again: there is no choice to go back to.
+    androidx.activity.compose.BackHandler(enabled = step == SetupStep.Ytm && !reauth) { ytm = false; ytmBusy = false }
     val cleartext = url.trim().startsWith("http://", ignoreCase = true)
     val ground = Brush.verticalGradient(listOf(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.surfaceContainer))
 
@@ -192,11 +220,7 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
                 Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 24.dp)) {
                     Text(stringResource(R.string.setup_title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
                     Text(stringResource(R.string.setup_subtitle), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 20.dp))
-                    if (needsRelogin) {
-                        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("setup.relogin")) {
-                            Text(stringResource(R.string.setup_relogin_notice), color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
+                    reauthAccount?.let { ReauthNotice(if (needsRelogin) stringResource(R.string.setup_relogin_notice) else stringResource(R.string.setup_reauth_notice, it.name)) }
                     val field = RoundedCornerShape(16.dp)
                     OutlinedTextField(
                         value = url, onValueChange = { url = it; urlError = false }, label = { Text(stringResource(R.string.setup_url)) },
@@ -205,6 +229,8 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                         // No standard autofill hint names a server address; "url" is the HTML token for one.
                         modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType("url") }.testTag("setup.url"), enabled = !connecting,
+                        // Signing in again: the same account (the core refuses another one until logged out).
+                        readOnly = reauth,
                     )
                     if (cleartext) {
                         Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("setup.cleartextWarning")) {
@@ -213,7 +239,7 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
                     }
                     val user = @Composable { m: Modifier ->
                         OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(stringResource(R.string.setup_username)) }, singleLine = true, shape = field,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = m.semantics { contentType = ContentType.Username }.testTag("setup.username"), enabled = !connecting)
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = m.semantics { contentType = ContentType.Username }.testTag("setup.username"), enabled = !connecting, readOnly = reauth)
                     }
                     val pass = @Composable { m: Modifier ->
                         OutlinedTextField(
@@ -246,11 +272,15 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
                             Text(stringResource(R.string.setup_connecting), style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
                         } else Text(stringResource(R.string.setup_connect), style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
                     }
+                    reauthAccount?.let { a -> TextButton(onClick = { logOut(a) { started = false } }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp).testTag("setup.logOut")) {
+                        Text(stringResource(R.string.settings_log_out), color = MaterialTheme.colorScheme.error)
+                    } }
                 }
             }
             SetupStep.Ytm -> Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().widthIn(max = 480.dp).systemBarsPadding().padding(start = 24.dp, end = 24.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.setup_ytm_title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().semantics { heading() })
-                Text(stringResource(R.string.setup_ytm_body), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
+                if (reauthAccount != null) ReauthNotice(if (needsRelogin) stringResource(R.string.setup_ytm_relogin_notice) else stringResource(R.string.setup_reauth_notice, reauthAccount.name))
+                else Text(stringResource(R.string.setup_ytm_body), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
                 val ytmMessage = if (ytmError) stringResource(R.string.setup_ytm_cancelled) else error
                 if (ytmMessage != null) Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().testTag("setup.error")) {
                     Text(ytmMessage, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
@@ -263,20 +293,39 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
                         Text(stringResource(R.string.setup_connecting), style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
                     } else Text(stringResource(R.string.setup_ytm_sign_in), style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
                 }
-                TextButton(onClick = ::ytmAnonymous, enabled = !ytmBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup.ytm.anonymous")) { Text(stringResource(R.string.setup_ytm_anonymous)) }
-                TextButton(onClick = { ytm = false; ytmBusy = false }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup.ytm.back")) { Text(stringResource(R.string.setup_cancel)) }
+                if (reauthAccount != null) {
+                    // Signing in again to a Google account: without one would be another account (refused
+                    // until logged out), and there is no choice of source to go back to. Log out stays
+                    // available while a sign-in is out, so one that never answers isn't a dead end.
+                    TextButton(onClick = { logOut(reauthAccount) { ytm = false; ytmBusy = false } }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup.logOut")) {
+                        Text(stringResource(R.string.settings_log_out), color = MaterialTheme.colorScheme.error)
+                    }
+                } else {
+                    TextButton(onClick = ::ytmAnonymous, enabled = !ytmBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup.ytm.anonymous")) { Text(stringResource(R.string.setup_ytm_anonymous)) }
+                    TextButton(onClick = { ytm = false; ytmBusy = false }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup.ytm.back")) { Text(stringResource(R.string.setup_cancel)) }
+                }
             }
             SetupStep.Summary -> existing?.let { server ->
                 Column(
                     Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, top = 72.dp + 104.dp + 14.dp + 48.dp, bottom = 32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Just set up: nothing to lose yet, so a different account is a plain log out.
-                    if (server.kind == app.hocket.core.api.AccountKind.YoutubeMusic) YtmSummary(server, sync, onContinue = onContinue, onRemove = { CoreHost.signOut(client::dispatch); ytm = true })
-                    else ServerSummary(server, sync, onContinue = onContinue, onDifferentServer = { CoreHost.signOut(client::dispatch); started = true })
+                    // A different account is a log out: confirmed, since the account may have data
+                    // (signed in again, or an established server now below the floor).
+                    if (server.kind == app.hocket.core.api.AccountKind.YoutubeMusic) YtmSummary(server, sync, onContinue = onContinue, onRemove = { logOut(server) { ytm = true } })
+                    else ServerSummary(server, sync, onContinue = onContinue, onDifferentServer = { logOut(server) { started = true } })
                 }
             }
         }
+    }
+    loggingOut?.let { a -> app.hocket.ui.screens.settings.LogOutDialog(a, onDismiss = { loggingOut = null }, onLoggedOut = { afterLogOut() }) }
+}
+
+/** Why setup is signing in to the account again (its login missing or unreadable), over the form. */
+@Composable
+private fun ReauthNotice(text: String) {
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("setup.relogin")) {
+        Text(text, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -420,7 +469,6 @@ fun CapabilitySummary(server: AccountInfo) {
     }
 }
 
-/** Friendly text for the sign-in failures people hit most, or null to show the core's own. */
 /**
  * Whether an error about [accountId] belongs on the setup form: any while it is [attempting] (signing
  * in or adding YouTube Music: the new account's id isn't known yet), else only one about no
@@ -433,6 +481,18 @@ internal fun isSetupError(accountId: String?, attempting: Boolean, formAccount: 
 internal fun setupErrorText(friendly: String?, message: String, detail: String?): String =
     listOfNotNull(friendly ?: message, detail?.takeIf { it.isNotBlank() }).joinToString("\n")
 
+/**
+ * The words the setup form puts on an error of [kind] about [accountId], or null to show the core's
+ * own: always on YouTube Music's step ([ytm]), and when signed in to [formAccount] an `auth` error
+ * about another account (or none yet) is the core refusing it ("log out first"), not a wrong password.
+ */
+internal fun setupFriendlyError(kind: app.hocket.core.api.ErrorKind, accountId: String?, formAccount: String?, ytm: Boolean): Int? = when {
+    ytm -> null
+    kind == app.hocket.core.api.ErrorKind.Auth && formAccount != null && accountId != formAccount -> null
+    else -> loginErrorText(kind)
+}
+
+/** Friendly text for the sign-in failures people hit most, or null to show the core's own. */
 private fun loginErrorText(kind: app.hocket.core.api.ErrorKind): Int? = when (kind) {
     app.hocket.core.api.ErrorKind.Auth -> R.string.setup_error_auth
     app.hocket.core.api.ErrorKind.Network -> R.string.setup_error_unreachable

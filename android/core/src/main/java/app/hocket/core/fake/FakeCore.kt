@@ -73,6 +73,8 @@ class FakeCore(
     private var account: AccountInfo? = null
     /** Changes not yet sent to the server, as the core's outbox would count them (tests set it). */
     var unsentChanges: Int = 0
+    /** Tests: `SignOutPreview` fails (the client answers null), as a core that can't count would. */
+    var signOutPreviewFails: Boolean = false
     private var context: QueueContext? = null
     private var contextTracks: List<TrackId> = emptyList()
     /** The queue: one flat list with a pointer ("Queue model" in docs/design.md). */
@@ -199,6 +201,7 @@ class FakeCore(
         def(SettingKeys.CONNECT_HEADPHONE_HANDOFF, "false", SettingScope.DeviceLocal)
         def(SettingKeys.CONNECT_COORDINATOR_URL, "null", SettingScope.DeviceLocal)
         def(SettingKeys.CONNECT_LAN_DISCOVERY, "true", SettingScope.DeviceLocal)
+        def(SettingKeys.CONNECT_ALLOW_INSECURE_COORDINATOR, "false", SettingScope.DeviceLocal)
         def(SettingKeys.STORAGE_WARN_THRESHOLD_BYTES, "4294967296.0", SettingScope.DeviceLocal)
         // null: an automatic budget; any number (2 GiB included) is the user's.
         def(SettingKeys.STORAGE_CACHE_MAX_BYTES, "null", SettingScope.DeviceLocal)
@@ -1123,8 +1126,17 @@ class FakeCore(
                 emit(Event.ConnectionChanged(EventConnectionChangedInner(connection)))
             }
             // A join link: this coordinator and its key (none keeps the address and forgets the key).
+            // As the core, an address it can't use, or a key that isn't one, is refused with a toast.
             is Command.SetCoordinatorJoin -> {
                 val url = c.data.url.trim()
+                coordinatorUrlProblem(url, settings[SettingKeys.CONNECT_ALLOW_INSECURE_COORDINATOR]?.value?.trim() == "true")?.let {
+                    toast("That coordinator address can't be used: $it")
+                    return
+                }
+                if (c.data.join_key?.let { JOIN_KEY.matches(it.trim()) } == false) {
+                    toast("That join link's key isn't valid.")
+                    return
+                }
                 setSetting(SettingKeys.CONNECT_COORDINATOR_URL, "\"$url\"")
                 connection = connection.copy(coordinatorUrl = url, joinKey = c.data.join_key != null, tier = ConnectionTier.Coordinator)
                 emit(Event.ConnectionChanged(EventConnectionChangedInner(connection)))
@@ -1956,7 +1968,7 @@ class FakeCore(
     private fun answer(q: Query): QueryResult = when (q) {
         Query.Snapshot -> QueryResult.SnapshotResult(snapshot())
         Query.Account -> QueryResult.Account(account)
-        Query.SignOutPreview -> QueryResult.SignOutPreview(signOutPreview())
+        Query.SignOutPreview -> if (signOutPreviewFails) error("sign-out preview unavailable") else QueryResult.SignOutPreview(signOutPreview())
         // The fake never sends YtmJsRequest.
         Query.YtmJsHostScript -> QueryResult.Text("")
         is Query.Tracks -> {
@@ -2171,6 +2183,58 @@ class FakeCore(
         /** The core's automatic stream-cache budget on a roomy volume: min(2 GiB, 10% of the space). */
         const val AUTO_CACHE_BUDGET = 2.0 * 1024 * 1024 * 1024
         const val BUILTIN_AVAILABLE_OFFLINE = "builtin:available-offline"
+
+        /** A join key as the core's `JoinKey::parse` takes it: 32 bytes in hex. */
+        private val JOIN_KEY = Regex("[0-9a-fA-F]{64}")
+        private val IPV4 = Regex("""(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})""")
+
+        /**
+         * Why the core's `connect::auth::coordinator_url_check` refuses [url] (its words), or null when
+         * it may be used: `wss://` anywhere; `ws://` to a loopback host always, to a private one only
+         * with [allowInsecure] (`connect.allowInsecureCoordinator`), never to a public one.
+         */
+        fun coordinatorUrlProblem(url: String, allowInsecure: Boolean): String? {
+            val u = runCatching { java.net.URI(url) }.getOrElse { return it.message ?: "not a URL" }
+            if (u.rawUserInfo != null) return "coordinator URL must not contain credentials"
+            val host = u.host?.takeIf { it.isNotEmpty() } ?: return "coordinator URL needs a host"
+            return when (u.scheme?.lowercase()) {
+                "wss" -> null
+                "ws" -> when {
+                    hostIsLoopback(host) -> null
+                    hostIsPrivate(host) -> if (allowInsecure) null else "ws:// to a private host needs connect.allowInsecureCoordinator"
+                    else -> "coordinator URL must be wss:// (ws:// only on the local network)"
+                }
+                else -> "expected a wss:// URL"
+            }
+        }
+
+        /** An IP literal (IPv6 with or without its brackets) as an address, or null for a name; never a DNS lookup. */
+        private fun ipLiteral(host: String): java.net.InetAddress? {
+            val h = host.removePrefix("[").removeSuffix("]")
+            val v4 = IPV4.matchEntire(h)
+            return when {
+                v4 != null -> v4.groupValues.drop(1).map { it.toInt() }.takeIf { o -> o.all { it in 0..255 } }
+                    ?.let { o -> java.net.InetAddress.getByAddress(ByteArray(4) { o[it].toByte() }) }
+                ':' in h -> runCatching { java.net.InetAddress.getByName(h) }.getOrNull()
+                else -> null
+            }
+        }
+
+        private fun domain(host: String) = host.trimEnd('.').lowercase()
+
+        private fun hostIsLoopback(host: String): Boolean = ipLiteral(host)?.isLoopbackAddress
+            ?: domain(host).let { it == "localhost" || it.endsWith(".localhost") }
+
+        /** As the core's `host_is_private`: loopback, RFC 1918, link-local, CGNAT, unique-local, multicast, LAN-only names. */
+        private fun hostIsPrivate(host: String): Boolean {
+            val ip = ipLiteral(host)
+                ?: return domain(host).let { d -> d == "localhost" || listOf(".localhost", ".local", ".lan", ".home.arpa", ".internal").any(d::endsWith) }
+            if (ip.isLoopbackAddress || ip.isLinkLocalAddress || ip.isAnyLocalAddress || ip.isMulticastAddress) return true
+            val b = ip.address.map { it.toInt() and 0xff }
+            return if (b.size == 4) b[0] == 10 || (b[0] == 172 && b[1] in 16..31) || (b[0] == 192 && b[1] == 168) || b[0] == 0 ||
+                b == listOf(255, 255, 255, 255) || (b[0] == 100 && b[1] in 64..127)
+            else (b[0] and 0xfe) == 0xfc
+        }
         /** The id the fake core's report uploads end with. */
         const val FAKE_REPORT_ID = "R-20261101-test"
         /** The core's English texts for the offline PlayerNotices (core/handlers/cache.rs); platforms match on the code. */

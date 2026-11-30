@@ -393,7 +393,15 @@ object CoreHost {
     /** Whether [server] may be used: Navidrome below the supported version can't, other providers can. */
     fun meetsFloor(server: AccountInfo): Boolean = server.kind != AccountKind.Navidrome || server.capabilities.meetsFloor
 
-    fun needsRelogin(server: AccountInfo, unreadable: Set<String>): Boolean = server.id in unreadable
+    /**
+     * True when [server]'s login is stored but unreadable right now ([unreadableLogins], a collected
+     * value). YouTube Music's sign-in is stored under [YtmLogin.KEY], not its account id; an
+     * anonymous account has none to read.
+     */
+    fun needsRelogin(server: AccountInfo, unreadable: Set<String>): Boolean = when (server.kind) {
+        AccountKind.YoutubeMusic -> server.id != AccountIds.YTM_ANON && ytmLoginKey in unreadable
+        AccountKind.Navidrome -> server.id in unreadable
+    }
 
     /**
      * Setup: dispatch `SignIn` and hold the login until the core confirms it. It is saved on the

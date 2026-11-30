@@ -674,4 +674,41 @@ class FakeCoreTest {
         val helper = (core.query(Queries.artists(server, Page(0u, 500u), SortOrder.AlbumCount, true)) as QueryResult.Artists).data.items
         assertEquals(artists(SortOrder.AlbumCount, true), helper)
     }
+
+    @Test
+    fun coordinatorAddressesAreCheckedAsTheCoreChecksThem() {
+        val ok = { url: String, insecure: Boolean -> FakeCore.coordinatorUrlProblem(url, insecure) == null }
+        assertTrue(ok("wss://c.example/ws", false))
+        assertTrue("loopback is always fine", ok("ws://127.0.0.1:7600/ws", false))
+        assertTrue(ok("ws://localhost:7600/ws", false))
+        assertTrue(ok("ws://[::1]:7600/ws", false))
+        for (lan in listOf("ws://192.168.1.5:7600/ws", "ws://10.0.0.2/ws", "ws://172.20.0.1/ws", "ws://100.70.1.2/ws", "ws://nas.local/ws", "ws://[fd00::1]/ws")) {
+            assertFalse("$lan needs the setting", ok(lan, false))
+            assertTrue("$lan with the setting", ok(lan, true))
+        }
+        for (bad in listOf("ws://music.example.com/ws", "ws://8.8.8.8/ws", "ws://172.32.0.1/ws", "https://c.example/ws", "wss://user:pw@c.example/ws", "not a url")) {
+            assertFalse("$bad is refused even with the setting", ok(bad, true))
+        }
+    }
+
+    @Test
+    fun aJoinLinkTheCoreWouldRefuseLeavesTheCoordinatorAlone() = runTest {
+        val core = FakeCore(startWithServer = true, startPlaying = false, timers = false, dispatcher = Dispatchers.Unconfined)
+        val toasts = mutableListOf<String>()
+        val job = launch(Dispatchers.Unconfined) { core.events.filterIsInstance<Event.Toast>().collect { toasts += it.data.toast.message } }
+        val key = "ab".repeat(32)
+        core.dispatch(Command.SetCoordinatorJoin(CommandSetCoordinatorJoinInner("ws://music.example.com/ws", key)))
+        core.dispatch(Command.SetCoordinatorJoin(CommandSetCoordinatorJoinInner("ws://192.168.1.5:7600/ws", key)))
+        core.dispatch(Command.SetCoordinatorJoin(CommandSetCoordinatorJoinInner("wss://c.example/ws", "not-a-key")))
+        assertEquals(3, toasts.size)
+        val state = (core.query(Query.Snapshot) as QueryResult.SnapshotResult).data.connection
+        assertNull(state.coordinatorUrl)
+        // With connect.allowInsecureCoordinator on, a private ws:// coordinator is taken.
+        core.dispatch(Commands.setSetting(SettingKeys.CONNECT_ALLOW_INSECURE_COORDINATOR, "true"))
+        core.dispatch(Command.SetCoordinatorJoin(CommandSetCoordinatorJoinInner("ws://192.168.1.5:7600/ws", key)))
+        val after = (core.query(Query.Snapshot) as QueryResult.SnapshotResult).data.connection
+        assertEquals("ws://192.168.1.5:7600/ws", after.coordinatorUrl)
+        assertEquals(true, after.joinKey)
+        job.cancel()
+    }
 }

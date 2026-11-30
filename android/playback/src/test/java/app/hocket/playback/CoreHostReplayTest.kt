@@ -344,4 +344,14 @@ class CoreHostReplayTest {
         core.emit(accountChanged(ytm()))
         assertTrue("the expired sign-in is not stored", store.keys().isEmpty())
     }
+
+    @Test
+    fun anUnreadableYouTubeMusicSignInNeedsReloginUnderItsFixedKey() {
+        val unreadable = setOf(CoreHost.ytmLoginKey)
+        assertTrue("the sign-in is stored under YtmLogin.KEY, not the channel id", CoreHost.needsRelogin(ytm(), unreadable))
+        assertFalse(CoreHost.needsRelogin(ytm(), emptySet()))
+        assertFalse("anonymous has nothing to read", CoreHost.needsRelogin(ytm().copy(id = AccountIds.YTM_ANON), unreadable))
+        assertTrue(CoreHost.needsRelogin(server(), setOf(server().id)))
+        assertFalse(CoreHost.needsRelogin(server(), unreadable))
+    }
 }
