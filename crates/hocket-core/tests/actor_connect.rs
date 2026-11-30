@@ -1336,3 +1336,105 @@ async fn one_connect_reported_twice_pulls_once() {
         .count();
     assert_eq!(toasts, 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resuming_an_album_from_another_device_lands_where_it_was_left() {
+    let (a, b) = pair().await;
+    let album = |id: &str, start: u32| PlayContextArgs {
+        context: QueueContext {
+            source: a.server_id.clone(),
+            kind: ContextKind::Album { id: id.into() },
+            label: String::new(),
+            sort: SortOrder::Default,
+            tracks: vec![],
+        },
+        start_index: Some(start),
+        shuffle: false,
+        save_outgoing: true,
+        start_position_ms: None,
+    };
+    a.run(Command::PlayContext {
+        args: album("al0", 1),
+    })
+    .await;
+    TestCore::run_all_for(&[&a, &b], 1_000.0).await;
+    a.run(Command::SeekTo {
+        position_ms: 45_000,
+    })
+    .await;
+    a.run(Command::Pause).await;
+    a.run(Command::PlayContext {
+        args: album("al1", 0),
+    })
+    .await;
+    TestCore::run_all_for(&[&a, &b], 2_000.0).await;
+    assert!(a.backend.is_playing());
+
+    // b isn't playing: a restores the saved queue, and loads it where it was left.
+    b.run(Command::ResumeAlbum {
+        album_id: "al0".into(),
+    })
+    .await;
+    TestCore::run_all_for(&[&a, &b], 1_000.0).await;
+    assert_eq!(a.current_track_id().await.as_deref(), Some("t1"));
+    let at = a.transport().await.position.position_ms;
+    assert!((44_000..50_000).contains(&at), "resumes near 45s, got {at}");
+    assert!(a.backend.is_playing());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_not_playing_sees_where_the_playing_album_paused() {
+    let (a, b) = pair().await;
+    a.run(Command::PlayContext {
+        args: PlayContextArgs {
+            context: QueueContext {
+                source: a.server_id.clone(),
+                kind: ContextKind::Album { id: "al0".into() },
+                label: String::new(),
+                sort: SortOrder::Default,
+                tracks: vec![],
+            },
+            start_index: Some(1),
+            shuffle: false,
+            save_outgoing: true,
+            start_position_ms: None,
+        },
+    })
+    .await;
+    TestCore::run_all_for(&[&a, &b], 1_000.0).await;
+    a.run(Command::SeekTo {
+        position_ms: 45_000,
+    })
+    .await;
+    a.run(Command::Pause).await;
+    TestCore::run_all_for(&[&a, &b], 1_000.0).await;
+    // The latest announcement b made has a's paused place.
+    let announced = b
+        .events
+        .all()
+        .into_iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::AlbumResumesChanged { points } => Some(points),
+            _ => None,
+        })
+        .and_then(|points| points.into_iter().find(|p| p.album_id == "al0"))
+        .expect("b hears where a paused");
+    assert_eq!(announced.track_id, "t1");
+    assert!(
+        (44_000..47_000).contains(&announced.position_ms),
+        "{}",
+        announced.position_ms
+    );
+    match b.query(Query::AlbumResume { id: "al0".into() }).await {
+        QueryResult::AlbumResumeState(Some(p)) => {
+            assert_eq!(p.track_id, "t1");
+            assert!(
+                (44_000..47_000).contains(&p.position_ms),
+                "{}",
+                p.position_ms
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}

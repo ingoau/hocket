@@ -12,7 +12,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { join } from "node:path";
 import type {
   TrackRef, HomeShelf,
-  ActionTarget, Album, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
+  ActionTarget, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
 } from "@core/api";
 import type { CoreHandle } from "@shared/core-handle";
 import { accountIdFor } from "../account-id";
@@ -157,8 +157,6 @@ export class FakeCore implements CoreHandle {
   private stash: { entryId: string; trackId: string; addedAt: number; removed: boolean }[] = [];
   /** track id → when the snooze ends. Null means it doesn't. */
   private snoozes = new Map<string, number | null>();
-  /** Resume points the album page reads. Tests can replace this. */
-  albumResumes: { albumId: string; trackId: string; trackIndex: number; positionMs: number; durationMs: number; updatedAt: number }[] = [];
   private savedQueueCap = 10;
   private undoStack: UndoRecord[] = [];
   private redoStack: UndoRecord[] = [];
@@ -427,19 +425,27 @@ export class FakeCore implements CoreHandle {
         this.playContext(cmd.data.args.context, cmd.data.args.startIndex, cmd.data.args.shuffle, cmd.data.args.saveOutgoing);
         return;
       case "resumeAlbum": {
-        const p = this.albumResumes.find((x) => x.albumId === cmd.data.album_id);
-        const album = this.lib?.albums.find((x) => x.id === cmd.data.album_id);
-        const ctx: QueueContext = { source: this.account?.id ?? "", kind: { type: "album" as const, data: { id: cmd.data.album_id } }, label: album?.name ?? "", sort: "default" as const, tracks: [] };
-        if (!p) this.playContext(ctx, 0, false, true);
-        else {
-          this.playContext(ctx, p.trackIndex, false, true);
-          this.seek(p.positionMs);
+        const albumId = cmd.data.album_id;
+        if (this.playingAlbum() === albumId) {
+          this.setPlaying(true);
+          return;
         }
+        const q = this.resumesEnabled() ? this.resumeQueue(albumId) : undefined;
+        if (q) {
+          this.restoreSavedQueue(q.id);
+          this.setPlaying(true);
+          return;
+        }
+        const album = this.lib?.albums.find((x) => x.id === albumId);
+        const ctx: QueueContext = { source: this.account?.id ?? "", kind: { type: "album" as const, data: { id: albumId } }, label: album?.name ?? "", sort: "default" as const, tracks: [] };
+        this.playContext(ctx, 0, false, true);
         return;
       }
       case "clearAlbumResume":
-        this.albumResumes = this.albumResumes.filter((x) => x.albumId !== cmd.data.album_id);
-        this.emitAlbumResumes();
+        // Start over: the album's saved queues go, and with them its place.
+        this.savedQueues = this.savedQueues.filter((q) => !(q.context.kind.type === "album" && q.context.kind.data.id === cmd.data.album_id));
+        this.emitSavedQueues();
+        this.emitQueue();
         return;
       case "playTracks":
         this.playContext({ source: cmd.data.tracks[0]?.source ?? "", kind: { type: "adHoc", data: { label: cmd.data.label } }, label: cmd.data.label, sort: "default", tracks: cmd.data.tracks }, cmd.data.start_index, cmd.data.shuffle, true);
@@ -1171,7 +1177,6 @@ export class FakeCore implements CoreHandle {
     this.savedQueues = [];
     this.stash = [];
     this.snoozes.clear();
-    this.albumResumes = [];
     this.undoStack = [];
     this.redoStack = [];
     this.unsentChanges = 0;
@@ -1367,7 +1372,7 @@ export class FakeCore implements CoreHandle {
     }
     this.session = { ...this.session, context: resolved, list, ptr, shuffle, revision: this.session.revision + 1 };
     this.loadCurrent(0, true);
-    this.noteAlbumResume();
+    this.albumMoved();
     this.pushUndo(`Play ${ctx.label}`, () => {
       this.restoreSession(before);
       this.seek(outgoingPos);
@@ -1506,30 +1511,91 @@ export class FakeCore implements CoreHandle {
     s.revision += 1;
     if (step.moved) this.loadCurrent(0, this.transport.position.isPlaying);
     else this.stop();
-    this.noteAlbumResume(!step.moved);
+    this.albumMoved();
     this.emitAll();
   }
 
-  /** The same rules as the core, so the album page can show Resume without a native addon. */
-  private noteAlbumResume(finished = false): void {
-    const ctx = this.session.context;
-    const albumId = ctx?.kind.type === "album" ? ctx.kind.data.id : undefined;
-    if (!albumId || this.session.shuffle) return;
-    const cur = this.cur();
-    const index = cur?.source.type === "context" ? cur.source.data.index : undefined;
-    const drop = finished || index === undefined || index === 0 || cur?.source.type === "autoplay";
-    if (drop || !this.resumeAlbumsEnabled()) {
-      if (drop) this.albumResumes = this.albumResumes.filter((x) => x.albumId !== albumId);
-      this.emitAlbumResumes();
-      return;
+  /**
+   * Where an album was left, read from its queue as the core's `album_resume::point` does: none when
+   * it isn't an album, autoplay took over, or the album's last track to come is (nearly) over.
+   */
+  private resumePoint(ctx: QueueContext | undefined, history: QueueItem[], cur: QueueItem | undefined, upcoming: QueueItem[], trackCount: number, positionMs: number, updatedAt: number): AlbumResumePoint | undefined {
+    if (ctx?.kind.type !== "album" || !cur || cur.source.type === "autoplay") return undefined;
+    let index = 0;
+    if (cur.source.type === "context") index = cur.source.data.index;
+    else {
+      for (let i = history.length - 1; i >= 0; i--) {
+        const src = history[i]!.source;
+        if (src.type === "context") {
+          index = src.data.index;
+          break;
+        }
+      }
     }
-    const track = this.lib?.tracksById.get(cur!.track.id);
-    const point = { albumId, trackId: cur!.track.id, trackIndex: index, positionMs: Math.round(this.positionNow()), durationMs: track?.durationMs ?? 0, updatedAt: Date.now() };
-    this.albumResumes = [...this.albumResumes.filter((x) => x.albumId !== albumId), point];
-    this.emitAlbumResumes();
+    const durationMs = this.lib?.tracksById.get(cur.track.id)?.durationMs ?? 0;
+    const more = upcoming.some((i) => i.source.type === "context");
+    const kept = history.length > 0 || upcoming.length > 0;
+    const last = !more && (kept || index + 1 >= trackCount);
+    if (cur.source.type === "context") {
+      if (last && durationMs > 0 && positionMs + 5_000 >= durationMs) return undefined;
+    } else if (last && history.some((i) => i.source.type === "context")) {
+      // Songs added after the album's last track: the album itself is done.
+      return undefined;
+    }
+    return { source: ctx.source, albumId: ctx.kind.data.id, trackId: cur.track.id, trackIndex: index, positionMs, durationMs, updatedAt };
   }
 
-  private resumeAlbumsEnabled(): boolean {
+  private savedPoint(q: SavedQueue): AlbumResumePoint | undefined {
+    return this.resumePoint(q.context, q.history, q.current, q.upcoming, q.trackCount, q.positionMs, q.lastInteractedAt);
+  }
+
+  private livePoint(): AlbumResumePoint | undefined {
+    const s = this.session;
+    return this.resumePoint(s.context, s.list.slice(0, s.ptr), Q.currentItem(s), s.list.slice(s.ptr + 1), s.context?.tracks?.length ?? 0, Math.round(this.positionNow()), Date.now());
+  }
+
+  private playingAlbum(): string | undefined {
+    const ctx = this.session.context;
+    return ctx?.kind.type === "album" ? ctx.kind.data.id : undefined;
+  }
+
+  /** The saved queue an album resumes from: its most recently left one with something to resume. */
+  private resumeQueue(albumId: string): SavedQueue | undefined {
+    return this.savedQueues
+      .filter((q) => q.context.kind.type === "album" && q.context.kind.data.id === albumId && this.savedPoint(q))
+      .sort((a, b) => b.lastInteractedAt - a.lastInteractedAt)[0];
+  }
+
+  private albumResumePoint(albumId: string): AlbumResumePoint | undefined {
+    if (!this.resumesEnabled()) return undefined;
+    if (this.playingAlbum() === albumId) return this.livePoint();
+    const q = this.resumeQueue(albumId);
+    return q && this.savedPoint(q);
+  }
+
+  /** Every album the saved queues (and the playing album) can resume, most recently left first. */
+  private albumResumePoints(): AlbumResumePoint[] {
+    if (!this.resumesEnabled()) return [];
+    const out = new Map<string, AlbumResumePoint>();
+    for (const q of this.savedQueues) {
+      const p = this.savedPoint(q);
+      const had = p && out.get(p.albumId);
+      if (p && (!had || had.updatedAt < p.updatedAt)) out.set(p.albumId, p);
+    }
+    // The playing album is read from the playing queue, even when it has nothing left to resume.
+    const playing = this.playingAlbum();
+    if (playing) out.delete(playing);
+    const live = this.livePoint();
+    if (live) out.set(live.albumId, live);
+    return [...out.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  /** The playing album moved on, paused or ended: where it would resume changed. */
+  private albumMoved(): void {
+    if (this.playingAlbum()) this.emitAlbumResumes();
+  }
+
+  private resumesEnabled(): boolean {
     const raw = this.settings.get("playback.resumeAlbums")?.value;
     return raw === undefined || raw === "true";
   }
@@ -1632,7 +1698,7 @@ export class FakeCore implements CoreHandle {
     const pos = this.positionNow();
     this.transport.position = { positionMs: pos, takenAt: Date.now(), rate: 1, isPlaying: playing };
     if (!this.transport.lease.owner) this.transport.lease = { owner: this.config.deviceId, epoch: this.transport.lease.epoch + 1, expiresAt: Date.now() + 20_000 };
-    if (!playing) this.noteAlbumResume();
+    if (!playing) this.albumMoved();
     this.emitTransport();
   }
 
@@ -1647,7 +1713,7 @@ export class FakeCore implements CoreHandle {
     const max = cur?.durationMs ?? 0;
     const pos = Math.max(0, Math.min(max, Math.round(ms)));
     this.transport.position = { ...this.transport.position, positionMs: pos, takenAt: Date.now() };
-    this.noteAlbumResume();
+    if (!this.transport.position.isPlaying) this.albumMoved();
     this.emitTransport();
   }
 
@@ -2028,7 +2094,7 @@ export class FakeCore implements CoreHandle {
   }
 
   private emitAlbumResumes(): void {
-    this.emit({ type: "albumResumesChanged", data: { points: this.albumResumes } });
+    this.emit({ type: "albumResumesChanged", data: { points: this.albumResumePoints() } });
   }
 
   private stashAdd(trackIds: string[]): void {
@@ -2592,6 +2658,7 @@ export class FakeCore implements CoreHandle {
       this.emitSavedQueues();
     }
     this.emit({ type: "settingChanged", data: { setting } });
+    if (key === "playback.resumeAlbums") this.emitAlbumResumes();
     if (key === "menu.overrides") this.emit({ type: "actionsChanged", data: { surface: "contextMenu" } });
     if (key.startsWith("battery.")) this.refreshSaver();
   }
@@ -3041,6 +3108,8 @@ export class FakeCore implements CoreHandle {
   private emitQueue(): void {
     this.emit({ type: "queueChanged", data: { queue: this.queueView() } });
     this.emitMediaSession();
+    // A queue change can move, start or end the playing album's place.
+    this.emitAlbumResumes();
   }
 
   private emitNowPlaying(): void {
@@ -3073,6 +3142,7 @@ export class FakeCore implements CoreHandle {
 
   private emitSavedQueues(): void {
     this.emit({ type: "savedQueuesChanged", data: { queues: this.savedQueues } });
+    this.emitAlbumResumes();
   }
 
   private emitUndo(): void {
@@ -3340,7 +3410,7 @@ export class FakeCore implements CoreHandle {
       case "snoozes":
         return { type: "snoozeItems", data: this.snoozeItems() };
       case "albumResume":
-        return { type: "albumResumeState", data: this.albumResumes.find((x) => x.albumId === q.data.id) };
+        return { type: "albumResumeState", data: this.albumResumePoint(q.data.id) };
       case "ytmJsHostScript":
         // The fake never sends ytmJsRequest.
         return { type: "text", data: "" };

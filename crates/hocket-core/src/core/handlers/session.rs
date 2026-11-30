@@ -147,7 +147,6 @@ impl Actor {
         }
         self.load_stash();
         self.load_snoozes();
-        self.load_album_resumes();
         // Restore the resume point: the last known item and position, dormant
         // (never auto-resume on start).
         if let Ok(Some(pos)) = self
@@ -167,6 +166,8 @@ impl Actor {
         }
         // Plays still waiting for a scrobble verdict when the app stopped.
         self.resume_pending_scrobbles(&scope);
+        // Albums resume from this session's saved queues (a rescope opens another's).
+        self.emit_album_resumes();
     }
 
     // -- engine plumbing ----------------------------------------------------------
@@ -256,7 +257,7 @@ impl Actor {
             }
             return false;
         }
-        let album_ended = effects.as_ref().is_some_and(|fx| {
+        let ended = effects.as_ref().is_some_and(|fx| {
             fx.iter()
                 .any(|e| matches!(e, Effect::Stopped | Effect::NeedsAutoplay))
         });
@@ -264,9 +265,9 @@ impl Actor {
         self.engine_input(Input::LocalOp { op });
         self.pending_effects = None;
         // Ending the queue often leaves the document where it was (the last track stays
-        // current), so there is no document-changed event to clear the resume point from.
-        if album_ended {
-            self.finish_album_resume();
+        // current), so no document change says the playing album is finished.
+        if ended {
+            self.album_resume_live_changed();
         }
         true
     }
@@ -482,7 +483,17 @@ impl Actor {
                 cause,
                 start_position_ms,
             } => self.on_document_changed(document, cause, start_position_ms),
-            Output::TransportChanged { .. } => self.emit_transport(),
+            Output::TransportChanged { .. } => {
+                self.emit_transport();
+                // Another device paused or seeked the playing album: where it would resume moved.
+                let paused_elsewhere = self
+                    .engine
+                    .as_ref()
+                    .is_some_and(|e| !e.owns_transport() && !e.transport().position.is_playing);
+                if paused_elsewhere {
+                    self.album_resume_live_changed();
+                }
+            }
             Output::LeaseChanged {
                 owns,
                 detached,
@@ -582,7 +593,6 @@ impl Actor {
             Output::SettingsMerged(list) => self.on_settings_merged(list),
             Output::StashMerged(list) => self.on_stash_merged(list),
             Output::SnoozesMerged(list) => self.on_snoozes_merged(list),
-            Output::AlbumResumeMerged(list) => self.on_album_resume_merged(list),
             Output::UndoEntryReceived {
                 entry,
                 before_revision: _,
@@ -723,23 +733,14 @@ impl Actor {
         } else {
             None
         };
-        let resume_at = if key_changed {
-            self.take_pending_resume(document.current.as_ref().map(|c| &c.track))
-        } else {
-            None
+        // An album moving on (or starting, or giving way) changes where it would resume.
+        let is_album = |d: Option<&SessionDocument>| {
+            d.and_then(|d| d.context.as_ref())
+                .and_then(crate::album_resume::album_of)
+                .is_some()
         };
-        // A change another device sent (Next, a tapped track, a new album) while this device
-        // plays is recorded here too: the outgoing track is still loaded, so its position is
-        // the real one. The device that sent it does not play and records nothing.
-        if cause == DocChange::Local || (cause == DocChange::Remote && owns) {
-            self.note_album_transition(
-                old.as_ref(),
-                &document,
-                key_changed,
-                stopped || needs_autoplay,
-                resume_at.or(remote_at),
-            );
-        }
+        let album_moved = (key_changed || stopped || needs_autoplay)
+            && (is_album(old.as_ref()) || is_album(Some(&document)));
 
         if new_key != old_key {
             match document.current.clone() {
@@ -751,7 +752,6 @@ impl Actor {
                         .filter(|(k, _)| *k == item.key)
                         .map(|(_, p)| p)
                         .or(restore_position)
-                        .or(resume_at)
                         .or(remote_at)
                         .unwrap_or(0);
                     if owns {
@@ -816,7 +816,8 @@ impl Actor {
             self.prefetch_autoplay(&document);
         }
         // Saved queues ride the engine's LWW set too.
-        if !same_saved_set(&document.saved_queues, &self.last_saved_queues) {
+        let saved_changed = !same_saved_set(&document.saved_queues, &self.last_saved_queues);
+        if saved_changed {
             self.last_saved_queues = document.saved_queues.clone();
             self.emit(Event::SavedQueuesChanged {
                 queues: self.visible_of(&document.saved_queues),
@@ -860,6 +861,9 @@ impl Actor {
                 self.load_item(&item, position, play, None);
             }
             self.emit_media_session();
+        }
+        if saved_changed || album_moved {
+            self.emit_album_resumes();
         }
         if let Some(tracks) = resolve_tracks {
             self.local_op(SessionOp::SetContextTracks { tracks });
@@ -1177,7 +1181,6 @@ impl Actor {
             args.context.label = self.context_label(&args.context.source, &args.context.kind);
         }
         if args.context.tracks.is_empty() {
-            self.pending_resume_at = None;
             self.toast("Nothing to play", None);
             return;
         }

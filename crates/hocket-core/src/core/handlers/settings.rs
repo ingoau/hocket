@@ -79,6 +79,8 @@ impl Actor {
                 // the protocol's own count): show the new number.
                 let queues = self.visible_saved_queues();
                 self.emit(Event::SavedQueuesChanged { queues });
+                // Albums resume from the shown saved queues.
+                self.emit_album_resumes();
             }
             keys::AUTOPLAY_SETTINGS => {
                 if let (Some(a), Some(s)) = (

@@ -570,7 +570,6 @@ impl SimDevice {
             Output::SnoozesMerged(list) => {
                 self.snoozes = crate::snooze::merge(&self.snoozes, &list).0;
             }
-            Output::AlbumResumeMerged(_) => {}
             Output::LibraryEditReceived {
                 from,
                 items,
