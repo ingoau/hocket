@@ -77,6 +77,8 @@ object SettingKeys {
     const val SYNC_ENABLED = "sync.enabled"
     const val CONNECT_COORDINATOR_URL = "connect.coordinatorUrl"
     const val CONNECT_LAN_DISCOVERY = "connect.lanDiscovery"
+    /** Let a join link (or the engine) use `ws://` to a private-network coordinator (bool, off by default). */
+    const val CONNECT_ALLOW_INSECURE_COORDINATOR = "connect.allowInsecureCoordinator"
     const val STORAGE_WARN_THRESHOLD_BYTES = "storage.warnThresholdBytes"
     /** Unset (or at its default) = automatic: min(2 GiB, 10% of the cache volume). */
     const val STORAGE_CACHE_MAX_BYTES = "storage.cacheMaxBytes"

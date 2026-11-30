@@ -50,10 +50,11 @@ class HocketStreamDataSource(private val streams: () -> CoreStreams?) : BaseData
         transferInitializing(dataSpec)
         val s = streams() ?: throw DataSourceException(IOException("the core is not running"), PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
         val length = dataSpec.length.takeIf { it != C.LENGTH_UNSET.toLong() }
+        val since = System.nanoTime()
         val info = try {
             s.streamOpen(dataSpec.uri.toString(), dataSpec.position, length)
         } catch (e: CoreStreamException) {
-            throw toDataSourceException(e)
+            throw toDataSourceException(e, waitedMs(since))
         }
         core = s
         handle = info.handle
@@ -75,10 +76,11 @@ class HocketStreamDataSource(private val streams: () -> CoreStreams?) : BaseData
             // the core's cap, never past the handle's known length.
             var want = length.coerceIn(MIN_CHUNK_BYTES, CHUNK_BYTES)
             if (bytesRemaining > 0) want = minOf(bytesRemaining, want.toLong()).toInt()
+            val since = System.nanoTime()
             val chunk = try {
                 s.streamRead(h, want)
             } catch (e: CoreStreamException) {
-                throw toDataSourceException(e)
+                throw toDataSourceException(e, waitedMs(since))
             }
             if (chunk.isEmpty()) return C.RESULT_END_OF_INPUT
             pending = chunk
@@ -120,12 +122,19 @@ class HocketStreamDataSource(private val streams: () -> CoreStreams?) : BaseData
         const val MIN_CHUNK_BYTES = 64 * 1024
         private val EMPTY = ByteArray(0)
 
+        /** A failed call that blocked at least this long says how long ([CoreStreamWaitedException]). */
+        internal const val WAIT_WORTH_COUNTING_MS = 1_000L
+
+        private fun waitedMs(sinceNanos: Long): Long = (System.nanoTime() - sinceNanos) / 1_000_000
+
         /**
-         * The Media3 error for a core stream failure. [CoreStreamException.Kind.UnknownToken] is
-         * file-not-found: `DefaultLoadErrorHandlingPolicy` does not retry it and `ExoBackend` reports
-         * it as fatal, which makes the core resolve the item again.
+         * The Media3 error for a core stream failure, [waitedMs] after the call began (the core asks
+         * the server again for a while before it fails a read: [CoreStreamWaitedException] carries
+         * how long, which `ExoBackend`'s retry budget counts). [CoreStreamException.Kind.UnknownToken]
+         * is file-not-found: `DefaultLoadErrorHandlingPolicy` does not retry it and `ExoBackend`
+         * reports it as fatal, which makes the core resolve the item again.
          */
-        fun toDataSourceException(e: CoreStreamException): DataSourceException = DataSourceException(e, when (e.kind) {
+        fun toDataSourceException(e: CoreStreamException, waitedMs: Long = 0): DataSourceException = DataSourceException(if (waitedMs >= WAIT_WORTH_COUNTING_MS) CoreStreamWaitedException(waitedMs, e) else e, when (e.kind) {
             CoreStreamException.Kind.UnknownToken -> PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
             CoreStreamException.Kind.RangeNotSatisfiable -> PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
             CoreStreamException.Kind.Status, CoreStreamException.Kind.ErrorEnvelope -> PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
@@ -134,6 +143,9 @@ class HocketStreamDataSource(private val streams: () -> CoreStreams?) : BaseData
         })
     }
 }
+
+/** A core stream call that failed with [cause] after blocking for [waitedMs]. */
+class CoreStreamWaitedException(val waitedMs: Long, cause: CoreStreamException) : IOException(cause.message, cause)
 
 /**
  * Routes by URI scheme when a load opens: `hocket-stream` to [HocketStreamDataSource], everything
@@ -198,25 +210,46 @@ class CoreStreamDataSourceFactory(
 }
 
 /**
- * `DefaultLoadErrorHandlingPolicy`, except that core stream failures a retry cannot fix fail at once:
- * an unknown/expired token (the core must resolve a fresh one), an offset past an end the server will
- * not name (the core reads one it knows as end of input), and a core
- * that has shut down. Media3's default retries everything but `FileNotFoundException`-typed errors,
- * which would re-open an expired token three times. A handle the core closed under the player
- * (idle for ten minutes while the player's buffer was full, or reaped) is retried: the retry opens a
- * fresh handle at the same position, which the cache serves.
+ * `DefaultLoadErrorHandlingPolicy`, except that core stream failures a loader retry cannot fix, or
+ * that another layer already retries, fail at once:
+ * - an unknown/expired token (the core must resolve a fresh one), an offset past an end the server
+ *   will not name (the core reads one it knows as end of input), and a core that has shut down.
+ *   Media3's default retries everything but `FileNotFoundException`-typed errors, which would
+ *   re-open an expired token three times.
+ * - the server unreachable ([CoreStreamException.Kind.Network], [CoreStreamException.Kind.NoServer]).
+ *   The core's playback read already asks the server again until it has gone `PLAYBACK_GIVE_UP`
+ *   without a byte, and [ExoBackend] re-prepares on a time budget (which counts that wait) after
+ *   that; a loader retry on top
+ *   would open a new handle that waits all over again, several times per re-prepare. Except once
+ *   mid-stream: a load that had already read bytes ([LoadEventInfo.bytesLoaded] > 0) when the
+ *   server stopped answering is retried once, after [NETWORK_RETRY_DELAY_MS], from where it got
+ *   to. With the player's buffer full, a stall shorter than the backend's budget then costs no
+ *   audible restart. An open that never got a byte still fails at once.
+ *
+ * A handle the core closed under the player (idle for ten minutes while the player's buffer was
+ * full, or reaped) is retried: the retry opens a fresh handle at the same position, which the cache
+ * serves.
  */
 class CoreStreamLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-        if (coreStreamFailure(loadErrorInfo.exception)?.kind in NOT_RETRYABLE) return C.TIME_UNSET
+        val kind = coreStreamFailure(loadErrorInfo.exception)?.kind
+        if (kind == CoreStreamException.Kind.Network && loadErrorInfo.errorCount == 1 && loadErrorInfo.loadEventInfo.bytesLoaded > 0) {
+            return NETWORK_RETRY_DELAY_MS
+        }
+        if (kind in NOT_RETRYABLE) return C.TIME_UNSET
         return super.getRetryDelayMsFor(loadErrorInfo)
     }
 
     companion object {
+        /** The wait before a mid-stream load the server stopped answering is retried, once. */
+        const val NETWORK_RETRY_DELAY_MS = 1_000L
+
         private val NOT_RETRYABLE = setOf(
             CoreStreamException.Kind.UnknownToken,
             CoreStreamException.Kind.RangeNotSatisfiable,
             CoreStreamException.Kind.ShutDown,
+            CoreStreamException.Kind.Network,
+            CoreStreamException.Kind.NoServer,
         )
 
         fun coreStreamFailure(e: Throwable?): CoreStreamException? {

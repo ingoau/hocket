@@ -36,13 +36,27 @@ impl Actor {
         tx
     }
 
-    pub(crate) fn io_connect(&mut self, candidates: Vec<String>) {
+    /// Open the upstream socket for connect attempt `attempt_id`. Only one
+    /// attempt is ever in flight: a newer one cancels the last, and an
+    /// attempt gives up after the engine's connect timeout rather than the
+    /// OS's (about two minutes for an unanswered SYN), so a stale attempt
+    /// cannot report long after the engine moved on.
+    pub(crate) fn io_connect(&mut self, attempt_id: u64, candidates: Vec<String>) {
+        if let Some(old) = self.connect_task.take() {
+            old.abort();
+        }
         let peer = self.peer_ids.next("up");
         let io = self.io.clone();
         let tx = self.tx.clone();
         let rt = self.rt.clone();
-        self.spawn(async move {
-            match io.connect(peer, candidates).await {
+        let timeout =
+            std::time::Duration::from_millis(crate::connect::engine::CONNECT_TIMEOUT_MS as u64);
+        let task = self.spawn_abortable(async move {
+            let result = match tokio::time::timeout(timeout, io.connect(peer, candidates)).await {
+                Ok(r) => r.map_err(|e| e.to_string()),
+                Err(_) => Err("connect timed out".to_string()),
+            };
+            match result {
                 Ok(conn) => {
                     let Connection {
                         peer,
@@ -69,18 +83,21 @@ impl Actor {
                         }));
                     });
                     let _ = tx.send(ActorMsg::Internal(Internal::Connected {
+                        attempt_id,
                         peer,
                         url,
                         tx: send,
                     }));
                 }
-                Err(e) => {
+                Err(error) => {
                     let _ = tx.send(ActorMsg::Internal(Internal::ConnectFailed {
-                        error: e.to_string(),
+                        attempt_id,
+                        error,
                     }));
                 }
             }
         });
+        self.connect_task = Some(task);
     }
 
     pub(crate) fn io_start_listener(&mut self) {

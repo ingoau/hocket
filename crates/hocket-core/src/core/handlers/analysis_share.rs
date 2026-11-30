@@ -10,7 +10,7 @@
 //! only ever reads the local store.
 //!
 //! Records are keyed by a provider-aware fingerprint ([`AnalysisKey`]): the
-//! provider instance and the file, never the account or the identity.
+//! provider instance and the file, never the account.
 
 use std::collections::HashMap;
 
@@ -93,7 +93,7 @@ impl Actor {
         size_bytes: Option<f64>,
         suffix: Option<&str>,
     ) -> Option<AnalysisKey> {
-        let a = self.accounts.for_source(source)?;
+        let a = self.account_for(source)?;
         match a.info.kind {
             AccountKind::Navidrome => Some(AnalysisKey::navidrome(
                 &a.info.url,

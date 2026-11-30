@@ -1,4 +1,4 @@
-// YouTube Music's JS host (docs/providers.md, Phase 4 "Premium JS path"): a
+// YouTube Music's JS host (docs/providers.md → *The JS host*): a
 // hidden BrowserWindow on https://www.youtube.com runs the core's host
 // script (yt-dlp's EJS solver plus `hocketYtm`, from
 // `Query::YtmJsHostScript`) and answers the core's `ytmJsRequest` events

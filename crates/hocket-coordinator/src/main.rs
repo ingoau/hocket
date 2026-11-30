@@ -10,19 +10,15 @@ use hocket_coordinator::{reports, serve, worker, ytm, App, Args, Command, Report
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    if let Some(Command::Pair { url, minutes }) = &args.command {
+    if let Some(Command::Pair { url }) = &args.command {
         let dir = args
             .data_dir
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("pair needs --data-dir (the running coordinator's)"))?;
-        let claim = hocket_coordinator::identities::write_claim(
-            dir,
-            hocket_core::util::now_ms() as u64,
-            minutes.max(&1) * 60_000,
-        )?;
+        let key = hocket_coordinator::admission::load_or_create_join_key(dir)?;
         print!(
             "{}",
-            hocket_coordinator::pair_text(&claim, url.as_deref(), *minutes)
+            hocket_coordinator::admission::pair_text(&key, url.as_deref())
         );
         return Ok(());
     }
@@ -49,13 +45,17 @@ async fn main() -> anyhow::Result<()> {
         None => std::env::temp_dir().join(format!("hocket-analysis-{}", std::process::id())),
     };
     let cancel = tokio_util::sync::CancellationToken::new();
-    let worker = match (args.worker.resolve(tmp_dir)?, app.analysis_store()) {
+    let worker = match (
+        args.worker
+            .resolve(args.navidrome_url.as_deref(), tmp_dir)?,
+        app.analysis_store(),
+    ) {
         (Some(settings), Some(store)) => Some(worker::spawn(
             settings,
             store.clone(),
             app.worker_status_slot(),
             app.worker_priority()
-                .expect("--analysis-server gives the app a priority queue"),
+                .expect("a worker server gives the app a priority queue"),
             cancel.clone(),
         )?),
         _ => None,
@@ -95,12 +95,10 @@ async fn main() -> anyhow::Result<()> {
     info!(
         %addr,
         data_dir = ?args.data_dir,
-        owner = ?app.identities().owner(),
+        navidrome_url = ?args.navidrome_url,
         "hocket-coordinator listening"
     );
-    if app.identities().owner().is_none() {
-        info!("not claimed yet: run `hocket-coordinator --data-dir <dir> pair` and enter the code in Hocket");
-    }
+    info!("run `hocket-coordinator --data-dir <dir> pair --url wss://…/ws` for the join link");
     handle.await?;
     // Flush every open room's replica on the way out.
     app.flush_all();

@@ -62,15 +62,55 @@ test.describe("settings search", () => {
     await expect(page.locator("#setting-transitions")).toContainText("never within albums");
   });
 
-  test("\"claim\" lands on the Coordinator section, on its address field", async ({ hocket }) => {
+  test("\"join key\" lands on the Coordinator section, on its address field", async ({ hocket }) => {
     const { page } = hocket;
     const field = page.getByTestId("settings-search");
-    await field.fill("claim");
+    await field.fill("join key");
     await page.getByTestId("settings-hit-coordinator").click();
     await expect(page.getByTestId("settings-nav-connect")).toHaveAttribute("aria-current", "page");
     await expect(page.locator("#setting-coordinator")).toHaveClass(/setting-flash/);
-    await expect(page.getByTestId("identity-coordinator-url")).toBeFocused();
+    await expect(page.getByTestId("coordinator-url")).toBeFocused();
     await expect(page.locator("#setting-coordinator")).toBeInViewport();
+  });
+
+  test("a pasted join link sets the coordinator and its join key; a bad one says so", async ({ hocket }) => {
+    const { page } = hocket;
+    await page.getByTestId("settings-nav-connect").click();
+    const link = page.getByTestId("coordinator-link");
+    await link.fill("hocket://coordinator?url=wss%3A%2F%2Fc.example%2Fws&key=nothex");
+    await page.getByTestId("coordinator-link-paste").click();
+    await expect(page.getByTestId("coordinator-link-error")).toBeVisible();
+    await expect(page.getByTestId("coordinator-join-key")).toHaveCount(0);
+    await link.fill(`hocket://coordinator?url=wss%3A%2F%2Fc.example%2Fws&key=${"ab".repeat(32)}`);
+    await expect(page.getByTestId("coordinator-link-error")).toHaveCount(0);
+    await page.getByTestId("coordinator-link-paste").click();
+    await expect(page.getByTestId("coordinator-url")).toHaveValue("wss://c.example/ws");
+    await expect(page.getByTestId("coordinator-join-key-status")).toHaveText("Join key: set");
+    await expect(link).toHaveValue("");
+    // Forgetting the key keeps the address.
+    await page.getByTestId("coordinator-forget-key").click();
+    await expect(page.getByTestId("coordinator-join-key-status")).toContainText("No join key");
+    await expect(page.getByTestId("coordinator-url")).toHaveValue("wss://c.example/ws");
+  });
+
+  test("a join link opened from outside says it was saved only when the core takes it", async ({ hocket }) => {
+    const { app, page } = hocket;
+    const open = (url: string) => app.evaluate(({ BrowserWindow }, link) => {
+      for (const w of BrowserWindow.getAllWindows()) w.webContents.send("hocket:deep-link", link);
+    }, `hocket://coordinator?url=${encodeURIComponent(url)}&key=${"ab".repeat(32)}`);
+    await page.getByTestId("settings-nav-connect").click();
+    // ws:// off the local network: the core refuses it with its own toast, and nothing claims success.
+    await open("ws://203.0.113.5/ws");
+    await page.getByTestId("dialog-confirm").getByTestId("confirm-ok").click();
+    await expect(page.getByTestId("toasts")).toContainText("That coordinator address can't be used");
+    await expect(page.getByTestId("toasts")).not.toContainText("Coordinator join key saved");
+    await expect(page.getByTestId("coordinator-url")).toHaveValue("");
+    // A wss:// link is taken, and then it says so.
+    await open("wss://c.example/ws");
+    await page.getByTestId("dialog-confirm").getByTestId("confirm-ok").click();
+    await expect(page.getByTestId("toasts")).toContainText("Coordinator join key saved");
+    await expect(page.getByTestId("coordinator-url")).toHaveValue("wss://c.example/ws");
+    await expect(page.getByTestId("coordinator-join-key-status")).toHaveText("Join key: set");
   });
 
   test("shows an empty state, and the clear button resets", async ({ hocket }) => {

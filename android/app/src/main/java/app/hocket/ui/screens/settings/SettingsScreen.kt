@@ -219,7 +219,7 @@ private fun SettingsCategory.Screen(nav: NavHostController) = when (this) {
 @Composable
 private fun AccountCard(onOpen: () -> Unit, onStats: () -> Unit, onDevices: () -> Unit) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val sync by client.syncProgress.collectAsStateWithLifecycle()
     val s = server
     val scheme = MaterialTheme.colorScheme
@@ -248,7 +248,7 @@ private fun AccountCard(onOpen: () -> Unit, onStats: () -> Unit, onDevices: () -
                 Spacer(Modifier.height(8.dp))
                 // The core keeps the last progress (finished) after a sync, so only an unfinished one for this server is syncing.
                 val syncing = sync?.let { !it.finished && it.serverId == s.id } == true
-                Button(onClick = { client.dispatch(Commands.syncLibrary(s.id, false)) }, enabled = !syncing, shapes = ButtonDefaults.shapes(), modifier = Modifier.heightIn(min = ButtonDefaults.MediumContainerHeight).testTag("settings.account.sync"),
+                Button(onClick = { client.dispatch(Commands.syncLibrary(full = false)) }, enabled = !syncing, shapes = ButtonDefaults.shapes(), modifier = Modifier.heightIn(min = ButtonDefaults.MediumContainerHeight).testTag("settings.account.sync"),
                     contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight)) {
                     Icon(HocketIcons.Filled.Sync, null, Modifier.size(ButtonDefaults.MediumIconSize))
                     Spacer(Modifier.width(ButtonDefaults.MediumIconSpacing))

@@ -2,40 +2,49 @@
 //! Library half; `main.rs` parses arguments and serves.
 //!
 //! The fourth build target of the shared core. It runs one
-//! [`hocket_core::connect::Room`] per Hocket identity over an axum
+//! [`hocket_core::connect::Room`] per account (the room's scope: a Navidrome
+//! login's `scope_key(url, user)`, or `ytm|<channelId>`) over an axum
 //! WebSocket endpoint, persists each room's replica to `--data-dir`, and
-//! admits only devices of identities it knows ([`identities`]): the one that
-//! claimed it with a `pair` code (the owner) and those the owner invited.
-//! Every device proves membership with its own key in a mutual signature
-//! handshake, against the identity's member list the coordinator keeps; the
-//! coordinator proves itself with its own key, which devices pinned when
-//! they claimed it. It never plays audio and is never the authority: it
-//! orders and relays what the devices decide.
+//! admits ([`admission`]) devices that hold its join key (each to its own
+//! account's room, in a mutual HMAC handshake: the coordinator proves it
+//! holds the key too) and, with `--navidrome-url`, devices whose Subsonic
+//! login that server accepts (one proxied `ping`). It never plays audio and
+//! is never the authority: it orders and relays what the devices decide.
 //!
 //! ```text
-//! hocket-coordinator --listen 0.0.0.0:7373 --data-dir /var/lib/hocket
+//! hocket-coordinator --listen 0.0.0.0:7373 --data-dir /var/lib/hocket \
+//!     [--navidrome-url https://music.example] [--diagnostics-user ann]…
 //!   GET /health          → 200 {"status":"ok","rooms":n,"analysis":{"version":n,…}}
-//!   GET /ws              → WebSocket, first frame: Challenge, PairJoin,
-//!                          CoordClaim or CoordRedeem
+//!   GET /ws              → WebSocket, first frame: Challenge naming the scope
 //!   POST /reports        → create a report (grant token), 201 {id, uploadKey, files}
 //!   PUT /reports/{id}/files/{index}
 //!                        → the next bytes of a file (upload key, Upload-Offset)
 //!   GET /reports/{id}    → what has arrived (upload key), to resume
 //!   DELETE /reports/{id} → drop an unfinished report (upload key), 204
 //!
-//! hocket-coordinator --data-dir /var/lib/hocket pair [--url wss://…]
+//! hocket-coordinator --data-dir /var/lib/hocket pair --url wss://…/ws
 //! hocket-coordinator --data-dir /var/lib/hocket reports list
 //! hocket-coordinator --data-dir /var/lib/hocket reports show R-20261101-7k3f
 //! ```
 //!
 //! Hardening, since everything before `Welcome` is unauthenticated:
 //!
-//! - A socket naming an identity this coordinator doesn't know is refused
-//!   at once, and nothing about it is kept. A claim needs the current `pair`
-//!   code, a redemption an open invite; both are single-use.
+//! - A socket must prove it holds the join key (or a login the server
+//!   accepts) before it is admitted; until then the room sends it nothing
+//!   but its own proof and challenge. It has
+//!   [`hocket_core::connect::room::UNADMITTED_TIMEOUT_MS`] to get there, and
+//!   one client address may have at most [`UNADMITTED_PER_ADDRESS`] sockets
+//!   waiting in a room. Wrong passwords lock one address's logins of an
+//!   account (never its join key holders, nor its devices elsewhere) out
+//!   for a growing while, at most 15 minutes ([`admission::PingLimiter`]).
+//! - A client address is the socket's peer address. No forwarded header
+//!   (`X-Forwarded-For`, `Forwarded`) is trusted, so behind a reverse proxy
+//!   (traefik, say) every client is the proxy: the per-address limits are
+//!   then limits on everyone together, and wrong passwords lock an account
+//!   out wherever it logs in from.
 //! - A room is written to disk only once it has admitted a member; refused
-//!   sockets leave nothing behind, and a socket that never named an
-//!   identity never opens a room.
+//!   sockets leave nothing behind, and a socket that never named a scope
+//!   never opens a room.
 //! - Frames are capped at [`MAX_FRAME_BYTES`], a socket must speak within
 //!   [`HELLO_TIMEOUT`] and keep speaking within [`READ_TIMEOUT`], the room's
 //!   `Close` ends the reader at once, and connections are capped in total,
@@ -47,12 +56,13 @@
 //!
 //! Developer diagnostics: a member's `DiagnosticsRequest` gets the room's own
 //! state (from the room) and a coordinator section (from here): the version
-//! for anyone, plus this process's whole log and its flags for the owner
-//! identity's devices. That log covers every room, so the identity is the
-//! one this socket proved membership of, never anything the request says.
+//! for anyone, plus this process's whole log and its flags for the devices
+//! of the coordinator's owner (a `--diagnostics-user` account). That log
+//! covers every room, so the account is the room this socket was admitted
+//! to, never anything the request says.
 //!
 //! Reports (`docs/reports.md`, [`reports`]): with a `--data-dir` and no
-//! `--no-reports`, the answer to the owner's devices also carries a
+//! `--no-reports`, the answer to an owner's device also carries a
 //! `reportGrant` on part 0. The grant lets that device save a report (note,
 //! bundle, screenshots, a recording) under `<data-dir>/reports/` over the
 //! HTTP routes above, together with this process's log at that moment.
@@ -64,12 +74,15 @@
 //! per provider-aware fingerprint (the provider instance and the file, see
 //! [`AnalysisKey`]) in `<data-dir>/analysis.sqlite`, says so in `Welcome`,
 //! and answers members' `AnalysisFetch` / takes their `AnalysisUpload`
-//! itself (never through the room). Every admitted identity using the same
-//! server shares its records. The opt-in [`worker`] (`--analysis-server`)
-//! logs in with its own account to analyse that library, and its progress
-//! shows in `/health` under `analysis`, next to the analysis `version` this
-//! build stores and serves (records of other versions are kept but never
-//! served, and the worker analyses their tracks again).
+//! itself (never through the room). Every admitted account using the same
+//! server shares its records. The opt-in [`worker`] (`--analysis-user`, on
+//! `--analysis-server` or else the `--navidrome-url` server) logs in with
+//! its own account to analyse that library, and its progress shows in
+//! `/health` under `analysis`, next to the analysis `version` this build
+//! stores and serves (records of other versions are kept but never served,
+//! and the worker analyses their tracks again). With `--analysis-ytm` the
+//! [`ytm`] worker analyses the YouTube Music tracks members asked for and
+//! missed, anonymously or signed in with `--analysis-ytm-cookies`.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -92,24 +105,25 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
+use hocket_core::connect::auth::{self, JoinKey, COORDINATOR_ID};
 use hocket_core::connect::diagnostics;
 use hocket_core::connect::replica::{
     FileReplicaStore, MemoryReplicaStore, ReplicaError, ReplicaStore,
 };
 use hocket_core::connect::room::{Room, RoomAuth, RoomConfig, RoomInput, RoomOutput};
 use hocket_core::connect::session_adapter::RealReducer;
+use hocket_core::connect::wire::Credential;
 use hocket_core::connect::wire::{
     AnalysisEntry, AnalysisKey, AnalysisWant, Msg, RefuseReason, ReplicaState, WireMessage,
     ANALYSIS_BATCH_MAX, ANALYSIS_FETCH_MAX,
 };
 use hocket_core::connect::PeerId;
-use hocket_core::identity::COORDINATOR_ID;
 use hocket_core::util::WallClock;
 
 pub use hocket_core::connect::transport::MAX_FRAME_BYTES;
 
+pub mod admission;
 pub mod analysis;
-pub mod identities;
 pub mod reports;
 pub mod worker;
 pub mod ytm;
@@ -131,6 +145,12 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(150);
 pub const SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 /// Heartbeat-only changes are written at most this often per room.
 pub const TOUCH_SAVE_INTERVAL: Duration = Duration::from_secs(30);
+/// Sockets from one client address that may wait to be admitted to one
+/// room at a time (the room itself caps them at
+/// [`hocket_core::connect::room::UNKNOWN_CAP`] in all, and closes each
+/// after [`hocket_core::connect::room::UNADMITTED_TIMEOUT_MS`]): one address
+/// can't fill an account's room with handshakes it never finishes.
+pub const UNADMITTED_PER_ADDRESS: usize = 8;
 /// Analysis messages (fetches and uploads together) a socket may send per
 /// minute; the rest are dropped.
 pub const ANALYSIS_MESSAGES_PER_MINUTE: u32 = 60;
@@ -140,7 +160,7 @@ pub const DIAGNOSTICS_PART_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Parser, Debug, Clone)]
 #[command(
     name = "hocket-coordinator",
-    about = "Headless Hocket coordinator: relay + replica for Hocket identities, no audio."
+    about = "Headless Hocket coordinator: relay + replica for Hocket accounts, no audio."
 )]
 pub struct Args {
     /// Address to listen on.
@@ -150,34 +170,58 @@ pub struct Args {
     /// for in-memory only.
     #[arg(long, global = true)]
     pub data_dir: Option<PathBuf>,
+    /// Admit Navidrome logins of this server (`https://music.example`): a
+    /// device without the join key sends its Subsonic token and salt, and
+    /// the coordinator checks them with one `ping` to this server. Five
+    /// wrong passwords from one client address in 10 minutes lock that
+    /// address's logins of the account out for 1 minute, doubling up to 15.
+    /// Behind a reverse proxy every client has the proxy's address (no
+    /// forwarded header is trusted), so the lockout covers all of them.
+    #[arg(long, value_name = "URL")]
+    pub navidrome_url: Option<String>,
+    /// The coordinator's owner: an account whose devices get this
+    /// coordinator's whole log (every room: other users' names, servers,
+    /// device names and addresses; never credentials) in developer
+    /// diagnostics, and may save reports here. A Navidrome username (of
+    /// `--navidrome-url` when set) or `ytm:<channelId>`. Repeatable.
+    #[arg(long = "diagnostics-user", value_name = "USER|ytm:CHANNEL")]
+    pub diagnostics_users: Vec<String>,
     /// Max members per room.
     #[arg(long, default_value_t = 32)]
     pub max_members: usize,
     /// Max concurrent WebSocket connections.
     #[arg(long, default_value_t = 4096)]
     pub max_connections: usize,
-    /// Max concurrent WebSocket connections per client address.
+    /// Max concurrent WebSocket connections per client address (the
+    /// socket's peer: behind a reverse proxy, the proxy, for everyone).
     #[arg(long, default_value_t = 32)]
     pub per_ip_connections: usize,
-    /// New WebSocket connections per minute per client address.
+    /// New WebSocket connections per minute per client address (the
+    /// socket's peer: behind a reverse proxy, the proxy, for everyone).
     #[arg(long, default_value_t = 60)]
     pub per_ip_rate: u32,
-    /// Never keep reports (the owner identity's devices may save them with
-    /// a `--data-dir`).
+    /// Never keep reports (the owner's devices may save them with a
+    /// `--data-dir`).
     #[arg(long, default_value_t = false)]
     pub no_reports: bool,
     /// Cap on all reports together, in MiB; the oldest finished ones are
     /// deleted to make room.
     #[arg(long, default_value_t = 20480)]
     pub reports_quota_mb: u64,
-    /// Don't keep AutoMix analysis records (`<data-dir>/automix.sqlite`, in
+    /// Don't keep AutoMix analysis records (`<data-dir>/analysis.sqlite`, in
     /// memory without a data dir) for clients to share.
     #[arg(long, default_value_t = false)]
     pub no_analysis_store: bool,
-    /// Analyse YouTube Music tracks clients ask for (anonymously, or with the
-    /// session the owner signs it in with from a device). Off when not given.
+    /// Analyse YouTube Music tracks clients ask for (anonymously unless
+    /// `--analysis-ytm-cookies`). Off when not given.
     #[arg(long, default_value_t = false)]
     pub analysis_ytm: bool,
+    /// File holding a `music.youtube.com` cookie header (`SAPISID=…; …`,
+    /// optionally after `Cookie:`), read at start: the YouTube Music
+    /// analysis streams signed in with it, so uploads and account- or
+    /// region-only tracks can be analysed.
+    #[arg(long, value_name = "FILE", requires = "analysis_ytm")]
+    pub analysis_ytm_cookies: Option<PathBuf>,
     /// Most AutoMix records kept per provider (one Navidrome server); the
     /// least recently updated go first.
     #[arg(long, default_value_t = 400_000)]
@@ -189,7 +233,7 @@ pub struct Args {
     /// Cap on all AutoMix records together, in MiB.
     #[arg(long, default_value_t = 8192)]
     pub analysis_quota_mb: u64,
-    /// The opt-in analysis worker (see `--analysis-server`).
+    /// The opt-in Navidrome analysis worker (see `--analysis-user`).
     #[command(flatten)]
     pub worker: worker::WorkerArgs,
     /// Without a subcommand the coordinator serves.
@@ -200,18 +244,15 @@ pub struct Args {
 /// Offline commands (no subcommand: serve).
 #[derive(Subcommand, Debug, Clone)]
 pub enum Command {
-    /// Print a short-lived code (and a QR code) that claims this
-    /// coordinator: the first device to present it becomes the owner.
-    /// Works against a running server with the same `--data-dir` (for
-    /// example `docker exec <container> hocket-coordinator --data-dir /data pair`).
+    /// Print the join link (`hocket://coordinator?url=…&key=…`) as text and
+    /// a QR code: a device that scans it is admitted to its own account's
+    /// room. Works against a running server with the same `--data-dir` (for
+    /// example `docker exec <container> hocket-coordinator --data-dir /data pair --url wss://…/ws`).
     Pair {
-        /// The address devices reach this coordinator at (`wss://…/ws`):
-        /// the QR code then carries it too.
+        /// The address devices reach this coordinator at (`wss://…/ws`).
+        /// Without it only the key is printed.
         #[arg(long)]
         url: Option<String>,
-        /// How long the code is good for, in minutes.
-        #[arg(long, default_value_t = 10)]
-        minutes: u64,
     },
     /// Read the reports saved in `--data-dir`.
     Reports {
@@ -238,6 +279,8 @@ impl Args {
         Args {
             listen: "127.0.0.1:0".parse().expect("literal"),
             data_dir: None,
+            navidrome_url: None,
+            diagnostics_users: vec![],
             max_members: 8,
             max_connections: 4096,
             per_ip_connections: 1024,
@@ -246,6 +289,7 @@ impl Args {
             reports_quota_mb: 20480,
             no_analysis_store: false,
             analysis_ytm: false,
+            analysis_ytm_cookies: None,
             analysis_records_per_server: 400_000,
             analysis_mb_per_server: 2048,
             analysis_quota_mb: 8192,
@@ -262,6 +306,8 @@ struct RoomState {
     closed: bool,
     /// Outgoing frame channel per socket.
     senders: HashMap<PeerId, mpsc::UnboundedSender<Message>>,
+    /// The client address of each socket (for [`UNADMITTED_PER_ADDRESS`]).
+    addresses: HashMap<PeerId, IpAddr>,
     /// Something worth persisting happened since the last save.
     dirty: bool,
     /// Only a heartbeat moved since the last save.
@@ -393,8 +439,8 @@ impl SaveSlot {
 pub struct App {
     args: Args,
     /// Open rooms. The map lock is only held to find or insert a room;
-    /// each room has its own lock, so one busy room (a big identity merge)
-    /// never stalls the others. Lock order: a room, then the map.
+    /// each room has its own lock, so one busy room never stalls the
+    /// others. Lock order: a room, then the map.
     rooms: Mutex<HashMap<String, Arc<Mutex<RoomState>>>>,
     store: Arc<dyn ReplicaStore>,
     peer_seq: AtomicU64,
@@ -402,8 +448,18 @@ pub struct App {
     admission: Mutex<Admission>,
     /// Write ordering per scope (see [`SaveSlot`]).
     saves: Mutex<HashMap<String, Arc<SaveSlot>>>,
-    /// The admitted identities, the owner and the invites.
-    identities: identities::Identities,
+    /// The join key every room's key derives from.
+    join_key: JoinKey,
+    /// `--navidrome-url`, checked.
+    navidrome: Option<admission::NavidromeTarget>,
+    /// `--diagnostics-user`, parsed.
+    diagnostics_users: Vec<admission::DiagnosticsUser>,
+    /// The client for the `ping` checks.
+    http: reqwest::Client,
+    /// `ping` checks made so far.
+    verifications: AtomicU64,
+    /// Failed `ping`s per account, against password guessing.
+    ping_limiter: Mutex<admission::PingLimiter>,
     /// Report storage and grants; `None` when reports are off.
     reports: Option<reports::Reports>,
     /// AutoMix analysis records; `None` with `--no-analysis-store`.
@@ -440,7 +496,20 @@ impl App {
             Some(dir) => Arc::new(FileReplicaStore::new(dir)?),
             None => Arc::new(MemoryReplicaStore::new()),
         };
-        let identities = identities::Identities::open(args.data_dir.as_deref())?;
+        let join_key = match &args.data_dir {
+            Some(dir) => admission::load_or_create_join_key(dir)?,
+            None => JoinKey::generate(),
+        };
+        let navidrome = args
+            .navidrome_url
+            .as_deref()
+            .map(admission::NavidromeTarget::parse)
+            .transpose()?;
+        let diagnostics_users = args
+            .diagnostics_users
+            .iter()
+            .map(|s| admission::DiagnosticsUser::parse(s))
+            .collect::<anyhow::Result<Vec<_>>>()?;
         let reports = match &args.data_dir {
             Some(dir) if !args.no_reports => Some(reports::Reports::new(
                 dir.join(reports::REPORTS_DIR),
@@ -459,12 +528,11 @@ impl App {
             (None, false) => Some(analysis::AnalysisStore::in_memory()?),
         }
         .map(|s| Arc::new(s.with_limits(limits)));
-        if args.worker.analysis_server.is_some() && analysis.is_none() {
-            anyhow::bail!("--analysis-server needs the analysis store: drop --no-analysis-store");
+        let worker_server = args.worker.server(args.navidrome_url.as_deref());
+        if worker_server.is_some() && analysis.is_none() {
+            anyhow::bail!("the analysis worker needs the analysis store: drop --no-analysis-store");
         }
-        let worker_priority = args
-            .worker
-            .analysis_server
+        let worker_priority = worker_server
             .as_deref()
             .map(|server| Arc::new(worker::PriorityQueue::new(server)));
         if args.analysis_ytm && analysis.is_none() {
@@ -479,11 +547,12 @@ impl App {
             };
             let ytm_clock: Arc<dyn hocket_core::util::Clock> =
                 Arc::new(hocket_core::util::WallClock);
-            Some(Arc::new(ytm::YtmAnalysis::open(
-                http,
-                ytm_clock,
-                args.data_dir.as_deref(),
-            )))
+            let cookies = args
+                .analysis_ytm_cookies
+                .as_deref()
+                .map(ytm::read_cookie_file)
+                .transpose()?;
+            Some(Arc::new(ytm::YtmAnalysis::open(http, ytm_clock, cookies)))
         } else {
             None
         };
@@ -495,7 +564,12 @@ impl App {
             connections: AtomicU64::new(0),
             admission: Mutex::new(Admission::default()),
             saves: Mutex::new(HashMap::new()),
-            identities,
+            join_key,
+            navidrome,
+            diagnostics_users,
+            http: admission::http_client()?,
+            verifications: AtomicU64::new(0),
+            ping_limiter: Mutex::new(admission::PingLimiter::default()),
             reports,
             analysis,
             worker_status: Arc::new(Mutex::new(None)),
@@ -506,9 +580,75 @@ impl App {
         }))
     }
 
-    /// The admitted identities (claims, invites, their member lists).
-    pub fn identities(&self) -> &identities::Identities {
-        &self.identities
+    /// The join key (what `pair` prints).
+    pub fn join_key(&self) -> &JoinKey {
+        &self.join_key
+    }
+
+    /// `ping` checks made so far.
+    pub fn verification_count(&self) -> u64 {
+        self.verifications.load(Ordering::Relaxed)
+    }
+
+    /// Whether the devices of the account `scope` names get the whole log.
+    pub fn is_diagnostics_user(&self, scope: &str) -> bool {
+        let url = self.navidrome.as_ref().map(|n| n.base.as_str());
+        self.diagnostics_users.iter().any(|u| u.matches(scope, url))
+    }
+
+    /// Check a joiner's credential for the room `scope`: it must be a login
+    /// of `--navidrome-url` for this room ([`admission::NavidromeTarget::admits`]),
+    /// the account must not be locked out for wrong passwords from this
+    /// address `ip` ([`admission::PingLimiter`]), and that server must
+    /// accept it. The credential is dropped after this one request. `Err`:
+    /// the refusal the device is sent; [`RefuseReason::LoginRejected`] only
+    /// when the server said the password is wrong.
+    async fn verify(
+        &self,
+        scope: &str,
+        credential: Credential,
+        ip: IpAddr,
+    ) -> Result<(), (RefuseReason, String)> {
+        let unauthorised = |why: String| (RefuseReason::Unauthorised, why);
+        let Some(target) = &self.navidrome else {
+            return Err(unauthorised(
+                "this coordinator doesn't check logins: scan its join link".into(),
+            ));
+        };
+        if let Err(why) = target.admits(scope, &credential.username) {
+            warn!(scope, "login refused: {why}");
+            return Err(unauthorised(why));
+        }
+        // One count per account, whatever spelling of the URL the scope uses.
+        let account = target.scope_for(&credential.username);
+        if let Err(ms) = self.ping_limiter.lock().begin(&account, ip, self.now_ms()) {
+            warn!(scope, %ip, "login refused: too many wrong passwords");
+            return Err(unauthorised(format!(
+                "too many wrong passwords for this account; try again in {} min",
+                ms.div_ceil(60_000)
+            )));
+        }
+        self.verifications.fetch_add(1, Ordering::Relaxed);
+        let outcome = admission::ping(&self.http, target, &credential).await;
+        self.ping_limiter
+            .lock()
+            .finish(&account, ip, outcome, self.now_ms());
+        match outcome {
+            admission::PingOutcome::Accepted => Ok(()),
+            admission::PingOutcome::Rejected => {
+                info!(scope, "login rejected by the server");
+                Err((
+                    RefuseReason::LoginRejected,
+                    "the server didn't accept this username and password".into(),
+                ))
+            }
+            admission::PingOutcome::Unavailable => {
+                info!(scope, "login not checked: no answer from the server");
+                Err(unauthorised(
+                    "couldn't check this login with the server; trying again later".into(),
+                ))
+            }
+        }
     }
 
     /// Epoch milliseconds by this app's clock.
@@ -537,47 +677,6 @@ impl App {
     /// YouTube Music analysis, with `--analysis-ytm`.
     pub fn ytm(&self) -> Option<Arc<ytm::YtmAnalysis>> {
         self.ytm.clone()
-    }
-
-    /// The owner's `CoordYtmSignIn` (with `envelope`) or `CoordYtmQuery`.
-    async fn answer_ytm(
-        &self,
-        tx: &mpsc::UnboundedSender<Message>,
-        sign_in: Option<Option<hocket_core::identity::crypto::Envelope>>,
-    ) {
-        let Some(y) = self.ytm.clone() else {
-            send_frame(
-                tx,
-                Msg::CoordYtmStatus {
-                    enabled: false,
-                    signed_in: false,
-                    account: None,
-                    error: sign_in.map(|_| {
-                        "YouTube Music analysis is off on this coordinator (--analysis-ytm).".into()
-                    }),
-                },
-            );
-            return;
-        };
-        let (status, error) = match sign_in {
-            None => (y.status(), None),
-            Some(envelope) => match y.sign_in(self.identities.secret(), envelope.as_ref()).await {
-                Ok(s) => (s, None),
-                Err(e) => {
-                    warn!(error = %e, "YouTube Music sign-in refused");
-                    (y.status(), Some(e))
-                }
-            },
-        };
-        send_frame(
-            tx,
-            Msg::CoordYtmStatus {
-                enabled: true,
-                signed_in: status.signed_in,
-                account: status.account,
-                error,
-            },
-        );
     }
 
     /// Where the analysis worker reports its progress.
@@ -747,19 +846,22 @@ impl App {
         );
         if !full {
             out.push_str(
-                "The coordinator's own log is only sent to the devices of the identity that claimed it.\n",
+                "The coordinator's own log is only sent to its owner's devices (--diagnostics-user).\n",
             );
             return out;
         }
         let a = &self.args;
         out.push_str(&format!(
-            "up {} s; {} rooms open, {} connections, {} identities admitted\n",
+            "up {} s; {} rooms open, {} connections, {} logins checked\n",
             self.started.elapsed().as_secs(),
             self.room_count(),
             self.connection_count(),
-            self.identities.count()
+            self.verification_count()
         ));
-        out.push_str(&format!("listen {} data_dir {:?}\n", a.listen, a.data_dir));
+        out.push_str(&format!(
+            "listen {} data_dir {:?} navidrome_url {:?} diagnostics_users {:?}\n",
+            a.listen, a.data_dir, a.navidrome_url, a.diagnostics_users
+        ));
         out.push_str(&format!(
             "max_members {} max_connections {} per_ip_connections {} per_ip_rate {}/min\n",
             a.max_members, a.max_connections, a.per_ip_connections, a.per_ip_rate
@@ -794,17 +896,17 @@ impl App {
         tx: &mpsc::UnboundedSender<Message>,
         request_id: String,
         to: String,
-        identity: &str,
+        scope: &str,
     ) {
-        // The identity is the one this socket proved membership of.
-        let full = self.identities.is_owner(identity);
-        info!(identity, full, "diagnostics requested");
-        let grant = match &self.reports {
-            Some(reports) if full => {
-                Some(reports.mint_grant(&format!("identity:{identity}"), &to, self.now_ms()))
-            }
-            _ => None,
-        };
+        // The account is the room this socket was admitted to.
+        let full = self.is_diagnostics_user(scope);
+        info!(scope, full, "diagnostics requested");
+        // Only the owner's devices may save reports (rate-limited per account):
+        // each one keeps this process's whole log.
+        let grant = self.reports.as_ref().filter(|_| full).map(|reports| {
+            let (server, user) = admission::split_scope(scope);
+            reports.mint_grant(server, user, self.now_ms())
+        });
         let parts = diagnostics::parts(&self.diagnostics_text(full));
         let count = parts.len() as u32;
         let frames: Vec<String> = parts
@@ -853,13 +955,34 @@ impl App {
     /// Register a socket's outgoing channel with its scope's room before the
     /// room hears about it, so nothing it sends is lost. Loads the replica
     /// (if any) off the lock.
-    async fn attach_sender(&self, scope: &str, peer: &PeerId, tx: mpsc::UnboundedSender<Message>) {
+    /// Attach a socket to the scope's room (opening it from disk if need
+    /// be). `false`: its address already has [`UNADMITTED_PER_ADDRESS`]
+    /// sockets waiting to be admitted to that room.
+    async fn attach_sender(
+        &self,
+        scope: &str,
+        peer: &PeerId,
+        ip: IpAddr,
+        tx: mpsc::UnboundedSender<Message>,
+    ) -> bool {
+        let attach = |state: &mut RoomState, tx: mpsc::UnboundedSender<Message>| {
+            let waiting = state
+                .addresses
+                .iter()
+                .filter(|(p, a)| **a == ip && state.room.member_device(p).is_none())
+                .count();
+            if waiting >= UNADMITTED_PER_ADDRESS {
+                return false;
+            }
+            state.senders.insert(peer.clone(), tx);
+            state.addresses.insert(peer.clone(), ip);
+            true
+        };
         loop {
             if let Some(room) = self.room(scope) {
                 let mut state = room.lock();
                 if !state.closed {
-                    state.senders.insert(peer.clone(), tx);
-                    return;
+                    return attach(&mut state, tx);
                 }
                 // It closed under us: open it again (from disk).
                 drop(state);
@@ -884,8 +1007,17 @@ impl App {
                 .clone();
             let mut state = room.lock();
             if !state.closed {
-                state.senders.insert(peer.clone(), tx);
-                return;
+                let attached = attach(&mut state, tx);
+                if !attached && state.senders.is_empty() {
+                    // Nobody else is in the room we opened for it.
+                    state.closed = true;
+                    drop(state);
+                    let mut rooms = self.rooms.lock();
+                    if rooms.get(scope).is_some_and(|r| Arc::ptr_eq(r, &room)) {
+                        rooms.remove(scope);
+                    }
+                }
+                return attached;
             }
         }
     }
@@ -911,19 +1043,18 @@ impl App {
         let mut cfg = RoomConfig::new(scope.to_string());
         cfg.max_members = self.args.max_members;
         cfg.analysis_store = self.analysis.is_some();
-        cfg.auth = RoomAuth::Identity {
+        cfg.auth = RoomAuth::Psk {
             device_id: COORDINATOR_ID.into(),
-            secret: self.identities.secret().clone(),
+            psk: auth::join_psk(&self.join_key, scope),
         };
+        cfg.accept_credentials = self.navidrome.is_some();
         debug!(scope, restored = replica.is_some(), "room opened");
-        let mut room = Room::new(cfg, Arc::new(WallClock), RealReducer::shared(), replica);
-        if let Some(shared) = self.identities.shared(scope) {
-            let _ = room.set_identity(shared);
-        }
+        let room = Room::new(cfg, Arc::new(WallClock), RealReducer::shared(), replica);
         RoomState {
             room,
             closed: false,
             senders: HashMap::new(),
+            addresses: HashMap::new(),
             dirty: false,
             touched: false,
             last_saved: Instant::now(),
@@ -932,21 +1063,22 @@ impl App {
 
     /// Feed one input to a scope's room and perform its outputs. A room that
     /// is not open (never opened, or already closed) ignores the input: a
-    /// stray `Disconnected` must not resurrect one from disk.
-    fn drive(&self, scope: &str, input: RoomInput) {
+    /// stray `Disconnected` must not resurrect one from disk. Returns the
+    /// credentials the room wants checked.
+    fn drive(&self, scope: &str, input: RoomInput) -> Vec<(PeerId, String, Credential)> {
         let disconnected = match &input {
             RoomInput::Disconnected(p) => Some(p.clone()),
             _ => None,
         };
         let mut to_save: Option<ReplicaState> = None;
-        let mut identity_changed = None;
+        let mut to_verify = vec![];
         {
             let Some(room) = self.room(scope) else {
-                return;
+                return to_verify;
             };
             let mut state = room.lock();
             if state.closed {
-                return;
+                return to_verify;
             }
             let outs = state.room.handle(input);
             for o in outs {
@@ -962,32 +1094,23 @@ impl App {
                         }
                     }
                     RoomOutput::Close(peer) => {
+                        state.addresses.remove(&peer);
                         if let Some(tx) = state.senders.remove(&peer) {
                             let _ = tx.send(Message::Close(None));
                         }
                     }
-                    RoomOutput::IdentityChanged => {
-                        identity_changed = state.room.identity().cloned();
-                    }
-                    // A pairing join no member offered: nobody here can answer it.
-                    RoomOutput::PairJoin { peer, .. } => {
-                        if let Some(tx) = state.senders.remove(&peer) {
-                            let refuse = WireMessage::new(Msg::Refuse {
-                                reason: RefuseReason::Unauthorised,
-                                message: "The inviting device isn't connected to this coordinator. Open Hocket on it and try again.".into(),
-                            });
-                            if let Ok(t) = refuse.encode() {
-                                let _ = tx.send(Message::Text(t.into()));
-                            }
-                            let _ = tx.send(Message::Close(None));
-                        }
-                    }
+                    RoomOutput::Verify {
+                        peer,
+                        device_id,
+                        credential,
+                    } => to_verify.push((peer, device_id, credential)),
                     RoomOutput::ReplicaChanged => state.dirty = true,
                     RoomOutput::ReplicaTouched => state.touched = true,
                 }
             }
             if let Some(p) = disconnected {
                 state.senders.remove(&p);
+                state.addresses.remove(&p);
             }
             let now = Instant::now();
             if state.senders.is_empty() {
@@ -1008,9 +1131,7 @@ impl App {
         if let Some(replica) = to_save {
             self.save_off_lock(scope, replica);
         }
-        if let Some(shared) = identity_changed {
-            self.identities.update(scope, shared, self.now_ms());
-        }
+        to_verify
     }
 
     /// The write-ordering slot for a scope.
@@ -1088,6 +1209,12 @@ impl App {
             .is_some_and(|r| r.lock().room.has_member(device_id))
     }
 
+    /// The device a socket was admitted to the scope's room as.
+    fn member_device(&self, scope: &str, peer: &str) -> Option<String> {
+        self.room(scope)
+            .and_then(|r| r.lock().room.member_device(peer).map(str::to_string))
+    }
+
     /// The scope's current transport lease owner, if the room is open.
     pub fn live_owner(&self, scope: &str) -> Option<String> {
         self.room(scope).and_then(|r| r.lock().room.live_owner())
@@ -1159,42 +1286,9 @@ async fn ws_upgrade(
     ws.max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
-            handle_socket(socket, app.clone()).await;
+            handle_socket(socket, app.clone(), ip).await;
             app.admission.lock().release(ip);
         })
-}
-
-/// What `hocket-coordinator pair` prints: the code, how long it's good
-/// for, and a QR code (of the `hocket://claim` link when the URL is known,
-/// else of the code).
-pub fn pair_text(claim: &identities::Claim, url: Option<&str>, minutes: u64) -> String {
-    let payload = match url {
-        Some(u) => format!(
-            "hocket://claim?url={}&code={}",
-            url::form_urlencoded::byte_serialize(u.as_bytes()).collect::<String>(),
-            claim.code
-        ),
-        None => claim.code.clone(),
-    };
-    let qr = qrcode::QrCode::new(payload.as_bytes())
-        .map(|c| {
-            c.render::<qrcode::render::unicode::Dense1x2>()
-                .dark_color(qrcode::render::unicode::Dense1x2::Light)
-                .light_color(qrcode::render::unicode::Dense1x2::Dark)
-                .build()
-        })
-        .unwrap_or_default();
-    let mut out = format!(
-        "Claim code: {}\nGood for {minutes} minutes. In Hocket: Settings → Connect → Coordinator → Claim, then scan this or type the code{}.\n\n",
-        claim.code,
-        if url.is_some() { "" } else { " and this coordinator's address" }
-    );
-    out.push_str(&qr);
-    out.push('\n');
-    if url.is_some() {
-        out.push_str(&format!("{payload}\n"));
-    }
-    out
 }
 
 /// Send one frame on a socket's outgoing channel.
@@ -1217,11 +1311,10 @@ fn refuse_frame(tx: &mpsc::UnboundedSender<Message>, reason: RefuseReason, messa
     );
 }
 
-/// One socket. The first frame names an identity this coordinator admitted
-/// (a `Challenge` to join its room, a `PairJoin` for a device being paired
-/// into it), or claims the coordinator or redeems an invite. After that
-/// everything goes to that identity's room.
-async fn handle_socket(socket: WebSocket, app: Arc<App>) {
+/// One socket. The first frame is a `Challenge` naming the room's scope;
+/// after that everything goes to that room, which admits the socket once it
+/// proved the join key (or its login checked out, [`App::verify`]).
+async fn handle_socket(socket: WebSocket, app: Arc<App>, ip: IpAddr) {
     app.connections.fetch_add(1, Ordering::Relaxed);
     let peer = app.next_peer();
     let (mut sink, mut stream) = socket.split();
@@ -1236,11 +1329,9 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>) {
         let _ = sink.close().await;
     });
 
-    // The identity whose room this socket is in.
+    // The room this socket is in.
     let mut scope: Option<String> = None;
     let mut last_diagnostics: Option<Instant> = None;
-    // The device its Hello named (a member once the room admitted it).
-    let mut hello_device: Option<String> = None;
     let mut analysis_budget = AnalysisBudget::default();
     loop {
         let limit = if scope.is_some() {
@@ -1278,65 +1369,37 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>) {
             }
         };
         let current_scope = match (&scope, &msg.msg) {
-            (None, Msg::CoordClaim { code, sync }) => {
-                let result = app.identities.claim(code, (**sync).clone(), app.now_ms());
-                answer_admission(&app, &tx, result, true);
-                break;
-            }
-            (None, Msg::CoordRedeem { code, sync }) => {
-                let result = app.identities.redeem(code, (**sync).clone(), app.now_ms());
-                answer_admission(&app, &tx, result, false);
-                break;
-            }
-            (
-                None,
-                Msg::Challenge {
-                    identity: Some(id), ..
+            (None, Msg::Challenge { scope: Some(s), .. }) => {
+                if s.is_empty() || s.len() > admission::SCOPE_MAX {
+                    refuse_frame(&tx, RefuseReason::Unauthorised, "bad scope");
+                    break;
                 }
-                | Msg::PairJoin { identity: id, .. },
-            ) => {
-                if !app.identities.is_admitted(id) {
-                    // Debug, not info: anyone can name an identity.
-                    debug!(peer, "unknown identity");
+                let s = s.clone();
+                if !app.attach_sender(&s, &peer, ip, tx.clone()).await {
+                    debug!(peer, %ip, "too many unadmitted sockets from this address");
                     refuse_frame(
                         &tx,
-                        RefuseReason::Unauthorised,
-                        "This coordinator doesn't know your identity. Claim it with a code from `hocket-coordinator pair`, or ask its owner for an invite.",
+                        RefuseReason::Full,
+                        "too many connections from this address",
                     );
                     break;
                 }
-                if matches!(msg.msg, Msg::PairJoin { .. }) && !app.rooms.lock().contains_key(id) {
-                    refuse_frame(
-                        &tx,
-                        RefuseReason::Unauthorised,
-                        "The inviting device isn't connected to this coordinator. Open Hocket on it and try again.",
-                    );
-                    break;
-                }
-                let s = id.clone();
                 scope = Some(s.clone());
-                app.attach_sender(&s, &peer, tx.clone()).await;
                 app.drive(&s, RoomInput::Connected(peer.clone()));
                 s
             }
             (None, other) => {
-                debug!(peer, msg = other.name(), "first frame names no identity");
+                debug!(peer, msg = other.name(), "first frame names no scope");
                 refuse_frame(&tx, RefuseReason::Unauthorised, "challenge first");
                 break;
             }
             (Some(s), _) => s.clone(),
         };
-        if let Msg::Hello { device, .. } = &msg.msg {
-            hello_device = Some(device.id.clone());
-        }
-        let member = || {
-            hello_device
-                .as_deref()
-                .is_some_and(|d| app.has_member(&current_scope, d))
-        };
+        // The device this socket was admitted as: never what a frame says.
+        let member = || app.member_device(&current_scope, &peer);
         match &msg.msg {
             Msg::DiagnosticsRequest { request_id, from } => {
-                let admitted = app.has_member(&current_scope, from);
+                let admitted = member().is_some_and(|d| d == *from);
                 let too_soon = last_diagnostics.is_some_and(|t| {
                     t.elapsed().as_secs_f64() * 1000.0 < diagnostics::REQUEST_INTERVAL_MS
                 });
@@ -1347,7 +1410,7 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>) {
             }
             Msg::AnalysisFetch { .. } | Msg::AnalysisUpload { .. } => {
                 // The coordinator's own business: never relayed. Only for an admitted member.
-                if member() && analysis_budget.take(Instant::now()) {
+                if member().is_some() && analysis_budget.take(Instant::now()) {
                     match msg.msg {
                         Msg::AnalysisFetch { wants } => app.answer_analysis_fetch(&tx, wants).await,
                         Msg::AnalysisUpload { records } => app.take_analysis_upload(records).await,
@@ -1358,41 +1421,23 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>) {
                 }
                 continue;
             }
-            Msg::CoordYtmSignIn { .. } | Msg::CoordYtmQuery => {
-                // The owner identity's members only; never relayed.
-                if member() && app.identities.is_owner(&current_scope) {
-                    let sign_in = match &msg.msg {
-                        Msg::CoordYtmSignIn { envelope } => Some(envelope.clone()),
-                        _ => None,
-                    };
-                    app.answer_ytm(&tx, sign_in).await;
-                } else {
-                    debug!(peer, "YouTube Music analysis request from a non-owner");
-                }
-                continue;
-            }
-            Msg::CoordInviteCreate | Msg::CoordInviteRevoke { .. } | Msg::CoordInviteList => {
-                // The owner identity's members only; never relayed.
-                if member() {
-                    let now = app.now_ms();
-                    let created = match &msg.msg {
-                        Msg::CoordInviteCreate => app.identities.create_invite(&current_scope, now),
-                        Msg::CoordInviteRevoke { code } => {
-                            app.identities.revoke_invite(&current_scope, code);
-                            None
-                        }
-                        _ => None,
-                    };
-                    match app.identities.invites(&current_scope, now) {
-                        Some(invites) => send_frame(&tx, Msg::CoordInvites { invites, created }),
-                        None => debug!(peer, "invite request from a guest identity"),
-                    }
-                }
-                continue;
-            }
             _ => {}
         }
-        app.drive(&current_scope, RoomInput::Message(peer.clone(), msg));
+        let to_verify = app.drive(&current_scope, RoomInput::Message(peer.clone(), msg));
+        for (p, device_id, credential) in to_verify {
+            let verdict = app.verify(&current_scope, credential, ip).await;
+            if verdict.is_ok() {
+                info!(scope = %current_scope, peer = %p, "login verified");
+            }
+            app.drive(
+                &current_scope,
+                RoomInput::Verified {
+                    peer: p,
+                    device_id,
+                    verdict,
+                },
+            );
+        }
         if !app
             .room(&current_scope)
             .is_some_and(|r| r.lock().senders.contains_key(&peer))
@@ -1410,29 +1455,6 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>) {
         writer.abort();
     }
     app.connections.fetch_sub(1, Ordering::Relaxed);
-}
-
-/// The answer to a claim or a redemption; the socket closes after it.
-fn answer_admission(
-    app: &App,
-    tx: &mpsc::UnboundedSender<Message>,
-    result: Result<(), identities::AdmitError>,
-    owner: bool,
-) {
-    match result {
-        Ok(()) => send_frame(
-            tx,
-            Msg::CoordAdmitted {
-                keys: app.identities.keys(),
-                owner,
-            },
-        ),
-        Err(e) => {
-            debug!(error = %e, "admission refused");
-            refuse_frame(tx, RefuseReason::Unauthorised, &e.to_string());
-        }
-    }
-    let _ = tx.send(Message::Close(None));
 }
 
 /// The JSON a batch of records may take in one `AnalysisRecords` frame:
@@ -1589,9 +1611,12 @@ mod tests {
     async fn a_busy_room_does_not_block_the_others() {
         let app = App::new(Args::for_tests()).unwrap();
         let (tx, _rx) = mpsc::unbounded_channel();
-        app.attach_sender("busy", &"p1".to_string(), tx.clone())
-            .await;
-        app.attach_sender("other", &"p2".to_string(), tx).await;
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        assert!(
+            app.attach_sender("busy", &"p1".to_string(), ip, tx.clone())
+                .await
+        );
+        assert!(app.attach_sender("other", &"p2".to_string(), ip, tx).await);
         let busy = app.room("busy").unwrap();
         let _held = busy.lock();
         let app2 = app.clone();
@@ -1716,6 +1741,40 @@ mod tests {
         assert_eq!(
             adm.try_admit(b, &args, t0),
             Err(Refused::TooManyConnections)
+        );
+    }
+
+    /// `--analysis-user` with `--navidrome-url` runs the worker against that
+    /// server (its priority queue keyed by it); `--analysis-server` wins;
+    /// `--navidrome-url` alone runs no worker.
+    #[test]
+    fn the_worker_server_defaults_to_the_navidrome_url() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec![
+                "hocket-coordinator",
+                "--navidrome-url",
+                "https://music.example",
+            ];
+            argv.extend_from_slice(extra);
+            Args::try_parse_from(argv).expect("parses")
+        };
+        let queue_of = |args: Args| {
+            App::new(args)
+                .unwrap()
+                .worker_priority()
+                .map(|q| q.push(&worker::provider_of("https://music.example"), ["t1"]))
+        };
+        assert_eq!(queue_of(parse(&[])), None);
+        assert_eq!(queue_of(parse(&["--analysis-user", "worker"])), Some(1));
+        assert_eq!(
+            queue_of(parse(&[
+                "--analysis-user",
+                "worker",
+                "--analysis-server",
+                "http://navidrome:4533"
+            ])),
+            Some(0),
+            "keyed by --analysis-server"
         );
     }
 

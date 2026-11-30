@@ -851,3 +851,56 @@ fn home_sections_and_library_pins_validate() {
         r#"[{"kind":"album","id":"x"},{"kind":"playlist","id":"x"}]"#
     ));
 }
+
+/// Logout: the synced settings that name the account's things lose them and yield to the next
+/// account's room; the rest stay as they were.
+#[test]
+fn a_logout_forgets_the_accounts_ids_in_settings() {
+    let store = MemoryStore::default();
+    let mut s = Settings::load(&store).unwrap();
+    s.set_json(
+        keys::LIBRARY_PINS,
+        r#"[{"kind":"album","id":"a1","tap":"open"}]"#,
+        5.0,
+    )
+    .unwrap();
+    let mut autoplay: AutoplaySettings =
+        serde_json::from_value(s.get(keys::AUTOPLAY_SETTINGS)).unwrap();
+    autoplay.filter_id = Some("f1".into());
+    autoplay.seed_window = 7;
+    s.set_typed(keys::AUTOPLAY_SETTINGS, &autoplay, 5.0)
+        .unwrap();
+    s.set_json(
+        keys::HOME_SECTIONS,
+        r#"[{"id":"rediscover","on":true},{"id":"shelf:UCme/mixes","on":false},{"id":"shelf:hocket/new","on":true}]"#,
+        5.0,
+    )
+    .unwrap();
+    s.set_json(keys::DISPLAY_PLAYER_RATING, "true", 5.0)
+        .unwrap();
+
+    let mut changed = s.forget_account_ids();
+    changed.sort();
+    assert_eq!(
+        changed,
+        vec![
+            keys::AUTOPLAY_SETTINGS,
+            keys::HOME_SECTIONS,
+            keys::LIBRARY_PINS
+        ]
+    );
+    assert!(!s.is_set(keys::LIBRARY_PINS));
+    let after: AutoplaySettings = s.get_typed(keys::AUTOPLAY_SETTINGS).unwrap();
+    assert_eq!(after.filter_id, None);
+    assert_eq!(after.seed_window, 7, "the preference stays");
+    assert_eq!(s.setting(keys::AUTOPLAY_SETTINGS).unwrap().updated_at, 0.0);
+    assert_eq!(
+        s.get(keys::HOME_SECTIONS),
+        json!([{"id":"rediscover","on":true},{"id":"shelf:hocket/new","on":true}])
+    );
+    assert_eq!(
+        s.setting(keys::DISPLAY_PLAYER_RATING).unwrap().updated_at,
+        5.0
+    );
+    assert!(s.forget_account_ids().is_empty(), "once");
+}

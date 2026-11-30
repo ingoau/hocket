@@ -55,7 +55,7 @@ class CoreClientShutdownTest {
         runCurrent()
         client.requestSnapshot()
         runCurrent()
-        val serverId = client.server.value!!.id
+        val serverId = client.account.value!!.id
         assertTrue("answers while running", client.query(Queries.albums(serverId, Page(0u, 10u), SortOrder.Default)) is QueryResult.Albums)
 
         core.close()
@@ -90,7 +90,7 @@ class CoreClientShutdownTest {
             override fun close() = Unit
         }
         val client = CoreClient(core, backgroundScope)
-        val pending = async { client.query(Query.Accounts) }
+        val pending = async { client.query(Query.Account) }
         runCurrent()
         pending.cancel()
         runCurrent()

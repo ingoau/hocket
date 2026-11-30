@@ -63,6 +63,7 @@ function setup(coreOverrides: Partial<{ dispatch: (c: Command) => void; query: (
     artwork: artwork as never,
     meta: () => ({}) as never,
     credentialStorage: async () => "os",
+    loginProblem: async () => undefined,
     onCommand,
     onVisibilityReport: vi.fn(),
     onNetworkReport: vi.fn(),
@@ -208,14 +209,14 @@ describe("ipc", () => {
     await expect(handlers.get(IPC.configExport)!(ours, "[]")).rejects.toThrow("rejected");
   });
 
-  it("config import adds each server carried in the file, then imports the document without the secrets", async () => {
+  it("config import signs in to the server carried in the file, then imports the document without the secrets", async () => {
     const { dispatch } = setup();
     dialogs.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: ["/home/u/cfg.json"] });
     fsMock.readFile.mockResolvedValue(JSON.stringify({ version: 1, servers: [{ id: "s1", url: "https://a.example", username: "alice", name: "A" }], secrets: { "server:s1:password": "pw" } }));
     dialogs.showMessageBox.mockResolvedValue({ response: 0 });
     expect(await handlers.get(IPC.configImport)!(ours)).toBe(true);
     expect(dispatch.mock.calls.map((c) => c[0])).toEqual([
-      { type: "addAccount", data: { setup: { type: "navidrome", data: { url: "https://a.example", username: "alice", password: "pw", name: "A" } } } },
+      { type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://a.example", username: "alice", password: "pw", name: "A" } } } },
       { type: "importConfig", data: { document: JSON.stringify({ version: 1, servers: [{ id: "s1", url: "https://a.example", username: "alice", name: "A" }] }) } },
     ]);
     dialogs.showMessageBox.mockResolvedValue({ response: 1 });
@@ -223,6 +224,29 @@ describe("ipc", () => {
     fsMock.readFile.mockResolvedValue("garbage");
     expect(await handlers.get(IPC.configImport)!(ours)).toBe(false);
     expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("config import while signed in signs in again only for the same account, and says when it won't", async () => {
+    const file = JSON.stringify({ version: 1, servers: [{ id: "s1", url: "https://a.example", username: "alice", name: "A" }], secrets: { "server:s1:password": "pw" } });
+    const signedIn = (id: string, kind: "navidrome" | "youtubeMusic" = "navidrome") => async (q: Query) => (q.type === "account" ? ({ type: "account", data: { id, kind, name: "Home" } } as unknown as QueryResult) : ({ type: "unit" } as unknown as QueryResult));
+    dialogs.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: ["/home/u/cfg.json"] });
+    fsMock.readFile.mockResolvedValue(file);
+    dialogs.showMessageBox.mockResolvedValue({ response: 0 });
+    const { accountIdFor } = await import("./account-id");
+    // The same account: a sign-in with the file's password (re-authentication), then the settings.
+    let { dispatch } = setup({ query: signedIn(accountIdFor("https://a.example", "alice")) });
+    dialogs.showMessageBox.mockClear();
+    expect(await handlers.get(IPC.configImport)!(ours)).toBe(true);
+    expect(dispatch.mock.calls.map((c) => c[0].type)).toEqual(["signIn", "importConfig"]);
+    expect(dialogs.showMessageBox.mock.calls[0]![1].detail).toContain("sign in to it again");
+    // Another Navidrome account, or YouTube Music: no sign-in the core would refuse, and the dialog says so.
+    for (const query of [signedIn("0123456789abcdef"), signedIn("UCme", "youtubeMusic")]) {
+      ({ dispatch } = setup({ query }));
+      dialogs.showMessageBox.mockClear();
+      expect(await handlers.get(IPC.configImport)!(ours)).toBe(true);
+      expect(dispatch.mock.calls.map((c) => c[0].type)).toEqual(["importConfig"]);
+      expect(dialogs.showMessageBox.mock.calls[0]![1].detail).toContain("Log out first");
+    }
   });
   it("diagnostics: refuses strangers, previews the newest lines, and writes only where main decides", async () => {
     const { query } = setup({ query: async () => ({ type: "text", data: "core says hi" }) as QueryResult });

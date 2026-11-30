@@ -10,13 +10,14 @@ from colliding.
 Cargo.toml                    workspace
 crates/hocket-core/           the shared Rust core (library)
   src/api.rs                  THE CONTRACT: commands, queries, events, documents (typeshare)
-  src/core.rs                 the actor that owns every subsystem
+  src/core/                   the actor that owns every subsystem (state, handlers, queries)
   src/session/                session document, queue reducer, history, saved queues
   src/undo/                   undo stack, command objects with inverses
   src/actions/                action registry
-  src/connect/                Connect protocol: wire, clock sync, lease/epoch, election, discovery, handoff, replica
+  src/connect/                Connect protocol: wire, room auth (PSK/HMAC), clock sync, lease/epoch, election, discovery, handoff, replica
   src/sim/                    deterministic simulation harness (feature "sim")
-  src/provider/               Provider trait (source-neutral music service), NavidromeProvider, ProviderSet
+  src/provider/               Provider trait (source-neutral music service), NavidromeProvider
+  src/ytm/                    YouTube Music provider (InnerTube client, stream resolution, auth cookies)
   src/subsonic/               Subsonic/OpenSubsonic/Navidrome client, auth, capability probe
   src/db/                     SQLite mirror, migrations, library sync, queries
   src/outbox/                 durable mutations, retry, conflict, scrobbler
@@ -30,7 +31,7 @@ crates/hocket-core/           the shared Rust core (library)
   src/stats/                  listening stats
   src/audio/                  PlaybackBackend seam, native backend (Symphonia+cpal), DSP, external bridge
   src/media_session/          MediaSessionAdapter seam, state derivation
-crates/hocket-coordinator/    headless binary: relay + replica (axum websocket)
+crates/hocket-coordinator/    headless binary: relay + replica per account room (axum websocket), reports, AutoMix store
 crates/hocket-android/        UniFFI cdylib: JSON in/out + event callback
 crates/hocket-node/           napi-rs addon: JSON in/out + event callback
 android/                      Gradle project (Kotlin, Compose, Material 3 Expressive, Media3)
@@ -71,9 +72,11 @@ files are gitignored and produced by the build.
 
 ## The actor
 
-`Core` (in `core.rs`) owns: a tokio runtime (or borrows one), the session
+`Core` (in `core/`) owns: a tokio runtime (or borrows one), the session
 subsystem, the undo stack, the action registry, the Connect engine, the
-account registry (a provider per account), the SQLite mirror, outbox, job queue, downloads,
+install's one account (`Option<Account>`, with its one `Arc<dyn Provider>`:
+Navidrome or YouTube Music; `Command::SignIn` / `SignOut`, where signing out
+wipes everything account-scoped and keeps device settings), the SQLite mirror, outbox, job queue, downloads,
 caches, filters, autoplay, settings, stats, the playback backend and the
 media-session state. The actor loop receives `Command`s on an unbounded
 channel and handles them sequentially; long work is spawned onto the runtime
@@ -104,9 +107,11 @@ that the harness can swap for an in-memory implementation.
   crate) is the `MediaSessionAdapter`, fed by `Event::MediaSession`. The React
   renderer talks to main over a typed IPC bridge (`window.hocket.dispatch`,
   `query`, `onEvent`). No business logic in the renderer beyond view state.
-- Coordinator: `hocket-coordinator` runs `Core` with `AudioMode::None` and
-  `coordinator_listen` set; it never holds credentials and verifies clients by
-  proxying a Subsonic `ping`.
+- Coordinator: `hocket-coordinator` runs one Connect `Room` per account (its
+  scope: a Navidrome login or a YouTube Music channel) and plays no audio. It
+  admits devices that hold its join key and, with `--navidrome-url`, Navidrome
+  devices whose login one proxied Subsonic `ping` accepts; it never keeps a
+  credential.
 
 ## Conventions
 
@@ -151,16 +156,21 @@ cd android && ./gradlew testDebugUnitTest assembleDebug :app:lintDebug   # ANDRO
 scripts/build-pebble.sh                          # pebble build -> pebble/build/android-assets/hocket.pbw, bundled by the next APK build
 cd pebble && HOCKET_DEMO=1 pebble build          # sample data, for emulator screenshots without a phone
 
-# Coordinator
-cargo run -p hocket-coordinator -- --listen 0.0.0.0:8790 --data-dir /var/lib/hocket
-# … claim it: prints a short-lived code and QR; the first device to enter it owns the coordinator
-# (its devices get the whole log in developer diagnostics, and can invite other identities)
+# Coordinator. --navidrome-url also admits that server's logins (one proxied ping, no join key needed);
+# --diagnostics-user names the coordinator's owner (repeatable: a Navidrome user, or ytm:<channelId>),
+# whose devices get its whole log in developer diagnostics and may save reports
+cargo run -p hocket-coordinator -- --listen 0.0.0.0:8790 --data-dir /var/lib/hocket \
+  --navidrome-url https://music.example.net --diagnostics-user ann
+# … print the join link (hocket://coordinator?url=…&key=…, text + QR; the key is <data-dir>/join-key).
+# A device that opens or scans it is admitted to its own account's room; YouTube Music devices need it
 cargo run -p hocket-coordinator -- --data-dir /var/lib/hocket pair --url wss://coordinator.example.net/ws
-# … the owner's devices can save reports there (docs/reports.md); read them with
+# … the owner's devices can save reports there (docs/reports.md); read them on the host with
 cargo run -p hocket-coordinator -- --data-dir /var/lib/hocket reports list
-# … and analyse the library for AutoMix with a dedicated non-admin account (docs/automix.md → Coordinator worker)
+# … analyse the library for AutoMix with a dedicated non-admin account (docs/automix.md → Coordinator worker);
+# the worker runs on --navidrome-url unless --analysis-server names another URL. --analysis-ytm analyses
+# YouTube Music tracks on demand, signed in with --analysis-ytm-cookies FILE (a Cookie header) when given
 HOCKET_ANALYSIS_PASSWORD=… cargo run --release -p hocket-coordinator -- --data-dir /var/lib/hocket \
-  --analysis-server https://music.example.net --analysis-user hocket-analysis
+  --navidrome-url https://music.example.net --analysis-user hocket-analysis --analysis-ytm
 ```
 
 Linux builds of the core need `libasound2-dev` (cpal). The desktop app's OS media
@@ -175,12 +185,17 @@ session needs a D-Bus session bus on Linux; without one it logs and continues.
   real engines and reducers through scripted and randomised multi-device
   scenarios with invariants checked after every event.
 - `crates/hocket-core/tests/actor_*.rs` drive full `Core` instances
-  (`Core::new_for_test`) with a scripted backend, a fake Navidrome and virtual
-  time: playback, undo, saved queues, scrobbling, sync, search, ratings via the
-  outbox, filters, lyrics, settings, downloads, and two cores over an in-memory
-  LAN doing a handoff.
-- `crates/hocket-coordinator/tests/handoff.rs` runs the real binary on an
-  ephemeral port with two engines over real WebSockets.
+  (`Core::new_for_test`) with a scripted backend, a fake Navidrome (or a fake
+  InnerTube transport for YouTube Music, `actor_ytm*.rs`) and virtual time:
+  playback, undo, saved queues, scrobbling, sync, search, ratings via the
+  outbox, filters, lyrics, settings, downloads, sign-in/sign-out
+  (`actor_servers.rs`), and two cores over an in-memory LAN doing a handoff.
+- `crates/hocket-coordinator/tests/` serve the real coordinator on an
+  ephemeral port over real WebSockets: admission by join key and by a fake
+  Navidrome `ping` (`hardening.rs`), handoff between two engines, diagnostics,
+  reports, the analysis store and both analysis workers (YouTube Music
+  against recorded InnerTube fixtures; `ytm_live.rs` is ignored, it needs the
+  network).
 - Desktop: vitest for renderer logic; Playwright Electron e2e against the
   FakeCore and against the native core with a fake Navidrome HTTP server.
 - Android: JVM tests for the seam, page cache, selection and lyrics cursor;

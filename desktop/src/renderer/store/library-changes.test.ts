@@ -39,6 +39,10 @@ describe("touches", () => {
   it("matches id-scoped changes to the view's own item", () => {
     expect(touches(topSongs, change(["artistTopSongs"], ["ar1"]))).toBe(true);
     expect(touches(topSongs, change(["artistTopSongs"], ["ar2"]))).toBe(false);
+    const info = deps({ type: "artistInfo", data: { id: "ar1" } });
+    expect(touches(info, change(["externalInfo"], ["ar1"]))).toBe(true);
+    expect(touches(info, change(["externalInfo"], ["ar2"]))).toBe(false);
+    expect(touches(info, change(["tracks"], []))).toBe(false);
     const playlist = deps({ type: "playlistTracks", data: { id: "p1", page: { offset: 0, limit: 10 } } });
     expect(touches(playlist, change(["playlists", "playlist_tracks"], ["p1"]), () => [])).toBe(true);
     expect(touches(playlist, change(["playlists", "playlist_tracks"], ["p2"]), () => [])).toBe(false);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDeepLink, parseDeepLink } from "./deep-link";
+import { formatDeepLink, parseCoordinatorJoinLink, parseDeepLink } from "./deep-link";
 
 describe("deep links", () => {
   it("accepts the documented hosts with a single-segment id", () => {
@@ -27,26 +27,67 @@ describe("deep links", () => {
   });
 });
 
-describe("pairing and claim links", () => {
-  it("keeps a pairing invite whole", () => {
-    const text = "hocket://pair?d=eyJpZGVudGl0eSI6ImFiYyJ9_-x";
-    expect(parseDeepLink(text)).toEqual({ kind: "pair", data: "eyJpZGVudGl0eSI6ImFiYyJ9_-x" });
+describe("coordinator join links", () => {
+  const KEY = "0123456789abcdef".repeat(4);
+  const URL_ENC = "wss%3A%2F%2Fc.example%3A8443%2Fws";
+
+  it("reads a join link", () => {
+    const text = `hocket://coordinator?url=${URL_ENC}&key=${KEY}`;
+    expect(parseDeepLink(text)).toEqual({ kind: "coordinator", url: "wss://c.example:8443/ws", key: KEY });
+    expect(parseCoordinatorJoinLink(text)).toEqual({ kind: "coordinator", url: "wss://c.example:8443/ws", key: KEY });
     expect(formatDeepLink(parseDeepLink(text)!)).toBe(text);
   });
 
-  it("rejects a pairing link that isn't one", () => {
-    expect(parseDeepLink("hocket://pair")).toBeUndefined();
-    expect(parseDeepLink("hocket://pair?d=a%20b")).toBeUndefined();
-    expect(parseDeepLink("hocket://pair/x?d=eyJpZGVudGl0eSI6ImFiYyJ9")).toBeUndefined();
-    expect(parseDeepLink("hocket://setup?server=https%3A%2F%2Fx&user=ada")).toBeUndefined();
+  it("accepts the params in either order, an upper-case key and plain ws://", () => {
+    expect(parseDeepLink(`hocket://coordinator?key=${KEY.toUpperCase()}&url=ws%3A%2F%2F10.0.0.2%3A7000`)).toEqual({
+      kind: "coordinator",
+      url: "ws://10.0.0.2:7000",
+      key: KEY.toUpperCase(),
+    });
   });
 
-  it("reads a coordinator claim", () => {
-    const text = "hocket://claim?url=wss%3A%2F%2Fc.example%2Fws&code=ABCD-EFGH";
-    expect(parseDeepLink(text)).toEqual({ kind: "claim", url: "wss://c.example/ws", code: "ABCD-EFGH" });
-    expect(formatDeepLink(parseDeepLink(text)!)).toBe(text);
-    expect(parseDeepLink("hocket://claim?code=ABCD-EFGH")).toEqual({ kind: "claim", url: "", code: "ABCD-EFGH" });
-    expect(parseDeepLink("hocket://claim?url=https%3A%2F%2Fx&code=ABCD")).toBeUndefined();
-    expect(parseDeepLink("hocket://claim?url=wss%3A%2F%2Fx")).toBeUndefined();
+  it("decodes an encoded url, query and all", () => {
+    const url = "wss://c.example/ws?room=a&x=1";
+    expect(parseCoordinatorJoinLink(`hocket://coordinator?url=${encodeURIComponent(url)}&key=${KEY}`)?.url).toBe(url);
+  });
+
+  it("ignores extra params", () => {
+    expect(parseCoordinatorJoinLink(`hocket://coordinator?v=2&url=${URL_ENC}&name=home&key=${KEY}`)).toEqual({
+      kind: "coordinator",
+      url: "wss://c.example:8443/ws",
+      key: KEY,
+    });
+  });
+
+  it("rejects a link without a key or url", () => {
+    expect(parseDeepLink(`hocket://coordinator?url=${URL_ENC}`)).toBeUndefined();
+    expect(parseDeepLink(`hocket://coordinator?url=${URL_ENC}&key=`)).toBeUndefined();
+    expect(parseDeepLink(`hocket://coordinator?key=${KEY}`)).toBeUndefined();
+    expect(parseDeepLink("hocket://coordinator")).toBeUndefined();
+  });
+
+  it("rejects a bad key", () => {
+    expect(parseDeepLink(`hocket://coordinator?url=${URL_ENC}&key=${KEY.slice(1)}`)).toBeUndefined();
+    expect(parseDeepLink(`hocket://coordinator?url=${URL_ENC}&key=${KEY}0`)).toBeUndefined();
+    expect(parseDeepLink(`hocket://coordinator?url=${URL_ENC}&key=${"g".repeat(64)}`)).toBeUndefined();
+  });
+
+  it("rejects a url that isn't ws:// or wss://", () => {
+    expect(parseDeepLink(`hocket://coordinator?url=https%3A%2F%2Fc.example&key=${KEY}`)).toBeUndefined();
+    expect(parseDeepLink(`hocket://coordinator?url=wss%3A%2F%2F&key=${KEY}`)).toBeUndefined();
+    expect(parseDeepLink(`hocket://coordinator?url=c.example&key=${KEY}`)).toBeUndefined();
+  });
+
+  it("rejects the wrong scheme, host or a path", () => {
+    expect(parseDeepLink(`https://coordinator?url=${URL_ENC}&key=${KEY}`)).toBeUndefined();
+    expect(parseDeepLink(`hocket://claim?url=${URL_ENC}&key=${KEY}`)).toBeUndefined();
+    expect(parseDeepLink(`hocket://coordinator/x?url=${URL_ENC}&key=${KEY}`)).toBeUndefined();
+    expect(parseCoordinatorJoinLink("hocket://album/a1")).toBeUndefined();
+    expect(parseCoordinatorJoinLink("not a link")).toBeUndefined();
+  });
+
+  it("no longer reads pairing or claim links", () => {
+    expect(parseDeepLink("hocket://pair?d=eyJpZGVudGl0eSI6ImFiYyJ9_-x")).toBeUndefined();
+    expect(parseDeepLink("hocket://claim?url=wss%3A%2F%2Fc.example%2Fws&code=ABCD-EFGH")).toBeUndefined();
   });
 });

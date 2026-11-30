@@ -1,10 +1,13 @@
 //! SQLite mirror: schema, forward-only migrations, typed queries, library sync. Owner: core-server.
 //!
 //! Entry points:
-//! - [`Db::open`] / [`Db::open_in_memory`] — one connection, WAL, busy timeout,
-//!   migrations applied on open with the design's two policies (mirror tables
-//!   are a cache and get dropped+rebuilt when a migration fails; the
-//!   non-rebuildable tables get a file backup before any migration runs).
+//! - [`Db::open`] / [`Db::open_in_memory`] — one writer connection, WAL, busy
+//!   timeout, migrations applied on open with the design's two policies
+//!   (mirror tables are a cache and get dropped+rebuilt when a migration
+//!   fails; the non-rebuildable tables get a file backup before any
+//!   migration runs). A file database also gets a small pool of read
+//!   connections ([`Db::reader`]): WAL lets them read while the writer
+//!   writes, so a UI query never waits behind a long write.
 //! - [`Db::with_conn`] / [`Db::with_tx`] — serialised access for the typed
 //!   query layer in [`queries`] (tracks/albums/artists/genres/playlists, FTS
 //!   search, by-ids, upserts, play history) and [`saved_state`] get/set JSON.
@@ -16,7 +19,7 @@
 //! `WhereClause` lets that module hand over raw SQL against `tracks`.
 
 pub mod catalogue;
-pub mod links;
+pub mod local_saved;
 pub mod queries;
 pub mod restore_v10;
 pub mod sync;
@@ -39,7 +42,10 @@ use crate::util::{now_ms, Clock};
 /// Changes since are forward migrations on top, so a version-13 database
 /// keeps its listening history: 14 shares play history between devices; 15
 /// indexes bare ids; 16 records download failures; 17 keeps album resume
-/// points one row per album.
+/// points one row per album; 18 records the server file each download was
+/// fetched from; 19 drops dedup links and Mixed playlists and moves the
+/// Hocket library's saved songs into the local saved list; 20 keeps one
+/// account and drops the others' rows.
 pub const MIGRATIONS: &[(u32, &str, &str)] = &[
     (13, "0013_catalogue", include_str!("schema.sql")),
     (
@@ -62,10 +68,40 @@ pub const MIGRATIONS: &[(u32, &str, &str)] = &[
         "0017_album_resumes",
         include_str!("migrations/0017_album_resumes.sql"),
     ),
+    (
+        18,
+        "0018_pin_source_tags",
+        include_str!("migrations/0018_pin_source_tags.sql"),
+    ),
+    (
+        19,
+        "0019_local_saved",
+        include_str!("migrations/0019_local_saved.sql"),
+    ),
+    (
+        20,
+        "0020_single_account",
+        include_str!("migrations/0020_single_account.sql"),
+    ),
 ];
 
 /// Current schema version (the last migration number).
-pub const SCHEMA_VERSION: u32 = 17;
+pub const SCHEMA_VERSION: u32 = 20;
+
+/// `saved_state` keys a logout keeps: this device's own state, not the
+/// account's ([`Db::wipe_account_data`]). The version-10 restore's parked
+/// state and its retry are the account's: they go, and the restore is
+/// recorded as done so it never brings the old account back.
+pub const DEVICE_STATE_KEYS: &[&str] = &[
+    "settings",
+    "volumeSlider",
+    "volumeMuted",
+    "volume",
+    "storage:traffic",
+    "renderer_formats",
+    crate::core::handlers::connect_auth::JOIN_KEY_STATE,
+    crate::db::restore_v10::DONE_KEY,
+];
 
 /// Tables that are a cache of the server and may be dropped and re-synced.
 pub const MIRROR_TABLES: &[&str] = &[
@@ -77,14 +113,14 @@ pub const MIRROR_TABLES: &[&str] = &[
     "playlist_tracks",
     "capabilities",
     "image_cache",
-    "lyrics_cache",
-    "lyrics_search",
     "metadata_cache",
     "cache_entries",
     "catalogue",
 ];
 
 /// Tables that cannot be rebuilt from the server (backed up before migrating).
+/// Lyrics are fetched again on demand, but downloaded songs' lyrics must
+/// last offline (and stay searchable): a mirror rebuild keeps them.
 pub const DURABLE_TABLES: &[&str] = &[
     "accounts",
     "pins",
@@ -98,6 +134,9 @@ pub const DURABLE_TABLES: &[&str] = &[
     "settings",
     "filters",
     "automix_records",
+    "local_saved",
+    "lyrics_cache",
+    "lyrics_search",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -116,6 +155,10 @@ pub enum DbError {
     },
     #[error("database schema version {found} is newer than this build supports ({supported})")]
     TooNew { found: u32, supported: u32 },
+    /// A handle pinned to an account ([`Db::account_scoped`]) after a
+    /// logout: nothing it would write belongs to the account now here.
+    #[error("the account changed")]
+    AccountChanged,
     #[error("{0}")]
     Other(String),
 }
@@ -141,21 +184,47 @@ pub struct OpenReport {
     pub restore: Option<restore_v10::RestoreReport>,
 }
 
+/// Rows per statement or transaction in batched writes and chunked deletes:
+/// short enough that another writer never waits long for the connection.
+pub const CHUNK_ROWS: usize = 500;
+
+/// Read connections a file database keeps beside its writer.
+const READERS: usize = 2;
+
 struct Inner {
+    /// The writer (and every access of an in-memory database).
     conn: Mutex<Connection>,
+    /// Read-only connections (`query_only`); empty for an in-memory
+    /// database, whose reads then go to the writer.
+    readers: Vec<Mutex<Connection>>,
+    /// Round robin over `readers` when every one is busy.
+    next_reader: std::sync::atomic::AtomicUsize,
     path: Option<PathBuf>,
     random_seed: i64,
     open_report: OpenReport,
     /// Bumped on every row change to `tracks` (see [`Db::tracks_generation`]).
     tracks_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// Bumped on every row change to `cache_entries` (see
+    /// [`Db::cache_generation`]).
+    cache_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// Bumped by a logout, under the writer's lock ([`Db::account_epoch`]).
+    account_epoch: std::sync::atomic::AtomicU64,
+    /// Where `open` keeps the copies taken before a migration.
+    backup_dir: Option<PathBuf>,
 }
 
-/// Handle to the database. Cheap to clone; all access is serialised through
-/// one connection (SQLite has one writer anyway, and WAL gives readers no
-/// reason to block on it in practice at the sizes a music library has).
+/// Handle to the database. Cheap to clone. Writes are serialised through one
+/// connection (SQLite has one writer anyway). A handle from [`Db::reader`]
+/// runs its statements on a read connection instead: under WAL it reads the
+/// last committed state without waiting for the writer.
 #[derive(Clone)]
 pub struct Db {
     inner: Arc<Inner>,
+    /// This handle's statements go to a read connection.
+    read: bool,
+    /// The account epoch this handle belongs to ([`Db::account_scoped`]):
+    /// once a logout moves past it, its statements fail.
+    epoch: Option<u64>,
 }
 
 impl std::fmt::Debug for Db {
@@ -197,7 +266,21 @@ impl Db {
         configure(&conn)?;
         let report = migrate(&conn, Some(path), Some(backup_dir))?;
         sync_lyrics_index_on_open(&mut conn);
-        Ok(Self::wrap(conn, Some(path.to_path_buf()), report))
+        // Opened after the migration, so they see the current schema.
+        let mut readers = Vec::with_capacity(READERS);
+        for _ in 0..READERS {
+            match open_reader(path) {
+                Ok(r) => readers.push(Mutex::new(r)),
+                // Reads go to the writer instead: slower under load, still right.
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not open a database read connection");
+                    break;
+                }
+            }
+        }
+        let mut db = Self::wrap(conn, readers, Some(path.to_path_buf()), report);
+        Arc::get_mut(&mut db.inner).expect("just made").backup_dir = Some(backup_dir.to_path_buf());
+        Ok(db)
     }
 
     /// An in-memory database (tests).
@@ -206,29 +289,122 @@ impl Db {
         configure(&conn)?;
         let report = migrate(&conn, None, None)?;
         sync_lyrics_index_on_open(&mut conn);
-        Ok(Self::wrap(conn, None, report))
+        Ok(Self::wrap(conn, vec![], None, report))
     }
 
-    fn wrap(conn: Connection, path: Option<PathBuf>, open_report: OpenReport) -> Db {
+    fn wrap(
+        conn: Connection,
+        readers: Vec<Mutex<Connection>>,
+        path: Option<PathBuf>,
+        open_report: OpenReport,
+    ) -> Db {
         let random_seed = (now_ms() as i64) ^ 0x5DEE_CE66;
         let tracks_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let generation = tracks_generation.clone();
+        let cache_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (tracks, cache) = (tracks_generation.clone(), cache_generation.clone());
         conn.update_hook(Some(
-            move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
-                if table == "tracks" {
-                    generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| match table {
+                "tracks" => {
+                    tracks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }
+                "cache_entries" => {
+                    cache.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                _ => {}
             },
         ));
         Db {
             inner: Arc::new(Inner {
                 conn: Mutex::new(conn),
+                readers,
+                next_reader: std::sync::atomic::AtomicUsize::new(0),
                 path,
                 random_seed,
                 open_report,
                 tracks_generation,
+                cache_generation,
+                account_epoch: std::sync::atomic::AtomicU64::new(0),
+                backup_dir: None,
             }),
+            read: false,
+            epoch: None,
         }
+    }
+
+    /// A handle whose statements run on a read connection: it never waits
+    /// for the writer, and sees what was committed when each statement (or
+    /// [`with_tx`](Self::with_tx) block) starts. Writes through it fail
+    /// (`query_only`). An in-memory database has no read connections: the
+    /// handle uses the writer.
+    pub fn reader(&self) -> Db {
+        Db {
+            inner: self.inner.clone(),
+            read: true,
+            epoch: self.epoch,
+        }
+    }
+
+    /// Which account's data the database holds: bumped by every logout
+    /// ([`Db::bump_account_epoch`] before its files go, and
+    /// [`Db::wipe_account_data`]). Work that runs off the actor's loop
+    /// takes it when it starts and writes nothing once it moved on.
+    pub fn account_epoch(&self) -> u64 {
+        self.inner
+            .account_epoch
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A handle for work on the account signed in now (a sync, an artwork
+    /// fetch, a reconcile off the loop): after the next logout, its
+    /// [`with_conn`](Self::with_conn) and [`with_tx`](Self::with_tx) fail
+    /// with [`DbError::AccountChanged`]. The writer checks under its lock,
+    /// which a logout's bump takes too: a write lands before the logout
+    /// (and goes with the wipe) or not at all.
+    pub fn account_scoped(&self) -> Db {
+        self.in_account_epoch(self.account_epoch())
+    }
+
+    /// [`account_scoped`](Self::account_scoped) at an epoch taken earlier.
+    pub fn in_account_epoch(&self, epoch: u64) -> Db {
+        Db {
+            inner: self.inner.clone(),
+            read: self.read,
+            epoch: Some(epoch),
+        }
+    }
+
+    /// A logout begins: every [`account_scoped`](Self::account_scoped)
+    /// handle stops writing from here on.
+    pub fn bump_account_epoch(&self) {
+        let _writer = self.inner.conn.lock();
+        self.inner
+            .account_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The connection, locked, unless this handle's account is gone.
+    fn conn_checked(&self) -> DbResult<MutexGuard<'_, Connection>> {
+        let conn = self.conn();
+        match self.epoch {
+            Some(e) if e != self.account_epoch() => Err(DbError::AccountChanged),
+            _ => Ok(conn),
+        }
+    }
+
+    /// The connection this handle's statements use, locked.
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        let readers = &self.inner.readers;
+        if !self.read || readers.is_empty() {
+            return self.inner.conn.lock();
+        }
+        if let Some(free) = readers.iter().find_map(|r| r.try_lock()) {
+            return free;
+        }
+        let i = self
+            .inner
+            .next_reader
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        readers[i % readers.len()].lock()
     }
 
     /// Changes whenever a row of `tracks` is inserted, updated or deleted
@@ -237,6 +413,14 @@ impl Db {
     pub fn tracks_generation(&self) -> u64 {
         self.inner
             .tracks_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// [`tracks_generation`](Self::tracks_generation) for `cache_entries`:
+    /// what the stream cache's running byte total checks.
+    pub fn cache_generation(&self) -> u64 {
+        self.inner
+            .cache_generation
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
@@ -255,13 +439,13 @@ impl Db {
 
     /// Run a closure against the connection. Serialised.
     pub fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> DbResult<T>) -> DbResult<T> {
-        let conn = self.inner.conn.lock();
+        let conn = self.conn_checked()?;
         f(&conn)
     }
 
     /// Run a closure inside a transaction; commits on `Ok`, rolls back on `Err`.
     pub fn with_tx<T>(&self, f: impl FnOnce(&Transaction) -> DbResult<T>) -> DbResult<T> {
-        let mut conn = self.inner.conn.lock();
+        let mut conn = self.conn_checked()?;
         let tx = conn.transaction()?;
         let out = f(&tx)?;
         tx.commit()?;
@@ -270,7 +454,7 @@ impl Db {
 
     /// Raw guard for callers that need multiple statements without a transaction.
     pub fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.inner.conn.lock()
+        self.conn()
     }
 
     // -- saved_state --------------------------------------------------------
@@ -341,6 +525,65 @@ impl Db {
 
     // -- album_resumes --------------------------------------------------------
 
+    /// Move a scope's album resume records to another scope (a device's
+    /// state moving from its old identity to its account). Records the new
+    /// scope has already win.
+    /// Anonymous YouTube Music signed in to Google: the session's state
+    /// (the queue document, its position, the stash, snoozes, plays
+    /// awaiting a scrobble verdict and album resume points) moves from
+    /// scope `from` to `to`, in one transaction, replacing what `to` held.
+    /// What belongs to `from`'s room (its sync base, its play-log marks)
+    /// is dropped: `to` is another room.
+    pub fn move_session_state(&self, from: &str, to: &str, now: f64) -> DbResult<()> {
+        const MOVED: &[&str] = &["session", "position", "stash", "snooze", "pendingScrobbles"];
+        const DROPPED: &[&str] = &["connect", "playLogMarks"];
+        self.with_tx(|tx| {
+            for prefix in MOVED {
+                let old = format!("{prefix}:{from}");
+                let json: Option<String> = tx
+                    .query_row("SELECT json FROM saved_state WHERE key = ?1", [&old], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                let Some(mut json) = json else { continue };
+                if *prefix == "session" {
+                    // The document names its scope.
+                    let mut v: serde_json::Value = serde_json::from_str(&json)?;
+                    v["scope"] = serde_json::Value::String(to.to_string());
+                    json = v.to_string();
+                }
+                tx.execute(
+                    "INSERT OR REPLACE INTO saved_state(key, json, updated_at) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![format!("{prefix}:{to}"), json, now],
+                )?;
+                tx.execute("DELETE FROM saved_state WHERE key = ?1", [&old])?;
+            }
+            for prefix in DROPPED {
+                tx.execute(
+                    "DELETE FROM saved_state WHERE key = ?1",
+                    [format!("{prefix}:{from}")],
+                )?;
+            }
+            tx.execute("DELETE FROM album_resumes WHERE scope = ?1", [to])?;
+            tx.execute(
+                "UPDATE album_resumes SET scope = ?2 WHERE scope = ?1",
+                [from, to],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn rescope_album_resumes(&self, from: &str, to: &str) -> DbResult<()> {
+        self.with_conn(|c| {
+            c.execute(
+                "UPDATE OR IGNORE album_resumes SET scope = ?2 WHERE scope = ?1",
+                [from, to],
+            )?;
+            c.execute("DELETE FROM album_resumes WHERE scope = ?1", [from])?;
+            Ok(())
+        })
+    }
+
     /// A scope's album resume records (`crate::album_resume`), by album id. Rows that no
     /// longer parse are skipped.
     pub fn album_resumes_get(&self, scope: &str) -> DbResult<Vec<AlbumResumeEntry>> {
@@ -402,6 +645,97 @@ impl Db {
         })
     }
 
+    /// Logout: every table is recreated empty, carrying over only the
+    /// settings and this device's own `saved_state` rows
+    /// ([`DEVICE_STATE_KEYS`]). Dropping tables is quick however large the
+    /// library was; it is one transaction, so a crash leaves the old data
+    /// whole. Other connections see the new tables on their next statement.
+    ///
+    /// Nothing of the account stays behind: the account epoch moves on
+    /// (see [`Db::account_scoped`]), the version-10 restore is recorded as
+    /// done (its retry and parked state went with the rest), the file is
+    /// vacuumed (dropped pages still hold the old rows) and the copies
+    /// taken before migrations are deleted.
+    pub fn wipe_account_data(&self) -> DbResult<()> {
+        let conn = self.inner.conn.lock();
+        self.inner
+            .account_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // Not inside a transaction (it would be a no-op there).
+        conn.execute_batch("PRAGMA foreign_keys = OFF")?;
+        let result = (|| -> DbResult<()> {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            let out = (|| -> DbResult<()> {
+                let settings: Vec<(String, String, String, f64)> = {
+                    let mut st =
+                        conn.prepare("SELECT key, value, scope, updated_at FROM settings")?;
+                    let rows =
+                        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+                    rows.collect::<Result<_, _>>()?
+                };
+                let state: Vec<(String, String, f64)> = {
+                    let mut st = conn.prepare("SELECT key, json, updated_at FROM saved_state")?;
+                    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                    rows.collect::<Result<Vec<(String, String, f64)>, _>>()?
+                        .into_iter()
+                        .filter(|(k, _, _)| DEVICE_STATE_KEYS.contains(&k.as_str()))
+                        .collect()
+                };
+                drop_all_tables(&conn)?;
+                for (version, _, sql) in MIGRATIONS {
+                    conn.execute_batch(sql)?;
+                    conn.execute(
+                        "INSERT INTO schema_version(version, applied_at) VALUES (?1, ?2)",
+                        rusqlite::params![version, now_ms()],
+                    )?;
+                }
+                for (key, value, scope, at) in settings {
+                    conn.execute(
+                        "INSERT OR REPLACE INTO settings(key, value, scope, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                        rusqlite::params![key, value, scope, at],
+                    )?;
+                }
+                for (key, json, at) in state {
+                    conn.execute(
+                        "INSERT OR REPLACE INTO saved_state(key, json, updated_at) VALUES (?1, ?2, ?3)",
+                        rusqlite::params![key, json, at],
+                    )?;
+                }
+                conn.execute(
+                    "INSERT OR IGNORE INTO saved_state(key, json, updated_at) VALUES (?1, '{}', ?2)",
+                    rusqlite::params![restore_v10::DONE_KEY, now_ms()],
+                )?;
+                Ok(())
+            })();
+            match out {
+                Ok(()) => conn.execute_batch("COMMIT").map_err(Into::into),
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    Err(e)
+                }
+            }
+        })();
+        conn.execute_batch("PRAGMA foreign_keys = ON")?;
+        if result.is_ok() {
+            // The file is small now: rewriting it is quick, and the WAL
+            // (which held the old pages too) starts over.
+            if let Err(error) = conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);") {
+                tracing::warn!(%error, "vacuum after logout");
+            }
+            if let Some(dir) = &self.inner.backup_dir {
+                remove_backups(dir);
+            }
+        }
+        // No row hook fires for a dropped table.
+        self.inner
+            .tracks_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner
+            .cache_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        result
+    }
+
     /// Drop every mirror table's rows for a server (server removed / forced re-sync).
     pub fn clear_mirror(&self, server_id: &str) -> DbResult<()> {
         self.with_tx(|tx| {
@@ -444,6 +778,19 @@ fn configure(conn: &Connection) -> DbResult<()> {
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "cache_size", -16_000)?; // 16 MB
     Ok(())
+}
+
+/// A read connection to the (already migrated) database at `path`.
+fn open_reader(path: &Path) -> DbResult<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.pragma_update(None, "cache_size", -8_000)?; // 8 MB
+    Ok(conn)
 }
 
 fn current_version(conn: &Connection) -> rusqlite::Result<u32> {
@@ -507,7 +854,7 @@ fn migrate(
     let pending: Vec<_> = MIGRATIONS.iter().filter(|(v, _, _)| *v > from).collect();
     if pending.is_empty() {
         if path.is_some() {
-            report.restore = restore_v10::after_open(conn);
+            report.restore = after_open_restore(conn);
         }
         return Ok(report);
     }
@@ -572,9 +919,26 @@ fn migrate(
         }
     }
     if report.restore.is_none() && path.is_some() {
-        report.restore = restore_v10::after_open(conn);
+        report.restore = after_open_restore(conn);
     }
     Ok(report)
+}
+
+/// [`restore_v10::after_open`] on a database at the current version: a
+/// version-10 backup may name several accounts, and an install keeps one
+/// (migration 20's rule, applied again to what was restored).
+fn after_open_restore(conn: &Connection) -> Option<restore_v10::RestoreReport> {
+    let report = restore_v10::after_open(conn)?;
+    let sql = MIGRATIONS
+        .iter()
+        .find(|(v, _, _)| *v == 20)
+        .map(|(_, _, sql)| *sql)
+        .unwrap_or_default();
+    if let Err(e) = conn.execute_batch(&format!("BEGIN; {sql} COMMIT;")) {
+        let _ = conn.execute_batch("ROLLBACK");
+        tracing::warn!(error = %e, "keeping one restored account");
+    }
+    Some(report)
 }
 
 /// Drop everything and apply the current schema, then restore from
@@ -651,6 +1015,21 @@ fn recreate_once(
     }
 }
 
+/// Delete the copies `migrate` took into `dir` (`*.bak`).
+fn remove_backups(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "bak") {
+            if let Err(error) = std::fs::remove_file(&path) {
+                tracing::warn!(%error, ?path, "deleting a database backup after logout");
+            }
+        }
+    }
+}
+
 fn drop_all_tables(conn: &Connection) -> DbResult<()> {
     let names: Vec<(String, String)> = {
         let mut st = conn.prepare(
@@ -684,6 +1063,179 @@ fn drop_mirror_tables(conn: &Connection) -> DbResult<()> {
 mod tests {
     use super::*;
     use crate::util::WallClock;
+
+    fn file_db() -> (tempfile::TempDir, Db) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(
+            &dir.path().join("hocket.sqlite"),
+            &dir.path().join("backups"),
+        )
+        .unwrap();
+        (dir, db)
+    }
+
+    #[test]
+    fn a_logout_leaves_no_way_back_to_the_account() {
+        let (dir, db) = file_db();
+        let backups = dir.path().join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        let bak = backups.join("hocket.sqlite.v10.1.bak");
+        std::fs::write(&bak, b"old account").unwrap();
+        for key in [restore_v10::RETRY_KEY, restore_v10::PENDING_KEY, "volume"] {
+            db.saved_state_set_raw(key, "\"x\"", &WallClock).unwrap();
+        }
+        let scoped = db.account_scoped();
+        let scoped_reader = scoped.reader();
+        scoped.saved_state_set_raw("k", "1", &WallClock).unwrap();
+        db.wipe_account_data().unwrap();
+        assert!(!bak.exists(), "the backups go");
+        assert!(db
+            .saved_state_get_raw(restore_v10::RETRY_KEY)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .saved_state_get_raw(restore_v10::PENDING_KEY)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .saved_state_get_raw(restore_v10::DONE_KEY)
+            .unwrap()
+            .is_some());
+        assert!(db.saved_state_get_raw("volume").unwrap().is_some());
+        // Work begun for the old account writes (and reads) nothing now.
+        assert!(matches!(
+            scoped.saved_state_set_raw("k", "2", &WallClock),
+            Err(DbError::AccountChanged)
+        ));
+        assert!(matches!(
+            scoped_reader.saved_state_get_raw("volume"),
+            Err(DbError::AccountChanged)
+        ));
+        assert!(db.saved_state_get_raw("k").unwrap().is_none());
+        db.account_scoped()
+            .saved_state_set_raw("k", "3", &WallClock)
+            .unwrap();
+        // Reopened, nothing is restored.
+        drop((db, scoped, scoped_reader));
+        let db = Db::open(&dir.path().join("hocket.sqlite"), &backups).unwrap();
+        assert!(db.open_report().restore.is_none());
+    }
+
+    #[test]
+    fn session_state_moves_to_the_google_account() {
+        let db = Db::open_in_memory().unwrap();
+        let doc = serde_json::json!({ "scope": "ytm|anon", "items": [] }).to_string();
+        db.saved_state_set_raw("session:ytm|anon", &doc, &WallClock)
+            .unwrap();
+        for key in ["stash:ytm|anon", "position:ytm|anon", "connect:ytm|anon"] {
+            db.saved_state_set_raw(key, "{}", &WallClock).unwrap();
+        }
+        db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO album_resumes(scope, album_id, json) VALUES ('ytm|anon', 'a1', '{}')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        db.move_session_state("ytm|anon", "ytm|UCme", 1.0).unwrap();
+        let moved: serde_json::Value =
+            serde_json::from_str(&db.saved_state_get_raw("session:ytm|UCme").unwrap().unwrap())
+                .unwrap();
+        assert_eq!(moved["scope"], "ytm|UCme");
+        assert!(db.saved_state_get_raw("stash:ytm|UCme").unwrap().is_some());
+        assert!(db
+            .saved_state_get_raw("position:ytm|UCme")
+            .unwrap()
+            .is_some());
+        assert!(db
+            .saved_state_keys("")
+            .unwrap()
+            .iter()
+            .all(|k| !k.ends_with("ytm|anon")));
+        assert!(
+            db.saved_state_get_raw("connect:ytm|UCme")
+                .unwrap()
+                .is_none(),
+            "the old room's sync base stays behind"
+        );
+        let scopes: Vec<String> = db
+            .with_conn(|c| {
+                let mut st = c.prepare("SELECT scope FROM album_resumes")?;
+                let rows = st.query_map([], |r| r.get(0))?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .unwrap();
+        assert_eq!(scopes, vec!["ytm|UCme".to_string()]);
+    }
+
+    #[test]
+    fn a_reader_answers_while_the_writer_is_busy() {
+        let (_dir, db) = file_db();
+        db.saved_state_set_raw("k", "1", &WallClock).unwrap();
+        // A long write holds the writer (and its open transaction).
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let writer = {
+            let db = db.clone();
+            std::thread::spawn(move || {
+                db.with_tx(|tx| {
+                    tx.execute("UPDATE saved_state SET json = '2' WHERE key = 'k'", [])?;
+                    held_tx.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(1_500));
+                    Ok(())
+                })
+                .unwrap();
+            })
+        };
+        held_rx.recv().unwrap();
+        let started = std::time::Instant::now();
+        let seen = db.reader().saved_state_get_raw("k").unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "the read waited for the writer: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(seen.as_deref(), Some("1"), "the last committed state");
+        writer.join().unwrap();
+        assert_eq!(
+            db.reader().saved_state_get_raw("k").unwrap().as_deref(),
+            Some("2"),
+            "a commit is visible to the next read"
+        );
+    }
+
+    #[test]
+    fn a_reader_cannot_write() {
+        let (_dir, db) = file_db();
+        assert!(db
+            .reader()
+            .saved_state_set_raw("k", "1", &WallClock)
+            .is_err());
+        assert!(db.saved_state_get_raw("k").unwrap().is_none());
+        // In memory there is only the writer: the reader handle is it.
+        let mem = Db::open_in_memory().unwrap();
+        mem.reader()
+            .saved_state_set_raw("k", "1", &WallClock)
+            .unwrap();
+        assert_eq!(mem.saved_state_get_raw("k").unwrap().as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn cache_generation_moves_with_cache_entries_only() {
+        let db = Db::open_in_memory().unwrap();
+        let g0 = db.cache_generation();
+        db.saved_state_set_raw("k", "1", &WallClock).unwrap();
+        assert_eq!(db.cache_generation(), g0);
+        db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO cache_entries(server_id, track_id, profile, path, bytes, complete, created_at, last_used_at) VALUES ('s', 't', '', '/x', 10, 0, 0, 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(db.cache_generation() > g0);
+    }
 
     #[test]
     fn open_in_memory_applies_schema() {
@@ -793,7 +1345,161 @@ mod tests {
             })
             .unwrap();
         assert_eq!((servers, tracks), (0, 0));
-        assert!(db.accounts().unwrap().is_empty());
+        assert!(db.account().unwrap().is_none());
+    }
+
+    #[test]
+    fn version_19_drops_the_identity_library_and_keeps_its_saved_songs_locally() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hocket.db");
+        {
+            // A version-18 database: dedup links, a Mixed playlist, and a
+            // Hocket library with one starred song, one added song, a
+            // tombstone and a link record.
+            let db = Db::open(&path, &dir.path().join("backups")).unwrap();
+            db.with_conn(|c| {
+                c.execute_batch(
+                    r#"DROP TABLE local_saved;
+                     CREATE TABLE links (kind TEXT NOT NULL, source TEXT NOT NULL, id TEXT NOT NULL, group_id TEXT NOT NULL, rep INTEGER NOT NULL DEFAULT 0, manual INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, source, id));
+                     INSERT INTO links VALUES ('track', 'a', '1', 'g', 1, 0);
+                     ALTER TABLE playlist_tracks ADD COLUMN track_source TEXT;
+                     INSERT INTO playlists(id, server_id, name) VALUES ('mix', 'hocket', 'Mix'), ('p', 'a', 'Mine');
+                     INSERT INTO playlist_tracks VALUES ('hocket', 'mix', 0, 'v1', 'ytm'), ('a', 'p', 0, '1', NULL);
+                     DELETE FROM schema_version WHERE version >= 19;"#,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let snapshot = serde_json::to_value(crate::api::Track {
+                id: "v1".into(),
+                server_id: "ytm".into(),
+                title: "Song One".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            let records = serde_json::json!([
+                {"key": "saved:v1", "updatedAt": 5.0, "removed": false, "body": {"type": "saved", "data": {
+                    "track": {"source": "ytm", "id": "v1"}, "starred": true, "added": false,
+                    "snapshot": snapshot}}},
+                {"key": "saved:v2", "updatedAt": 6.0, "removed": false, "body": {"type": "saved", "data": {
+                    "track": {"source": "ytm", "id": "v2"}, "added": true}}},
+                {"key": "saved:v3", "updatedAt": 7.0, "removed": true, "body": {"type": "saved", "data": {
+                    "track": {"source": "ytm", "id": "v3"}}}},
+                {"key": "link:x", "updatedAt": 8.0, "removed": false, "body": {"type": "link", "data": {
+                    "a": {"source": "a", "id": "1"}, "b": {"source": "ytm", "id": "v1"}, "same": true}}},
+            ]);
+            db.saved_state_set_raw(
+                "library:scope",
+                &records.to_string(),
+                &crate::util::WallClock,
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path, &dir.path().join("backups")).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let saved = db.local_saved().unwrap();
+        assert_eq!(saved.len(), 2, "{saved:?}");
+        assert_eq!(saved[0].track, crate::api::TrackRef::new("ytm", "v1"));
+        assert!(saved[0].starred && !saved[0].added);
+        assert_eq!(
+            saved[0].snapshot.as_ref().map(|t| t.title.as_str()),
+            Some("Song One")
+        );
+        assert!(!saved[1].starred && saved[1].added);
+        assert!(saved[1].snapshot.is_none());
+        assert!(db.saved_state_keys("library:").unwrap().is_empty());
+        let (links, mixed, kept): (i64, i64, i64) = db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT (SELECT count(*) FROM sqlite_master WHERE name = 'links'),
+                            (SELECT count(*) FROM playlists WHERE server_id = 'hocket') + (SELECT count(*) FROM playlist_tracks WHERE server_id = 'hocket'),
+                            (SELECT count(*) FROM playlist_tracks WHERE server_id = 'a')",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!((links, mixed, kept), (0, 0, 1));
+    }
+
+    #[test]
+    fn version_20_keeps_the_navidrome_account_first_in_priority_and_drops_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hocket.db");
+        {
+            // A version-19 database with three accounts: YouTube Music
+            // first in priority, then two Navidrome servers.
+            let db = Db::open(&path, &dir.path().join("backups")).unwrap();
+            db.with_conn(|c| {
+                c.execute_batch(
+                    r#"INSERT INTO accounts(id, kind, url, username, name, priority, created_at) VALUES
+                         ('UCyt', 'youtubeMusic', 'https://music.youtube.com', 'me', 'YTM', 0, 1),
+                         ('nd-b', 'navidrome', 'https://b', 'bob', 'B', 2, 2),
+                         ('nd-a', 'navidrome', 'https://a', 'alice', 'A', 1, 3);
+                     INSERT INTO capabilities(server_id, name, enabled) VALUES ('nd-a', 'nativeApi', 1), ('nd-b', 'nativeApi', 1);
+                     INSERT INTO tracks(id, server_id, title) VALUES ('1', 'nd-a', 'Kept'), ('2', 'nd-b', 'Gone'), ('v', 'ytm', 'Gone too');
+                     INSERT INTO play_history(server_id, track_id, played_at, device_id) VALUES ('nd-a', '1', 1, 'd'), ('nd-b', '2', 2, 'd');
+                     INSERT INTO play_relays(history_id, log_id) SELECT id, 'L' FROM play_history;
+                     INSERT INTO outbox(id, server_id, mutation, created_at) VALUES ('o1', 'nd-a', '{}', 1), ('o2', 'ytm', '{}', 1);
+                     INSERT INTO pins(server_id, target_kind, target_id, label, created_at) VALUES ('nd-a', 'album', 'al', 'Kept', 1), ('nd-b', 'album', 'al', 'Gone', 1);
+                     INSERT INTO jobs(id, kind, label, state, payload, created_at, updated_at) VALUES
+                         ('j1', 'download', 'Kept', 'queued', '{"serverId":"nd-a"}', 1, 1),
+                         ('j2', 'download', 'Gone', 'queued', '{"serverId":"nd-b"}', 1, 1),
+                         ('j3', 'librarySync', 'Gone', 'queued', '{"accountId":"UCyt"}', 1, 1),
+                         ('j4', 'outboxFlush', 'Kept', 'queued', '{}', 1, 1);
+                     INSERT INTO image_cache(server_id, image_id, size, path, bytes, fetched_at, last_used_at) VALUES ('', 'x', 1, '/x', 1, 1, 1);
+                     DELETE FROM schema_version WHERE version >= 20;"#,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            for key in ["sync:nd-a", "sync:nd-b", "sync:UCyt", "session:ident"] {
+                db.saved_state_set_raw(key, "{}", &crate::util::WallClock)
+                    .unwrap();
+            }
+        }
+        let db = Db::open(&path, &dir.path().join("backups")).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(db.account().unwrap().unwrap().id, "nd-a");
+        let n = |sql: &str| -> i64 {
+            db.with_conn(|c| Ok(c.query_row(sql, [], |r| r.get(0))?))
+                .unwrap()
+        };
+        assert_eq!(n("SELECT count(*) FROM accounts"), 1);
+        assert_eq!(
+            n("SELECT count(*) FROM capabilities WHERE server_id != 'nd-a'"),
+            0
+        );
+        assert_eq!(n("SELECT count(*) FROM tracks"), 1);
+        assert_eq!(
+            n("SELECT count(*) FROM tracks_fts"),
+            1,
+            "the index followed"
+        );
+        assert_eq!(n("SELECT count(*) FROM play_history"), 1);
+        assert_eq!(n("SELECT count(*) FROM play_relays"), 1);
+        assert_eq!(n("SELECT count(*) FROM outbox"), 1);
+        assert_eq!(n("SELECT count(*) FROM pins WHERE server_id = 'nd-a'"), 1);
+        assert_eq!(n("SELECT count(*) FROM pins"), 1);
+        let jobs: String = db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT group_concat(id) FROM (SELECT id FROM jobs ORDER BY id)",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(jobs, "j1,j4");
+        assert_eq!(
+            n("SELECT count(*) FROM image_cache WHERE server_id = ''"),
+            1,
+            "rows of no account stay"
+        );
+        assert!(db.saved_state_get_raw("sync:nd-a").unwrap().is_some());
+        assert!(db.saved_state_get_raw("sync:nd-b").unwrap().is_none());
+        assert!(db.saved_state_get_raw("sync:UCyt").unwrap().is_none());
+        assert!(db.saved_state_get_raw("session:ident").unwrap().is_some());
     }
 
     #[test]
@@ -806,7 +1512,13 @@ mod tests {
             db.with_conn(|c| {
                 c.execute_batch(
                     r#"DROP TABLE album_resumes;
-                     DELETE FROM schema_version WHERE version = 17;
+                     ALTER TABLE pin_tracks DROP COLUMN source_tag;
+                     ALTER TABLE pin_tracks DROP COLUMN refresh;
+                     ALTER TABLE pin_tracks DROP COLUMN missing_since;
+                     ALTER TABLE pin_tracks DROP COLUMN missing_syncs;
+                     DROP TABLE local_saved;
+                     ALTER TABLE playlist_tracks ADD COLUMN track_source TEXT;
+                     DELETE FROM schema_version WHERE version >= 17;
                      INSERT INTO saved_state VALUES ('album-resume:sc', '[]', 0);"#,
                 )?;
                 Ok(())
@@ -867,6 +1579,36 @@ mod tests {
         }
         let e = Db::open(&path, dir.path()).unwrap_err();
         assert!(matches!(e, DbError::TooNew { found: 999, .. }));
+    }
+
+    /// Downloaded songs' lyrics must last offline: a mirror rebuild keeps
+    /// the lyrics and their search index.
+    #[test]
+    fn a_mirror_rebuild_keeps_lyrics() {
+        let db = Db::open_in_memory().unwrap();
+        db.with_conn(|c| {
+            c.execute_batch(
+                "INSERT INTO lyrics_cache(server_id, track_id, source, json, fetched_at, last_used_at) VALUES ('s', 't', 'server', '{}', 0, 0);
+                 INSERT INTO lyrics_search(server_id, track_id, source, body, lines) VALUES ('s', 't', 'server', 'la la', '[]');",
+            )?;
+            drop_mirror_tables(c)?;
+            Ok(())
+        })
+        .unwrap();
+        let (cached, found): (i64, i64) = db
+            .with_conn(|c| {
+                Ok((
+                    c.query_row("SELECT count(*) FROM lyrics_cache", [], |r| r.get(0))?,
+                    c.query_row(
+                        "SELECT count(*) FROM lyrics_search_fts WHERE lyrics_search_fts MATCH 'la'",
+                        [],
+                        |r| r.get(0),
+                    )?,
+                ))
+            })
+            .unwrap();
+        assert_eq!((cached, found), (1, 1));
+        assert!(!MIRROR_TABLES.contains(&"lyrics_cache"));
     }
 
     #[test]
@@ -944,14 +1686,12 @@ mod tests {
 
     #[test]
     fn lookups_by_bare_id_use_an_index() {
-        use queries::{PRIORITY, TRACK_COLUMNS};
+        use queries::TRACK_COLUMNS;
         let db = Db::open_in_memory().unwrap();
-        // As `Db::track`: by id across accounts, highest priority first.
+        // As `Db::track`: by id.
         let track = plan(
             &db,
-            &format!(
-                "SELECT {TRACK_COLUMNS} FROM tracks WHERE id = 'x' ORDER BY {PRIORITY} LIMIT 1"
-            ),
+            &format!("SELECT {TRACK_COLUMNS} FROM tracks WHERE id = 'x' LIMIT 1"),
         );
         assert!(
             track

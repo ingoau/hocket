@@ -3,7 +3,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { ArtworkLayout, ArtworkLayoutRequest, Command, Event, Query, QueryResult } from "@core/api";
 import type { RoomDiagnosticsStatus } from "@core/api";
-import type { AppMeta, AppPrefs, CredentialStorage, DiagnosticsOptions, DiagnosticsSummary, HapticPattern, HocketBridge, OpenDialogRequest, OpenedTextFile, PickedRecording, ReportSendRequest, SaveDialogRequest, ScrollPhase, StagedScreenshot, UndecodedImage, ThemeChoice, WindowControl, WindowState, YtmSignInResult } from "@shared/bridge-types";
+import type { AppMeta, AppPrefs, CredentialStorage, DiagnosticsOptions, LoginProblem, DiagnosticsSummary, HapticPattern, HocketBridge, OpenDialogRequest, OpenedTextFile, PickedRecording, ReportSendRequest, SaveDialogRequest, ScrollPhase, StagedScreenshot, UndecodedImage, ThemeChoice, WindowControl, WindowState, YtmSignInResult } from "@shared/bridge-types";
 import { IPC } from "@shared/bridge-types";
 
 function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
@@ -31,6 +31,10 @@ const bridge: HocketBridge = {
   },
   credentialStorage(): Promise<CredentialStorage> {
     return ipcRenderer.invoke(IPC.credentialStorage) as Promise<CredentialStorage>;
+  },
+  login: {
+    problem: () => ipcRenderer.invoke(IPC.loginProblem) as Promise<LoginProblem | undefined>,
+    onProblem: (listener) => subscribe<LoginProblem | undefined>(IPC.loginProblemChanged, listener),
   },
   window: {
     minimize: () => ipcRenderer.send(IPC.windowControl, "minimize" satisfies WindowControl),
@@ -60,7 +64,6 @@ const bridge: HocketBridge = {
   },
   ytm: {
     signIn: () => ipcRenderer.invoke(IPC.ytmSignIn) as Promise<YtmSignInResult>,
-    signInCoordinator: () => ipcRenderer.invoke(IPC.ytmSignInCoordinator) as Promise<YtmSignInResult>,
   },
   config: {
     export: (document: string) => ipcRenderer.invoke(IPC.configExport, document) as Promise<string | undefined>,

@@ -5,17 +5,25 @@ five screenshots and one screen recording) on the hosted coordinator straight
 from the diagnostics page, instead of saving a file and attaching it somewhere.
 Reports stay on the coordinator's disk; nothing goes to a third party.
 
-Only the devices of the identity that claimed the coordinator (its owner,
-`hocket-coordinator pair`) may save reports, and only on a coordinator with a
-`--data-dir` (and without `--no-reports`). The apps show **Save to
-Coordinator** only once the coordinator has said this device may, so it is
-never greyed out or broken.
+Only the coordinator's owner may save reports: the devices of an account
+named with `--diagnostics-user` (a Navidrome username, of `--navidrome-url`
+when set, or `ytm:<channelId>`; repeatable), on a coordinator with a
+`--data-dir` and without `--no-reports`, at most 20 new reports per account
+per hour. The owner's devices are also the ones that get the coordinator's
+whole log in developer diagnostics. Each report keeps that log as it was at
+that moment, and it covers every room, so reports are read on the
+coordinator's host (`reports list|show`, below); no HTTP route reads one
+back. Every other admitted device (by the join key, or by its Navidrome
+login) gets no grant: the apps show **Save to Coordinator** only once the
+coordinator has said this device may, so it is hidden rather than greyed
+out, and Save to file stays.
 
 ## Flow
 
 1. The diagnostics page collects room diagnostics as it opens
-   (`Query::RoomDiagnostics`). The coordinator's answer to an account it keeps
-   reports for carries a `reportGrant` on part 0 of its `DiagnosticsReply`
+   (`Query::RoomDiagnostics`). When the coordinator keeps reports and the
+   device's account is its owner's, its answer carries a `reportGrant` on
+   part 0 of its `DiagnosticsReply`
    (`wire::ReportGrant { token, expiresInMs }`). The room never relays a grant
    (it rebuilds every reply it passes on with none), and a client takes one
    only from the `coordinator` source.
@@ -134,6 +142,9 @@ removes it.
 
 - Times are epoch milliseconds (UTC). The upload key is kept only as its
   SHA-256.
+- `serverUrl` and `username` name the account whose room the device was
+  admitted to: a Navidrome server and user, or `ytm` and a YouTube Music
+  channel id (`anon` for anonymous YouTube Music).
 - Recordings are deleted 30 days after their report was made (the file's
   `deletedAt` is set), everything else after 90 days; unfinished reports
   after 48 hours. The coordinator checks at startup and hourly, by the dates

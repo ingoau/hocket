@@ -70,7 +70,7 @@ fun JobsSheet(onDismiss: () -> Unit) {
     val jobs by client.jobs.collectAsStateWithLifecycleCompat()
     val problems by client.problems.collectAsStateWithLifecycleCompat()
     val sync by client.syncProgress.collectAsStateWithLifecycleCompat()
-    val server by client.server.collectAsStateWithLifecycleCompat()
+    val server by client.account.collectAsStateWithLifecycleCompat()
     // Library syncs are summarised by the sync row (latest run only), not listed one row per run.
     val lastSyncJob = jobs.filter { it.kind == JobKind.LibrarySync }.maxByOrNull { it.createdAt }
     val others = jobs.filter { it.kind != JobKind.LibrarySync }
@@ -196,7 +196,7 @@ private fun SyncRow(server: AccountInfo, job: Job?, progress: SyncProgress?) {
             }
             when {
                 active == null && unsuccessful?.state == JobState.Failed -> TextButton(onClick = { client.dispatch(Commands.retryJob(unsuccessful.id)) }) { Text(stringResource(R.string.action_retry)) }
-                active == null -> IconButton(onClick = { client.dispatch(Commands.syncLibrary(server.id, full = false)) }) {
+                active == null -> IconButton(onClick = { client.dispatch(Commands.syncLibrary(full = false)) }) {
                     Icon(HocketIcons.Filled.Sync, stringResource(R.string.settings_sync_now), tint = MaterialTheme.colorScheme.primary)
                 }
                 active.state == JobState.Paused -> TextButton(onClick = { client.dispatch(Commands.resumeJob(active.id)) }) { Text(stringResource(R.string.jobs_resume)) }

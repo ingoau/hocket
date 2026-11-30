@@ -90,7 +90,7 @@ impl Actor {
             self.preview_toggle();
             return;
         }
-        let Some(track) = self.best_copy(&track_ref, &[]) else {
+        let Some(track) = self.track_or_bare(&track_ref) else {
             return;
         };
         let duration_ms = track.duration_ms;

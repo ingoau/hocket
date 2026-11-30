@@ -41,8 +41,7 @@ class FakeCoreTest {
         val started = async { core.events.filterIsInstance<Event.Started>().first() }
         core.dispatchAndWait(Command.Start)
         val snap = started.await().data.snapshot
-        assertEquals(1, snap.accounts.size)
-        assertTrue(snap.accounts[0].capabilities.meetsFloor)
+        assertTrue(snap.account!!.capabilities.meetsFloor)
         assertNotNull(snap.queue.current)
         assertTrue(snap.queue.restEntries.isNotEmpty())
         assertEquals(1, snap.queue.groupEntries.size)
@@ -69,10 +68,10 @@ class FakeCoreTest {
     @Test
     fun setupFlowAddsServerAndSyncs() = runTest {
         val core = core(startWithServer = false)
-        assertEquals(0, core.snapshot().accounts.size)
+        assertNull(core.snapshot().account)
         core.dispatchAndWait(Commands.addNavidrome("https://music.example", "ada", "pw"))
         val snap = core.snapshot()
-        assertEquals(1, snap.accounts.size)
+        assertEquals("ada", snap.account?.username)
         assertTrue(snap.syncProgress!!.finished)
         assertTrue(snap.jobs.any { it.kind == JobKind.LibrarySync && it.state == JobState.Done })
     }
@@ -83,14 +82,79 @@ class FakeCoreTest {
         val err = async { core.events.filterIsInstance<Event.Error>().first() }
         core.dispatchAndWait(Commands.addNavidrome("https://music.example", "ada", "wrong"))
         assertEquals(ErrorKind.Auth, err.await().data.kind)
-        assertEquals(0, core.snapshot().accounts.size)
+        assertNull(core.snapshot().account)
     }
 
     @Test
     fun oldServerFailsTheFloor() = runTest {
         val core = core(startWithServer = false)
         core.dispatchAndWait(Commands.addNavidrome("https://old.example", "ada", "pw"))
-        assertFalse(core.snapshot().accounts[0].capabilities.meetsFloor)
+        assertFalse(core.snapshot().account!!.capabilities.meetsFloor)
+    }
+
+    @Test
+    fun aSecondAccountIsRefusedUntilLoggedOut() = runTest {
+        val core = core(startWithServer = false)
+        core.dispatchAndWait(Commands.addNavidrome("https://music.example", "ada", "pw"))
+        val err = async { core.events.filterIsInstance<Event.Error>().first() }
+        core.dispatchAndWait(Commands.addNavidrome("https://other.example", "bob", "pw"))
+        assertEquals(ErrorKind.Auth, err.await().data.kind)
+        assertTrue(err.await().data.message.contains("Log out first"))
+        assertTrue("the error names the account tried, not the signed-in one", err.await().data.account_id != core.snapshot().account?.id)
+        assertEquals("ada", core.snapshot().account?.username)
+        // YouTube Music is another account too.
+        core.dispatchAndWait(Commands.addYoutubeMusic(null))
+        assertEquals(AccountKind.Navidrome, core.snapshot().account?.kind)
+        // The same account signs in again (a changed password, say).
+        core.dispatchAndWait(Commands.addNavidrome("https://music.example/", "ada", "new"))
+        assertEquals("ada", core.snapshot().account?.username)
+    }
+
+    @Test
+    fun anonymousYouTubeMusicMaySignInToGoogle() = runTest {
+        val core = core(startWithServer = false)
+        core.dispatchAndWait(Commands.addYoutubeMusic(null))
+        assertEquals("ytm:anon", core.snapshot().account?.id)
+        val changed = async { core.events.filterIsInstance<Event.AccountChanged>().first() }
+        core.dispatchAndWait(Commands.addYoutubeMusic("SAPISID=abc"))
+        assertEquals("UCfakeChannel", changed.await().data.account?.id)
+        // A signed-in account doesn't go back to anonymous without logging out.
+        core.dispatchAndWait(Commands.addYoutubeMusic(null))
+        assertEquals("UCfakeChannel", core.snapshot().account?.id)
+    }
+
+    @Test
+    fun signOutPreviewCountsDownloadsAndUnsentChanges() = runTest {
+        val core = core()
+        core.dispatchAndWait(Command.Start)
+        core.unsentChanges = 3
+        val preview = (core.query(Queries.signOutPreview) as QueryResult.SignOutPreview).data
+        val downloaded = core.library.tracks.filter { it.offline == OfflineState.Downloaded }
+        assertEquals(3u, preview.unsentChanges)
+        assertEquals(downloaded.size.toUInt(), preview.downloadedTracks)
+        assertEquals(downloaded.sumOf { it.sizeBytes ?: 0.0 }, preview.downloadedBytes, 0.5)
+        assertEquals(core.snapshot().account, (core.query(Queries.account) as QueryResult.Account).data)
+    }
+
+    @Test
+    fun signOutForgetsTheAccountAndReplaysTheSnapshot() = runTest {
+        val core = core()
+        core.dispatchAndWait(Command.Start)
+        core.dispatchAndWait(Commands.pin(Commands.trackPin(core.library.tracks[0].id)))
+        val seen = ArrayList<Event>()
+        val job = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { core.events.collect { seen += it } }
+        core.dispatchAndWait(Commands.signOut)
+        advanceUntilIdle()
+        val snapshot = seen.filterIsInstance<Event.Snapshot>().single()
+        assertNull(snapshot.data.snapshot.account)
+        assertNull(seen.filterIsInstance<Event.AccountChanged>().last().data.account)
+        assertTrue("snapshot before the account change", seen.indexOf(snapshot) < seen.indexOfLast { it is Event.AccountChanged })
+        assertNull(core.snapshot().account)
+        assertNull((core.query(Queries.account) as QueryResult.Account).data)
+        // Anyone may sign in afterwards.
+        core.dispatchAndWait(Commands.addYoutubeMusic(null))
+        assertEquals("ytm:anon", core.snapshot().account?.id)
+        job.cancel()
     }
 
     @Test
@@ -566,7 +630,7 @@ class FakeCoreTest {
         core.dispatchAndWait(Commands.setSetting(SettingKeys.NETWORK_OFFLINE_MODE, "true"))
         core.dispatchAndWait(Commands.pin(Commands.trackPin(core.library.tracks[0].id)))
         assertEquals(JobState.Queued to JobWait.Offline, download().let { it.state to it.waiting })
-        core.dispatchAndWait(Commands.syncLibrary("fake-server", false))
+        core.dispatchAndWait(Commands.syncLibrary(false))
         val sync = core.snapshot().jobs.first { it.kind == JobKind.LibrarySync && it.state != JobState.Done }
         assertEquals(JobState.Queued to JobWait.Offline, sync.state to sync.waiting)
         // Resuming by hand doesn't get past the hold.
@@ -593,7 +657,7 @@ class FakeCoreTest {
     fun artistsSortByTheQuerysOrderAndDirection() = runTest {
         val core = core()
         core.dispatchAndWait(Command.Start)
-        val server = core.snapshot().accounts.first().id
+        val server = core.snapshot().account!!.id
         suspend fun artists(sort: SortOrder? = null, descending: Boolean? = null): List<Artist> =
             (core.query(Query.Artists(QueryArtistsInner(server, Page(0u, 500u), sort, descending))) as QueryResult.Artists).data.items
         val byName = artists()
@@ -609,5 +673,56 @@ class FakeCoreTest {
         // Through the client's query helper too.
         val helper = (core.query(Queries.artists(server, Page(0u, 500u), SortOrder.AlbumCount, true)) as QueryResult.Artists).data.items
         assertEquals(artists(SortOrder.AlbumCount, true), helper)
+    }
+
+    @Test
+    fun coordinatorAddressesAreCheckedAsTheCoreChecksThem() {
+        val ok = { url: String, insecure: Boolean -> FakeCore.coordinatorUrlProblem(url, insecure) == null }
+        assertTrue(ok("wss://c.example/ws", false))
+        assertTrue("loopback is always fine", ok("ws://127.0.0.1:7600/ws", false))
+        assertTrue(ok("ws://localhost:7600/ws", false))
+        assertTrue(ok("ws://[::1]:7600/ws", false))
+        for (lan in listOf("ws://192.168.1.5:7600/ws", "ws://10.0.0.2/ws", "ws://172.20.0.1/ws", "ws://100.70.1.2/ws", "ws://nas.local/ws", "ws://[fd00::1]/ws")) {
+            assertFalse("$lan needs the setting", ok(lan, false))
+            assertTrue("$lan with the setting", ok(lan, true))
+        }
+        for (bad in listOf("ws://music.example.com/ws", "ws://8.8.8.8/ws", "ws://172.32.0.1/ws", "https://c.example/ws", "wss://user:pw@c.example/ws", "not a url")) {
+            assertFalse("$bad is refused even with the setting", ok(bad, true))
+        }
+    }
+
+    @Test
+    fun aJoinLinkTheCoreWouldRefuseLeavesTheCoordinatorAlone() = runTest {
+        val core = FakeCore(startWithServer = true, startPlaying = false, timers = false, dispatcher = Dispatchers.Unconfined)
+        val toasts = mutableListOf<String>()
+        val job = launch(Dispatchers.Unconfined) { core.events.filterIsInstance<Event.Toast>().collect { toasts += it.data.toast.message } }
+        val key = "ab".repeat(32)
+        core.dispatch(Command.SetCoordinatorJoin(CommandSetCoordinatorJoinInner("ws://music.example.com/ws", key)))
+        core.dispatch(Command.SetCoordinatorJoin(CommandSetCoordinatorJoinInner("ws://192.168.1.5:7600/ws", key)))
+        core.dispatch(Command.SetCoordinatorJoin(CommandSetCoordinatorJoinInner("wss://c.example/ws", "not-a-key")))
+        assertEquals(3, toasts.size)
+        val state = (core.query(Query.Snapshot) as QueryResult.SnapshotResult).data.connection
+        assertNull(state.coordinatorUrl)
+        // With connect.allowInsecureCoordinator on, a private ws:// coordinator is taken.
+        core.dispatch(Commands.setSetting(SettingKeys.CONNECT_ALLOW_INSECURE_COORDINATOR, "true"))
+        core.dispatch(Command.SetCoordinatorJoin(CommandSetCoordinatorJoinInner("ws://192.168.1.5:7600/ws", key)))
+        val after = (core.query(Query.Snapshot) as QueryResult.SnapshotResult).data.connection
+        assertEquals("ws://192.168.1.5:7600/ws", after.coordinatorUrl)
+        assertEquals(true, after.joinKey)
+        job.cancel()
+    }
+
+    @Test
+    fun aGoogleSignInWithoutAYouTubeSessionFailsAsTheCoreSaysSo() = runTest {
+        assertTrue(FakeCore.hasYoutubeSession("SID=x; SAPISID=abc"))
+        assertTrue(FakeCore.hasYoutubeSession("__Secure-3PAPISID=abc"))
+        assertFalse(FakeCore.hasYoutubeSession("PREF=f6=8; SAPISID="))
+        val core = FakeCore(startWithServer = false, startPlaying = false, timers = false, dispatcher = Dispatchers.Unconfined)
+        val failed = mutableListOf<String>()
+        val job = launch(Dispatchers.Unconfined) { core.events.filterIsInstance<Event.YtmSignInFailed>().collect { failed += it.data.message } }
+        core.dispatch(Commands.addYoutubeMusic("PREF=f6=8"))
+        assertEquals(1, failed.size)
+        assertNull((core.query(Query.Account) as QueryResult.Account).data)
+        job.cancel()
     }
 }

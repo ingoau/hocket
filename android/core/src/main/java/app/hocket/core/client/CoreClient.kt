@@ -72,9 +72,9 @@ class CoreClient(
     val kind: CoreKind get() = core.kind
 
     // -- snapshot pieces ---------------------------------------------------------------------------
-    private val _servers = MutableStateFlow<List<AccountInfo>>(emptyList())
-    /** Every account, highest priority first. */
-    val accounts: StateFlow<List<AccountInfo>> = _servers.asStateFlow()
+    private val _account = MutableStateFlow<AccountInfo?>(null)
+    /** The account this install is signed in to; null before setup and after logging out. */
+    val account: StateFlow<AccountInfo?> = _account.asStateFlow()
     private val _session = MutableStateFlow<SessionDocument?>(null)
     val session: StateFlow<SessionDocument?> = _session.asStateFlow()
     private val _queue = MutableStateFlow(emptyQueue())
@@ -109,24 +109,6 @@ class CoreClient(
     val connection: StateFlow<ConnectionState> = _connection.asStateFlow()
     private val _devices = MutableStateFlow<List<DeviceInfo>>(emptyList())
     val devices: StateFlow<List<DeviceInfo>> = _devices.asStateFlow()
-    private val _identity = MutableStateFlow(IdentityInfo(id = "", deviceId = "", devices = emptyList(), removed = false, credentialSync = false))
-    /** This device's Hocket identity: its devices, credential sync, the coordinator. */
-    val identity: StateFlow<IdentityInfo> = _identity.asStateFlow()
-    private val _pairingInvite = MutableStateFlow<EventPairingInviteInner?>(null)
-    /** The pairing invite this device shows (Add a device), until it is used or replaced. */
-    val pairingInvite: StateFlow<EventPairingInviteInner?> = _pairingInvite.asStateFlow()
-    private val _coordinatorInvites = MutableStateFlow<EventCoordinatorInvitesInner?>(null)
-    /** The coordinator's invites (owner only), with the code just made. */
-    val coordinatorInvites: StateFlow<EventCoordinatorInvitesInner?> = _coordinatorInvites.asStateFlow()
-    private val _coordinatorYtm = MutableStateFlow<EventCoordinatorYtmStatusInner?>(null)
-    /** The coordinator's YouTube Music analysis (owner only), once asked: on, signed in as, a refusal. */
-    val coordinatorYtm: StateFlow<EventCoordinatorYtmStatusInner?> = _coordinatorYtm.asStateFlow()
-    private val _identityEvents = MutableSharedFlow<Event>(extraBufferCapacity = 8)
-    /**
-     * Pairing and coordinator answers as they arrive: `DevicePaired`, `PairingFinished`,
-     * `PairingFailed`, `CredentialsSynced`, `CoordinatorJoined`, `CoordinatorFailed`.
-     */
-    val identityEvents: SharedFlow<Event> = _identityEvents.asSharedFlow()
     private val _handoff = MutableStateFlow(HandoffPicker())
     val handoffPicker: StateFlow<HandoffPicker> = _handoff.asStateFlow()
     private val _jobs = MutableStateFlow<List<Job>>(emptyList())
@@ -195,6 +177,15 @@ class CoreClient(
     val searchResults: SharedFlow<SearchResults> = _searchResults.asSharedFlow()
     private val _errors = MutableSharedFlow<EventErrorInner>(extraBufferCapacity = 16)
     val errors: SharedFlow<EventErrorInner> = _errors.asSharedFlow()
+    private val _accountUpdates = MutableSharedFlow<AccountInfo?>(extraBufferCapacity = 16)
+    /**
+     * Every `AccountChanged`, even one equal to the last ([account] skips those): a re-sign-in to the
+     * same account (same id, same details) still answers here.
+     */
+    val accountUpdates: SharedFlow<AccountInfo?> = _accountUpdates.asSharedFlow()
+    private val _ytmSignInFailed = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    /** `YtmSignInFailed`: a Google sign-in didn't go through; the core's words for setup to show. */
+    val ytmSignInFailed: SharedFlow<String> = _ytmSignInFailed.asSharedFlow()
     private val _libraryChanged = MutableSharedFlow<EventLibraryChangedInner>(extraBufferCapacity = 16)
     val libraryChanged: SharedFlow<EventLibraryChangedInner> = _libraryChanged.asSharedFlow()
     private val _libraryItemsChanged = MutableSharedFlow<EventLibraryItemsChangedInner>(extraBufferCapacity = 16)
@@ -258,8 +249,6 @@ class CoreClient(
     val actionsChanged: SharedFlow<String> = _actionsChanged.asSharedFlow()
 
     // -- derived -----------------------------------------------------------------------------------
-    /** The first account: the session's, and the one list queries name for the unified library. */
-    val server: StateFlow<AccountInfo?> = _servers.mapState(scope) { it.firstOrNull() }
     val isPlaying: StateFlow<Boolean> = _transport.mapState(scope) { it.position.isPlaying }
     /** Buffering only: the mini player should not recompose on every transport stamp. */
     val buffering: StateFlow<Boolean> = _transport.mapState(scope) { it.buffering }
@@ -375,12 +364,6 @@ class CoreClient(
 
     private fun unavailable(): Nothing = throw IllegalStateException("the core did not answer")
 
-    /**
-     * The source filter chip: the account the library lists, search and playlists show ("" for
-     * every account, [app.hocket.core.MIXED_SOURCE] for the Mixed playlists). This device's own.
-     */
-    val librarySource = MutableStateFlow("")
-
     // -- selection ---------------------------------------------------------------------------------
     private val _selection = MutableStateFlow(Selection())
     val selection: StateFlow<Selection> = _selection.asStateFlow()
@@ -397,7 +380,7 @@ class CoreClient(
     }
 
     private fun trackRefs(ids: List<String>): List<TrackRef> {
-        val fallback = accounts.value.firstOrNull()?.id.orEmpty()
+        val fallback = _account.value?.id.orEmpty()
         return ids.map { selectedRefs[it] ?: TrackRef(fallback, it) }
     }
 
@@ -422,7 +405,7 @@ class CoreClient(
         publishSelection()
     }
 
-    /** Selects exactly these songs (an album's or a playlist's every song), remembering their accounts. */
+    /** Selects exactly these songs (an album's or a playlist's every song), remembering their sources. */
     fun selectTracks(tracks: Collection<TrackRef>) {
         tracks.forEach { selectedRefs[it.id] = it }
         selectIds(SelectionKind.Tracks, tracks.map { it.id })
@@ -495,12 +478,6 @@ class CoreClient(
     }
 
     fun dispatch(command: Command) = core.dispatch(command)
-
-    /** Asks for a new pairing invite; the previous one is gone until it arrives (never shown again). */
-    fun createPairingInvite() {
-        _pairingInvite.value = null
-        core.dispatch(Command.CreatePairingInvite)
-    }
 
     /** Saves a report on the coordinator (`docs/reports.md`); progress arrives on [reportUpload]. */
     fun startReportUpload(note: String, bundle: String, attachments: List<ReportAttachment>) =
@@ -631,8 +608,7 @@ class CoreClient(
     suspend fun menuItems(): List<MenuItemInfo> = (query(Queries.menuItems()) as? QueryResult.MenuItems)?.data ?: emptyList()
 
     fun applySnapshot(s: Snapshot) {
-        _servers.value = s.accounts
-        _identity.value = s.identity
+        _account.value = s.account
         _session.value = s.session
         setQueue(s.queue)
         clockTransport = s.transport
@@ -660,16 +636,7 @@ class CoreClient(
             // `Started` once per core; `Snapshot` on every RequestSnapshot (UI attach, service reconnect).
             is Event.Started -> { applySnapshot(event.data.snapshot); refreshReportUpload(); refreshStash(); refreshSnoozes() }
             is Event.Snapshot -> { applySnapshot(event.data.snapshot); refreshReportUpload(); refreshStash(); refreshSnoozes() }
-            is Event.AccountsChanged -> _servers.value = event.data.accounts
-            is Event.IdentityChanged -> _identity.value = event.data.identity
-            is Event.PairingInvite -> _pairingInvite.value = event.data
-            is Event.CoordinatorInvites -> _coordinatorInvites.value = event.data
-            is Event.CoordinatorYtmStatus -> _coordinatorYtm.value = event.data
-            is Event.DevicePaired -> { _pairingInvite.value = null; _identityEvents.tryEmit(event) }
-            // A failed invite leaves no stale one up (a failed join has none to show either).
-            is Event.PairingFailed -> { _pairingInvite.value = null; _identityEvents.tryEmit(event) }
-            is Event.PairingFinished, is Event.CredentialsSynced,
-            is Event.CoordinatorJoined, is Event.CoordinatorFailed -> _identityEvents.tryEmit(event)
+            is Event.AccountChanged -> { _account.value = event.data.account; _accountUpdates.tryEmit(event.data.account) }
             is Event.SyncProgress -> _syncProgress.value = event.data.progress
             is Event.LibraryChanged -> {
                 val sid = event.data.server_id
@@ -765,8 +732,12 @@ class CoreClient(
             is Event.Backend -> Unit // consumed by the playback service
             is Event.Error -> _errors.tryEmit(event.data)
             is Event.Log -> Unit
-            // CoreHost answers the JS host (a hidden WebView); the core toasts an expired sign-in itself.
+            // CoreHost answers the JS host (a hidden WebView); the core toasts an expired sign-in itself
+            // (and sends YtmSignInFailed when setup was waiting for it).
             is Event.YtmJsRequest, is Event.YtmSignInExpired -> Unit
+            is Event.YtmSignInFailed -> _ytmSignInFailed.tryEmit(event.data.message)
+            // Setup here follows the account itself (AccountChanged).
+            is Event.YtmSignedIn -> Unit
         }
     }
 
@@ -841,7 +812,7 @@ class CoreClient(
         const val LIBRARY_LOG = 64
         fun emptyQueue() = QueueView(null, null, emptyList(), 0u, 0u, 0u, null, 0u, 0u, null, false, RepeatMode.Off, false)
         fun emptyTransport() = TransportState(TransportLease(null, 0u, 0.0), PositionStamp(0u, 0.0, 1.0, false), false, 0u, 1.0)
-        fun emptyConnection() = ConnectionState(ConnectionTier.Local, false, null, 0.0, null, 0u, null)
+        fun emptyConnection() = ConnectionState(ConnectionTier.Local, false, null, joinKey = false, clockOffsetMs = 0.0, roundTripMs = null, peerCount = 0u, error = null)
         fun emptyUndo() = UndoState(false, null, false, null, emptyList())
         fun emptyMediaSession() = MediaSessionState(null, false, PositionStamp(0u, 0.0, 1.0, false), false, RepeatMode.Off, 1.0, false, emptyList(), true)
         fun defaultAudioSettings() = AudioSettings(ReplayGainMode.Auto, 0.0, false, EqSettings(false, 0.0, emptyList(), null), true, null, false)

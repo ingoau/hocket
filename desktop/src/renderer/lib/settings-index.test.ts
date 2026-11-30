@@ -35,9 +35,9 @@ describe("settings search", () => {
     expect(audio).toContain("replayGain");
   });
 
-  it("finds the one Coordinator section by its name and by claiming or joining", () => {
+  it("finds the one Coordinator section by its name and by its join key or link", () => {
     expect(ids("coordinator")).toEqual(["coordinator"]);
-    for (const q of ["claim", "invite", "relay", "coordinator address"]) expect(ids(q)).toContain("coordinator");
+    for (const q of ["join key", "join link", "invite", "relay", "coordinator address"]) expect(ids(q)).toContain("coordinator");
     expect(SETTINGS_INDEX.find((e) => e.id === "coordinator")?.section).toBe("connect");
   });
 

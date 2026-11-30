@@ -206,7 +206,7 @@ class AdaptiveLayoutTest {
     private fun homeGridColumns(): Int {
         val core = TestCore(startPlaying = false)
         core.start()
-        val shelf = "shelf:${core.client.accounts.value.first().id}/recentlyAdded"
+        val shelf = "shelf:${core.client.account.value!!.id}/recentlyAdded"
         core.client.dispatch(Commands.setSetting(SettingKeys.HOME_SECTIONS, HomeSections.encode(listOf(SectionPref("spotlight", false, "hero"), SectionPref(shelf, true, "grid")) + HomeSections.DEFAULT.filter { it.id != "spotlight" }.map { it.copy(on = false) })))
         compose.setThemedContent(core) { HomeScreen(rememberNavController()) }
         val inGrid: SemanticsMatcher = hasTestTag("home.item") and hasAnyAncestor(hasTestTag("home.grid"))

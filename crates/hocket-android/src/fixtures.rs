@@ -46,7 +46,6 @@ mod tests {
                 added: false,
                 queued: false,
                 ordinal: 0,
-                alts: vec![],
             },
             track: summary(&format!("t-{key}")),
             in_group: false,

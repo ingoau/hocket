@@ -51,7 +51,7 @@ test.describe("offline mode", () => {
     const state = page.getByTestId("job-row").first().getByTestId("job-state");
     await expect(state).toHaveText("Waiting for a connection");
     await page.keyboard.press("Escape");
-    // The Downloads view says it once, over the list (a pin doesn't say which job is its own).
+    // The Downloads view says it on the waiting pin (the core's Pin.state and Pin.waiting, #282).
     await openPlace(page, "downloads");
     await expect(page.getByTestId("downloads-waiting")).toHaveText("Waiting for a connection");
     await openPlace(page, "songs");

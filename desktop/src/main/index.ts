@@ -18,6 +18,7 @@ import { ArtworkRegistry } from "./artwork";
 import { createCore, loadNative, NativeCoreUnavailable } from "./core-host";
 import { DevLog } from "./devlog";
 import { ServerCredentialStore } from "./credentials";
+import { LoginWatch } from "./login-watch";
 import { deepLinkFromArgv, registerDeepLinks } from "./deep-link";
 import { installIpc } from "./ipc";
 import { MediaSessionHost } from "./media-session";
@@ -112,6 +113,16 @@ async function main(): Promise<void> {
   const credentialsOpen = ServerCredentialStore.open(userData);
   let credentials: ServerCredentialStore | undefined;
   void credentialsOpen.then((c) => (credentials = c));
+  // Whether the account's login has to be entered again; every window hears when that changes.
+  const loginWatch = credentialsOpen.then(
+    (c) =>
+      new LoginWatch(c, {
+        needsLogin: core.kind !== "fake",
+        onChange: (problem) => {
+          for (const w of windows.all()) if (!w.isDestroyed()) w.webContents.send(IPC.loginProblemChanged, problem);
+        },
+      }),
+  );
   mkdirSync(cacheDir, { recursive: true });
   const artwork = new ArtworkRegistry(realpathSync(cacheDir));
 
@@ -219,6 +230,7 @@ async function main(): Promise<void> {
       "log dir": logDir,
     }),
     credentialStorage: async () => (await credentialsOpen).storageKind,
+    loginProblem: async () => (await loginWatch).current,
     meta: () => ({
       version: app.getVersion(),
       platform,
@@ -303,29 +315,23 @@ async function main(): Promise<void> {
     // Every snapshot (an imported configuration answers with one) is the core's word on offline mode.
     if (snapshot) showOfflineMode(snapshot.settings.some((s) => s.key === SK.networkOfflineMode && s.value === "true"));
     if (snapshot && !replayed) {
-      // Replay stored credentials once per process: the core never persists
-      // passwords. Later snapshots (RequestSnapshot from a re-attaching
-      // renderer, whether the core answers with `snapshot` or a second
-      // `started`) must not add the server again.
+      // Replay the stored credential once per process: the core never persists
+      // passwords. Only the account the core reports is signed in again; any
+      // other stored credential is pruned. Later snapshots (RequestSnapshot from
+      // a re-attaching renderer, whether the core answers with `snapshot` or a
+      // second `started`) must not sign in again.
       replayed = true;
-      void credentialsOpen.then((c) => {
-        for (const cmd of c.replayCommands()) core.dispatch(cmd);
+      const account = snapshot.account;
+      void credentialsOpen.then(async (c) => {
+        for (const cmd of c.replayFor(account)) core.dispatch(cmd);
+        (await loginWatch).started(account);
       });
       applySettingsFromSnapshot(snapshot.settings);
       applyBattery();
       reportNetwork(net.isOnline(), true);
     }
-    if (event.type === "credentialsSynced") {
-      // Credential sync brought passwords (the core already added the accounts): keep them as if typed here.
-      const synced = event.data.credentials;
-      void credentialsOpen.then((c) => {
-        for (const s of synced) void c.remember(s.url, s.username, s.password);
-      });
-    }
-    if (event.type === "accountsChanged") {
-      const accounts = event.data.accounts;
-      void credentialsOpen.then((c) => c.retainOnly(accounts));
-    }
+    // A sign-in the core accepted is stored now, a refused one never; the rest of the stored logins go.
+    if (event.type === "accountChanged" || event.type === "error" || event.type === "ytmSignInExpired" || event.type === "ytmSignInFailed" || event.type === "ytmSignedIn") void loginWatch.then((w) => w.onEvent(event));
     if (event.type === "settingChanged") applySettingsFromSnapshot([event.data.setting]);
   });
   let lastPlaying = false;

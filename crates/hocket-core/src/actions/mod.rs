@@ -154,8 +154,8 @@ pub struct StateView {
     /// Entries in the "Next in queue" group.
     pub queue_group_count: u32,
     /// Sources whose accounts keep no library of their own (anonymous
-    /// YouTube Music): their songs go into the Hocket library.
-    pub hocket_library_sources: Vec<SourceId>,
+    /// YouTube Music): their songs go into the local saved list.
+    pub local_saved_sources: Vec<SourceId>,
 }
 
 /// One entry of `library.pins`.
@@ -192,8 +192,8 @@ impl LibraryPin {
 /// [`NoResolver`] answers nothing (tests, pure descriptors).
 pub trait Resolver {
     fn track_for_key(&self, key: &QueueKey) -> Option<TrackRef>;
-    /// A bare track id from a UI target, named by its account: the
-    /// highest-priority account whose mirror has it, else `fallback`.
+    /// A bare track id from a UI target, named by its source: the mirror's
+    /// row, else `fallback`.
     fn track_ref(&self, id: &TrackId, fallback: &str) -> TrackRef {
         TrackRef::new(fallback, id.clone())
     }

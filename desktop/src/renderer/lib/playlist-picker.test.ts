@@ -72,7 +72,7 @@ describe("add to playlist rows", () => {
     expect(clickIntent(rowState(["a"], m([["a", 1], ["a", 2]])))).toBe("ask");
   });
 
-  it("maps missing ids back to every account's song with that id", () => {
+  it("maps missing ids back to every source's song with that id", () => {
     const a1 = { source: "nav", id: "x" };
     const a2 = { source: "ytm", id: "x" };
     const b = { source: "nav", id: "y" };

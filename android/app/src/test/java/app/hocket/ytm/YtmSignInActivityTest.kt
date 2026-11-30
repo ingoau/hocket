@@ -14,10 +14,10 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], application = android.app.Application::class)
 class YtmSignInActivityTest {
     @Test
-    fun aCancelledCoordinatorSignInClearsTheJar() {
+    fun aCancelledSignInClearsTheJar() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val controller = Robolectric.buildActivity(YtmSignInActivity::class.java, YtmSignInActivity.forCoordinator(context)).setup()
-        CookieManager.getInstance().setCookie("https://music.youtube.com", "SAPISID=coordinator")
+        val controller = Robolectric.buildActivity(YtmSignInActivity::class.java, android.content.Intent(context, YtmSignInActivity::class.java)).setup()
+        CookieManager.getInstance().setCookie("https://music.youtube.com", "SAPISID=abandoned")
         // Back: no result, the activity finishes.
         controller.get().finish()
         controller.pause().stop().destroy()

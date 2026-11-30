@@ -27,7 +27,7 @@ export interface MenuFacts {
   header?: MenuHeader;
   /** The songs the target stands for: what the add to playlist submenu adds. */
   trackIds?: string[];
-  /** The same songs as references (their accounts too). */
+  /** The same songs as references (their sources too). */
   trackRefs?: TrackRef[];
   /** How many of those songs are snoozed. */
   snoozed?: number;

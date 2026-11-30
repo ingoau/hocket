@@ -1,5 +1,5 @@
-//! Accounts (the registry, credentials, the capability probe, priority
-//! order), library sync scheduling, job runners and the outbox flusher.
+//! The account (sign-in and its lock, logout, credentials, the capability
+//! probe), library sync scheduling, job runners and the outbox flusher.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -41,12 +41,12 @@ const NETWORK_JOB_KINDS: [JobKind; 7] = [
     JobKind::LyricsPrefetch,
 ];
 
-/// Deterministic server id from the identity the device authenticated with.
+/// Deterministic server id from the login (server URL and user) the device authenticated with.
 pub fn server_id_for(url: &str, username: &str) -> String {
     crate::connect::wire::account_id_for_scope(&scope_key(url, username))
 }
 
-/// A server URL from `AddAccount`: `http(s)://` with a host and no embedded
+/// A server URL from `SignIn`: `http(s)://` with a host and no embedded
 /// credentials. The error is the reason, for the toast.
 pub(crate) fn validate_server_url(url: &str) -> Result<url::Url, String> {
     let url = url.trim();
@@ -77,21 +77,69 @@ pub(crate) fn validate_server_url(url: &str) -> Result<url::Url, String> {
 }
 
 impl Actor {
-    pub(crate) fn add_account(&mut self, setup: AccountSetup) {
+    /// `Command::SignIn`.
+    pub(crate) fn sign_in(&mut self, setup: AccountSetup) {
         match setup {
             AccountSetup::Navidrome {
                 url,
                 username,
                 password,
                 name,
-            } => self.add_navidrome(url, username, password, name),
+            } => self.sign_in_navidrome(url, username, password, name),
             AccountSetup::YoutubeMusic { cookies, js_host } => {
+                // A Google sign-in's account id (its channel) is known once
+                // the session is checked: `on_ytm_probed` asks again.
+                let id = if cookies.is_some() {
+                    None
+                } else {
+                    Some(crate::ytm::ANON)
+                };
+                if !self.may_sign_in(AccountKind::YoutubeMusic, id) {
+                    if id.is_none() {
+                        // Setup waits for a Google sign-in's answer.
+                        self.emit(Event::YtmSignInFailed {
+                            message: "You're signed in to another account. Log out first.".into(),
+                        });
+                    }
+                    return;
+                }
                 self.add_youtube_music(cookies, js_host)
             }
         }
     }
 
-    fn add_navidrome(
+    /// Whether the install may sign in to the account `id` of `kind` (`None`:
+    /// a YouTube Music sign-in whose channel isn't known yet): nothing is
+    /// signed in, it is the same account (re-authentication), or anonymous
+    /// YouTube Music moves to a Google account. Refusing tells the user.
+    pub(crate) fn may_sign_in(&mut self, kind: AccountKind, id: Option<&str>) -> bool {
+        let Some(current) = &self.account else {
+            return true;
+        };
+        let same = id.is_some_and(|id| id == current.info.id);
+        let upgrade = kind == AccountKind::YoutubeMusic
+            && current.info.kind == AccountKind::YoutubeMusic
+            && current.info.id == crate::ytm::ANON
+            && id != Some(crate::ytm::ANON);
+        let pending = id.is_none()
+            && kind == AccountKind::YoutubeMusic
+            && current.info.kind == AccountKind::YoutubeMusic;
+        if same || upgrade || pending {
+            return true;
+        }
+        let name = current.info.name.clone();
+        let message = format!("You're signed in to {name}. Log out first to use another account.");
+        self.toast(message.clone(), None);
+        self.emit(Event::Error {
+            kind: ErrorKind::Auth,
+            message,
+            detail: None,
+            account_id: id.map(str::to_string),
+        });
+        false
+    }
+
+    fn sign_in_navidrome(
         &mut self,
         url: String,
         username: String,
@@ -106,6 +154,9 @@ impl Actor {
             }
         };
         let id = server_id_for(&url, &username);
+        if !self.may_sign_in(AccountKind::Navidrome, Some(&id)) {
+            return;
+        }
         let name = name
             .filter(|n| !n.is_empty())
             .or_else(|| base.host_str().map(str::to_string))
@@ -129,21 +180,14 @@ impl Actor {
             },
         );
         let client = Arc::new(Client::new(cfg, transport));
-        // An account this device already authenticated with (persisted row,
-        // capabilities known): install it now so downloads play offline, and
-        // verify in the background. A failed probe keeps it installed.
-        let persisted = match self.accounts.get(&id) {
-            Some(s) => Some(s.info.clone()),
-            None => self
-                .db
-                .accounts()
-                .ok()
-                .and_then(|list| list.into_iter().find(|s| s.id == id)),
-        };
-        if let Some(mut info) = persisted {
+        // The account this device already authenticated with (persisted
+        // row, capabilities known): install it now so downloads play
+        // offline, and verify in the background. A failed probe keeps it
+        // installed.
+        if let Some(mut info) = self.account_with_id(&id).map(|s| s.info.clone()) {
             info.name = name;
             info.reachable = false;
-            self.pending_accounts.remove(&id);
+            self.pending_account = None;
             self.install_account(
                 info,
                 client.clone() as Arc<dyn SubsonicApi>,
@@ -151,13 +195,12 @@ impl Actor {
                 Some(password),
                 false,
             );
-            self.probe_account(&id);
+            self.probe_account();
             return;
         }
         let info = AccountInfo {
             id: id.clone(),
             kind: AccountKind::Navidrome,
-            priority: self.accounts.next_priority(),
             source: id.clone(),
             url: url.clone(),
             username: username.clone(),
@@ -166,14 +209,11 @@ impl Actor {
         };
         // Verify first: a new account is only persisted, announced and synced
         // once the probe accepts the credentials.
-        self.pending_accounts.insert(
-            id.clone(),
-            PendingAccount {
-                info,
-                client: client.clone(),
-                password,
-            },
-        );
+        self.pending_account = Some(PendingAccount {
+            info,
+            client: client.clone(),
+            password,
+        });
         self.spawn_probe(id, client);
     }
 
@@ -192,15 +232,9 @@ impl Actor {
             .api
             .username()
             .unwrap_or_else(|| preset.username.clone());
-        let priority = self
-            .accounts
-            .get(&id)
-            .map(|a| a.info.priority)
-            .unwrap_or_else(|| self.accounts.next_priority());
         let info = AccountInfo {
             id: id.clone(),
             kind: AccountKind::Navidrome,
-            priority,
             source: id,
             url: preset.url.clone(),
             username: username.clone(),
@@ -221,6 +255,14 @@ impl Actor {
         } else {
             self.unload();
         }
+        // Its connect attempt goes with it; a report already sent names an
+        // id the next engine never hands out.
+        if let Some(task) = self.connect_task.take() {
+            task.abort();
+        }
+        if let Some(e) = &self.engine {
+            self.connect_ids_used = self.connect_ids_used.max(e.connect_seq());
+        }
         self.engine = None;
         // The next engine starts without the coordinator's store until a
         // Welcome says otherwise; a fetch in flight is never answered.
@@ -232,14 +274,23 @@ impl Actor {
         self.last_doc = None;
     }
 
-    /// The session belongs to the identity: when the identity changed (a
-    /// pairing joined another, or a reset made a new one), close the old
-    /// session and open the new one's.
+    /// The session belongs to the account: when it changed (signed in,
+    /// anonymous YouTube Music moving to a Google account), close the old
+    /// session and open the new one's. Anonymous YouTube Music's session
+    /// (the queue, position, stash, snoozes, album resume points) moves to
+    /// the Google account's: playback carries on.
     pub(crate) fn rescope_session(&mut self) {
-        let want = Some(self.identity.lock().id.clone());
+        let want = self.session_scope();
         let open = self.scope.clone().filter(|_| self.engine.is_some());
-        if open.is_some() && open != want {
+        if let Some(open) = open.filter(|o| *o != want) {
             self.close_session(true);
+            // `account_scope` of the anonymous account.
+            if open == "ytm|anon" && want.starts_with("ytm|") {
+                let now = self.now();
+                if let Err(e) = self.db.move_session_state(&open, &want, now) {
+                    self.log("warn", format!("moving the session to the account: {e}"));
+                }
+            }
         }
         if self.engine.is_none() && self.started {
             self.open_session();
@@ -257,7 +308,8 @@ impl Actor {
         let provider: Arc<dyn Provider> = Arc::new(NavidromeProvider::new(api.clone()));
         let tx = self.tx.clone();
         let sync = LibrarySync::new(
-            self.db.clone(),
+            // Its writes stop at a logout (`Db::account_scoped`).
+            self.db.account_scoped(),
             api.clone(),
             self.clock.clone(),
             Arc::new(move |p: SyncProgress| {
@@ -267,6 +319,8 @@ impl Actor {
         self.install_provider(info, provider, Some(sync), client, password, reachable);
     }
 
+    /// Install the account (signed in, re-authenticated, or anonymous
+    /// YouTube Music moving to a Google account, whose `ytm` data stays).
     pub(crate) fn install_provider(
         &mut self,
         mut info: AccountInfo,
@@ -277,19 +331,30 @@ impl Actor {
         reachable: bool,
     ) {
         info.features = provider.capabilities();
-        if let Err(e) = self.db.upsert_account(&info, self.now()) {
+        if let Err(e) = self
+            .db
+            .upsert_account(&info, self.now())
+            .and_then(|()| self.db.keep_only_account(&info.id))
+        {
             self.error(ErrorKind::Storage, "save account", Some(e.to_string()));
         }
-        let mut state = self
-            .accounts
-            .take(&info.id)
-            .unwrap_or_else(|| AccountState::new(info.clone()));
-        let account_id = info.id.clone();
+        let mut state = match self.account.take() {
+            Some(s) if s.info.id == info.id => s,
+            Some(old) => {
+                // The anonymous account's sync (it has none) and probe go.
+                if let Some(job) = old.sync_job {
+                    let _ = self.jobs.cancel(&job);
+                }
+                AccountState::new(info.clone())
+            }
+            None => AccountState::new(info.clone()),
+        };
         state.info = info;
         state.info.reachable = reachable;
         state.provider = Some(provider);
         state.client = client;
-        if password.is_some() {
+        let password_checked = password.is_some();
+        if password_checked {
             state.password = password;
         }
         state.sync = sync.map(Arc::new);
@@ -312,35 +377,42 @@ impl Actor {
                 }
             })
             .unwrap_or_default();
-        self.accounts.insert(state);
+        self.account = Some(state);
         self.providers_changed();
-        self.credentials_changed();
-        let accounts = self.account_infos();
-        self.emit(Event::AccountsChanged { accounts });
+        self.connect_auth_changed();
+        if password_checked {
+            self.login_accepted();
+        }
+        self.emit_account();
         if self.started {
             self.register_job_runners();
             if reachable {
                 // Just signed in (or verified): its library now, and the
                 // downloads that failed while it wasn't (YouTube Music is
                 // installed reachable, with no probe to answer).
-                self.maybe_start_sync_for(&account_id, false, true);
-                self.retry_failed_downloads(&account_id);
+                self.maybe_start_sync(false, true);
+                self.retry_all_failed_downloads();
             } else {
                 // Reinstalled from its saved row (every launch replays the
                 // credentials): a launch refresh, unless it is recent.
-                self.start_sync_if_due(&account_id, false, false, Some(LAUNCH_SYNC_AFTER_MS));
+                self.start_sync_if_due(false, false, Some(LAUNCH_SYNC_AFTER_MS));
             }
             self.schedule_flush();
             if !self.playback.loaded && self.playback.want_playing {
                 self.ensure_current_loaded();
             }
+            // An account without a library sync of its own (anonymous
+            // YouTube Music) lists its saved songs from the local list.
+            if !self.local_saved_sources().is_empty() {
+                self.apply_local_saved();
+            }
         }
     }
 
-    /// The set of providers changed: hand it to the background readers.
+    /// The provider changed: hand it to the background readers.
     fn providers_changed(&mut self) {
         if let Some(p) = &self.stream_reader {
-            p.set_providers(self.accounts.providers());
+            p.set_provider(self.provider());
         }
         self.mark_prefetch_check();
     }
@@ -356,100 +428,101 @@ impl Actor {
         }
     }
 
-    pub(crate) fn remove_account(&mut self, account_id: AccountId) {
-        let Some(removed) = self.accounts.take(&account_id) else {
-            return;
-        };
-        // What plays came from the account going away (a track names its
-        // source; unless another account still provides that source).
-        let source = removed.info.source.clone();
-        let source_gone = self.accounts.for_source(&source).is_none();
-        if self
-            .playback
-            .track
-            .as_ref()
-            .is_some_and(|t| t.server_id == account_id || (source_gone && t.server_id == source))
-        {
-            self.unload();
+    /// `Command::SignOut`: everything account-scoped goes; device settings
+    /// stay. The session closes and opens again, empty.
+    pub(crate) fn sign_out(&mut self) {
+        self.pending_account = None;
+        self.pending_ytm_sign_in = None;
+        // Work still running off the loop (a sync, artwork fetches, a pin
+        // reconcile, the local saved list) writes nothing from here on.
+        self.db.bump_account_epoch();
+        // Reads into the stream cache, and lyrics fetches, would cache the
+        // account's audio and lyrics: they stop before anything is wiped.
+        self.cancel_prefetch();
+        self.cancel_prime();
+        for (_, (_, _, task)) in self.lyrics_inflight.drain() {
+            task.abort();
         }
-        // Its syncs (and their problems) must not read as another account's.
-        if let Some(job) = removed.sync_job.clone() {
-            let _ = self.jobs.cancel(&job);
+        // Nothing of the account's keeps working: its jobs (syncs,
+        // downloads, the outbox flush) stop and go, with their problems.
+        if let Err(e) = self.jobs.forget_all() {
+            self.log("warn", format!("forget jobs: {e}"));
         }
-        if self.accounts.is_empty() {
-            if let Err(e) = self.jobs.forget_kind(JobKind::LibrarySync) {
-                self.log("warn", format!("forget sync jobs: {e}"));
-            }
-        }
+        self.close_session(false);
+        self.account = None;
         self.providers_changed();
-        self.prefetch_tick(self.now());
-        self.forget_account_data(&account_id);
-        // The last account of a shared source (YouTube Music's `ytm`) takes
-        // the source's mirror, pins and outbox with it.
-        let source = removed.info.source.clone();
-        if source != account_id && self.accounts.for_source(&source).is_none() {
-            self.forget_account_data(&source);
+        // Files first (the stream cache's rows say which are in use), then
+        // every row.
+        if let Err(e) = self.downloads.remove_all_files() {
+            self.log("warn", format!("remove downloads: {e}"));
         }
-        self.persist_priorities();
-        self.credentials_changed();
+        self.caches.remove_all_images();
+        self.sweep_trash();
+        if let Err(e) = self.db.wipe_account_data() {
+            self.error(ErrorKind::Storage, "log out", Some(e.to_string()));
+        }
+        self.forget_account_memory();
+        self.forget_account_settings();
         if self.started {
-            self.register_job_runners();
+            self.open_session();
         }
-        self.relink();
-        self.redo_records_after_next_sync();
         self.emit_everything(false);
+        let storage = self.storage_summary();
+        self.emit(Event::StorageChanged { storage });
     }
 
-    /// The Mixed playlists and Hocket library stars are redone over the mirror when a sync
-    /// finishes having changed it; after a change of accounts, the next one redoes them anyway.
-    fn redo_records_after_next_sync(&self) {
-        for s in self.accounts.iter() {
-            if let Some(sync) = &s.sync {
-                sync.mark_changed();
+    /// Delete what a logout moved into the trash folders, off the loop.
+    pub(crate) fn sweep_trash(&mut self) {
+        let downloads = self.downloads.clone();
+        self.spawn(async move {
+            let swept = tokio::task::spawn_blocking(move || downloads.sweep_trash()).await;
+            if let Ok(Err(e)) = swept {
+                tracing::warn!(error = %e, "deleting a logout's files");
             }
+        });
+    }
+
+    /// What the actor remembers of the account's data, gone with it.
+    fn forget_account_memory(&mut self) {
+        self.undo.clear();
+        self.live_home = Default::default();
+        self.sync_progress = None;
+        self.resume_offer = None;
+        self.media_art = None;
+        self.media_art_pending = None;
+        self.outbox_entries.clear();
+        self.pending_submits.clear();
+        self.pending_cas.clear();
+        self.finished_downloads.clear();
+        self.download_progress.clear();
+        self.lyrics_failed.clear();
+        self.last_saved_queues.clear();
+        self.top_songs_refreshing.clear();
+    }
+
+    /// `Query::SignOutPreview`.
+    pub(crate) fn sign_out_preview(&self) -> SignOutPreview {
+        let unsent_changes = self.outbox.pending_count().unwrap_or(0);
+        let downloaded_tracks = self
+            .db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM (SELECT DISTINCT server_id, track_id FROM pin_tracks WHERE state = 'done')",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            })
+            .unwrap_or(0) as u32;
+        let downloaded_bytes = self.storage_summary().downloads_bytes;
+        SignOutPreview {
+            unsent_changes,
+            downloaded_tracks,
+            downloaded_bytes,
         }
     }
 
-    /// Drop what a removed account (or source) kept: its download jobs, its
-    /// downloaded and cached files, then its rows.
-    fn forget_account_data(&mut self, server_id: &str) {
-        for job in self.downloads.account_jobs(server_id).unwrap_or_default() {
-            let _ = self.jobs.cancel(&job);
-        }
-        if let Err(e) = self.downloads.remove_account_files(server_id) {
-            self.log("warn", format!("remove account files: {e}"));
-        }
-        if let Err(e) = self.db.delete_account(server_id) {
-            self.error(ErrorKind::Storage, "remove account", Some(e.to_string()));
-        }
-    }
-
-    pub(crate) fn reorder_accounts(&mut self, ids: Vec<AccountId>) {
-        self.accounts.reorder(&ids);
-        self.persist_priorities();
-        self.relink();
-        self.redo_records_after_next_sync();
-        self.providers_changed();
-        if self.started {
-            self.register_job_runners();
-        }
-        let accounts = self.account_infos();
-        self.emit(Event::AccountsChanged { accounts });
-    }
-
-    fn persist_priorities(&mut self) {
-        let order = self.accounts.ids();
-        if let Err(e) = self.db.set_account_priorities(&order) {
-            self.error(
-                ErrorKind::Storage,
-                "save account order",
-                Some(e.to_string()),
-            );
-        }
-    }
-
-    pub(crate) fn probe_account(&mut self, account_id: &str) {
-        let Some(s) = self.accounts.get_mut(account_id) else {
+    pub(crate) fn probe_account(&mut self) {
+        let Some(s) = self.account.as_mut() else {
             return;
         };
         if s.probing {
@@ -466,11 +539,12 @@ impl Actor {
             // Probed again when the network (or offline mode) lets it.
             return;
         }
-        let Some(s) = self.accounts.get_mut(account_id) else {
+        let Some(s) = self.account.as_mut() else {
             return;
         };
         s.probing = true;
-        self.spawn_probe(account_id.to_string(), client);
+        let id = s.info.id.clone();
+        self.spawn_probe(id, client);
     }
 
     pub(crate) fn on_probed(
@@ -478,9 +552,18 @@ impl Actor {
         account_id: AccountId,
         result: Result<ServerCapabilities, (ErrorKind, String)>,
     ) {
-        if let Some(pending) = self.pending_accounts.remove(&account_id) {
+        if self
+            .pending_account
+            .as_ref()
+            .is_some_and(|p| p.info.id == account_id)
+        {
+            let pending = self.pending_account.take().expect("pending account");
             match result {
                 Ok(caps) => {
+                    // Signed in to another account meanwhile.
+                    if !self.may_sign_in(AccountKind::Navidrome, Some(&account_id)) {
+                        return;
+                    }
                     let mut info = pending.info;
                     info.capabilities = caps;
                     info.reachable = true;
@@ -506,7 +589,7 @@ impl Actor {
             }
             return;
         }
-        let Some(s) = self.accounts.get_mut(&account_id) else {
+        let Some(s) = self.account_with_id_mut(&account_id) else {
             return;
         };
         s.probing = false;
@@ -537,13 +620,8 @@ impl Actor {
                 self.probe_failed(&account_id, kind, e);
             }
         }
-        let accounts = self.account_infos();
-        self.emit(Event::AccountsChanged { accounts });
-        if self
-            .accounts
-            .get(&account_id)
-            .is_some_and(|s| s.info.reachable)
-        {
+        self.emit_account();
+        if self.account.as_ref().is_some_and(|s| s.info.reachable) {
             // Art answered from the cache while the server was away is
             // asked for again now.
             self.media_art = None;
@@ -551,12 +629,25 @@ impl Actor {
             self.keep_download_covers();
             if !was_reachable {
                 // Downloads that failed while it was away are fetched now.
-                self.retry_failed_downloads(&account_id);
+                self.retry_all_failed_downloads();
+                // Pages answered without the server while it was away
+                // (notes, top songs) ask again; what failed is tried again.
+                self.net_fetches.clear_failures();
+                if let Some(source) = self.account_source() {
+                    self.emit(Event::LibraryChanged {
+                        server_id: source,
+                        tables: vec![
+                            crate::core::queries::EXTERNAL_INFO_TABLE.into(),
+                            crate::core::queries::TOP_SONGS_TABLE.into(),
+                        ],
+                        ids: vec![],
+                    });
+                }
             }
         }
     }
 
-    fn probe_failed(&mut self, account_id: &str, kind: ErrorKind, detail: String) {
+    pub(crate) fn probe_failed(&mut self, account_id: &str, kind: ErrorKind, detail: String) {
         let message = match kind {
             ErrorKind::Auth => "Wrong username or password",
             ErrorKind::Network => "Couldn't reach the server",
@@ -571,53 +662,51 @@ impl Actor {
         });
     }
 
-    pub(crate) fn account_infos(&self) -> Vec<AccountInfo> {
-        self.accounts
-            .iter()
-            .map(|s| {
-                let mut info = s.info.clone();
-                info.reachable = s.provider.is_some() && s.info.reachable;
-                if let Ok(Some(c)) = self
-                    .db
-                    .saved_state_get::<SyncCursor>(&SyncCursor::key(&info.id))
-                {
-                    info.last_sync_tracks = c.last_track_count;
-                }
-                info
-            })
-            .collect()
+    /// The account as the platforms show it.
+    pub(crate) fn account_info(&self) -> Option<AccountInfo> {
+        self.account.as_ref().map(|s| {
+            let mut info = s.info.clone();
+            info.reachable = s.provider.is_some() && s.info.reachable;
+            if let Ok(Some(c)) = self
+                .db
+                .saved_state_get::<SyncCursor>(&SyncCursor::key(&info.id))
+            {
+                info.last_sync_tracks = c.last_track_count;
+            }
+            info
+        })
+    }
+
+    pub(crate) fn emit_account(&mut self) {
+        let account = self.account_info();
+        self.emit(Event::AccountChanged { account });
     }
 
     // -- jobs -----------------------------------------------------------------------
 
     pub(crate) fn register_job_runners(&mut self) {
-        let providers = self.accounts.providers();
-        if providers.is_empty() {
+        let Some(provider) = self.provider() else {
             return;
-        }
-        let syncs: HashMap<AccountId, Arc<LibrarySync>> = self
-            .accounts
-            .iter()
-            .filter_map(|a| a.sync.clone().map(|s| (a.info.id.clone(), s)))
-            .collect();
+        };
+        let sync = self.account.as_ref().and_then(|a| a.sync.clone());
         self.jobs.register(
             JobKind::LibrarySync,
             1,
-            Arc::new(LibrarySyncRunner::new(syncs)),
+            Arc::new(LibrarySyncRunner::new(sync)),
         );
         self.jobs.register(
             JobKind::OutboxFlush,
             1,
             Arc::new(OutboxFlushRunner::new(
                 self.outbox.clone(),
-                providers.clone(),
+                Some(provider.clone()),
             )),
         );
         self.jobs.register(
             JobKind::Download,
             2,
             Arc::new(
-                DownloadRunner::new(self.downloads.clone(), providers).with_covers(
+                DownloadRunner::new(self.downloads.clone(), Some(provider)).with_covers(
                     self.caches.clone(),
                     crate::cache::download_cover_sizes(self.cfg.platform),
                 ),
@@ -707,12 +796,12 @@ impl Actor {
     }
 
     pub(crate) fn on_jobs_changed(&mut self, jobs: &[Job]) {
-        // A finished sync frees its account for the next; a finished
-        // download updates the pins.
+        // A finished sync lets the next start; a finished download updates
+        // the pins.
         let mut sync_finished = false;
         let now = self.now();
         let interval_ms = self.sync_interval_ms();
-        for s in self.accounts.iter_mut() {
+        if let Some(s) = self.account.as_mut() {
             if let Some(id) = s.sync_job.clone() {
                 if let Some(j) = jobs.iter().find(|j| j.id == id) {
                     match j.state {
@@ -742,7 +831,7 @@ impl Actor {
             }
         }
         if sync_finished {
-            // Accounts waiting behind it (syncs run one at a time).
+            // One asked for while it ran.
             self.maybe_start_sync(false, false);
         }
         let progressed = self.downloads_progressed(jobs);
@@ -751,7 +840,7 @@ impl Actor {
             self.emit(Event::PinsChanged { pins });
             let storage = self.storage_summary();
             self.emit(Event::StorageChanged { storage });
-            for sid in self.accounts.ids() {
+            if let Some(sid) = self.account_id() {
                 self.emit(Event::LibraryChanged {
                     server_id: sid,
                     tables: vec!["tracks".into()],
@@ -766,26 +855,17 @@ impl Actor {
 
     // -- library sync ----------------------------------------------------------------
 
-    /// Start a sync for every account that is due (or all, when forced) and
-    /// has none running. Syncs run one at a time; the rest queue.
+    /// Start a sync when one is due (or now, when forced) and none is
+    /// running. `force`: asked for by the user (or just signed in), so it
+    /// runs now whatever the timers say.
     pub(crate) fn maybe_start_sync(&mut self, full: bool, force: bool) {
-        for id in self.accounts.ids() {
-            self.maybe_start_sync_for(&id, full, force);
-        }
+        self.start_sync_if_due(full, force, None);
     }
 
     /// On launch: refresh the library unless it was refreshed in the last
     /// [`LAUNCH_SYNC_AFTER_MS`] (or the refresh interval, if shorter).
     pub(crate) fn maybe_start_sync_on_launch(&mut self) {
-        for id in self.accounts.ids() {
-            self.start_sync_if_due(&id, false, false, Some(LAUNCH_SYNC_AFTER_MS));
-        }
-    }
-
-    /// `force`: asked for by the user (or a new account), so it runs now
-    /// whatever the timers say.
-    pub(crate) fn maybe_start_sync_for(&mut self, account_id: &str, full: bool, force: bool) {
-        self.start_sync_if_due(account_id, full, force, None);
+        self.start_sync_if_due(false, false, Some(LAUNCH_SYNC_AFTER_MS));
     }
 
     pub(crate) fn sync_interval_ms(&self) -> f64 {
@@ -794,23 +874,18 @@ impl Actor {
             * 60_000.0
     }
 
-    fn start_sync_if_due(
-        &mut self,
-        account_id: &str,
-        full: bool,
-        force: bool,
-        interval_cap_ms: Option<f64>,
-    ) {
-        let Some(s) = self.accounts.get(account_id) else {
+    fn start_sync_if_due(&mut self, full: bool, force: bool, interval_cap_ms: Option<f64>) {
+        let Some(s) = self.account.as_ref() else {
             return;
         };
         if s.provider.is_none() || s.sync.is_none() || s.sync_job.is_some() {
             return;
         }
-        // A sync recovered from before a restart (no account holds it) runs
-        // first.
-        let tracked = self.accounts.iter().any(|a| a.sync_job.is_some());
-        if !tracked && self.jobs.has_active(JobKind::LibrarySync).unwrap_or(false) {
+        let account_id = s.info.id.clone();
+        let account_id = account_id.as_str();
+        // A sync recovered from before a restart (the account doesn't hold
+        // it) runs first.
+        if self.jobs.has_active(JobKind::LibrarySync).unwrap_or(false) {
             return;
         }
         let now = self.now();
@@ -859,18 +934,17 @@ impl Actor {
             account_id: Some(account_id.to_string()),
         })
         .unwrap_or_default();
-        let label = match (full, self.accounts.len() > 1) {
-            (true, false) => "Full library sync".to_string(),
-            (false, false) => "Library sync".to_string(),
-            (true, true) => format!("Full library sync: {}", s.info.name),
-            (false, true) => format!("Library sync: {}", s.info.name),
+        let label = if full {
+            "Full library sync".to_string()
+        } else {
+            "Library sync".to_string()
         };
         match self
             .jobs
             .submit(JobSpec::new(JobKind::LibrarySync, label).payload(payload))
         {
             Ok(id) => {
-                if let Some(s) = self.accounts.get_mut(account_id) {
+                if let Some(s) = self.account.as_mut() {
                     s.sync_job = Some(id);
                 }
             }
@@ -879,7 +953,7 @@ impl Actor {
     }
 
     pub(crate) fn on_sync_progress(&mut self, p: SyncProgress) {
-        let newly_ready: Vec<String> = match self.accounts.get(&p.server_id) {
+        let newly_ready: Vec<String> = match self.account_with_id(&p.server_id) {
             Some(s) => p
                 .ready_tables
                 .iter()
@@ -888,7 +962,7 @@ impl Actor {
                 .collect(),
             None => vec![],
         };
-        if let Some(s) = self.accounts.get_mut(&p.server_id) {
+        if let Some(s) = self.account_with_id_mut(&p.server_id) {
             for t in &newly_ready {
                 s.ready_tables.push(t.clone());
             }
@@ -902,15 +976,15 @@ impl Actor {
         }
         if p.finished {
             let now = self.now();
-            if let Some(s) = self.accounts.get_mut(&p.server_id) {
+            let db = self.db.clone();
+            if let Some(s) = self.account_with_id_mut(&p.server_id) {
                 s.info.last_sync = Some(now);
-                let _ = self.db.set_account_last_sync(&s.info.id, now);
+                let _ = db.set_account_last_sync(&s.info.id, now);
             }
             // A sync that changed nothing (the usual periodic one) leaves every screen as
             // it is. Without the account's sync to ask, assume it did.
             let changed = self
-                .accounts
-                .get(&p.server_id)
+                .account_with_id(&p.server_id)
                 .and_then(|s| s.sync.as_ref())
                 .is_none_or(|s| s.take_changed());
             if changed {
@@ -921,22 +995,27 @@ impl Actor {
                 });
             }
             // The last sync time.
-            let accounts = self.account_infos();
-            self.emit(Event::AccountsChanged { accounts });
-            // New songs may have copies elsewhere; the Hocket library's
-            // stars and the Mixed playlists' rows are redone over the mirror
-            // (as they were, when it is unchanged).
-            if changed {
-                self.apply_library_records();
+            self.emit_account();
+            // The local saved list's stars and snapshot rows are redone
+            // over the changed mirror.
+            if changed && !self.local_saved_sources().is_empty() {
+                self.apply_local_saved();
             }
             self.reconcile_playlist_pins();
+            // Pins and the mirror are keyed by the account's source (YouTube
+            // Music's is "ytm", not the account id).
+            let source = self
+                .account_with_id(&p.server_id)
+                .map(|s| s.info.source.clone())
+                .unwrap_or_else(|| p.server_id.clone());
+            self.reconcile_synced_pins(&source);
             // Pins restored from a version-10 backup come without their
             // jobs: plan their wanted tracks after the account's first
             // sync, once (a job the user cancelled or that failed since is
             // theirs to retry).
             let replan = crate::db::restore_v10::replan_key(&p.server_id);
             if matches!(self.db.saved_state_get_raw(&replan), Ok(Some(_))) {
-                match self.downloads.replan_wanted(&p.server_id) {
+                match self.downloads.replan_wanted(&source) {
                     Ok(specs) => {
                         for spec in specs {
                             if let Err(e) = self.jobs.submit(spec) {
@@ -961,31 +1040,82 @@ impl Actor {
         self.emit(Event::SyncProgress { progress: p });
     }
 
-    pub(crate) fn reconcile_playlist_pins(&mut self) {
-        let mut changed = false;
-        // A Mixed playlist that gained a song from another source: pin it
-        // there too.
-        let mut pinned_mixed: Vec<(PinTarget, bool)> = vec![];
-        for sid in self.accounts.sources() {
-            for pin in self.downloads.pins(&sid).unwrap_or_default() {
-                if matches!(&pin.target, PinTarget::Playlist { id } if self.is_mixed_playlist(id))
-                    && !pinned_mixed.iter().any(|(t, _)| *t == pin.target)
-                {
-                    pinned_mixed.push((pin.target.clone(), pin.transcoded));
-                }
-            }
+    /// After a source's sync: album pins take the albums' changes, and
+    /// pinned tracks gone from the server or changed there are dropped or
+    /// fetched again ([`crate::downloads::Downloads::reconcile_after_sync`]),
+    /// on the blocking pool (it reads every album pin's songs). Asked again
+    /// while one runs for the source, it runs once more after it.
+    fn reconcile_synced_pins(&mut self, source: &str) {
+        if let Some(again) = self.pin_reconciles.get_mut(source) {
+            *again = true;
+            return;
         }
-        for (target, transcode) in pinned_mixed {
-            for sid in self.pin_sources(&target) {
-                if let Ok(Some(spec)) = self.downloads.pin(&sid, &target, transcode) {
-                    changed = true;
+        self.pin_reconciles.insert(source.to_string(), false);
+        // Its writes stop at a logout; so does what it planned.
+        let epoch = self.db.account_epoch();
+        let downloads = self.downloads.in_account_epoch(epoch);
+        let tx = self.tx.clone();
+        let source = source.to_string();
+        self.spawn(async move {
+            let s = source.clone();
+            let done = tokio::task::spawn_blocking(move || {
+                downloads
+                    .reconcile_after_sync(&s)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = tx.send(ActorMsg::Internal(Internal::PinsReconciled {
+                source,
+                epoch,
+                done,
+            }));
+        });
+    }
+
+    /// `Internal::PinsReconciled`: submit the fetches, show what changed.
+    pub(crate) fn on_pins_reconciled(
+        &mut self,
+        source: String,
+        epoch: u64,
+        done: Result<(Vec<crate::jobs::JobSpec>, bool), String>,
+    ) {
+        let again = self.pin_reconciles.remove(&source).unwrap_or(false);
+        let current = self.account_source().as_deref() == Some(source.as_str());
+        // Logged out while it ran off the loop (the next account may have
+        // the same source: YouTube Music's is always `ytm`): its pins and
+        // jobs are gone, and nothing it planned may be fetched. One the
+        // next account asked for meanwhile still runs.
+        if epoch != self.db.account_epoch() || !current {
+            if again && current {
+                self.reconcile_synced_pins(&source);
+            }
+            return;
+        }
+        match done {
+            Ok((specs, changed)) => {
+                for spec in specs {
                     if let Err(e) = self.jobs.submit(spec) {
                         self.error(ErrorKind::Storage, "download job", Some(e.to_string()));
                     }
                 }
+                if changed {
+                    let pins = self.pins();
+                    self.emit(Event::PinsChanged { pins });
+                    let storage = self.storage_summary();
+                    self.emit(Event::StorageChanged { storage });
+                }
             }
+            Err(e) => self.log("warn", format!("reconcile pins after sync: {e}")),
         }
-        for sid in self.accounts.sources() {
+        if again {
+            self.reconcile_synced_pins(&source);
+        }
+    }
+
+    pub(crate) fn reconcile_playlist_pins(&mut self) {
+        let mut changed = false;
+        if let Some(sid) = self.account_source() {
             let pins = self.downloads.pins(&sid).unwrap_or_default();
             for pin in pins {
                 if let PinTarget::Playlist { id } = &pin.target {
@@ -1011,16 +1141,15 @@ impl Actor {
     // -- outbox -----------------------------------------------------------------------
 
     /// Flush the outbox now (bounded to one in flight); pending entries are
-    /// retried from the tick. Each account's entries go to its provider; an
-    /// account that is offline keeps its entries for a later flush.
+    /// retried from the tick. Entries go to the account's provider; while it
+    /// is offline they wait for a later flush.
     pub(crate) fn schedule_flush(&mut self) {
         if self.flush_in_flight {
             return;
         }
-        let providers = self.accounts.providers();
-        if providers.is_empty() {
+        let Some(provider) = self.provider() else {
             return;
-        }
+        };
         if self
             .network
             .as_ref()
@@ -1032,20 +1161,10 @@ impl Actor {
             return;
         }
         self.flush_in_flight = true;
-        let outbox = self.outbox.clone();
+        let outbox = self.outbox.account_scoped();
         let tx = self.tx.clone();
         self.spawn(async move {
-            let mut total: Option<crate::outbox::FlushReport> = None;
-            // One provider per source: a source's rows go to its highest-priority account.
-            let mut seen = std::collections::HashSet::new();
-            for p in providers
-                .iter()
-                .filter(|p| seen.insert(p.source().to_string()))
-            {
-                if let Ok(r) = outbox.flush(p.as_ref(), 100).await {
-                    total.get_or_insert_with(Default::default).absorb(r);
-                }
-            }
+            let total = outbox.flush(provider.as_ref(), 100).await.ok();
             let _ = tx.send(ActorMsg::Internal(Internal::OutboxFlushed {
                 report: total,
             }));
@@ -1094,7 +1213,7 @@ impl Actor {
         if report.deferred == 0
             && self
                 .outbox
-                .pending_count_for(&self.accounts.providers().accounts())
+                .pending_count_for(self.provider().map(|p| p.source().to_string()).as_slice())
                 .unwrap_or(0)
                 > 0
         {
@@ -1149,14 +1268,22 @@ impl Actor {
             && self
                 .settings
                 .get_bool(crate::settings::keys::DOWNLOADS_WIFI_ONLY);
-        let was_held = self.jobs.hold(JobKind::Download).is_some();
+        let was_held = self.jobs.hold(JobKind::Download);
         self.jobs.set_hold(
             JobKind::Download,
             offline.or(metered.then_some(JobWait::Metered)),
         );
-        if was_held && self.jobs.hold(JobKind::Download).is_none() {
+        let held = self.jobs.hold(JobKind::Download);
+        if was_held.is_some() && held.is_none() {
             // Covers wait with the downloads they belong to.
             self.keep_download_covers();
+        }
+        if was_held != held && self.started {
+            // Pins show whether they wait, and why.
+            let pins = self.pins();
+            if pins.iter().any(|p| p.state != PinState::Done) {
+                self.emit(Event::PinsChanged { pins });
+            }
         }
     }
 
@@ -1202,6 +1329,8 @@ impl Actor {
         );
         self.downloads.set_network(Some(state.clone()));
         if self.network.as_ref().map(|n| n.kind) != Some(state.kind) {
+            // What failed on the old network may work on this one.
+            self.net_fetches.clear_failures();
             // A cover answered from the cache offline is asked for again.
             self.media_art = None;
         }
@@ -1229,24 +1358,22 @@ impl Actor {
         self.last_outbox_retry = self.now();
         self.schedule_flush();
         // A sync that failed on the old network may work on this one.
-        for s in self.accounts.iter_mut() {
+        if let Some(s) = self.account.as_mut() {
             s.sync_retry_at = 0.0;
         }
         self.maybe_start_sync(false, false);
         // A server installed offline (or whose last probe failed) is
         // verified again now that there is a network.
-        let stale: Vec<AccountId> = self
-            .accounts
-            .iter()
-            .filter(|s| !s.info.reachable && !s.probing && s.client.is_some())
-            .map(|s| s.info.id.clone())
-            .collect();
-        for id in stale {
-            self.probe_account(&id);
+        if self
+            .account
+            .as_ref()
+            .is_some_and(|s| !s.info.reachable && !s.probing && s.client.is_some())
+        {
+            self.probe_account();
         }
         // Downloads that failed on the old network (or while the server
         // was down without its probe noticing) are fetched again for the
-        // accounts not known to be unreachable; the others when their probe
+        // account unless it is known to be unreachable; else when its probe
         // answers. The per-track failure cap bounds the churn.
         self.retry_all_failed_downloads();
         // So are lyrics.
@@ -1256,28 +1383,14 @@ impl Actor {
         self.clear_offline_skips();
     }
 
-    /// [`retry_failed_downloads`](Self::retry_failed_downloads) for every
-    /// account signed in and not known to be unreachable.
-    pub(crate) fn retry_all_failed_downloads(&mut self) {
-        let ids: Vec<AccountId> = self
-            .accounts
-            .iter()
-            .filter(|s| s.provider.is_some() && s.info.reachable)
-            .map(|s| s.info.id.clone())
-            .collect();
-        for id in ids {
-            self.retry_failed_downloads(&id);
-        }
-    }
-
     /// Plan the failed tracks of the account's pins (its source's) again: a
     /// network to use, the account reachable again, or just signed in. Not
-    /// for an account that isn't signed in (no provider) or isn't
-    /// reachable; only failures a retry may fix.
-    pub(crate) fn retry_failed_downloads(&mut self, account_id: &str) {
+    /// while signed out (no provider) or unreachable; only failures a retry
+    /// may fix.
+    pub(crate) fn retry_all_failed_downloads(&mut self) {
         let Some(sid) = self
-            .accounts
-            .get(account_id)
+            .account
+            .as_ref()
             .filter(|s| s.provider.is_some() && s.info.reachable)
             .map(|s| s.info.source.clone())
         else {

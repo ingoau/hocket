@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Job } from "@core/api";
 import { t } from "@shared/strings";
-import { downloadWait, isActive, isPending, isWaiting, jobStateLabel } from "./jobs";
+import { isActive, isPending, isWaiting, jobStateLabel } from "./jobs";
 
 type J = Pick<Job, "state" | "waiting">;
 
@@ -19,12 +19,6 @@ describe("jobs", () => {
     // A stale flag on a job that has moved on doesn't count.
     expect(isWaiting({ state: "running", waiting: "offline" } as J)).toBe(false);
     expect(jobStateLabel({ state: "done", waiting: "offline" } as J)).toBe("job.state.done");
-  });
-
-  it("finds what downloads wait for", () => {
-    expect(downloadWait([])).toBeUndefined();
-    expect(downloadWait([{ kind: "librarySync", state: "queued", waiting: "offline" }])).toBeUndefined();
-    expect(downloadWait([{ kind: "download", state: "running" }, { kind: "download", state: "queued", waiting: "metered" }])).toBe("metered");
   });
 
   it("doesn't count a waiting job as running, but it can still be cancelled", () => {

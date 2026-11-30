@@ -357,8 +357,8 @@ private fun CannotDecodeEditor(selected: List<String>, onChange: (List<String>) 
 }
 
 /**
- * LAN discovery, this device, and the identity: its devices and its coordinator (claim or join one,
- * then its address, connection and Disconnect / Reconnect).
+ * LAN discovery, this device, and the coordinator: its address, the connection to it, the join
+ * key, and Scan / Paste join link ([CoordinatorSettings]).
  */
 @Composable
 fun ConnectSettingsScreen(nav: NavHostController) {
@@ -371,7 +371,7 @@ fun ConnectSettingsScreen(nav: NavHostController) {
         val lanPeers = if (connection.tier == app.hocket.core.api.ConnectionTier.Lan) pluralStringResource(R.plurals.connection_lan, connection.peerCount.toInt(), connection.peerCount.toInt()) else null
         SwitchRow(stringResource(R.string.settings_lan_discovery), lan.bool ?: true, { client.dispatch(Commands.setLanDiscovery(it)) }, subtitle = lanPeers, scope = lan.scope, tag = "connect.lan")
         devices.firstOrNull { it.isSelf }?.let { SettingRow(stringResource(R.string.settings_device_name, it.name), it.id) }
-        IdentitySettings()
+        CoordinatorSettings()
     }
 }
 

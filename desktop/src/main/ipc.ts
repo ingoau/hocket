@@ -7,11 +7,12 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, ShareMenu } from "electron";
 import { copyFile, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
-import type { ArtworkLayout, Command, Query, QueryResult, RoomDiagnosticsStatus } from "@core/api";
+import type { AccountInfo, ArtworkLayout, Command, Query, QueryResult, RoomDiagnosticsStatus } from "@core/api";
 import type { CoreHandle } from "@shared/core-handle";
-import type { AppMeta, AppPrefs, CredentialStorage, DiagnosticsOptions, DiagnosticsSummary, OpenDialogRequest, OpenedTextFile, SaveDialogRequest, WindowControl, YtmSignInResult } from "@shared/bridge-types";
+import type { AppMeta, AppPrefs, CredentialStorage, DiagnosticsOptions, DiagnosticsSummary, LoginProblem, OpenDialogRequest, OpenedTextFile, SaveDialogRequest, WindowControl, YtmSignInResult } from "@shared/bridge-types";
 import { ARTWORK_LAYOUT_MAX_SIDE, HAPTIC_PATTERNS, IPC } from "@shared/bridge-types";
 import { t } from "@shared/strings";
+import { accountIdFor } from "./account-id";
 import type { ArtworkRegistry } from "./artwork";
 import { extractSecrets, parseConfigDocument, resolveSecretReferences } from "./config-secrets";
 import { showOpenDialog, showSaveDialog } from "./file-dialog";
@@ -27,6 +28,8 @@ export interface IpcDeps {
   meta: () => Omit<AppMeta, "windowKind">;
   /** Waits for the credential store to open. */
   credentialStorage: () => Promise<CredentialStorage>;
+  /** Whether the account's login has to be entered again (main's LoginWatch). */
+  loginProblem: () => Promise<LoginProblem | undefined>;
   /** Observers of commands on their way to the core (credential capture, mirrored settings). */
   onCommand: (command: Command) => void;
   /** A window's page visibility (document.visibilityState), with the window's contents it is for. */
@@ -217,6 +220,7 @@ export function installIpc(deps: IpcDeps): void {
   });
 
   ipcMain.handle(IPC.credentialStorage, (e): Promise<CredentialStorage> | undefined => (isOurs(windows, e.sender) ? deps.credentialStorage() : undefined));
+  ipcMain.handle(IPC.loginProblem, (e): Promise<LoginProblem | undefined> | undefined => (isOurs(windows, e.sender) ? deps.loginProblem() : undefined));
 
   ipcMain.on(IPC.windowControl, (e, control: unknown) => {
     const win = BrowserWindow.fromWebContents(e.sender);
@@ -323,19 +327,7 @@ export function installIpc(deps: IpcDeps): void {
     const cookies = await signInToYouTubeMusic(parent);
     if (cookies === "busy") return "busy";
     if (!cookies) return "cancelled";
-    dispatch({ type: "addAccount", data: { setup: { type: "youtubeMusic", data: { cookies, js_host: true } } } });
-    return "signedIn";
-  });
-
-  // The coordinator's own YouTube Music session (owner only; the core seals it to the coordinator's
-  // key): a fresh sign-in in the same cleared window, never this device's session.
-  ipcMain.handle(IPC.ytmSignInCoordinator, async (e): Promise<YtmSignInResult | undefined> => {
-    if (!isOurs(windows, e.sender)) return undefined;
-    const parent = BrowserWindow.fromWebContents(e.sender) ?? undefined;
-    const cookies = await signInToYouTubeMusic(parent);
-    if (cookies === "busy") return "busy";
-    if (!cookies) return "cancelled";
-    dispatch({ type: "signCoordinatorInToYoutubeMusic", data: { cookies } });
+    dispatch({ type: "signIn", data: { setup: { type: "youtubeMusic", data: { cookies, js_host: true } } } });
     return "signedIn";
   });
 
@@ -358,16 +350,33 @@ export function installIpc(deps: IpcDeps): void {
       await dialog.showMessageBox(win, { type: "error", message: t("config.importInvalid"), detail: String(err) });
       return false;
     }
+    // One account per install: the document's first server signs in when nothing is signed in, or
+    // signs the account in again when it is that account (a changed password). Any other account
+    // is left out, as the core would refuse it ("log out first"); the settings still import. The
+    // credential store keeps the password only once the core accepts it.
+    const server = servers[0];
+    let account: AccountInfo | undefined;
+    if (server) {
+      try {
+        const r = await core.query({ type: "account" });
+        if (r.type === "account") account = r.data;
+      } catch (err) {
+        console.error("[ipc] config import: couldn't ask the core for its account", err);
+        await dialog.showMessageBox(win, { type: "error", message: t("config.importFailed"), detail: String(err) });
+        return false;
+      }
+    }
+    const signIn = server && (!account || (account.kind === "navidrome" && accountIdFor(server.url, server.username) === account.id)) ? server : undefined;
     const confirm = await dialog.showMessageBox(win, {
       type: "question",
       buttons: [t("config.importConfirm"), t("dialog.cancel")],
       defaultId: 0,
       cancelId: 1,
       message: t("settings.importConfirm"),
-      detail: servers.length ? t("config.importServers", { n: servers.length }) : undefined,
+      detail: !server ? undefined : !signIn ? t("config.importServerOther", { server: server.name ?? server.url, account: account?.name ?? "" }) : account ? t("config.importServerAgain", { server: account.name }) : t("config.importServer", { server: server.name ?? server.url }),
     });
     if (confirm.response !== 0) return false;
-    for (const s of servers) dispatch({ type: "addAccount", data: { setup: { type: "navidrome", data: { url: s.url, username: s.username, password: s.password, name: s.name } } } });
+    if (signIn) dispatch({ type: "signIn", data: { setup: { type: "navidrome", data: { url: signIn.url, username: signIn.username, password: signIn.password, name: signIn.name } } } });
     dispatch({ type: "importConfig", data: { document } });
     return true;
   });

@@ -24,7 +24,7 @@ use crate::db::DbResult;
 
 /// The track's server metadata a cache entry depends on, as one string:
 /// size, suffix, content type, and the change markers the mirror has.
-const SOURCE_TAG_SQL: &str = "COALESCE(CAST(t.size_bytes AS TEXT), '') || '|' || COALESCE(t.suffix, '') || '|' || COALESCE(t.content_type, '') || '|' || COALESCE(CAST(t.changed AS TEXT), '') || '|' || COALESCE(CAST(t.created AS TEXT), '')";
+pub(super) const SOURCE_TAG_SQL: &str = "COALESCE(CAST(t.size_bytes AS TEXT), '') || '|' || COALESCE(t.suffix, '') || '|' || COALESCE(t.content_type, '') || '|' || COALESCE(CAST(t.changed AS TEXT), '') || '|' || COALESCE(CAST(t.created AS TEXT), '')";
 
 const ROW_COLUMNS: &str = "server_id, track_id, profile, path, content_type, total_bytes, spans, complete, bytes, source_tag, last_used_at, gain_db, peak";
 
@@ -225,7 +225,7 @@ impl Downloads {
     /// The track's server metadata tag now (`None` when the mirror does not
     /// know the track).
     pub fn source_tag(&self, server_id: &str, track_id: &str) -> DbResult<Option<String>> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             Ok(c.query_row(
                 &format!(
                     "SELECT {SOURCE_TAG_SQL} FROM tracks t WHERE t.server_id = ?1 AND t.id = ?2"
@@ -238,7 +238,7 @@ impl Downloads {
     }
 
     fn rows_where(&self, clause: &str, args: &[&dyn rusqlite::ToSql]) -> DbResult<Vec<CacheRow>> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             let mut st = c.prepare_cached(&format!(
                 "SELECT {ROW_COLUMNS} FROM cache_entries WHERE {clause}"
             ))?;
@@ -321,7 +321,7 @@ impl Downloads {
                 tracing::warn!(error = %e, "removing stale cache file");
             }
         }
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             c.execute(
                 "DELETE FROM cache_entries WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3 AND path = ?4",
                 params![row.server_id, row.track_id, row.profile, row.path.to_string_lossy().as_ref()],
@@ -348,7 +348,7 @@ impl Downloads {
         let Some(p) = profile else {
             return Ok(true);
         };
-        let suffix: Option<String> = self.inner.db.with_conn(|c| {
+        let suffix: Option<String> = self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT suffix FROM tracks WHERE server_id = ?1 AND id = ?2",
                 params![server_id, track_id],
@@ -425,7 +425,7 @@ impl Downloads {
 
     fn touch(&self, row: &CacheRow) -> DbResult<()> {
         let now = self.now();
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             c.execute(
                 "UPDATE cache_entries SET last_used_at = ?4 WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3",
                 params![row.server_id, row.track_id, row.profile, now],
@@ -462,7 +462,7 @@ impl Downloads {
             .map(|d| d.path.clone())
             .collect();
         for p in doomed {
-            self.inner.db.with_conn(|c| {
+            self.db.with_conn(|c| {
                 c.execute(
                     "DELETE FROM cache_entries WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3 AND path = ?4",
                     params![server_id, track_id, key, p.to_string_lossy().as_ref()],
@@ -471,7 +471,7 @@ impl Downloads {
             })?;
         }
         let fresh = self.cache_path_unique(server_id, track_id, profile, suffix);
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             c.execute(
                 "INSERT OR IGNORE INTO cache_entries(server_id, track_id, path, bytes, content_type, profile, created_at, last_used_at, complete, total_bytes, spans, source_tag)
                  VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?6, 0, ?7, '', ?8)",
@@ -521,7 +521,7 @@ impl Downloads {
         total: Option<u64>,
         content_type: Option<&str>,
     ) -> DbResult<bool> {
-        let n = self.inner.db.with_conn(|c| {
+        let n = self.db.with_conn(|c| {
             Ok(c.execute(
                 "UPDATE cache_entries SET spans = '', bytes = 0, complete = 0, total_bytes = ?5, content_type = COALESCE(?6, content_type) WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3 AND path = ?4 AND complete = 0",
                 params![key.server_id, key.track_id, key.profile, key.path.to_string_lossy().as_ref(), total.map(|t| t as f64), content_type],
@@ -555,7 +555,7 @@ impl Downloads {
             Shortened,
         }
         let path = key.path.to_string_lossy().into_owned();
-        let found = self.inner.db.with_tx(|tx| {
+        let found = self.db.with_tx(|tx| {
             let row = tx
                 .query_row(
                     &format!("SELECT {ROW_COLUMNS} FROM cache_entries WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3 AND path = ?4"),
@@ -613,7 +613,8 @@ impl Downloads {
     ) -> DbResult<MergeOutcome> {
         let now = self.now();
         let path = key.path.to_string_lossy().into_owned();
-        let merged: Option<(bool, bool)> = self.inner.db.with_tx(|tx| {
+        let db = &self.db;
+        let merged: Option<(bool, bool, u64, u64, f64)> = db.with_tx(|tx| {
             let row = tx
                 .query_row(
                     &format!("SELECT {ROW_COLUMNS} FROM cache_entries WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3 AND path = ?4"),
@@ -625,7 +626,7 @@ impl Downloads {
                 return Ok(None);
             };
             if row.complete {
-                return Ok(Some((true, false)));
+                return Ok(Some((true, false, 0, 0, 0.0)));
             }
             let total = match (row.total, total) {
                 (Some(a), Some(b)) if a != b => return Ok(None),
@@ -640,6 +641,7 @@ impl Downloads {
             if complete {
                 spans = SpanSet::of(0, total.unwrap_or(0));
             }
+            let before = db.cache_generation();
             tx.execute(
                 "UPDATE cache_entries SET spans = ?5, bytes = ?6, complete = ?7, total_bytes = ?8, content_type = COALESCE(content_type, ?9), last_used_at = ?10 WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3 AND path = ?4",
                 params![
@@ -655,11 +657,15 @@ impl Downloads {
                     now
                 ],
             )?;
-            Ok(Some((true, complete)))
+            let delta = spans.bytes() as f64 - row.bytes as f64;
+            Ok(Some((true, complete, before, db.cache_generation(), delta)))
         })?;
-        let Some((accepted, promoted)) = merged else {
+        let Some((accepted, promoted, before, after, delta)) = merged else {
             return Ok(MergeOutcome::default());
         };
+        if after != before {
+            self.note_cache_delta(before, after, delta);
+        }
         let mut out = MergeOutcome {
             accepted,
             complete: promoted,
@@ -683,7 +689,9 @@ impl Downloads {
         {
             out.complete = row.complete;
         }
-        out.changed.extend(self.evict_over_budget()?);
+        // Over budget: the housework thread evicts (never this caller, a
+        // stream read in the middle of a file).
+        self.evict_if_over_budget();
         Ok(out)
     }
 
@@ -722,7 +730,7 @@ impl Downloads {
 
     /// Bytes held by partial entries.
     pub fn partial_cache_bytes(&self) -> DbResult<f64> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT COALESCE(SUM(bytes), 0) FROM cache_entries WHERE complete = 0",
                 [],
@@ -738,7 +746,7 @@ impl Downloads {
     /// it was fetched against. Returns the tracks whose offline state
     /// changed.
     pub fn invalidate_changed_sources(&self) -> DbResult<Vec<TrackKey>> {
-        let stale: Vec<CacheRow> = self.inner.db.with_conn(|c| {
+        let stale: Vec<CacheRow> = self.db.with_conn(|c| {
             let mut st = c.prepare_cached(&format!(
                 "SELECT {} FROM cache_entries c JOIN tracks t ON t.server_id = c.server_id AND t.id = c.track_id
                  WHERE c.source_tag IS NOT NULL AND c.source_tag <> ({SOURCE_TAG_SQL})",
@@ -780,7 +788,7 @@ impl Downloads {
                 self.drop_row(&row, &mut changed)?;
             }
         }
-        let wrong: Vec<(String, String)> = self.inner.db.with_conn(|c| {
+        let wrong: Vec<(String, String)> = self.db.with_conn(|c| {
             let mut st = c.prepare_cached(
                 "SELECT t.server_id, t.id FROM tracks t WHERE t.offline = 1 AND NOT EXISTS (SELECT 1 FROM cache_entries c WHERE c.server_id = t.server_id AND c.track_id = t.id AND c.complete = 1)",
             )?;
@@ -800,7 +808,7 @@ impl Downloads {
 
     /// Every entry with its eviction facts, in eviction order.
     pub fn eviction_order(&self) -> DbResult<Vec<(CacheRow, EvictFacts)>> {
-        let mut rows: Vec<(CacheRow, EvictFacts, i64)> = self.inner.db.with_conn(|c| {
+        let mut rows: Vec<(CacheRow, EvictFacts, i64)> = self.db.with_conn(|c| {
             let cols: Vec<&str> = ROW_COLUMNS.split(", ").collect();
             let base = cols.len();
             let cols = cols
@@ -841,14 +849,16 @@ impl Downloads {
     }
 
     /// Evict by [`eviction_score`] until under budget. Never touches
-    /// downloads, and skips files in use. Returns the tracks evicted.
+    /// downloads, and skips files in use. Returns the tracks evicted. Runs
+    /// on the housework thread ([`schedule_eviction`](Self::schedule_eviction))
+    /// except when the user lowers the budget.
     pub fn evict_over_budget(&self) -> DbResult<Vec<TrackKey>> {
         let budget = *self.inner.cache_budget.read();
         let mut total = self.cache_bytes()?;
         if total <= budget {
             return Ok(vec![]);
         }
-        let mut removed = vec![];
+        let mut gone: Vec<CacheRow> = vec![];
         for (row, _) in self.eviction_order()? {
             if total <= budget {
                 break;
@@ -861,22 +871,58 @@ impl Downloads {
             if busy {
                 continue;
             }
-            if let Err(e) = remove_if_exists(&row.path.to_string_lossy()) {
-                tracing::warn!(error = %e, "evicting cache file");
-                continue;
-            }
-            self.inner.db.with_conn(|c| {
-                c.execute(
+            total -= row.bytes as f64;
+            gone.push(row);
+        }
+        // Rows first, then their files: a stream opened meanwhile finds no
+        // entry (and fetches) rather than a complete entry without a file.
+        // A file a reader took in between goes when it lets go.
+        for chunk in gone.chunks(crate::db::CHUNK_ROWS) {
+            self.db.with_tx(|tx| {
+                let mut st = tx.prepare_cached(
                     "DELETE FROM cache_entries WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3 AND path = ?4",
-                    params![row.server_id, row.track_id, row.profile, row.path.to_string_lossy().as_ref()],
                 )?;
+                for row in chunk {
+                    st.execute(params![row.server_id, row.track_id, row.profile, row.path.to_string_lossy().as_ref()])?;
+                }
                 Ok(())
             })?;
-            self.refresh_offline(&row.server_id, &row.track_id)?;
-            total -= row.bytes as f64;
-            removed.push((row.server_id, row.track_id));
+            for row in chunk {
+                {
+                    let mut u = self.inner.cache_use.lock();
+                    if u.in_use(&row.server_id, &row.track_id, &row.path) {
+                        if !u.doomed.iter().any(|d| d.path == row.path) {
+                            u.doomed.push(Doomed {
+                                server_id: row.server_id.clone(),
+                                track_id: row.track_id.clone(),
+                                profile: row.profile.clone(),
+                                path: row.path.clone(),
+                            });
+                        }
+                        continue;
+                    }
+                }
+                // Left behind on failure: no row names it, so the startup
+                // sweep removes it.
+                if let Err(e) = remove_if_exists(&row.path.to_string_lossy()) {
+                    tracing::warn!(error = %e, "evicting cache file");
+                }
+            }
         }
-        Ok(removed)
+        let mut by_server: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+        for row in &gone {
+            by_server
+                .entry(row.server_id.as_str())
+                .or_default()
+                .push(row.track_id.as_str());
+        }
+        for (server_id, ids) in by_server {
+            self.refresh_offline_many(server_id, &ids)?;
+        }
+        Ok(gone
+            .into_iter()
+            .map(|r| (r.server_id, r.track_id))
+            .collect())
     }
 
     /// Record a fact eviction weighs about a track.
@@ -899,7 +945,7 @@ impl Downloads {
             CacheSignal::Primed => (0, 0, 1),
             CacheSignal::Played => (0, 0, 0),
         };
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             c.execute(
                 &format!(
                     "INSERT INTO cache_signals(server_id, track_id, autoplay, skips, primed, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -918,7 +964,7 @@ impl Downloads {
     }
 
     pub(crate) fn load_traffic(&self) {
-        if let Ok(Some(t)) = self.inner.db.saved_state_get::<TrafficTotals>(TRAFFIC_KEY) {
+        if let Ok(Some(t)) = self.db.saved_state_get::<TrafficTotals>(TRAFFIC_KEY) {
             self.inner.traffic.set(t);
         }
     }

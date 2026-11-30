@@ -22,10 +22,6 @@ pub const CACHE_CHECK_MS: f64 = 10.0 * 60_000.0;
 
 #[derive(Default)]
 pub(crate) struct CacheState {
-    /// Whether the `links` table has any group (dedup or manual links).
-    pub links_present: bool,
-    /// Queue keys whose other copies were already looked up.
-    pub alts_checked: std::collections::HashSet<crate::api::QueueKey>,
     /// Items skipped in a row because they cannot play offline.
     pub offline_skips: u32,
     /// Whether the "skipping what isn't offline" notice was shown for the
@@ -48,34 +44,35 @@ impl Actor {
             .is_some_and(|n| n.kind == NetworkKind::Offline)
     }
 
-    /// Artwork for this account can't come from the server now: the device
-    /// is offline, or the server didn't answer its last probe. An artwork
-    /// ask then answers from what is cached instead of waiting out a
-    /// connect timeout.
+    /// This account's server can't answer now: the device is offline, or
+    /// the server didn't answer its last probe. An ask that would need it
+    /// (artwork, artist and album notes, top songs, a live catalogue page,
+    /// an export) then answers from what is cached, or with nothing, at
+    /// once instead of waiting out a connect timeout. Only a fail-fast
+    /// signal: what counts as offline elsewhere is not this.
     ///
     /// Only a probe marks an account reachable again, so an ask that finds
-    /// it unreachable probes it (at most every [`ART_REPROBE_MS`]): art comes
-    /// back with the server rather than with the next network change.
-    pub(crate) fn artwork_unreachable(&mut self, source: &str) -> bool {
+    /// it unreachable probes it (at most every [`ART_REPROBE_MS`]): answers
+    /// come back with the server rather than with the next network change.
+    pub(crate) fn server_unreachable(&mut self, source: &str) -> bool {
         if self.is_offline() {
             return true;
         }
-        let Some(a) = self.accounts.for_source(source) else {
+        let Some(a) = self.account_for(source) else {
             return false;
         };
         if a.info.reachable || a.probing {
             return false;
         }
-        let id = a.info.id.clone();
         let now = self.now();
         if now - self.art_probe_at >= ART_REPROBE_MS {
             self.art_probe_at = now;
-            self.probe_account(&id);
+            self.probe_account();
         }
         true
     }
 
-    /// Covers and lyrics of every account's downloads that are not kept
+    /// Covers and lyrics of the account's downloads that are not kept
     /// yet, in the background. They wait with the downloads (offline, or on
     /// a metered connection with `downloads.wifiOnly`).
     pub(crate) fn keep_download_covers(&mut self) {
@@ -83,23 +80,21 @@ impl Actor {
             return;
         }
         let sizes = crate::cache::download_cover_sizes(self.cfg.platform);
-        for sid in self.accounts.ids() {
-            if self
-                .accounts
-                .for_source(&sid)
-                .is_some_and(|a| !a.info.reachable && !a.probing)
-            {
-                continue; // its probe's success starts it
-            }
-            let Some(provider) = self.provider_for(&sid) else {
-                continue;
-            };
-            let caches = self.caches.clone();
-            self.spawn(async move {
-                caches.keep_download_covers(provider.clone(), sizes).await;
-                caches.keep_download_lyrics(provider).await;
-            });
+        let Some(a) = self.account.as_ref() else {
+            return;
+        };
+        if !a.info.reachable && !a.probing {
+            return; // its probe's success starts it
         }
+        let Some(provider) = a.provider.clone() else {
+            return;
+        };
+        // Logged out while they run: they write nothing more.
+        let caches = self.caches.account_scoped();
+        self.spawn(async move {
+            caches.keep_download_covers(provider.clone(), sizes).await;
+            caches.keep_download_lyrics(provider).await;
+        });
     }
 
     /// Playable with no network: downloaded, or complete in the stream
@@ -332,11 +327,8 @@ impl Actor {
             }
         }
         if self.downloads.cache_budget() < before {
-            match self.downloads.evict_over_budget() {
-                Ok(evicted) if !evicted.is_empty() => self.on_stream_cache_changed(evicted),
-                Ok(_) => {}
-                Err(e) => self.log("warn", format!("stream cache budget: {e}")),
-            }
+            // Off the actor; what it evicts comes back as `StreamCacheChanged`.
+            self.downloads.schedule_eviction();
         }
     }
 

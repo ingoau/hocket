@@ -18,7 +18,7 @@
 //! table-by-table while the mirror builds. It runs as `JobKind::LibrarySync`
 //! via [`LibrarySyncRunner`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -484,7 +484,7 @@ impl LibrarySync {
                     self.report(obs, &c, 0, None, false);
                 }
                 Phase::Reconcile => {
-                    stats.deleted += self.sweep(c.gen)?;
+                    stats.deleted += self.sweep(obs, c.gen).await?;
                     c.phase = Phase::Done;
                     self.save_cursor(&c)?;
                 }
@@ -633,7 +633,7 @@ impl LibrarySync {
         if !c.ready_tables.iter().any(|x| x == "playlists") {
             c.ready_tables.push("playlists".into());
         }
-        stats.deleted += self.sweep(gen)?;
+        stats.deleted += self.sweep(obs, gen).await?;
         let finished_at = self.clock.now_ms();
         c.phase = Phase::Done;
         c.offset = 0;
@@ -994,24 +994,28 @@ impl LibrarySync {
         Ok(before != after)
     }
 
-    /// Mark-and-sweep plus derived counts.
-    fn sweep(&self, gen: i64) -> Result<usize, SyncError> {
-        let sid = self.mirror_id();
-        let n = self.db.with_tx(|tx| {
-            let mut n = 0;
-            n += sweep(tx, "tracks", sid, gen)?;
-            n += sweep(tx, "albums", sid, gen)?;
-            n += sweep(tx, "artists", sid, gen)?;
-            tx.execute(
-                "UPDATE artists SET song_count = (SELECT count(*) FROM tracks WHERE tracks.server_id = artists.server_id AND tracks.artist_id = artists.id) WHERE server_id = ?1",
-                [sid],
-            )?;
-            tx.execute(
-                "UPDATE albums SET song_count = (SELECT count(*) FROM tracks WHERE tracks.server_id = albums.server_id AND tracks.album_id = albums.id) WHERE server_id = ?1 AND song_count = 0",
-                [sid],
-            )?;
-            Ok(n)
-        })?;
+    /// Mark-and-sweep plus derived counts. Rows go in chunks of
+    /// [`CHUNK_ROWS`](crate::db::CHUNK_ROWS), a
+    /// transaction each, with a yield between: after a server-side
+    /// reorganisation another writer (or a stream read sharing the
+    /// runtime) waits for one chunk, not the whole sweep.
+    async fn sweep(&self, obs: &dyn SyncObserver, gen: i64) -> Result<usize, SyncError> {
+        let chunk = crate::db::CHUNK_ROWS;
+        let sid = self.mirror_id().to_string();
+        let mut n = 0;
+        for table in ["tracks", "albums", "artists"] {
+            loop {
+                let gone = self.write(obs, |tx| {
+                    crate::db::queries::sweep_chunk(tx, table, &sid, gen, chunk)
+                })?;
+                n += gone;
+                if gone < chunk {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }
+        self.write(obs, |tx| crate::db::queries::update_song_counts(tx, &sid))?;
         Ok(n)
     }
 
@@ -1038,42 +1042,37 @@ impl SyncCursor {
 #[serde(rename_all = "camelCase", default)]
 pub struct SyncJobPayload {
     pub full: bool,
-    /// The account to sync (`None`: the first one the runner knows).
+    /// The account to sync (`None`: the one signed in).
     pub account_id: Option<String>,
 }
 
 /// `JobRunner` adapter: `payload = {"full": bool, "accountId": ".."}`. Holds
-/// the sync of every account with credentials.
+/// the account's sync (`None`: signed out, or an account without one).
 pub struct LibrarySyncRunner {
-    syncs: HashMap<String, Arc<LibrarySync>>,
+    sync: Option<Arc<LibrarySync>>,
 }
 
 impl LibrarySyncRunner {
-    pub fn new(syncs: HashMap<String, Arc<LibrarySync>>) -> Self {
-        LibrarySyncRunner { syncs }
+    pub fn new(sync: Option<Arc<LibrarySync>>) -> Self {
+        LibrarySyncRunner { sync }
     }
 
     pub fn single(sync: Arc<LibrarySync>) -> Self {
-        let id = sync.server_id().to_string();
-        LibrarySyncRunner {
-            syncs: [(id, sync)].into(),
-        }
+        LibrarySyncRunner { sync: Some(sync) }
     }
 }
 
 impl JobRunner for LibrarySyncRunner {
     fn run(&self, ctx: JobContext) -> BoxFuture<'static, JobResult<()>> {
         let payload: SyncJobPayload = serde_json::from_str(&ctx.payload).unwrap_or_default();
-        let sync = match &payload.account_id {
-            Some(id) => self.syncs.get(id).cloned(),
-            None => {
-                let mut ids: Vec<&String> = self.syncs.keys().collect();
-                ids.sort();
-                ids.first().and_then(|id| self.syncs.get(*id).cloned())
-            }
-        };
+        // A job for an account logged out of finds no sync.
+        let sync = self.sync.clone().filter(|s| {
+            payload
+                .account_id
+                .as_deref()
+                .is_none_or(|id| id == s.server_id())
+        });
         Box::pin(async move {
-            // The account was removed (or lost its credentials) meanwhile.
             let Some(sync) = sync else {
                 return Err(JobError::Cancelled);
             };
@@ -1221,7 +1220,7 @@ mod tests {
             (12, Some(12))
         );
         assert!(
-            db.accounts().unwrap().is_empty(),
+            db.account().unwrap().is_none(),
             "sync doesn't create server rows"
         );
     }

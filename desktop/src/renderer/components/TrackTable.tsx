@@ -215,7 +215,7 @@ export function TrackTable(props: TrackTableProps) {
   const pendingFocus = useRef<number | undefined>(undefined);
   const selection = useApp((s) => (s.selectionScope === scope ? s.selection : EMPTY_SELECTION));
   const setSelection = useApp((s) => s.setSelection);
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  const serverId = useApp((s) => s.account?.id ?? "");
   const snoozedIds = useApp((s) => s.snoozes.map((x) => x.trackRef.id).join("\n"));
   const snoozed = useMemo(() => new Set(snoozedIds ? snoozedIds.split("\n") : []), [snoozedIds]);
   // Offline, what isn't on this device is skipped when this device plays it: dimmed, still selectable.

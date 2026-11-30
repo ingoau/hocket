@@ -8,8 +8,8 @@ import { completeSetup, expect, test, chooseOption, showSideView } from "./fixtu
 const LINES = '[class*="_lyricLine"]:not([class*="_lyricLineWrapper"]):not([class*="_lyricBgLine"])';
 
 async function playShowcase(page: import("@playwright/test").Page): Promise<void> {
-  const servers = await page.evaluate(async () => (await window.hocket.query({ type: "accounts" })) as { type: string; data: { id: string }[] });
-  const serverId = servers.data[0]!.id;
+  const servers = await page.evaluate(async () => (await window.hocket.query({ type: "account" })) as { type: string; data: { id: string } });
+  const serverId = servers.data.id;
   await page.evaluate((sid) => window.hocket.dispatch({ type: "playTracks", data: { tracks: ["tr-1"].map((id) => ({ source: sid, id })), start_index: 0, label: "e2e", shuffle: false } }), serverId);
   await expect(page.getByTestId("player-bar").locator(".now .title")).toContainText("Word by Word");
   await showSideView(page, "lyrics");

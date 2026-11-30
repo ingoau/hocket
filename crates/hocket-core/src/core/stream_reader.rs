@@ -56,8 +56,10 @@
 //! A playback read does not wait out a dead connection: when the server
 //! has sent nothing for [`STALL_WAIT`] (or the body fails or ends short)
 //! the fetch is dropped and asked again from the read position, until the
-//! read has gone [`UPSTREAM_WAIT`] without a byte; then it fails with a
-//! network error the player reports. A fetch that can't be opened at all
+//! read has gone [`PLAYBACK_GIVE_UP`] without a byte; then it fails with a
+//! network error the player reports. The player's own retries (Android's
+//! re-prepare, on a budget that counts this wait) take it from there, so a
+//! server that accepts but never sends is skipped within about a minute. A fetch that can't be opened at all
 //! fails the read at once: the player retries. [`StreamReader::reconnect_stalled`] asks again at once
 //! (play pressed on a starved track). Background reads keep the long wait.
 
@@ -81,7 +83,7 @@ use crate::downloads::spans::SpanSet;
 use crate::downloads::{
     CacheRow, Downloads, EntryKey, MergeOutcome, StreamMinter, StreamTarget, TrackKey,
 };
-use crate::provider::{Provider, ProviderError, ProviderSet, StreamRequest};
+use crate::provider::{Provider, ProviderError, StreamRequest};
 use crate::util::Clock;
 
 /// URL prefix of media sources served by the reader.
@@ -96,15 +98,23 @@ pub const MAX_HANDLES: usize = 32;
 pub const HANDLE_IDLE_MS: f64 = 10.0 * 60.0 * 1000.0;
 /// Largest chunk one read returns.
 pub const MAX_READ: usize = 256 * 1024;
-/// How long a read waits for the server's next bytes (or a fetch for its
-/// response) before the handle fails with a network error. Counted only
+/// How long a background read (and the pump ahead of the player) waits for
+/// the server's next bytes (or a fetch for its response) before it fails
+/// with a network error; playback reads give up sooner
+/// ([`PLAYBACK_GIVE_UP`]). Counted only
 /// while a read is waiting: a player that has filled its buffer and stops
 /// reading for minutes (Media3 loads in bursts) must not find the stream
 /// timed out behind its back, which the HTTP client's own read timeout did.
 pub const UPSTREAM_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a playback read goes without a byte (asking again every
+/// [`STALL_WAIT`]) before it fails with a network error. Shorter than
+/// [`UPSTREAM_WAIT`]: the player retries on top (Android re-prepares within
+/// a one-minute budget that includes this wait), and the whole of it should
+/// stay near a minute before the track is skipped.
+pub const PLAYBACK_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(20);
 /// A playback read whose fetch has sent nothing for this long drops it and
 /// asks the server again from the read position (a stalled connection
-/// would otherwise sit out the whole [`UPSTREAM_WAIT`]).
+/// would otherwise sit out the whole [`PLAYBACK_GIVE_UP`]).
 pub const STALL_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 /// How long a playback read waits for the server to answer a fetch.
 pub const RESPONSE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -119,6 +129,8 @@ const KICK_MIN_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 pub struct Waits {
     /// [`UPSTREAM_WAIT`].
     pub give_up: std::time::Duration,
+    /// [`PLAYBACK_GIVE_UP`].
+    pub give_up_playback: std::time::Duration,
     /// [`STALL_WAIT`].
     pub stall: std::time::Duration,
     /// [`RESPONSE_WAIT`].
@@ -131,6 +143,7 @@ impl Default for Waits {
     fn default() -> Self {
         Waits {
             give_up: UPSTREAM_WAIT,
+            give_up_playback: PLAYBACK_GIVE_UP,
             stall: STALL_WAIT,
             response: RESPONSE_WAIT,
             retry: RETRY_PAUSE,
@@ -387,7 +400,7 @@ struct Shared {
     clock: Arc<dyn Clock>,
     upstream: Arc<dyn StreamUpstream>,
     notify: CacheNotify,
-    providers: RwLock<ProviderSet>,
+    provider: RwLock<Option<Arc<dyn Provider>>>,
     tokens: Mutex<HashMap<String, Token>>,
     handles: Mutex<Handles>,
     stopped: CancellationToken,
@@ -415,7 +428,7 @@ impl StreamReader {
                 clock,
                 upstream,
                 notify,
-                providers: RwLock::new(ProviderSet::default()),
+                provider: RwLock::new(None),
                 tokens: Mutex::new(HashMap::new()),
                 handles: Mutex::new(Handles::default()),
                 stopped: CancellationToken::new(),
@@ -438,15 +451,15 @@ impl StreamReader {
         self.shared.kick.notify_waiters();
     }
 
-    /// The providers upstream fetches use, by source. Tokens minted for a
-    /// source no provider serves any more are revoked.
-    pub fn set_providers(&self, providers: ProviderSet) {
-        let sources = providers.sources();
-        *self.shared.providers.write() = providers;
+    /// The provider upstream fetches use. Tokens minted for another
+    /// source (logged out of) are revoked.
+    pub fn set_provider(&self, provider: Option<Arc<dyn Provider>>) {
+        let source = provider.as_ref().map(|p| p.source().to_string());
+        *self.shared.provider.write() = provider;
         self.shared
             .tokens
             .lock()
-            .retain(|_, t| sources.contains(&t.server_id));
+            .retain(|_, t| source.as_deref() == Some(t.server_id.as_str()));
     }
 
     /// Refuse further opens, forget every token and close every handle.
@@ -846,7 +859,11 @@ impl StreamReader {
             let traffic = (!background).then(|| sh.clone());
             return open_file(p, token.mime_type.clone(), offset, length, traffic).await;
         }
-        let api = sh.providers.read().for_source(&token.server_id).cloned();
+        let api = sh
+            .provider
+            .read()
+            .clone()
+            .filter(|p| p.source() == token.server_id);
         let mut src = CacheSource::new(sh.clone(), token.clone(), api, offset, length, background);
         // 2. A complete stream-cache copy (held while open), else 3. the
         // partial spans earlier reads left.
@@ -1190,7 +1207,7 @@ struct CacheSource {
     /// no data.
     fetched_here: SpanSet,
     /// Since when a playback read has had no byte from the server (it
-    /// gives up at [`Waits::give_up`]).
+    /// gives up at [`Waits::give_up_playback`]).
     starved_since: Option<tokio::time::Instant>,
     /// The last fetch failed at once: wait [`Waits::retry`] before the next.
     retry_due: bool,
@@ -1288,7 +1305,7 @@ impl CacheSource {
                 return Err(e.clone());
             }
             if self.end.is_some_and(|e| self.pos >= e) {
-                self.persist();
+                self.persist().await;
                 return Ok(Bytes::new());
             }
             // The pump took the segment past us: what it fetched is on disk.
@@ -1298,7 +1315,7 @@ impl CacheSource {
                 }) && self.known.end_at(self.pos).is_some();
             if let Some(mut seg) = self.seg.take_if(|_| !ahead) {
                 if seg.stop.is_some_and(|s| self.pos >= s) || seg.pending_at > self.pos {
-                    self.persist();
+                    self.persist().await;
                     continue;
                 }
                 if !seg.pending.is_empty() {
@@ -1317,7 +1334,7 @@ impl CacheSource {
                     return Ok(out);
                 }
                 if let Some(e) = seg.error.take() {
-                    self.persist();
+                    self.persist().await;
                     if self.retry_after(&e) {
                         self.retry_due = true;
                     } else {
@@ -1339,7 +1356,7 @@ impl CacheSource {
                     };
                     if short {
                         tracing::info!(target: "hocket::stream", track = %self.token.track_id, at = ended_at, expected = ?seg.stop.or(self.total), "the server's stream ended early");
-                        self.persist();
+                        self.persist().await;
                         if self.retry_after("stream ended early") {
                             self.retry_due = true;
                         } else {
@@ -1352,7 +1369,7 @@ impl CacheSource {
                         self.total = Some(ended_at);
                         self.update_end();
                     }
-                    self.persist();
+                    self.persist().await;
                     continue;
                 }
                 let next = match self.next_chunk(&mut seg, cancel).await {
@@ -1366,7 +1383,7 @@ impl CacheSource {
                         // reads on from disk or asks the server again.
                         tracing::info!(target: "hocket::stream", track = %self.token.track_id, at = seg.next_abs, pos = self.pos, why, "the server's stream stalled; asking again");
                         drop(seg);
-                        self.persist();
+                        self.persist().await;
                         if !self.retry_after(why) {
                             self.failed = Some(StreamError::Network(format!(
                                 "the server's stream stalled ({why})"
@@ -1391,7 +1408,7 @@ impl CacheSource {
                             &t.fetched
                         };
                         counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-                        self.write(at, &chunk);
+                        self.write(at, &chunk).await;
                         let end = at + chunk.len() as u64;
                         if end > self.pos {
                             let skip = self.pos.saturating_sub(at) as usize;
@@ -1407,7 +1424,7 @@ impl CacheSource {
                     }
                     Some(Err(e)) => {
                         tracing::info!(target: "hocket::stream", track = %self.token.track_id, at = seg.next_abs, error = %e, "the server's stream failed");
-                        self.persist();
+                        self.persist().await;
                         if self.retry_after(&e) {
                             self.retry_due = true;
                         } else {
@@ -1454,14 +1471,14 @@ impl CacheSource {
 
     /// A playback read's fetch stalled or failed (`why`): whether to ask
     /// the server again, which it does until it has gone
-    /// [`Waits::give_up`] without a byte. Background reads don't.
+    /// [`Waits::give_up_playback`] without a byte. Background reads don't.
     fn retry_after(&mut self, why: &str) -> bool {
         if self.background || self.sh.stopped.is_cancelled() || self.api.is_none() {
             return false;
         }
         let now = tokio::time::Instant::now();
         let since = *self.starved_since.get_or_insert(now);
-        let give_up = self.sh.waits.read().give_up;
+        let give_up = self.sh.waits.read().give_up_playback;
         if now.duration_since(since) >= give_up {
             tracing::info!(target: "hocket::stream", track = %self.token.track_id, pos = self.pos, why, "no data from the server; giving up");
             self.starved_since = None;
@@ -1482,7 +1499,12 @@ impl CacheSource {
         let started = tokio::time::Instant::now();
         // Silence counts from the first wait (a retry resumes the count).
         let since = self.starved_since.unwrap_or(started);
-        let deadline = started + wait;
+        let mut deadline = started + wait;
+        if !self.background {
+            // Not past the read's give-up: the stall that ends the wait is
+            // the one that fails it (`retry_after`).
+            deadline = deadline.min((since + waits.give_up_playback).max(started));
+        }
         let next = seg.body.next();
         tokio::pin!(next);
         loop {
@@ -1574,7 +1596,7 @@ impl CacheSource {
         if !self.wants_pump(false) {
             // All fetched (or nothing more to do): into the index now, so
             // the entry completes while the player is still reading.
-            self.persist();
+            self.persist().await;
             return PumpStep::Done;
         }
         let Some(mut seg) = self.seg.take() else {
@@ -1621,7 +1643,7 @@ impl CacheSource {
                 self.total = Some(ended_at);
                 self.update_end();
             }
-            self.persist();
+            self.persist().await;
             return PumpStep::More;
         }
         let give_up = self.sh.waits.read().give_up;
@@ -1649,7 +1671,7 @@ impl CacheSource {
                     .traffic()
                     .fetched
                     .fetch_add(chunk.len() as u64, Ordering::Relaxed);
-                self.write(at, &chunk);
+                self.write(at, &chunk).await;
                 if end > seg.pending_at {
                     let from = seg.pending_at.max(at);
                     if self.known.end_at(from).is_none_or(|e| e < end) {
@@ -1674,7 +1696,7 @@ impl CacheSource {
             Some(Err(e)) => {
                 tracing::info!(target: "hocket::stream", track = %self.token.track_id, at = seg.next_abs, error = %e, "the server's stream failed ahead of the player");
                 seg.error = Some(e);
-                self.persist();
+                self.persist().await;
                 self.seg = Some(seg);
                 PumpStep::Done
             }
@@ -1774,7 +1796,14 @@ impl CacheSource {
         let wait = if self.background {
             waits.give_up
         } else {
-            waits.response
+            // A read already starved waits for an answer only as long as
+            // it has left before it gives up (a moment at least).
+            let left = self.starved_since.map(|since| {
+                (since + waits.give_up_playback)
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    .max(waits.retry)
+            });
+            left.map_or(waits.response, |l| waits.response.min(l))
         };
         let (request, gap_end) = self.segment_request(pos).await?;
         let mut up = fetch_upstream(&self.sh, request, cancel, &self.token.track_id, wait).await?;
@@ -2005,7 +2034,7 @@ impl CacheSource {
         self.update_end();
         // What this handle wrote and has not merged lands under the real
         // length (and may complete the entry).
-        self.persist();
+        self.persist_now();
     }
 
     /// Forget the cached spans: the server's stream is not the one they came
@@ -2081,7 +2110,7 @@ impl CacheSource {
     }
 
     /// Write fetched bytes at their offset into the entry's file.
-    fn write(&mut self, at: u64, chunk: &[u8]) {
+    async fn write(&mut self, at: u64, chunk: &[u8]) {
         let total = self.total;
         let Some(e) = self.entry.as_mut() else {
             return;
@@ -2127,44 +2156,79 @@ impl CacheSource {
         self.known.insert(at, at + data.len() as u64);
         self.fetched_here.insert(at, at + data.len() as u64);
         if full {
-            self.persist();
+            self.persist().await;
         }
     }
 
     /// Keep what was merged, write nothing more.
     fn stop_writing(&mut self) {
-        self.persist();
+        self.persist_now();
         if let Some(e) = &mut self.entry {
             e.file = None;
             e.read_only = true;
         }
     }
 
-    /// Merge what was written into the index (flushed to disk first).
-    fn persist(&mut self) {
-        let total = self.total;
-        let ct = self.content_type.clone();
-        let Some(e) = self.entry.as_mut() else {
+    /// Merge what was written into the index (flushed to disk first). The
+    /// sync and the transaction run on the blocking pool: a stream read
+    /// never holds a runtime worker through them.
+    async fn persist(&mut self) {
+        let Some(job) = self.take_pending() else {
             return;
         };
-        if e.pending.is_empty() {
+        let downloads = self.sh.downloads.clone();
+        let add = job.add.clone();
+        let done = tokio::task::spawn_blocking(move || job.run(&downloads))
+            .await
+            .unwrap_or_else(|e| Err(PersistError::Merge(e.to_string())));
+        self.merged(add, done);
+    }
+
+    /// [`persist`](Self::persist) on this thread: for the close (`Drop`)
+    /// and the rare synchronous paths.
+    fn persist_now(&mut self) {
+        let Some(job) = self.take_pending() else {
             return;
+        };
+        let add = job.add.clone();
+        let done = job.run(&self.sh.downloads);
+        self.merged(add, done);
+    }
+
+    /// What was written and not merged, taken for a merge.
+    fn take_pending(&mut self) -> Option<PersistJob> {
+        let total = self.total;
+        let content_type = self.content_type.clone();
+        let e = self.entry.as_mut()?;
+        if e.pending.is_empty() {
+            return None;
         }
-        if let Some(f) = &e.file {
-            if let Err(err) = f.sync_data() {
+        let file = match e.file.as_ref().map(|f| f.try_clone()).transpose() {
+            Ok(f) => f,
+            Err(err) => {
                 tracing::warn!(target: "hocket_core", error = %err, "stream cache sync");
                 e.pending.clear();
                 e.pending_bytes = 0;
-                return;
+                return None;
             }
-        }
+        };
         let add = std::mem::take(&mut e.pending);
         e.pending_bytes = 0;
-        match self
-            .sh
-            .downloads
-            .cache_merge(&e.key, &add, total, ct.as_deref())
-        {
+        Some(PersistJob {
+            file,
+            key: e.key.clone(),
+            add,
+            total,
+            content_type,
+        })
+    }
+
+    /// Take a merge's outcome into this handle's state.
+    fn merged(&mut self, add: SpanSet, done: Result<MergeOutcome, PersistError>) {
+        let Some(e) = self.entry.as_mut() else {
+            return;
+        };
+        match done {
             Ok(out) => {
                 e.merge_failed = false;
                 if !out.accepted {
@@ -2185,7 +2249,11 @@ impl CacheSource {
                     (self.sh.notify)(out.changed);
                 }
             }
-            Err(err) => {
+            // Not on disk for sure: the spans are not claimed.
+            Err(PersistError::Sync(err)) => {
+                tracing::warn!(target: "hocket_core", error = %err, "stream cache sync");
+            }
+            Err(PersistError::Merge(err)) => {
                 // Still written: merged by the next persist (end of the
                 // segment, the handle closing) instead of lost to the index.
                 tracing::warn!(target: "hocket_core", error = %err, "stream cache index");
@@ -2197,9 +2265,39 @@ impl CacheSource {
     }
 }
 
+/// A flush of a handle's written spans: sync the file, then merge them.
+struct PersistJob {
+    file: Option<std::fs::File>,
+    key: crate::downloads::EntryKey,
+    add: SpanSet,
+    total: Option<u64>,
+    content_type: Option<String>,
+}
+
+enum PersistError {
+    Sync(std::io::Error),
+    Merge(String),
+}
+
+impl PersistJob {
+    fn run(self, downloads: &Downloads) -> Result<MergeOutcome, PersistError> {
+        if let Some(f) = &self.file {
+            f.sync_data().map_err(PersistError::Sync)?;
+        }
+        downloads
+            .cache_merge(
+                &self.key,
+                &self.add,
+                self.total,
+                self.content_type.as_deref(),
+            )
+            .map_err(|e| PersistError::Merge(e.to_string()))
+    }
+}
+
 impl Drop for CacheSource {
     fn drop(&mut self) {
-        self.persist();
+        self.persist_now();
         if let Some(e) = &self.entry {
             if e.fresh {
                 if let Err(err) = self.sh.downloads.cache_discard_if_empty(&e.key) {
@@ -2381,9 +2479,7 @@ mod tests {
             upstream.clone(),
             Arc::new(|_| {}),
         );
-        r.set_providers(crate::provider::ProviderSet::single(Arc::new(
-            server.provider(),
-        )));
+        r.set_provider(Some(Arc::new(server.provider())));
         (dir, dl, r, upstream)
     }
 
@@ -2482,6 +2578,7 @@ mod tests {
     fn quick_waits(stall_ms: u64, give_up_ms: u64) -> Waits {
         Waits {
             give_up: std::time::Duration::from_millis(give_up_ms),
+            give_up_playback: std::time::Duration::from_millis(give_up_ms),
             stall: std::time::Duration::from_millis(stall_ms),
             response: std::time::Duration::from_millis(give_up_ms),
             retry: std::time::Duration::from_millis(50),
@@ -2610,6 +2707,49 @@ mod tests {
         );
         let calls = upstream.calls().len();
         assert!((3..=10).contains(&calls), "paced, not a hot loop: {calls}");
+        r.close(h);
+    }
+
+    /// #298: a playback read on a server that answers but never sends
+    /// fails at the playback give-up, not the long upstream wait (the
+    /// player's retries come on top), and the stall that would end past it
+    /// is cut short.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_silent_server_fails_a_playback_read_at_the_playback_give_up() {
+        use crate::core::test_support::UpstreamBehaviour;
+        let (_dir, _dl, r, upstream) = reader();
+        r.set_waits(Waits {
+            give_up: std::time::Duration::from_secs(60),
+            give_up_playback: std::time::Duration::from_millis(700),
+            stall: std::time::Duration::from_millis(500),
+            response: std::time::Duration::from_secs(60),
+            retry: std::time::Duration::from_millis(50),
+        });
+        let media: Vec<u8> = (0..100_000u32).map(|i| (i % 239) as u8).collect();
+        upstream.set_media("t0", media, "audio/flac");
+        upstream.set_behaviour("t0", UpstreamBehaviour::StallAfter(20_000));
+        let url = r.mint(target()).unwrap();
+        let h = r.open(&url, 0, None).await.unwrap().handle;
+        let mut got = 0;
+        while got < 20_000 {
+            got += r.read(h, MAX_READ).await.unwrap().len();
+        }
+        // From here every answer sends nothing.
+        upstream.set_behaviour("t0", UpstreamBehaviour::StallAfter(0));
+        let started = std::time::Instant::now();
+        let err = r.read(h, MAX_READ).await.unwrap_err();
+        assert!(matches!(err, StreamError::Network(_)), "{err:?}");
+        let took = started.elapsed();
+        assert!(
+            took >= std::time::Duration::from_millis(650)
+                && took < std::time::Duration::from_millis(950),
+            "the give-up, not a second whole stall: {took:?}"
+        );
+        let calls = upstream.calls().len();
+        assert!(
+            (2..=3).contains(&calls),
+            "asked again at the stall: {calls}"
+        );
         r.close(h);
     }
 
@@ -2763,7 +2903,7 @@ mod googlevideo_tests {
             log: Mutex::default(),
         });
         let r = StreamReader::new(dl.clone(), clock, upstream.clone(), Arc::new(|_| {}));
-        r.set_providers(crate::provider::ProviderSet::single(provider));
+        r.set_provider(Some(provider));
         let url = r
             .mint(StreamTarget {
                 server_id: "ytm".into(),
@@ -2866,7 +3006,7 @@ mod googlevideo_tests {
             log: Mutex::default(),
         });
         let r = StreamReader::new(dl.clone(), clock, upstream.clone(), Arc::new(|_| {}));
-        r.set_providers(crate::provider::ProviderSet::single(provider));
+        r.set_provider(Some(provider));
         let url = r
             .mint(StreamTarget {
                 server_id: "ytm".into(),

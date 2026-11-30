@@ -164,7 +164,7 @@ export async function executeAction(rawId: string, target: ActionTarget = { type
     }
     case "ui.newPlaylist": {
       const tracks = await resolveTrackRefs(target);
-      if (!app.accounts.length) return;
+      if (!app.account) return;
       app.openDialog({ kind: "newPlaylist", tracks });
       return;
     }

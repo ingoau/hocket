@@ -77,7 +77,7 @@ function schedule(): void {
 
 function feed(): void {
   const s = useApp.getState();
-  if (watch.update(s.accounts, !!selectOfflineReason(s), Date.now())) notify();
+  if (watch.update(s.account ? [s.account] : [], !!selectOfflineReason(s), Date.now())) notify();
   schedule();
 }
 
@@ -87,7 +87,7 @@ function subscribe(listener: () => void): () => void {
     started = true;
     feed();
     useApp.subscribe((s, prev) => {
-      if (s.accounts !== prev.accounts || s.network !== prev.network || s.settings !== prev.settings || s.leavingOfflineMode !== prev.leavingOfflineMode) feed();
+      if (s.account !== prev.account || s.network !== prev.network || s.settings !== prev.settings || s.leavingOfflineMode !== prev.leavingOfflineMode) feed();
     });
   }
   return () => listeners.delete(listener);

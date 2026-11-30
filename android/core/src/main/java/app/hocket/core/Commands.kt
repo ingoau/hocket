@@ -23,15 +23,15 @@ object Commands {
     /** The device's own power-save state; battery saver itself is the `battery.level` setting. */
     fun setPowerSave(enabled: Boolean) = Command.SetPowerSave(CommandSetPowerSaveInner(enabled))
     fun addNavidrome(url: String, username: String, password: String, name: String? = null) =
-        Command.AddAccount(CommandAddAccountInner(AccountSetup.Navidrome(AccountSetupNavidromeInner(url, username, password, name))))
+        Command.SignIn(CommandSignInInner(AccountSetup.Navidrome(AccountSetupNavidromeInner(url, username, password, name))))
     /** YouTube Music on this device: signed in with [cookies] (a `Cookie:` header for music.youtube.com), or anonymous. */
     fun addYoutubeMusic(cookies: String?) =
-        Command.AddAccount(CommandAddAccountInner(AccountSetup.YoutubeMusic(AccountSetupYoutubeMusicInner(cookies, true))))
+        Command.SignIn(CommandSignInInner(AccountSetup.YoutubeMusic(AccountSetupYoutubeMusicInner(cookies, true))))
     fun setInLibrary(tracks: List<TrackRef>, added: Boolean) = Command.SetInLibrary(CommandSetInLibraryInner(tracks, added))
-    fun removeAccount(accountId: AccountId) = Command.RemoveAccount(CommandRemoveAccountInner(accountId))
-    fun reorderAccounts(accountIds: List<AccountId>) = Command.ReorderAccounts(CommandReorderAccountsInner(accountIds))
-    fun probeAccount(accountId: AccountId) = Command.ProbeAccount(CommandProbeAccountInner(accountId))
-    fun syncLibrary(accountId: AccountId, full: Boolean) = Command.SyncLibrary(CommandSyncLibraryInner(accountId, full))
+    /** Log out: everything account-scoped goes (see [Queries.signOutPreview] for what is lost). */
+    val signOut: Command get() = Command.SignOut
+    val probeAccount: Command get() = Command.ProbeAccount
+    fun syncLibrary(full: Boolean) = Command.SyncLibrary(CommandSyncLibraryInner(full))
     fun setTranscodingProfile(networkId: String?, profile: TranscodingProfile) =
         Command.SetTranscodingProfile(CommandSetTranscodingProfileInner(networkId, profile))
 
@@ -90,13 +90,8 @@ object Commands {
     fun loveTrack(track: TrackRef, loved: Boolean) = setLoved(listOf(trackTarget(track)), loved)
     fun loveAlbum(id: AlbumId, loved: Boolean) = setLoved(listOf(RatingTarget.Album(RatingTargetAlbumInner(id))), loved)
     fun setArtistLoved(artistId: ArtistId, loved: Boolean) = Command.SetArtistLoved(CommandSetArtistLovedInner(artistId, loved))
-    /** On [accountId], or Mixed with [MIXED_SOURCE]. */
-    fun createPlaylist(accountId: AccountId, name: String, tracks: List<TrackRef>) =
-        Command.CreatePlaylist(CommandCreatePlaylistInner(accountId, name, tracks))
-    fun linkTracks(track: TrackRef, to: TrackRef) = Command.LinkTracks(CommandLinkTracksInner(track, to))
-    fun unlinkTrack(track: TrackRef) = Command.UnlinkTrack(CommandUnlinkTrackInner(track))
-    fun convertPlaylistToMixed(playlistId: PlaylistId, add: List<TrackRef>) =
-        Command.ConvertPlaylistToMixed(CommandConvertPlaylistToMixedInner(playlistId, add))
+    fun createPlaylist(name: String, tracks: List<TrackRef>) =
+        Command.CreatePlaylist(CommandCreatePlaylistInner(name, tracks))
     fun deletePlaylist(playlistId: PlaylistId) = Command.DeletePlaylist(CommandDeletePlaylistInner(playlistId))
     fun renamePlaylist(playlistId: PlaylistId, name: String, comment: String? = null, public: Boolean? = null) =
         Command.RenamePlaylist(CommandRenamePlaylistInner(playlistId, name, comment, public))
@@ -199,9 +194,10 @@ object Queries {
         Query.Tracks(QueryTracksInner(serverId, filter, sort, descending, page))
     fun trackCount(serverId: ServerId, filter: FilterNode? = null) = Query.TrackCount(QueryTrackCountInner(serverId, filter))
     fun track(track: TrackRef) = Query.Track(QueryTrackInner(track))
-    fun trackSources(track: TrackRef) = Query.TrackSources(QueryTrackSourcesInner(track))
-    fun linkCandidates(track: TrackRef, query: String) = Query.LinkCandidates(QueryLinkCandidatesInner(track, query))
     val homeShelves: Query get() = Query.HomeShelves
+    val account: Query get() = Query.Account
+    /** What logging out would lose: unsent changes and downloads (`QueryResult.SignOutPreview`). */
+    val signOutPreview: Query get() = Query.SignOutPreview
     /** The server's artist and album info (Last.fm notes, links, similar artists), cached by the core. */
     fun artistInfo(id: ArtistId) = Query.ArtistInfo(QueryArtistInfoInner(id))
     fun albumInfo(id: AlbumId) = Query.AlbumInfo(QueryAlbumInfoInner(id))

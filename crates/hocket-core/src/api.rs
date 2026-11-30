@@ -43,7 +43,7 @@ pub const PROTOCOL_MIN_VERSION: u32 = crate::connect::wire::PROTOCOL_MIN;
 pub const PROTOCOL_VERSION: u32 = crate::connect::wire::PROTOCOL;
 
 // ---------------------------------------------------------------------------
-// Identity
+// Accounts
 // ---------------------------------------------------------------------------
 
 /// A Navidrome account's id (the `server_id` on library rows). The same as its [`AccountId`].
@@ -295,7 +295,7 @@ pub struct Track {
     /// the display string as tagged (e.g. "A feat. B").
     #[serde(default)]
     pub artists: Vec<ArtistRef>,
-    /// The recording's ISRC, when the provider reports one (dedup matches on it).
+    /// The recording's ISRC, when the provider reports one.
     #[serde(default)]
     pub isrc: Option<String>,
 }
@@ -557,27 +557,10 @@ pub struct ProviderCapabilities {
     pub radio: bool,
     pub home_shelves: bool,
     pub share: bool,
-    /// The account keeps a library you add to and remove from (otherwise adds go to the
-    /// Hocket library). Navidrome's library is the server's files: nothing to add.
+    /// The account keeps a library you add to and remove from (otherwise adds and stars stay
+    /// in this device's local saved list). Navidrome's library is the server's files.
     #[serde(default)]
     pub library_edit: bool,
-}
-
-/// One copy of a song, as the track details list its sources.
-#[typeshare]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct TrackSource {
-    pub track: Track,
-    pub account_id: AccountId,
-    /// The account's display name ("" when this device has no such account).
-    pub account_name: String,
-    /// This device has the account (else the copy is only known from a link).
-    pub available: bool,
-    /// Joined by a manual "Link to…" rather than the matcher.
-    pub manual: bool,
-    /// The copy play would pick here.
-    pub preferred: bool,
 }
 
 /// What a home shelf lists.
@@ -610,15 +593,13 @@ pub struct HomeShelf {
     pub default_on: bool,
 }
 
-/// One music account as the platforms list it (Settings → Accounts).
+/// The music account this install is signed in to (Settings → Account).
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountInfo {
     pub id: AccountId,
     pub kind: AccountKind,
-    /// Lower plays first; the user's drag order.
-    pub priority: u32,
     /// The source its track ids are valid in.
     pub source: SourceId,
     pub url: String,
@@ -800,7 +781,7 @@ pub enum SortOrder {
 #[serde(rename_all = "camelCase")]
 pub struct QueueContext {
     /// Where the context's own id (its album, artist or playlist) is valid. Its `tracks` name
-    /// their own source: a queue can mix accounts.
+    /// their own source.
     pub source: SourceId,
     pub kind: ContextKind,
     pub label: String,
@@ -856,11 +837,6 @@ pub struct QueueItem {
     /// it. Equal to the list index while shuffle is off.
     #[serde(default)]
     pub ordinal: u32,
-    /// Other copies of the song (its dedup group on a device that has them), so a device
-    /// without `track`'s account can play one of them instead.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[typeshare(skip)]
-    pub alts: Vec<TrackRef>,
 }
 
 #[typeshare]
@@ -1095,7 +1071,9 @@ pub struct SnoozeItem {
 pub struct SessionDocument {
     pub schema_version: u32,
     pub session_id: SessionId,
-    /// Navidrome identity the session is scoped to: `serverId:username`.
+    /// The account the session is scoped to (its room on the LAN and the
+    /// coordinator): `connect::wire::scope_key(url, user)` for Navidrome,
+    /// `ytm|<channelId>` or `ytm|anon` for YouTube Music, `local` signed out.
     pub scope: String,
     /// Monotonic; every op targets a revision and is rejected if stale.
     pub revision: u32,
@@ -1707,6 +1685,10 @@ pub struct ConnectionState {
     pub tier: ConnectionTier,
     pub connected: bool,
     pub coordinator_url: Option<String>,
+    /// This device holds a join key for `coordinatorUrl`
+    /// (`Command::SetCoordinatorJoin`).
+    #[serde(default)]
+    pub join_key: bool,
     /// Estimated offset of the session clock from local, ms.
     pub clock_offset_ms: f64,
     pub round_trip_ms: Option<f64>,
@@ -2594,6 +2576,61 @@ pub struct Pin {
     pub created_at: EpochMs,
     /// Original file or transcoded per profile.
     pub transcoded: bool,
+    /// Tracks whose download failed and that no download job is fetching
+    /// (a retry, or the server back, may fetch them).
+    pub failed_count: u32,
+    pub state: PinState,
+    /// Why a [`PinState::Waiting`] pin waits.
+    pub waiting: Option<JobWait>,
+    /// Tracks a queued or running download job is fetching (or fetching
+    /// now): what is still to come by itself.
+    #[serde(default)]
+    pub coming_count: u32,
+    /// Tracks not on the device that no running job fetches: their job was
+    /// paused or cancelled ([`PinState::Paused`]).
+    #[serde(default)]
+    pub paused_count: u32,
+}
+
+impl Pin {
+    /// Where the pin stands from its counts, given the downloads' current
+    /// hold ([`JobQueue::hold`](crate::jobs::JobQueue::hold)).
+    pub fn settle_state(&mut self, hold: Option<JobWait>) {
+        (self.state, self.waiting) = if self.track_count == 0 {
+            (PinState::Done, None)
+        } else if self.coming_count > 0 {
+            match hold {
+                Some(why) => (PinState::Waiting, Some(why)),
+                None => (PinState::Downloading, None),
+            }
+        } else if self.paused_count > 0 {
+            (PinState::Paused, None)
+        } else if self.failed_count > 0 {
+            (PinState::Failed, None)
+        } else {
+            (PinState::Done, None)
+        };
+    }
+}
+
+/// Where a download stands (see [`Pin`]).
+#[typeshare]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PinState {
+    /// Every track is on the device.
+    Done,
+    /// Tracks are still to come and nothing holds them back.
+    Downloading,
+    /// Tracks are still to come, but downloads wait for the network
+    /// (`Pin::waiting` says why) and start by themselves once it allows.
+    Waiting,
+    /// Nothing more is coming: some tracks failed (`Pin::failed_count`).
+    Failed,
+    /// Tracks are still to come, but their download was paused or
+    /// cancelled (`Pin::paused_count`): nothing fetches them until the job
+    /// is resumed or the pin retried.
+    Paused,
 }
 
 #[typeshare]
@@ -2691,6 +2728,10 @@ pub enum LibraryItemKind {
 pub struct LibraryItemState {
     pub kind: LibraryItemKind,
     pub id: String,
+    /// The source whose row this is (an account's source: a Navidrome
+    /// account's id, `"ytm"` for YouTube Music). Sources are the same on
+    /// every device, so a receiver applies it to that source's row only.
+    pub server_id: ServerId,
     /// 0 = unrated. Always 0 for artists (Subsonic does not rate them).
     pub rating: u32,
     pub loved: bool,
@@ -2740,7 +2781,20 @@ pub struct Renderer {
     pub name: String,
 }
 
-/// What `AddAccount` needs for each kind of account.
+/// What logging out would lose, for the confirmation dialog.
+#[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SignOutPreview {
+    /// Changes and plays not yet sent to the server (outbox rows).
+    pub unsent_changes: u32,
+    /// Downloaded tracks (kept by pins) that will be deleted.
+    pub downloaded_tracks: u32,
+    /// Bytes on disk of downloads.
+    pub downloaded_bytes: f64,
+}
+
+/// What `SignIn` needs for each kind of account.
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", tag = "type", content = "data")]
@@ -2813,7 +2867,15 @@ pub enum Command {
     SetNetworkState {
         state: NetworkState,
     },
-    /// App visibility for renderer throttling and prefetch pausing.
+    /// The user asked to try again (Retry on a page that failed to load):
+    /// fetches that failed moments ago are tried again by the next query
+    /// instead of answering from their recent failure at once.
+    RetryFailedFetches,
+    /// Whether any of the app's screens is visible (and the focused one).
+    /// While none is, job progress alone reaches the platform at most every
+    /// ten seconds; state changes still go out at once, and what was held
+    /// goes out when a screen is visible again. Desktop reports the union of
+    /// its windows.
     SetVisibility {
         visible: bool,
         focused: bool,
@@ -2825,13 +2887,16 @@ pub enum Command {
         enabled: bool,
     },
 
-    // -- accounts ---------------------------------------------------------
-    /// Add (or re-authenticate) an account. Naming an account that is
-    /// already persisted installs it immediately from the stored
-    /// capabilities (so downloads play offline) and probes in the background;
-    /// a new account is only installed once the probe accepts the credentials.
-    /// A new account goes last in the priority order.
-    AddAccount {
+    // -- account ----------------------------------------------------------
+    /// Sign in to the install's one account, or re-authenticate it (a
+    /// changed password, expired cookies: its data stays). Naming the
+    /// account that is already persisted installs it immediately from the
+    /// stored capabilities (so downloads play offline) and probes in the
+    /// background; a new account is only installed once the probe accepts
+    /// the credentials. While signed in, a different account is refused
+    /// ([`Event::Error`], "log out first"); the one exception is anonymous
+    /// YouTube Music signing in to Google, which keeps the `ytm` data.
+    SignIn {
         setup: AccountSetup,
     },
     /// The platform's answer to [`Event::YtmJsRequest`]: `answer`, or `error`.
@@ -2840,72 +2905,18 @@ pub enum Command {
         answer: Option<YtmJsAnswer>,
         error: Option<String>,
     },
-    /// Forget an account: its mirror, pins, outbox and history go with it.
-    RemoveAccount {
-        account_id: AccountId,
-    },
-    /// The user's drag order, highest priority first. Accounts not named keep
-    /// their relative order after the named ones.
-    ReorderAccounts {
-        account_ids: Vec<AccountId>,
-    },
-    ProbeAccount {
-        account_id: AccountId,
-    },
+    /// Log out: everything account-scoped goes (the library mirror, the
+    /// outbox with its unsent changes, history, pins and their downloaded
+    /// files, the stream cache, image/lyrics/metadata caches, AutoMix
+    /// records, saved queues, the stash, snoozes, session state). Device
+    /// settings and the coordinator stay. [`Query::SignOutPreview`] says
+    /// what will be lost, for the confirmation.
+    SignOut,
+    /// Check the account's server again now.
+    ProbeAccount,
 
-    // -- identity -----------------------------------------------------------
-    /// Make a pairing invite (QR / `hocket://pair` link, good for 10 minutes):
-    /// [`Event::PairingInvite`].
-    CreatePairingInvite,
-    /// Join the identity of the device that showed this invite link. This
-    /// device leaves its own identity (and session) behind:
-    /// [`Event::PairingFinished`] or [`Event::PairingFailed`].
-    PairWithInvite {
-        link: String,
-    },
-    /// Remove a device (or this one) from the identity. The others move to a
-    /// new group key and stop accepting it.
-    RemoveDevice {
-        device_id: DeviceId,
-    },
-    /// "Sync credentials": Navidrome passwords travel to every device,
-    /// sealed with the group key (the coordinator holds the key while on).
-    SetCredentialSync {
-        on: bool,
-    },
-    /// Start over with a new identity of this device alone.
-    ResetIdentity,
-    /// Claim a coordinator with the code `hocket-coordinator pair` printed
-    /// (`code` may be the whole `hocket://claim` link, then `url` may be
-    /// empty): [`Event::CoordinatorJoined`] or [`Event::CoordinatorFailed`].
-    ClaimCoordinator {
-        url: String,
-        code: String,
-    },
-    /// Join a coordinator with an invite its owner made.
-    RedeemCoordinatorInvite {
-        url: String,
-        code: String,
-    },
-    /// Owner only: [`Event::CoordinatorInvites`] with the new code.
-    CreateCoordinatorInvite,
-    RevokeCoordinatorInvite {
-        code: String,
-    },
-    ListCoordinatorInvites,
-    /// Owner only: sign the coordinator's YouTube Music analysis in with a
-    /// session of its own (`cookies`: a `Cookie:` header from a fresh
-    /// sign-in on this device, never this device's own session), or back to
-    /// anonymous (`None`). Sealed to the coordinator's key; answered with
-    /// [`Event::CoordinatorYtmStatus`].
-    SignCoordinatorInToYoutubeMusic {
-        cookies: Option<Secret>,
-    },
-    /// Owner only: ask for [`Event::CoordinatorYtmStatus`].
-    CoordinatorYtmStatus,
     /// `full` forces a reconcile that catches deletions.
     SyncLibrary {
-        account_id: AccountId,
         full: bool,
     },
     SetTranscodingProfile {
@@ -3142,37 +3153,19 @@ pub enum Command {
         targets: Vec<RatingTarget>,
         loved: bool,
     },
-    /// "Link to…": `track` and `to` are the same song. Syncs through the identity and wins over
-    /// the matcher.
-    LinkTracks {
-        track: TrackRef,
-        to: TrackRef,
-    },
-    /// "Not the same song": take `track` out of its group, for good (syncs through the identity).
-    UnlinkTrack {
-        track: TrackRef,
-    },
-    /// Add songs to, or take them out of, the Hocket library: for accounts that can't keep a
-    /// library of their own (`ProviderCapabilities::library_edit` false).
+    /// Add songs to, or take them out of, the local saved list: for accounts that can't keep a
+    /// library of their own (anonymous YouTube Music; `ProviderCapabilities::library_edit`
+    /// false). Local to this device, never synced.
     SetInLibrary {
         tracks: Vec<TrackRef>,
         added: bool,
-    },
-    /// Turn a provider playlist into a Mixed one (same name and songs, plus `add`); the
-    /// provider's copy is deleted. What the "Convert to Mixed" toast runs.
-    ConvertPlaylistToMixed {
-        playlist_id: PlaylistId,
-        add: Vec<TrackRef>,
     },
     SetArtistLoved {
         artist_id: ArtistId,
         loved: bool,
     },
-    /// A playlist on `account_id`, or a Mixed playlist Hocket keeps when it is
-    /// [`crate::library::HOCKET_SOURCE`]. Songs of another account go in as that account's
-    /// copy when there is one; with none, a provider playlist becomes Mixed.
+    /// A playlist on the account. Songs of another source are left out.
     CreatePlaylist {
-        account_id: AccountId,
         name: String,
         tracks: Vec<TrackRef>,
     },
@@ -3185,8 +3178,7 @@ pub enum Command {
         comment: Option<String>,
         public: Option<bool>,
     },
-    /// Songs of another account go in as the playlist account's copy; with no copy the core
-    /// toasts an offer to convert the playlist to Mixed (`ConvertPlaylistToMixed`).
+    /// Songs of another source are left out.
     PlaylistAdd {
         playlist_id: PlaylistId,
         tracks: Vec<TrackRef>,
@@ -3395,8 +3387,18 @@ pub enum Command {
     RefreshOutputDevices,
 
     // -- connect ----------------------------------------------------------
+    /// The coordinator's address, entered by hand. A different address
+    /// forgets the join key (it belongs to the old coordinator).
     SetCoordinatorUrl {
         url: Option<String>,
+    },
+    /// A join link (`hocket://coordinator?url=…&key=…`, scanned or pasted;
+    /// the platform parses it): use this coordinator and its join key, which
+    /// admits this device to its own account's room there. `joinKey: None`
+    /// keeps the address and forgets the key.
+    SetCoordinatorJoin {
+        url: String,
+        join_key: Option<Secret>,
     },
     ConnectCoordinator,
     DisconnectCoordinator,
@@ -3479,7 +3481,7 @@ pub enum Command {
 }
 
 impl Command {
-    /// The variant name as it appears on the wire (`"addAccount"`), for logs
+    /// The variant name as it appears on the wire (`"signIn"`), for logs
     /// that must never carry the payload.
     pub fn kind(&self) -> String {
         serde_json::to_value(self)
@@ -3507,8 +3509,10 @@ pub struct Page {
 pub enum Query {
     /// Everything a freshly attached UI needs, in one round trip.
     Snapshot,
-    Accounts,
-    Identity,
+    /// The signed-in account (`QueryResult::Account`).
+    Account,
+    /// What logging out would lose (`QueryResult::SignOutPreview`).
+    SignOutPreview,
     /// The script a platform's YouTube Music JS host runs in its hidden
     /// page on https://www.youtube.com before answering
     /// [`Event::YtmJsRequest`]s (`QueryResult::Text`): it defines
@@ -3608,10 +3612,9 @@ pub enum Query {
         id: PlaylistId,
         page: Page,
     },
-    /// Which of the server's playlists (every account's and the Mixed ones for the unified
-    /// library) hold any of `tracks` or a copy of one, and at which indices: the add to playlist
-    /// picker's ticks, ×2 badges and "Remove one". Every playlist is listed, in name order. An
-    /// entry's `trackId` is the asked-for song's.
+    /// Which of the server's playlists hold any of `tracks`, and at which indices: the add to
+    /// playlist picker's ticks, ×2 badges and "Remove one". Every playlist is listed, in name
+    /// order. An entry's `trackId` is the asked-for song's.
     PlaylistMembership {
         server_id: ServerId,
         tracks: Vec<TrackRef>,
@@ -3636,15 +3639,7 @@ pub enum Query {
     Stash,
     /// Songs snoozed right now, soonest ending first.
     Snoozes,
-    /// Every copy of a song (its dedup group): the track details' Sources.
-    TrackSources {
-        track: TrackRef,
-    },
-    /// Songs "Link to…" can offer for `track`: other accounts' songs matching `query`.
-    LinkCandidates {
-        track: TrackRef,
-        query: String,
-    },
+
     /// Home's provider shelves plus Hocket's own Continue listening.
     HomeShelves,
     /// Where this album would resume, if it has a point and the feature is on.
@@ -3825,6 +3820,12 @@ pub struct SearchResults {
     /// Phrases found in lyrics already cached on this device. Empty for a server batch.
     #[serde(default)]
     pub lyrics: Vec<LyricHit>,
+    /// A server batch only: the server was asked and answered. False when
+    /// it wasn't asked (the local results were enough, offline, data saver,
+    /// no account), it failed, or a newer search replaced this one: then
+    /// the batch says nothing about what the server has.
+    #[serde(default)]
+    pub server_answered: bool,
 }
 
 #[typeshare]
@@ -3878,7 +3879,7 @@ pub struct ExportedAudio {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
-    pub accounts: Vec<AccountInfo>,
+    pub account: Option<AccountInfo>,
     pub session: Option<SessionDocument>,
     pub queue: QueueView,
     pub transport: TransportState,
@@ -3895,83 +3896,6 @@ pub struct Snapshot {
     pub network: Option<NetworkState>,
     pub battery_saver: BatterySaver,
     pub sync_progress: Option<SyncProgress>,
-    pub identity: IdentityInfo,
-}
-
-/// This device's Hocket identity: what sync is scoped to.
-#[typeshare]
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct IdentityInfo {
-    pub id: String,
-    pub device_id: DeviceId,
-    /// Current members, this device first.
-    pub devices: Vec<IdentityDevice>,
-    /// This device was removed from the identity: it syncs with nobody until
-    /// it is reset (`ResetIdentity`) or paired again.
-    pub removed: bool,
-    /// "Sync credentials" (off by default).
-    pub credential_sync: bool,
-    pub coordinator: Option<CoordinatorInfo>,
-}
-
-#[typeshare]
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct IdentityDevice {
-    pub id: DeviceId,
-    pub name: String,
-    pub is_self: bool,
-    /// When this device last synced with the identity, as far as any member
-    /// knows (coarse, about a minute).
-    pub last_synced: Option<EpochMs>,
-}
-
-/// The coordinator the identity claimed or was invited to.
-#[typeshare]
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CoordinatorInfo {
-    pub url: String,
-    /// This identity claimed it: it can invite other identities.
-    pub owner: bool,
-    /// It holds the group key (credential sync is on).
-    pub holds_key: bool,
-}
-
-/// An invite to the coordinator this identity owns.
-#[typeshare]
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CoordinatorInviteInfo {
-    pub code: String,
-    pub created_at: EpochMs,
-    pub expires_at: EpochMs,
-    /// Used by another identity already.
-    pub redeemed: bool,
-}
-
-/// An account a pairing invite named (no password).
-#[typeshare]
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct PairingAccount {
-    pub kind: AccountKind,
-    pub url: String,
-    pub username: String,
-    pub name: Option<String>,
-}
-
-/// A credential that arrived through credential sync: the platform keeps it
-/// in its credential store (the core already added the account).
-#[typeshare]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncedAccountCredential {
-    pub account_id: AccountId,
-    pub url: String,
-    pub username: String,
-    pub password: Secret,
 }
 
 #[typeshare]
@@ -3979,10 +3903,10 @@ pub struct SyncedAccountCredential {
 #[serde(rename_all = "camelCase", tag = "type", content = "data")]
 pub enum QueryResult {
     SnapshotResult(Snapshot),
-    TrackSources(Vec<TrackSource>),
+
     HomeShelves(Vec<HomeShelf>),
-    Accounts(Vec<AccountInfo>),
-    Identity(IdentityInfo),
+    Account(Option<AccountInfo>),
+    SignOutPreview(SignOutPreview),
     Tracks(TrackPage),
     Count(u32),
     TrackDetail(Option<Track>),
@@ -4252,40 +4176,14 @@ pub enum Event {
         snapshot: Snapshot,
     },
     /// Emitted by `RequestSnapshot` (and by anything else that re-emits the
-    /// whole state, such as `RemoveServer`) ahead of the `*Changed` replay.
+    /// whole state, such as `SignOut`) ahead of the `*Changed` replay.
     /// Same payload as `Started`, never confused with it.
     Snapshot {
         snapshot: Snapshot,
     },
-    AccountsChanged {
-        accounts: Vec<AccountInfo>,
-    },
-    IdentityChanged {
-        identity: IdentityInfo,
-    },
-    /// A pairing invite to show as a QR code (or share as a link).
-    PairingInvite {
-        link: String,
-        expires_at: EpochMs,
-    },
-    /// A device joined through an invite of this device.
-    DevicePaired {
-        device_id: DeviceId,
-        name: String,
-    },
-    /// This device joined another device's identity (`PairWithInvite`).
-    /// `accounts` are the invite's account configs this device doesn't have
-    /// yet: with credential sync off they need a password.
-    PairingFinished {
-        accounts: Vec<PairingAccount>,
-    },
-    PairingFailed {
-        message: String,
-    },
-    /// Credentials that arrived through credential sync, for the platform's
-    /// credential store.
-    CredentialsSynced {
-        credentials: Vec<SyncedAccountCredential>,
+    /// Signed in, re-checked, synced or logged out (`None`).
+    AccountChanged {
+        account: Option<AccountInfo>,
     },
     /// The core needs the platform's JS host (see `AccountSetup::YoutubeMusic`);
     /// answer with `Command::YtmJsAnswer` within 20 s.
@@ -4299,26 +4197,21 @@ pub enum Event {
     YtmSignInExpired {
         account_id: AccountId,
     },
-    /// `ClaimCoordinator` / `RedeemCoordinatorInvite` worked.
-    CoordinatorJoined {
-        url: String,
-        owner: bool,
-    },
-    CoordinatorFailed {
+    /// A Google sign-in to YouTube Music didn't go through: Google refused
+    /// the cookies or they held no YouTube session, YouTube Music couldn't
+    /// be reached, or another account is signed in. Setup stops waiting and
+    /// shows `message`. Whatever was signed in before stays as it was.
+    YtmSignInFailed {
         message: String,
     },
-    /// The coordinator's YouTube Music analysis: on (`--analysis-ytm`),
-    /// signed in as `account` or anonymous; `error` when a sign-in was refused.
-    CoordinatorYtmStatus {
-        enabled: bool,
-        signed_in: bool,
-        account: Option<String>,
-        error: Option<String>,
-    },
-    CoordinatorInvites {
-        invites: Vec<CoordinatorInviteInfo>,
-        /// The code `CreateCoordinatorInvite` just made.
-        created: Option<String>,
+    /// A `SignIn` to YouTube Music went through: the core checked these
+    /// cookies (or none, anonymous) and is signed in to `account_id` with
+    /// them, after its `AccountChanged`. The one answer tied to that
+    /// sign-in (a re-sign-in to the same account changes nothing else
+    /// visible): platforms store the cookies, and setup stops waiting, on
+    /// this; on `YtmSignInFailed` they drop them.
+    YtmSignedIn {
+        account_id: AccountId,
     },
     SyncProgress {
         progress: SyncProgress,
@@ -4563,7 +4456,7 @@ mod redaction_tests {
 
     #[test]
     fn command_debug_never_shows_the_password_and_kind_is_the_wire_tag() {
-        let cmd = Command::AddAccount {
+        let cmd = Command::SignIn {
             setup: AccountSetup::Navidrome {
                 url: "https://music.example/".into(),
                 username: "alice".into(),
@@ -4574,7 +4467,7 @@ mod redaction_tests {
         let dbg = format!("{cmd:?}");
         assert!(!dbg.contains("hunter2"), "{dbg}");
         assert!(dbg.contains("<redacted>"), "{dbg}");
-        assert_eq!(cmd.kind(), "addAccount");
+        assert_eq!(cmd.kind(), "signIn");
         assert_eq!(Command::Start.kind(), "start");
         // The wire shape is unchanged: a plain string.
         let json = serde_json::to_string(&cmd).unwrap();

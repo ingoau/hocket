@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::{self, RatingTarget};
 use crate::db::{Db, DbError, DbResult};
 use crate::jobs::{JobContext, JobError, JobResult, JobRunner, RetryAction};
-use crate::provider::{Provider, ProviderSet};
+use crate::provider::Provider;
 use crate::subsonic::{PlayQueueSave, PlaylistUpdate, StarTarget, SubsonicApi, SubsonicError};
 use crate::util::{new_id, Clock};
 
@@ -390,6 +390,16 @@ fn apply_post_call(tx: &rusqlite::Connection, post: &PostCall) -> DbResult<()> {
 impl Outbox {
     pub fn new(db: Db, clock: Arc<dyn Clock>) -> Self {
         Outbox { db, clock }
+    }
+
+    /// The outbox for a flush of the account signed in now: after the next
+    /// logout it reads and writes nothing ([`Db::account_scoped`]), so a
+    /// write's answer never lands in the next account's mirror.
+    pub fn account_scoped(&self) -> Outbox {
+        Outbox {
+            db: self.db.account_scoped(),
+            clock: self.clock.clone(),
+        }
     }
 
     pub fn db(&self) -> &Db {
@@ -1575,19 +1585,19 @@ pub struct FlushJobPayload {
 /// for permanently failed entries and one for entries stuck for many attempts.
 pub struct OutboxFlushRunner {
     outbox: Outbox,
-    providers: ProviderSet,
+    provider: Option<Arc<dyn Provider>>,
 }
 
 impl OutboxFlushRunner {
-    pub fn new(outbox: Outbox, providers: ProviderSet) -> Self {
-        OutboxFlushRunner { outbox, providers }
+    pub fn new(outbox: Outbox, provider: Option<Arc<dyn Provider>>) -> Self {
+        OutboxFlushRunner { outbox, provider }
     }
 }
 
 impl JobRunner for OutboxFlushRunner {
     fn run(&self, ctx: JobContext) -> BoxFuture<'static, JobResult<()>> {
-        let outbox = self.outbox.clone();
-        let providers = self.providers.clone();
+        let outbox = self.outbox.account_scoped();
+        let provider = self.provider.clone();
         Box::pin(async move {
             let payload: FlushJobPayload = serde_json::from_str(&ctx.payload).unwrap_or_default();
             if payload.retry_failed {
@@ -1597,9 +1607,8 @@ impl JobRunner for OutboxFlushRunner {
             ctx.set_progress(0, Some(total));
             let mut done = 0u32;
             let mut all_failed: Vec<(String, String)> = vec![];
-            // Each account's entries go to its own provider; one that is
-            // offline defers its entries without holding up the others.
-            for provider in providers.iter() {
+            // The account's entries go to its provider; offline, they wait.
+            if let Some(provider) = provider {
                 loop {
                     ctx.checkpoint().await?;
                     let r = outbox.flush(provider.as_ref(), 50).await?;
@@ -2654,7 +2663,7 @@ mod tests {
             1,
             Arc::new(OutboxFlushRunner::new(
                 outbox.clone(),
-                crate::provider::ProviderSet::single(Arc::new(s.provider())),
+                Some(Arc::new(s.provider())),
             )),
         );
         let id = q

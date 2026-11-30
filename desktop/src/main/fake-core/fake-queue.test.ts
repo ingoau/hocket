@@ -16,7 +16,7 @@ beforeEach(() => {
     { dataDir: join(dir, "data"), cacheDir: join(dir, "cache"), deviceId: "dev-test", deviceName: "Test", platform: "linux", appVersion: "0.0.0", audio: "native" } as never,
     { trackCount: 300 },
   );
-  core.dispatch({ type: "addAccount", data: { setup: { type: "navidrome", data: { url: "https://music.test", username: "me", password: "x" } } } } as unknown as Command);
+  core.dispatch({ type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://music.test", username: "me", password: "x" } } } } as unknown as Command);
 });
 
 afterEach(async () => {

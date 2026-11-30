@@ -1,6 +1,7 @@
 //! The opt-in AutoMix analysis worker (`docs/automix.md` → *Coordinator
-//! worker*). Off unless `--analysis-server` is given. With its own non-admin
-//! Navidrome account it walks the whole library (`search3` with an empty
+//! worker*). Off unless `--analysis-user` (or `--analysis-server`) is given.
+//! With its own non-admin Navidrome account, on `--analysis-server` or else
+//! the `--navidrome-url` server, it walks the whole library (`search3` with an empty
 //! query, page by page), skips every track that already has a usable record
 //! with a beat grid (or its own record), and for the rest downloads the original file
 //! (`download`) to a temporary file, analyses it, stores the record
@@ -21,8 +22,8 @@
 //! each library track and while it waits between passes; it looks their
 //! metadata up with `getSong`, so it needn't have walked them yet.
 //!
-//! Records are keyed by `--verify-url` when it is set (that's what clients'
-//! records are keyed by), otherwise by `--analysis-server`.
+//! Records are keyed by the worker's server URL, as clients key theirs by
+//! their account's server URL, so it must be the URL clients use.
 //!
 //! The password comes from `--analysis-password-file` or
 //! `HOCKET_ANALYSIS_PASSWORD` and is never logged.
@@ -78,16 +79,17 @@ pub const PASSWORD_ENV: &str = "HOCKET_ANALYSIS_PASSWORD";
 
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct WorkerArgs {
-    /// Run the AutoMix analysis worker against this Navidrome server, with
-    /// its own account. Off when not given. Records are keyed by this URL,
-    /// so it must be the one your clients use.
+    /// The Navidrome server the AutoMix analysis worker analyses, with its
+    /// own account. Defaults to `--navidrome-url`. Records are keyed by
+    /// this URL, so it must be the one your clients use.
     #[arg(long, value_name = "URL")]
     pub analysis_server: Option<String>,
     /// The worker's Navidrome account (create a dedicated non-admin user).
-    #[arg(long, value_name = "NAME", requires = "analysis_server")]
+    /// Giving it turns the worker on.
+    #[arg(long, value_name = "NAME")]
     pub analysis_user: Option<String>,
     /// File holding that account's password (or set HOCKET_ANALYSIS_PASSWORD).
-    #[arg(long, value_name = "PATH", requires = "analysis_server")]
+    #[arg(long, value_name = "PATH")]
     pub analysis_password_file: Option<PathBuf>,
     /// Nice value of the worker thread (0..=19; Linux only, 0 leaves it).
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(i32).range(0..=19))]
@@ -104,15 +106,34 @@ pub struct WorkerArgs {
 }
 
 impl WorkerArgs {
+    /// The server the worker analyses, or `None` when it is off:
+    /// `--analysis-server`, or `navidrome_url` (`--navidrome-url`) once
+    /// `--analysis-user` turns the worker on.
+    pub fn server(&self, navidrome_url: Option<&str>) -> Option<String> {
+        self.analysis_server.clone().or_else(|| {
+            self.analysis_user
+                .as_ref()
+                .and(navidrome_url)
+                .map(str::to_string)
+        })
+    }
+
     /// The worker's settings, or `None` when it is off. Reads the password.
-    pub fn resolve(&self, tmp_dir: PathBuf) -> anyhow::Result<Option<WorkerSettings>> {
-        let Some(server) = self.analysis_server.clone() else {
+    pub fn resolve(
+        &self,
+        navidrome_url: Option<&str>,
+        tmp_dir: PathBuf,
+    ) -> anyhow::Result<Option<WorkerSettings>> {
+        let Some(server) = self.server(navidrome_url) else {
+            if self.analysis_user.is_some() || self.analysis_password_file.is_some() {
+                anyhow::bail!("the analysis worker needs --analysis-server or --navidrome-url");
+            }
             return Ok(None);
         };
         let user = self
             .analysis_user
             .clone()
-            .ok_or_else(|| anyhow::anyhow!("--analysis-server needs --analysis-user"))?;
+            .ok_or_else(|| anyhow::anyhow!("the analysis worker needs --analysis-user"))?;
         let password = match &self.analysis_password_file {
             Some(path) => std::fs::read_to_string(path)
                 .map_err(|e| anyhow::anyhow!("--analysis-password-file: {e}"))?
@@ -120,7 +141,7 @@ impl WorkerArgs {
                 .to_string(),
             None => std::env::var(PASSWORD_ENV).map_err(|_| {
                 anyhow::anyhow!(
-                    "--analysis-server needs --analysis-password-file or {PASSWORD_ENV}"
+                    "the analysis worker needs --analysis-password-file or {PASSWORD_ENV}"
                 )
             })?,
         };
@@ -880,9 +901,44 @@ mod tests {
             ..Default::default()
         };
         let tmp = dir.path().join("tmp");
-        let s = args.resolve(tmp).unwrap().unwrap();
-        assert_eq!(s.server, "http://navidrome:4533");
+        let s = args
+            .resolve(Some("https://music.example"), tmp)
+            .unwrap()
+            .unwrap();
+        assert_eq!(s.server, "http://navidrome:4533", "--analysis-server wins");
         assert_eq!(s.max_file_bytes, 10 << 20);
+    }
+
+    /// Without `--analysis-server` the worker analyses `--navidrome-url`,
+    /// once `--analysis-user` turns it on.
+    #[test]
+    fn the_server_defaults_to_the_navidrome_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let pw = dir.path().join("pw");
+        std::fs::write(&pw, "secret\n").unwrap();
+        let tmp = dir.path().join("tmp");
+        let on = WorkerArgs {
+            analysis_user: Some("worker".into()),
+            analysis_password_file: Some(pw),
+            ..Default::default()
+        };
+        let s = on
+            .resolve(Some("https://music.example"), tmp.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(s.server, "https://music.example");
+        assert_eq!(s.user, "worker");
+        assert_eq!(s.password.expose(), "secret");
+        // No server anywhere: an error, not a silently idle worker.
+        let err = on.resolve(None, tmp.clone()).unwrap_err().to_string();
+        assert!(err.contains("--navidrome-url"), "{err}");
+        // `--navidrome-url` alone doesn't start it.
+        let off = WorkerArgs::default();
+        assert_eq!(off.server(Some("https://music.example")), None);
+        assert!(off
+            .resolve(Some("https://music.example"), tmp)
+            .unwrap()
+            .is_none());
     }
 }
 

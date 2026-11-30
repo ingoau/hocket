@@ -9,10 +9,12 @@ import app.hocket.core.api.ProviderCapabilities
 import app.hocket.core.api.ErrorKind
 import app.hocket.core.api.Event
 import app.hocket.core.api.EventErrorInner
-import app.hocket.core.api.EventAccountsChangedInner
+import app.hocket.core.api.EventAccountChangedInner
 import app.hocket.core.api.EventSnapshotInner
 import app.hocket.core.api.EventStartedInner
 import app.hocket.core.api.EventYtmSignInExpiredInner
+import app.hocket.core.api.EventYtmSignInFailedInner
+import app.hocket.core.api.EventYtmSignedInInner
 import app.hocket.core.api.Query
 import app.hocket.core.api.QueryResult
 import app.hocket.core.api.ServerCapabilities
@@ -41,8 +43,9 @@ import org.junit.Test
 /**
  * [CoreHost.replayCredentials] against a scripted core: the event sequences the real core produces
  * (`Started` once on Start, `Snapshot` on every RequestSnapshot, and `Snapshot` then
- * `ServersChanged` on RemoveServer) must replay a stored login exactly once, and sign-out must never
- * resurrect the server. A core that repeated `Started` would not trigger a second replay either.
+ * `AccountChanged{null}` on SignOut) must replay the one account's stored login exactly once, drop
+ * every other account's, and logging out must never sign the account back in. A core that repeated
+ * `Started` would not trigger a second replay either.
  */
 class CoreHostReplayTest {
     private class ScriptedCore : CoreHandle {
@@ -55,7 +58,8 @@ class CoreHostReplayTest {
         override suspend fun query(query: Query): QueryResult = error("unused")
         override fun close() = Unit
         suspend fun emit(event: Event) { flow.emit(event); yield(); yield() }
-        val addServers get() = dispatched.filterIsInstance<Command.AddAccount>().map { (it.data.setup as AccountSetup.Navidrome).data }
+        val signIns get() = dispatched.filterIsInstance<Command.SignIn>().map { it.data.setup }
+        val addServers get() = signIns.filterIsInstance<AccountSetup.Navidrome>().map { it.data }
     }
 
     private val url = "https://music.example.net"
@@ -63,7 +67,7 @@ class CoreHostReplayTest {
     private fun server(reachable: Boolean = true, user: String = "alice"): AccountInfo {
         val id = ServerCredentialStore.key(url, user)
         val features = ProviderCapabilities(true, true, true, true, true, true, true, true, true, true, false, true, true, true, false, true)
-        return AccountInfo(id, AccountKind.Navidrome, 0u, id, url, user, "Music", features, caps, null, reachable = reachable)
+        return AccountInfo(id, AccountKind.Navidrome, id, url, user, "Music", features, caps, null, reachable = reachable)
     }
     private val credential = ServerCredential(url, "alice", "secret", null)
     private lateinit var snapshot: Snapshot
@@ -71,14 +75,14 @@ class CoreHostReplayTest {
     private lateinit var store: InMemoryCredentialStore
     private var replay: Job? = null
 
-    private fun started(servers: List<AccountInfo>) = Event.Started(EventStartedInner(snapshot.copy(accounts = servers)))
-    private fun snapshotOf(servers: List<AccountInfo>) = Event.Snapshot(EventSnapshotInner(snapshot.copy(accounts = servers)))
-    private fun serversChanged(servers: List<AccountInfo>) = Event.AccountsChanged(EventAccountsChangedInner(servers))
+    private fun started(account: AccountInfo?) = Event.Started(EventStartedInner(snapshot.copy(account = account)))
+    private fun snapshotOf(account: AccountInfo?) = Event.Snapshot(EventSnapshotInner(snapshot.copy(account = account)))
+    private fun accountChanged(account: AccountInfo?) = Event.AccountChanged(EventAccountChangedInner(account))
     private fun authError(accountId: String? = null) = Event.Error(EventErrorInner(ErrorKind.Auth, "Wrong username or password", null, accountId))
 
     @Before
     fun setUp() = runBlocking {
-        // A complete snapshot from the fake core; only `servers` matters here.
+        // A complete snapshot from the fake core; only `account` matters here.
         val fake = FakeCore(startWithServer = false, startPlaying = false, timers = false, dispatcher = Dispatchers.Unconfined)
         val first = async(start = CoroutineStart.UNDISPATCHED) { fake.events.filterIsInstance<Event.Started>().first() }
         fake.dispatch(Command.Start)
@@ -107,41 +111,60 @@ class CoreHostReplayTest {
 
     private fun ytm(): AccountInfo {
         val features = ProviderCapabilities(true, true, true, true, false, false, true, true, false, true, false, true, true, true, true, true)
-        return AccountInfo("UCme", AccountKind.YoutubeMusic, 1u, "ytm", YtmLogin.URL, "Test User", "YouTube Music (Test User)", features, caps, null, reachable = true)
+        return AccountInfo("UCme", AccountKind.YoutubeMusic, "ytm", YtmLogin.URL, "Test User", "YouTube Music (Test User)", features, caps, null, reachable = true)
     }
+
+    private fun signedIn(account: AccountInfo) = Event.YtmSignedIn(EventYtmSignedInInner(account.id))
+
+    private val bob = ServerCredential("https://other.example.net", "bob", "pw", null)
 
     @Test
     fun youTubeMusicSignInIsKeptUnderItsKeyAndReplayedWithItsCookies() = runBlocking {
         startReplay()
-        core.emit(started(emptyList()))
+        core.emit(started(null))
         CoreHost.ytmLogin(core::dispatch, "SAPISID=abc")
         assertTrue("not stored before the core accepts it", store.keys().isEmpty())
-        core.emit(serversChanged(listOf(ytm())))
+        core.emit(accountChanged(ytm()))
+        assertTrue("an account update alone doesn't store it", store.keys().isEmpty())
+        core.emit(signedIn(ytm()))
         assertEquals(listOf(YtmLogin.KEY), store.keys())
         // The next core start replays it with its cookies.
         replay?.cancel()
         CoreHost.resetForTests()
         core = ScriptedCore()
         startReplay()
-        core.emit(started(listOf(ytm())))
-        val setup = core.dispatched.filterIsInstance<Command.AddAccount>().single().data.setup as AccountSetup.YoutubeMusic
+        core.emit(started(ytm()))
+        val setup = core.signIns.single() as AccountSetup.YoutubeMusic
         assertEquals("SAPISID=abc", setup.data.cookies)
-        // Signing out forgets it.
-        CoreHost.removeAccount(core::dispatch, ytm())
+        // Logging out forgets it.
+        CoreHost.signOut(core::dispatch)
         assertTrue(store.keys().isEmpty())
+    }
+
+    @Test
+    fun anonymousYouTubeMusicSigningInToGoogleKeepsTheNewSignIn() = runBlocking {
+        val anon = ytm().copy(id = AccountIds.YTM_ANON, username = "", name = "YouTube Music")
+        store.save(YtmLogin.credential(null))
+        startReplay()
+        core.emit(started(anon))
+        assertNull("anonymous: replayed without cookies", (core.signIns.single() as AccountSetup.YoutubeMusic).data.cookies)
+        CoreHost.ytmLogin(core::dispatch, "SAPISID=abc")
+        core.emit(accountChanged(ytm()))
+        core.emit(signedIn(ytm()))
+        assertEquals("SAPISID=abc", store.get(YtmLogin.URL, YtmLogin.USER)?.password)
     }
 
     @Test
     fun storedLoginIsReplayedOnceAndSnapshotsNeverReplay() = runBlocking {
         store.save(credential)
         startReplay()
-        core.emit(started(emptyList()))
+        core.emit(started(null))
         assertEquals(1, core.addServers.size)
         assertTrue(CoreHost.credentialsReplayed.value)
         assertTrue("login state is published after the replay", CoreHost.hasLogin(server(), CoreHost.logins.value))
-        // RequestSnapshot (every UI attach, every service reconnect) emits Snapshot: no second AddServer, no second probe.
-        core.emit(snapshotOf(listOf(server(reachable = true))))
-        core.emit(snapshotOf(listOf(server(reachable = true))))
+        // RequestSnapshot (every UI attach, every service reconnect) emits Snapshot: no second SignIn, no second probe.
+        core.emit(snapshotOf(server(reachable = true)))
+        core.emit(snapshotOf(server(reachable = true)))
         assertEquals(1, core.addServers.size)
     }
 
@@ -150,56 +173,97 @@ class CoreHostReplayTest {
         store.save(credential)
         startReplay()
         // A snapshot alone is not the start of a core: nothing to replay yet, the gate stays closed.
-        core.emit(snapshotOf(listOf(server(reachable = false))))
+        core.emit(snapshotOf(server(reachable = false)))
         assertEquals(0, core.addServers.size)
         assertFalse(CoreHost.credentialsReplayed.value)
-        core.emit(started(listOf(server(reachable = false))))
+        core.emit(started(server(reachable = false)))
         assertEquals(1, core.addServers.size)
         // Defensive: a core that repeated Started still replays exactly once per instance.
-        core.emit(started(listOf(server(reachable = true))))
+        core.emit(started(server(reachable = true)))
         assertEquals(1, core.addServers.size)
     }
 
     @Test
-    fun replayIsLimitedToLoginsMatchingAPersistedServer() = runBlocking {
+    fun onlyTheCoresAccountIsReplayedAndEveryOtherLoginIsDropped() = runBlocking {
+        // After the single-account migration the core kept alice (Navidrome first); bob and the
+        // YouTube Music sign-in belonged to accounts it dropped.
         store.save(credential)
-        store.save(ServerCredential("https://other.example.net", "bob", "pw", null))
+        store.save(bob)
+        store.save(YtmLogin.credential("SAPISID=abc"))
         startReplay()
-        core.emit(started(listOf(server(reachable = false))))
+        core.emit(started(server(reachable = false)))
+        assertEquals("never a SignIn the core would refuse", listOf("alice"), core.addServers.map { it.username })
+        assertEquals(1, core.signIns.size)
+        assertEquals(listOf(url to "alice"), store.keys())
+        assertTrue(CoreHost.hasLogin(server(), CoreHost.logins.value))
+        assertFalse(CoreHost.hasLogin(ytm(), CoreHost.logins.value))
+    }
+
+    @Test
+    fun aKeptYouTubeMusicAccountKeepsOnlyItsSignIn() = runBlocking {
+        store.save(credential)
+        store.save(YtmLogin.credential("SAPISID=abc"))
+        startReplay()
+        core.emit(started(ytm()))
+        assertEquals("SAPISID=abc", (core.signIns.single() as AccountSetup.YoutubeMusic).data.cookies)
+        assertEquals(listOf(YtmLogin.KEY), store.keys())
+    }
+
+    @Test
+    fun withoutAnAccountOneStoredLoginIsReplayedNavidromeFirst() = runBlocking {
+        store.save(YtmLogin.credential("SAPISID=abc"))
+        store.save(credential)
+        startReplay()
+        core.emit(started(null))
         assertEquals(listOf("alice"), core.addServers.map { it.username })
+        assertEquals(1, core.signIns.size)
+        // Once the core names the account, the other login goes.
+        core.emit(accountChanged(server(reachable = false)))
+        assertEquals(listOf(url to "alice"), store.keys())
     }
 
     @Test
-    fun signOutRemovesTheLoginBeforeRemoveServerAndTheServerNeverComesBack() = runBlocking {
+    fun logOutClearsEveryLoginBeforeSignOutAndTheAccountNeverComesBack() = runBlocking {
         store.save(credential)
         startReplay()
-        core.emit(started(listOf(server(reachable = false))))
-        core.emit(serversChanged(listOf(server(reachable = true))))
+        core.emit(started(server(reachable = false)))
+        core.emit(accountChanged(server(reachable = true)))
         assertEquals(1, core.addServers.size)
-        var storeEmptyAtRemove: Boolean? = null
-        core.onDispatch = { c -> if (c is Command.RemoveAccount) storeEmptyAtRemove = store.all().isEmpty() }
-        CoreHost.removeAccount(core::dispatch, server())
-        assertEquals("the credential is gone before RemoveServer reaches the core", true, storeEmptyAtRemove)
+        // A stray YouTube Music sign-in (an older install's) goes too.
+        store.save(YtmLogin.credential("SAPISID=abc"))
+        var storeEmptyAtSignOut: Boolean? = null
+        core.onDispatch = { c -> if (c is Command.SignOut) storeEmptyAtSignOut = store.keys().isEmpty() }
+        CoreHost.signOut(core::dispatch)
+        assertEquals("every credential is gone before SignOut reaches the core", true, storeEmptyAtSignOut)
         assertFalse(CoreHost.hasLogin(server(), CoreHost.logins.value))
-        // The core clears the server and re-emits everything: Snapshot{servers: []} then ServersChanged{[]}.
-        core.emit(snapshotOf(emptyList()))
-        core.emit(serversChanged(emptyList()))
-        assertEquals("nothing was replayed by the post-removal Snapshot", 1, core.addServers.size)
-        assertTrue(store.all().isEmpty())
+        // The core wipes the account and re-emits everything: Snapshot{account: null} then AccountChanged{null}.
+        core.emit(snapshotOf(null))
+        core.emit(accountChanged(null))
+        assertEquals("nothing was replayed by the post-logout Snapshot", 1, core.addServers.size)
+        assertTrue(store.keys().isEmpty())
+    }
+
+    @Test
+    fun theCoreSignedOutDropsEveryLogin() = runBlocking {
+        store.save(credential)
+        startReplay()
+        core.emit(started(server(reachable = false)))
+        core.emit(accountChanged(null))
+        assertTrue(store.keys().isEmpty())
     }
 
     @Test
     fun setupLoginIsStoredOnlyOnceTheServerIsReachableWithIt() = runBlocking {
         startReplay()
-        core.emit(started(emptyList()))
+        core.emit(started(null))
         assertEquals(0, core.addServers.size)
         CoreHost.login(core::dispatch, credential)
         assertEquals(1, core.addServers.size)
         assertNull("not stored before the core verified it", store.get(url, "alice"))
-        // Install-time list for a persisted server: reachable=false, still unverified.
-        core.emit(serversChanged(listOf(server(reachable = false))))
+        // Install-time account for a persisted server: reachable=false, still unverified.
+        core.emit(accountChanged(server(reachable = false)))
         assertNull(store.get(url, "alice"))
-        core.emit(serversChanged(listOf(server(reachable = true))))
+        core.emit(accountChanged(server(reachable = true)))
         assertEquals("secret", store.get(url, "alice")?.password)
         assertTrue(CoreHost.hasLogin(server(), CoreHost.logins.value))
     }
@@ -207,11 +271,11 @@ class CoreHostReplayTest {
     @Test
     fun refusedSetupLoginIsNeverStored() = runBlocking {
         startReplay()
-        core.emit(started(emptyList()))
+        core.emit(started(null))
         CoreHost.login(core::dispatch, credential)
         core.emit(authError())
-        core.emit(serversChanged(listOf(server(reachable = true))))
-        assertNull("a login refused by the server is not saved, even when a server later shows up", store.get(url, "alice"))
+        core.emit(accountChanged(server(reachable = true)))
+        assertNull("a login refused by the server is not saved, even when the account later shows up", store.get(url, "alice"))
         assertTrue(store.all().isEmpty())
     }
 
@@ -219,7 +283,7 @@ class CoreHostReplayTest {
     fun storedLoginRefusedByTheServerIsRemoved() = runBlocking {
         store.save(credential)
         startReplay()
-        core.emit(started(listOf(server(reachable = false))))
+        core.emit(started(server(reachable = false)))
         assertEquals(1, core.addServers.size)
         core.emit(authError())
         assertTrue("the stale password is not replayed forever", store.all().isEmpty())
@@ -227,25 +291,26 @@ class CoreHostReplayTest {
     }
 
     @Test
-    fun serverListPrunesLoginsOnlyAfterTheReplay() = runBlocking {
+    fun accountChangesPruneLoginsOnlyAfterTheReplay() = runBlocking {
         store.save(credential)
         startReplay()
-        // Before the replay a ServersChanged must not prune what the replay is about to use.
-        core.emit(serversChanged(emptyList()))
+        // Before the replay an AccountChanged must not prune what the replay is about to use.
+        core.emit(accountChanged(null))
         assertEquals(1, store.all().size)
-        core.emit(started(emptyList()))
+        core.emit(started(null))
         assertEquals(1, core.addServers.size)
-        core.emit(serversChanged(listOf(server(user = "someone-else"))))
-        assertTrue("logins for servers the core no longer lists are dropped", store.all().isEmpty())
+        core.emit(accountChanged(server(user = "someone-else")))
+        assertTrue("a login for an account the core doesn't have is dropped", store.all().isEmpty())
     }
 
     @Test
     fun youTubeMusicCountsAsLoggedInByItsFixedKeyOrWhenAnonymous() = runBlocking {
         startReplay()
-        core.emit(started(emptyList()))
+        core.emit(started(null))
         assertFalse(CoreHost.hasLogin(ytm(), CoreHost.logins.value))
         CoreHost.ytmLogin(core::dispatch, "SAPISID=abc")
-        core.emit(serversChanged(listOf(ytm())))
+        core.emit(accountChanged(ytm()))
+        core.emit(signedIn(ytm()))
         assertTrue("a channel id account is logged in through YtmLogin.KEY", CoreHost.hasLogin(ytm(), CoreHost.logins.value))
         assertTrue(CoreHost.hasLogin(ytm().copy(id = AccountIds.YTM_ANON), emptySet()))
         assertTrue("YouTube Music has no version floor", CoreHost.meetsFloor(ytm().copy(capabilities = caps.copy(meetsFloor = false))))
@@ -253,51 +318,65 @@ class CoreHostReplayTest {
     }
 
     @Test
-    fun anAuthErrorDropsOnlyTheNamedAccountsLogin() = runBlocking {
-        val bob = ServerCredential(url, "bob", "pw", null)
+    fun aRefusedSecondAccountKeepsTheSignedInOnesLogin() = runBlocking {
         store.save(credential)
-        store.save(bob)
+        startReplay()
+        core.emit(started(server(reachable = true)))
+        // Setup can't offer this any more, but should a second sign-in reach the core it says
+        // "log out first" about the account tried, not the one signed in.
+        CoreHost.login(core::dispatch, bob)
+        core.emit(authError(ServerCredentialStore.key(bob.url, bob.username)))
+        assertEquals("secret", store.get(url, "alice")?.password)
+        core.emit(accountChanged(server(reachable = true)))
+        assertNull("the refused login is never saved", store.get(bob.url, bob.username))
+        assertTrue(CoreHost.hasLogin(server(), CoreHost.logins.value))
+    }
+
+    @Test
+    fun anAuthErrorAboutYouTubeMusicDropsItsSignInOnly() = runBlocking {
         store.save(YtmLogin.credential("SAPISID=abc"))
         startReplay()
-        core.emit(started(listOf(server(reachable = false), server(reachable = false, user = "bob"), ytm())))
-        core.emit(authError(server(user = "bob").id))
-        assertEquals("secret", store.get(url, "alice")?.password)
-        assertNull(store.get(url, "bob"))
-        assertTrue(CoreHost.hasLogin(ytm(), CoreHost.logins.value))
+        core.emit(started(ytm()))
+        core.emit(authError())
+        assertTrue("an error naming no account is not pinned on YouTube Music", CoreHost.hasLogin(ytm(), CoreHost.logins.value))
         core.emit(authError(ytm().id))
         assertFalse("a YouTube Music refusal drops its fixed-key login", CoreHost.hasLogin(ytm(), CoreHost.logins.value))
-        assertEquals("secret", store.get(url, "alice")?.password)
-    }
-
-    @Test
-    fun anAuthErrorWithoutAnAccountPrunesOnlyWhenOneNavidromeAccountExists() = runBlocking {
-        store.save(credential)
-        store.save(ServerCredential(url, "bob", "pw", null))
-        startReplay()
-        core.emit(started(listOf(server(reachable = false), server(reachable = false, user = "bob"))))
-        core.emit(authError())
-        assertEquals("which of two logins was refused is unknown: both stay", 2, store.all().size)
-    }
-
-    @Test
-    fun aSetupLoginSurvivesAnotherAccountsRefusal() = runBlocking {
-        store.save(credential)
-        startReplay()
-        core.emit(started(listOf(server(reachable = false))))
-        CoreHost.login(core::dispatch, ServerCredential(url, "bob", "pw", null))
-        core.emit(authError(server().id))
-        assertNull("alice's refused login is dropped", store.get(url, "alice"))
-        core.emit(serversChanged(listOf(server(reachable = true, user = "bob"))))
-        assertEquals("bob's pending login is still saved once confirmed", "pw", store.get(url, "bob")?.password)
     }
 
     @Test
     fun anExpiredYouTubeMusicSignInVoidsItsPendingLogin() = runBlocking {
         startReplay()
-        core.emit(started(emptyList()))
+        core.emit(started(null))
         CoreHost.ytmLogin(core::dispatch, "SAPISID=abc")
         core.emit(Event.YtmSignInExpired(EventYtmSignInExpiredInner("UCme")))
-        core.emit(serversChanged(listOf(ytm())))
+        core.emit(accountChanged(ytm()))
         assertTrue("the expired sign-in is not stored", store.keys().isEmpty())
+    }
+
+    @Test
+    fun anUnreadableYouTubeMusicSignInNeedsReloginUnderItsFixedKey() {
+        val unreadable = setOf(CoreHost.ytmLoginKey)
+        assertTrue("the sign-in is stored under YtmLogin.KEY, not the channel id", CoreHost.needsRelogin(ytm(), unreadable))
+        assertFalse(CoreHost.needsRelogin(ytm(), emptySet()))
+        assertFalse("anonymous has nothing to read", CoreHost.needsRelogin(ytm().copy(id = AccountIds.YTM_ANON), unreadable))
+        assertTrue(CoreHost.needsRelogin(server(), setOf(server().id)))
+        assertFalse(CoreHost.needsRelogin(server(), unreadable))
+    }
+
+    @Test
+    fun aYouTubeMusicSignInTheCoreRefusesIsNeverStored() = runBlocking {
+        startReplay()
+        core.emit(started(ytm()))
+        val signedInBefore = YtmLogin.credential("SAPISID=first")
+        store.save(signedInBefore)
+        // Another Google account's cookies: the core's account update shows the account already
+        // signed in, unchanged, then refuses the new cookies.
+        CoreHost.ytmLogin(core::dispatch, "SAPISID=other")
+        core.emit(accountChanged(ytm()))
+        core.emit(Event.YtmSignInFailed(EventYtmSignInFailedInner("You're signed in to another account. Log out first.")))
+        assertEquals("the first sign-in stays", "SAPISID=first", store.get(YtmLogin.URL, YtmLogin.USER)?.password)
+        // A late YtmSignedIn for something else doesn't store the dropped cookies either.
+        core.emit(signedIn(ytm()))
+        assertEquals("SAPISID=first", store.get(YtmLogin.URL, YtmLogin.USER)?.password)
     }
 }

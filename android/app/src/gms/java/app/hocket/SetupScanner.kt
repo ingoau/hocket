@@ -7,7 +7,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
 /**
- * Scanning another device's setup code with Google's code scanner: Play services draws the
+ * Scanning a coordinator join link's QR code with Google's code scanner: Play services draws the
  * camera UI, so the app needs no camera permission. [onResult] gets the code's text, [onError] runs
  * when the scanner could not start (no camera, its module not downloaded yet, ML Kit failing to set
  * itself up); cancelling calls neither.

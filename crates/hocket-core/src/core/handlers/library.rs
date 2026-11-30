@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
+use rusqlite::OptionalExtension;
 
 use crate::api::*;
 use crate::autoplay::{AutoplayError, AutoplaySource, ScoredTrack};
@@ -22,6 +23,11 @@ use crate::subsonic::SubsonicApi;
 use crate::undo::{
     CasMutation, CasOutcome, CasResult, RemoteItem, RemoteTarget, RemoteUndo, RemoteValue,
 };
+
+/// How long a search waits for the next keystroke before asking the
+/// server: a newer search replaces it, so typing a word sends one server
+/// search rather than one per letter.
+pub(crate) const SERVER_SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl Actor {
     /// The HTTP client for lyrics and song-link lookups: the one given, else
@@ -117,13 +123,12 @@ impl Actor {
             .iter()
             .any(|t| *t == "playlists" || *t == "playlist_tracks");
         let refresh_queue = playlist_shape || ids.is_empty() || self.queue_contains_any(&ids);
-        // The ids may be any account's: every account's screens refetch.
         let tables: Vec<String> = tables.into_iter().map(String::from).collect();
-        for sid in self.accounts.ids() {
+        if let Some(sid) = self.account_id() {
             self.emit(Event::LibraryChanged {
                 server_id: sid,
-                tables: tables.clone(),
-                ids: ids.clone(),
+                tables,
+                ids,
             });
         }
         self.schedule_flush();
@@ -148,26 +153,52 @@ impl Actor {
 
     // -- telling this device's screens and the other devices ---------------------------
 
-    /// An item's rating and love as the mirror holds them now.
-    fn item_state(&self, kind: LibraryItemKind, id: &str) -> Option<LibraryItemState> {
+    /// An item's rating and love as `server_id`'s mirror holds them now.
+    fn item_state(
+        &self,
+        server_id: &str,
+        kind: LibraryItemKind,
+        id: &str,
+    ) -> Option<LibraryItemState> {
         let (rating, loved) = match kind {
             LibraryItemKind::Track => self
                 .db
-                .track(id)
+                .track_ref(&TrackRef::new(server_id, id))
                 .ok()
                 .flatten()
                 .map(|t| (t.rating, t.loved))?,
+            // That source's row, not another source's with the id.
             LibraryItemKind::Album => self
                 .db
-                .album(id)
+                .with_conn(|c| {
+                    Ok(c.query_row(
+                        "SELECT rating, loved FROM albums WHERE id = ?1 AND server_id = ?2",
+                        [id, server_id],
+                        |r| Ok((r.get::<_, i64>(0)?.max(0) as u32, r.get::<_, bool>(1)?)),
+                    )
+                    .optional()?)
+                })
                 .ok()
-                .flatten()
-                .map(|a| (a.rating, a.loved))?,
-            LibraryItemKind::Artist => (0, self.db.artist(id).ok().flatten()?.loved),
+                .flatten()?,
+            LibraryItemKind::Artist => (
+                0,
+                self.db
+                    .with_conn(|c| {
+                        Ok(c.query_row(
+                            "SELECT loved FROM artists WHERE id = ?1 AND server_id = ?2",
+                            [id, server_id],
+                            |r| r.get::<_, bool>(0),
+                        )
+                        .optional()?)
+                    })
+                    .ok()
+                    .flatten()?,
+            ),
         };
         Some(LibraryItemState {
             kind,
             id: id.to_string(),
+            server_id: server_id.to_string(),
             rating,
             loved,
         })
@@ -177,34 +208,66 @@ impl Actor {
     /// the screens here, and the new values to the other devices in the
     /// Connect room (which apply them to their mirrors and tell theirs).
     pub(crate) fn announce_items(&mut self, targets: &[(LibraryItemKind, String)]) {
-        let Some(server_id) = targets
-            .first()
-            .and_then(|(_, id)| self.source_of_any_id(id))
-            .or_else(|| self.scope_account())
-        else {
-            return;
-        };
+        let targets: Vec<_> = targets
+            .iter()
+            .map(|(k, id)| (*k, id.clone(), None))
+            .collect();
+        self.announce_items_on(&targets);
+    }
+
+    /// [`announce_items`](Self::announce_items) with each target's source
+    /// when known (a song's copy names it); otherwise the source is looked
+    /// up per target. One `LibraryItemsChanged` per source.
+    pub(crate) fn announce_items_on(
+        &mut self,
+        targets: &[(LibraryItemKind, String, Option<SourceId>)],
+    ) {
         let mut items: Vec<LibraryItemState> = vec![];
-        for (kind, id) in targets {
-            if items.iter().any(|i| i.kind == *kind && &i.id == id) {
+        for (kind, id, source) in targets {
+            let Some(server_id) = source
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| self.source_of_any_id(id))
+                .or_else(|| self.scope_account())
+            else {
+                continue;
+            };
+            if items
+                .iter()
+                .any(|i| i.kind == *kind && &i.id == id && i.server_id == server_id)
+            {
                 continue;
             }
-            if let Some(state) = self.item_state(*kind, id) {
+            if let Some(state) = self.item_state(&server_id, *kind, id) {
                 items.push(state);
             }
         }
         if items.is_empty() {
             return;
         }
-        self.emit(Event::LibraryItemsChanged {
-            server_id,
-            items: items.clone(),
-            from_device: None,
-        });
+        self.emit_items_by_source(items.clone(), None);
         self.engine_input(Input::LibraryEdited {
             items,
             playlists: vec![],
         });
+    }
+
+    /// `LibraryItemsChanged`, one per source the items are of.
+    fn emit_items_by_source(&mut self, items: Vec<LibraryItemState>, from: Option<DeviceId>) {
+        let mut groups: Vec<(ServerId, Vec<LibraryItemState>)> = vec![];
+        for it in items {
+            match groups.iter_mut().find(|(s, _)| *s == it.server_id) {
+                Some((_, g)) => g.push(it),
+                None => groups.push((it.server_id.clone(), vec![it])),
+            }
+        }
+        for (server_id, items) in groups {
+            self.emit(Event::LibraryItemsChanged {
+                server_id,
+                items,
+                from_device: from.clone(),
+            });
+        }
     }
 
     /// Playlists changed in the mirror: `PlaylistChanged` for the screens
@@ -261,25 +324,30 @@ impl Actor {
         let Some(sid) = self.scope_account() else {
             return;
         };
-        // Account ids are the same on every device: an edit names its
-        // account through the playlist row; items carry bare ids and apply
-        // wherever the mirror has them.
-        let known = self.accounts.ids();
+        // Sources are the same on every device: an edit names its source
+        // (an item's `serverId`, a playlist's row) and applies only to that
+        // source's rows, never another source's copy of the id. (A source,
+        // not an account id: YouTube Music's rows are "ytm".)
+        let known = self.account_source();
+        let items: Vec<LibraryItemState> = items
+            .into_iter()
+            .filter(|it| known.as_ref() == Some(&it.server_id))
+            .collect();
         let applied = self.db.with_tx(|tx| {
             for it in &items {
                 let rating = it.rating.min(5);
                 match it.kind {
                     LibraryItemKind::Track => tx.execute(
-                        "UPDATE tracks SET rating = ?2, loved = ?3 WHERE id = ?1",
-                        rusqlite::params![it.id, rating, it.loved as i64],
+                        "UPDATE tracks SET rating = ?2, loved = ?3 WHERE id = ?1 AND server_id = ?4",
+                        rusqlite::params![it.id, rating, it.loved as i64, it.server_id],
                     )?,
                     LibraryItemKind::Album => tx.execute(
-                        "UPDATE albums SET rating = ?2, loved = ?3 WHERE id = ?1",
-                        rusqlite::params![it.id, rating, it.loved as i64],
+                        "UPDATE albums SET rating = ?2, loved = ?3 WHERE id = ?1 AND server_id = ?4",
+                        rusqlite::params![it.id, rating, it.loved as i64, it.server_id],
                     )?,
                     LibraryItemKind::Artist => tx.execute(
-                        "UPDATE artists SET loved = ?2 WHERE id = ?1",
-                        rusqlite::params![it.id, it.loved as i64],
+                        "UPDATE artists SET loved = ?2 WHERE id = ?1 AND server_id = ?3",
+                        rusqlite::params![it.id, it.loved as i64, it.server_id],
                     )?,
                 };
             }
@@ -293,7 +361,7 @@ impl Actor {
                         tx.execute("DELETE FROM playlists WHERE id = ?1", [&p.playlist_id])?;
                     }
                     // An account this device doesn't have: nothing to mirror.
-                    Some(pl) if !known.contains(&pl.server_id) => {}
+                    Some(pl) if known.as_ref() != Some(&pl.server_id) => {}
                     Some(pl) => {
                         let mut pl = pl.clone();
                         pl.id = p.playlist_id.clone();
@@ -316,13 +384,7 @@ impl Actor {
             return;
         }
         let mut ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
-        if !items.is_empty() {
-            self.emit(Event::LibraryItemsChanged {
-                server_id: sid.clone(),
-                items,
-                from_device: Some(from.clone()),
-            });
-        }
+        self.emit_items_by_source(items, Some(from.clone()));
         for p in &playlists {
             ids.push(p.playlist_id.clone());
             self.emit(Event::PlaylistChanged {
@@ -378,7 +440,9 @@ impl Actor {
         let bridge = self
             .settings
             .get_bool(crate::settings::keys::RATINGS_LOVE_BRIDGE_ENABLED);
+        let mut announced: Vec<(LibraryItemKind, String, Option<SourceId>)> = vec![];
         for t in targets {
+            announced.push(announced_target(&t));
             let (prior, target, loved_now) = match &t {
                 RatingTarget::Track { id, source } => {
                     let tr = self.track_of_target(id, source);
@@ -419,12 +483,8 @@ impl Actor {
             }
         }
         let n = items.len();
-        let announced: Vec<(LibraryItemKind, String)> = items
-            .iter()
-            .filter_map(|i| announced_item(&i.target))
-            .collect();
         self.push_remote_undo("rate", rate_label(rating, n), items);
-        self.announce_items(&announced);
+        self.announce_items_on(&announced);
         self.after_library_mutation(vec!["tracks", "albums"], ids);
         if !love_targets.is_empty() {
             // Rating → love bridge: one-way, only above the threshold.
@@ -436,7 +496,9 @@ impl Actor {
         let targets = self.star_targets(targets, loved);
         let mut items = vec![];
         let mut ids = vec![];
+        let mut announced: Vec<(LibraryItemKind, String, Option<SourceId>)> = vec![];
         for t in targets {
+            announced.push(announced_target(&t));
             let (prior, target) = match &t {
                 RatingTarget::Track { id, source } => (
                     self.track_of_target(id, source)
@@ -476,10 +538,6 @@ impl Actor {
             });
         }
         let n = items.len();
-        let announced: Vec<(LibraryItemKind, String)> = items
-            .iter()
-            .filter_map(|i| announced_item(&i.target))
-            .collect();
         let label = if loved { "Love" } else { "Unlove" };
         self.push_remote_undo(
             "love",
@@ -490,7 +548,7 @@ impl Actor {
             },
             items,
         );
-        self.announce_items(&announced);
+        self.announce_items_on(&announced);
         self.after_library_mutation(vec!["tracks", "albums"], ids);
     }
 
@@ -503,9 +561,9 @@ impl Actor {
         }
     }
 
-    /// Starring a song stars every copy of it (one action in the UI): each
-    /// linked copy on an account here that keeps stars, and the Hocket
-    /// library for a copy whose account can't. Albums pass through.
+    /// Songs on an account that keeps stars pass through; one whose account
+    /// can't (anonymous YouTube Music) is starred in the local saved list.
+    /// Albums pass through.
     fn star_targets(&mut self, targets: Vec<RatingTarget>, loved: bool) -> Vec<RatingTarget> {
         let mut out: Vec<RatingTarget> = vec![];
         let mut saved = vec![];
@@ -519,25 +577,26 @@ impl Actor {
             } else {
                 source.clone()
             };
-            for copy in self.copies_of(&TrackRef::new(source, id.clone())) {
-                let Some(account) = self.accounts.for_source(&copy.source) else {
-                    continue;
+            let track = TrackRef::new(source, id.clone());
+            let Some(account) = self.account_for(&track.source) else {
+                continue;
+            };
+            // From the saved account: before the platform signs it in at
+            // launch, an anonymous account's stars still stay local.
+            if crate::core::handlers::local_saved::keeps_own_saves(&account.info) {
+                let target = RatingTarget::Track {
+                    id: track.id,
+                    source: track.source,
                 };
-                if account.provider.is_none() || account.info.features.star {
-                    let target = RatingTarget::Track {
-                        id: copy.id.clone(),
-                        source: copy.source.clone(),
-                    };
-                    if !out.contains(&target) {
-                        out.push(target);
-                    }
-                } else {
-                    saved.push(copy);
+                if !out.contains(&target) {
+                    out.push(target);
                 }
+            } else {
+                saved.push(track);
             }
         }
         if !saved.is_empty() {
-            self.save_to_hocket_library(saved, Some(loved), None);
+            self.save_locally(saved, Some(loved), None);
         }
         out
     }
@@ -581,30 +640,19 @@ impl Actor {
 
     // -- playlists ---------------------------------------------------------------------
 
-    pub(crate) fn create_playlist(
-        &mut self,
-        account_id: AccountId,
-        name: String,
-        tracks: Vec<TrackRef>,
-    ) {
-        let Some((server_id, track_ids)) = self.route_create_playlist(&account_id, &name, tracks)
-        else {
+    pub(crate) fn create_playlist(&mut self, name: String, tracks: Vec<TrackRef>) {
+        // The outbox and the mirror name the account's source.
+        let Some(server_id) = self.account_source() else {
+            self.toast("Sign in first", None);
             return;
         };
-        if !self.accounts.contains(&server_id) {
-            self.toast("Unknown server", None);
+        let Some(track_ids) = self.songs_for_playlist(&server_id, tracks) else {
             return;
-        }
+        };
         if name.trim().is_empty() {
             self.toast("Give the playlist a name", None);
             return;
         }
-        // The outbox and the mirror name the account's source.
-        let server_id = self
-            .accounts
-            .get(&server_id)
-            .map(|a| a.info.source.clone())
-            .unwrap_or(server_id);
         self.enqueue_on(
             &server_id,
             Mutation::PlaylistCreate { name, track_ids },
@@ -614,10 +662,6 @@ impl Actor {
     }
 
     pub(crate) fn delete_playlist(&mut self, playlist_id: PlaylistId) {
-        if self.is_mixed_playlist(&playlist_id) {
-            self.mixed_playlist_delete(&playlist_id);
-            return;
-        }
         // Confirm-instead: no undo entry (the platform asks first).
         if !matches!(self.selection, ActionTarget::None) {
             let sel = std::mem::replace(&mut self.selection, ActionTarget::None);
@@ -644,10 +688,6 @@ impl Actor {
         comment: Option<String>,
         public: Option<bool>,
     ) {
-        if self.is_mixed_playlist(&playlist_id) {
-            self.mixed_playlist_rename(&playlist_id, name, comment);
-            return;
-        }
         self.rename_playlist_inner(playlist_id, name, comment, public, true);
     }
 
@@ -702,6 +742,43 @@ impl Actor {
         self.after_library_mutation(vec!["playlists"], vec![playlist_id]);
     }
 
+    /// `tracks` that are `source`'s. `Err` counts the others.
+    fn songs_on(&self, source: &str, tracks: &[TrackRef]) -> Result<Vec<TrackRef>, usize> {
+        let missing = tracks.iter().filter(|t| t.source != source).count();
+        if missing == 0 {
+            Ok(tracks.to_vec())
+        } else {
+            Err(missing)
+        }
+    }
+
+    /// "3 songs are not on Navidrome": a playlist takes its own account's songs only.
+    fn toast_not_on(&mut self, source: &str, missing: usize) {
+        let account = self
+            .account_for(source)
+            .map(|a| a.info.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "this account".into());
+        let songs = if missing == 1 {
+            "1 song is".to_string()
+        } else {
+            format!("{missing} songs are")
+        };
+        self.toast(format!("{songs} not on {account}"), None);
+    }
+
+    /// The songs `CreatePlaylist` puts in the playlist. `None` when it was
+    /// refused (songs of another source).
+    fn songs_for_playlist(&mut self, source: &str, tracks: Vec<TrackRef>) -> Option<Vec<String>> {
+        match self.songs_on(source, &tracks) {
+            Ok(songs) => Some(songs.into_iter().map(|t| t.id).collect()),
+            Err(missing) => {
+                self.toast_not_on(source, missing);
+                None
+            }
+        }
+    }
+
     fn playlist_order(&self, playlist_id: &str) -> Vec<String> {
         self.db.playlist_track_ids(playlist_id).unwrap_or_default()
     }
@@ -721,10 +798,6 @@ impl Actor {
         tracks: Vec<TrackRef>,
         at_index: Option<u32>,
     ) {
-        if self.is_mixed_playlist(&playlist_id) {
-            self.mixed_playlist_add(&playlist_id, tracks, at_index);
-            return;
-        }
         let Some(source) = self
             .db
             .playlist(&playlist_id)
@@ -734,8 +807,7 @@ impl Actor {
         else {
             return;
         };
-        // Another account's song goes in as this account's copy; with none,
-        // offer to make the playlist Mixed. No source (an undo) is this
+        // Only this account's songs go in. No source (an undo) is this
         // account's own song.
         let tracks: Vec<TrackRef> = tracks
             .into_iter()
@@ -747,14 +819,12 @@ impl Actor {
                 }
             })
             .collect();
-        match self.copies_on(&source, &tracks) {
+        match self.songs_on(&source, &tracks) {
             Ok(copies) => {
                 let track_ids = copies.into_iter().map(|t| t.id).collect();
                 self.playlist_add_inner(playlist_id, track_ids, at_index, true);
             }
-            Err(missing) => {
-                self.offer_convert_to_mixed(playlist_id, &source, missing.len(), tracks);
-            }
+            Err(missing) => self.toast_not_on(&source, missing),
         }
     }
 
@@ -814,10 +884,6 @@ impl Actor {
     }
 
     pub(crate) fn playlist_remove(&mut self, playlist_id: PlaylistId, indices: Vec<u32>) {
-        if self.is_mixed_playlist(&playlist_id) {
-            self.mixed_playlist_remove(&playlist_id, indices);
-            return;
-        }
         self.playlist_remove_inner(playlist_id, indices, true);
     }
 
@@ -882,10 +948,6 @@ impl Actor {
         from_index: u32,
         to_index: u32,
     ) {
-        if self.is_mixed_playlist(&playlist_id) {
-            self.mixed_playlist_move(&playlist_id, from_index, to_index);
-            return;
-        }
         self.playlist_move_inner(playlist_id, from_index, to_index, true);
     }
 
@@ -1146,7 +1208,7 @@ impl Actor {
     pub(crate) fn on_cas_result(&mut self, entry_id: String, result: CasResult) {
         self.record_cas(&entry_id, result);
         self.finish_cas(&entry_id);
-        for sid in self.accounts.ids() {
+        if let Some(sid) = self.account_id() {
             self.emit(Event::LibraryChanged {
                 server_id: sid,
                 tables: vec!["tracks".into(), "albums".into(), "artists".into()],
@@ -1189,48 +1251,22 @@ impl Actor {
 
     // -- downloads -----------------------------------------------------------------------
 
-    /// Every account's pins (kept by source: a YouTube Music song's pin is
-    /// the `ytm` source's, whichever account added it).
-    /// A Mixed playlist's per-source pins list as one.
+    /// The account's pins (kept by its source: a YouTube Music song's pin
+    /// is the `ytm` source's).
     pub(crate) fn pins(&self) -> Vec<Pin> {
-        let mut out: Vec<Pin> = vec![];
-        for p in self
-            .accounts
-            .sources()
-            .iter()
-            .flat_map(|sid| self.downloads.pins(sid).unwrap_or_default())
-        {
-            match out.iter_mut().find(|o| o.target == p.target) {
-                Some(o) => {
-                    o.track_count += p.track_count;
-                    o.downloaded_count += p.downloaded_count;
-                    o.bytes += p.bytes;
-                    o.created_at = o.created_at.min(p.created_at);
-                }
-                None => out.push(p),
-            }
+        let mut out: Vec<Pin> = self
+            .account_source()
+            .map(|sid| self.downloads.pins(&sid).unwrap_or_default())
+            .unwrap_or_default();
+        let hold = self.jobs.hold(JobKind::Download);
+        for p in &mut out {
+            p.settle_state(hold);
         }
         out
     }
 
-    /// The sources a pin of `target` is kept under: its owner's, or for a
-    /// Mixed playlist every source its songs come from (each source's
-    /// songs download through that source's provider).
+    /// The sources a pin of `target` is kept under: its owner's.
     pub(crate) fn pin_sources(&self, target: &PinTarget) -> Vec<String> {
-        if let PinTarget::Playlist { id } = target {
-            if self.is_mixed_playlist(id) {
-                let mut out: Vec<String> = vec![];
-                for t in crate::library::playlist(&self.library_records, id)
-                    .map(|p| p.tracks)
-                    .unwrap_or_default()
-                {
-                    if !out.contains(&t.source) && self.accounts.for_source(&t.source).is_some() {
-                        out.push(t.source);
-                    }
-                }
-                return out;
-            }
-        }
         self.pin_owner(target)
             .or_else(|| self.scope_account())
             .into_iter()
@@ -1301,6 +1337,14 @@ impl Actor {
             if let Err(e) = self.downloads.reset_failures(&sid, &target) {
                 self.log("warn", format!("resetting download failures: {e}"));
             }
+            // A paused download of it carries on (a retry of a paused pin).
+            for job in self
+                .downloads
+                .unfinished_jobs(&sid, &target)
+                .unwrap_or_default()
+            {
+                let _ = self.jobs.resume(&job);
+            }
             match self.downloads.pin(&sid, &target, transcode) {
                 Ok(Some(spec)) => {
                     if let Err(e) = self.jobs.submit(spec) {
@@ -1324,40 +1368,30 @@ impl Actor {
     }
 
     pub(crate) fn unpin(&mut self, target: PinTarget) {
-        // The sources holding the pin (the mirror may have dropped the item;
-        // a Mixed playlist's is held by each of its songs' sources).
-        let mut held: Vec<String> = self
-            .accounts
-            .sources()
-            .into_iter()
-            .filter(|sid| {
-                self.downloads
-                    .pins(sid)
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|p| p.target == target)
-            })
-            .collect();
-        if held.is_empty() {
-            held.extend(self.pin_owner(&target));
-        }
-        let Some(sid) = held.first().cloned() else {
+        // The account's source holds the pin (the mirror may have dropped
+        // the item), else the item's owner.
+        let held = self.account_source().filter(|sid| {
+            self.downloads
+                .pins(sid)
+                .unwrap_or_default()
+                .iter()
+                .any(|p| p.target == target)
+        });
+        let Some(sid) = held.or_else(|| self.pin_owner(&target)) else {
             return;
         };
-        for sid in &held {
-            // A paused job would otherwise outlive its pin and keep holding
-            // its tracks from a later pin of the same target.
-            for job in self
-                .downloads
-                .unfinished_jobs(sid, &target)
-                .unwrap_or_default()
-            {
-                let _ = self.jobs.cancel(&job);
-            }
-            if let Err(e) = self.downloads.unpin(sid, &target) {
-                self.toast(format!("Couldn't remove download: {e}"), None);
-                return;
-            }
+        // A paused job would otherwise outlive its pin and keep holding its
+        // tracks from a later pin of the same target.
+        for job in self
+            .downloads
+            .unfinished_jobs(&sid, &target)
+            .unwrap_or_default()
+        {
+            let _ = self.jobs.cancel(&job);
+        }
+        if let Err(e) = self.downloads.unpin(&sid, &target) {
+            self.toast(format!("Couldn't remove download: {e}"), None);
+            return;
         }
         let pins = self.pins();
         self.emit(Event::PinsChanged { pins });
@@ -1378,7 +1412,7 @@ impl Actor {
         }
         let storage = self.storage_summary();
         self.emit(Event::StorageChanged { storage });
-        for server_id in self.accounts.ids() {
+        if let Some(server_id) = self.account_id() {
             self.emit(Event::LibraryChanged {
                 server_id,
                 tables: vec!["tracks".into()],
@@ -1460,8 +1494,9 @@ impl Actor {
     /// playlists are Navidrome features, scoped to it.
     pub(crate) fn server_caps(&self) -> ServerCaps {
         let caps = self
-            .accounts
-            .primary()
+            .account
+            .as_ref()
+            .filter(|s| s.info.kind == AccountKind::Navidrome)
             .map(|s| s.info.capabilities.clone())
             .unwrap_or_default();
         ServerCaps {
@@ -1549,9 +1584,9 @@ impl Actor {
         filter: Filter,
         name: String,
     ) {
-        // A playlist lives on one account: the session's, unless named.
+        // A playlist lives on the account.
         let server_id = if server_id.is_empty() {
-            self.scope_account().unwrap_or_default()
+            self.account_source().unwrap_or_default()
         } else {
             server_id
         };
@@ -1564,7 +1599,7 @@ impl Actor {
             .into_iter()
             .map(|id| TrackRef::new(server_id.clone(), id))
             .collect();
-        self.create_playlist(server_id, name, tracks);
+        self.create_playlist(name, tracks);
     }
 
     pub(crate) fn create_smart_playlist(
@@ -1683,8 +1718,8 @@ impl Actor {
     }
 
     /// Cached lyrics with the user's offset applied.
-    /// The account a bare track id from the UI is played from: the playing
-    /// track's when it is that one, else the highest-priority one with it.
+    /// The source a bare track id from the UI is played from: the playing
+    /// track's when it is that one, else the mirror row's.
     pub(crate) fn source_for_track(&self, track_id: &str) -> Option<String> {
         if let Some(t) = self.playback.track.as_ref().filter(|t| t.id == track_id) {
             return Some(t.server_id.clone());
@@ -1805,8 +1840,7 @@ impl Actor {
         // is asked anyway.
         let server_unreachable = !force
             && self
-                .accounts
-                .for_source(&sid)
+                .account_for(&sid)
                 .is_some_and(|a| !a.info.reachable && !a.probing);
         let recently_failed = !force && self.lyrics_failed.contains_key(&key);
         if self.is_offline() || recently_failed || (server_unreachable && !external_enabled) {
@@ -1954,7 +1988,8 @@ impl Actor {
     // -- search ------------------------------------------------------------------------------
 
     /// Local batch now; when `include_server` is set, exactly one server
-    /// batch (`from_server`) follows as an event. It is empty when the
+    /// batch (`from_server`) follows as an event, asked for once
+    /// [`SERVER_SEARCH_DELAY`] passes without a newer search. It is empty when the
     /// server was not asked (offline, setting off, local results already
     /// full, no provider) or every provider failed, so the caller can stop
     /// waiting.
@@ -1966,10 +2001,10 @@ impl Actor {
         include_server: bool,
         request_id: String,
     ) -> SearchResults {
-        // A newer search replaces the one still asking the servers (one per
-        // keystroke), whether or not it asks them itself: the old one stops
+        // A newer search replaces the one still asking the server (one per
+        // keystroke), whether or not it asks it itself: the old one stops
         // and its caller gets its one server batch, empty. Unless this
-        // search reuses its request id and asks the servers too: two
+        // search reuses its request id and asks the server too: two
         // batches for one id would read as the answer twice.
         if let Some((_, old_id, old_query, task)) = self.server_search.take() {
             task.abort();
@@ -1984,8 +2019,10 @@ impl Actor {
                 });
             }
         }
+        // On a read connection: typing never waits behind a write.
         let mut local = self
             .db
+            .reader()
             .search(&server_id, &query, limit)
             .unwrap_or_else(|_| SearchResults {
                 query: query.clone(),
@@ -2024,54 +2061,58 @@ impl Actor {
             ..Default::default()
         };
         if wanted {
-            // Every account's provider (one, when the search names one).
-            let providers: Vec<Arc<dyn crate::provider::Provider>> = self
-                .providers()
-                .iter()
-                .filter(|p| server_id.is_empty() || p.source() == server_id)
-                .cloned()
-                .collect();
-            if providers.is_empty() {
-                self.emit(Event::SearchResults {
+            // The account's provider (unless the search names another source).
+            let provider = self
+                .provider()
+                .filter(|p| server_id.is_empty() || p.source() == server_id);
+            match provider {
+                None => self.emit(Event::SearchResults {
                     results: empty_server_batch(),
-                });
-            } else {
-                self.server_search_seq += 1;
-                let seq = self.server_search_seq;
-                let tx = self.tx.clone();
-                let db = self.db.clone();
-                let now = self.now();
-                let pending = (request_id.clone(), query.clone());
-                let task = self.spawn_abortable(async move {
-                    let mut results = SearchResults {
-                        request_id,
-                        query: query.clone(),
-                        tracks: vec![],
-                        albums: vec![],
-                        artists: vec![],
-                        playlists: vec![],
-                        from_server: true,
-                        lyrics: vec![],
-                    };
-                    for p in providers {
-                        let Ok(r) = p.search(&query, limit.clamp(1, 100)).await else {
-                            continue;
+                }),
+                Some(p) => {
+                    self.server_search_seq += 1;
+                    let seq = self.server_search_seq;
+                    let tx = self.tx.clone();
+                    // Logged out meanwhile: its results write nothing.
+                    let db = self.db.account_scoped();
+                    let now = self.now();
+                    let pending = (request_id.clone(), query.clone());
+                    let task = self.spawn_abortable(async move {
+                        // Typing on: the next keystroke's search replaces
+                        // (aborts) this one before it has asked anyone.
+                        tokio::time::sleep(SERVER_SEARCH_DELAY).await;
+                        let mut results = SearchResults {
+                            request_id,
+                            query: query.clone(),
+                            tracks: vec![],
+                            albums: vec![],
+                            artists: vec![],
+                            playlists: vec![],
+                            from_server: true,
+                            lyrics: vec![],
+                            server_answered: true,
                         };
-                        // A live catalogue's results outlive the search:
-                        // a song played from them shows without the network.
-                        if p.source() == crate::ytm::SOURCE {
-                            let _ = db.catalogue_put_tracks(&r.tracks, now);
-                            let _ = db.catalogue_put_albums(&r.albums, now);
+                        match p.search(&query, limit.clamp(1, 100)).await {
+                            Ok(r) => {
+                                // A live catalogue's results outlive the search: a
+                                // song played from them shows without the network.
+                                if p.source() == crate::ytm::SOURCE {
+                                    let _ = db.catalogue_put_tracks(&r.tracks, now);
+                                    let _ = db.catalogue_put_albums(&r.albums, now);
+                                }
+                                results.tracks.extend(r.tracks.iter().map(summary_of));
+                                results.albums.extend(r.albums);
+                                results.artists.extend(r.artists);
+                            }
+                            Err(_) => results.server_answered = false,
                         }
-                        results.tracks.extend(r.tracks.iter().map(summary_of));
-                        results.albums.extend(r.albums);
-                        results.artists.extend(r.artists);
-                    }
-                    // Sent even when every provider failed: the caller is
-                    // waiting for exactly one server batch.
-                    let _ = tx.send(ActorMsg::Internal(Internal::ServerSearch { seq, results }));
-                });
-                self.server_search = Some((seq, pending.0, pending.1, task));
+                        // Sent even when the search failed: the caller is
+                        // waiting for exactly one server batch.
+                        let _ =
+                            tx.send(ActorMsg::Internal(Internal::ServerSearch { seq, results }));
+                    });
+                    self.server_search = Some((seq, pending.0, pending.1, task));
+                }
             }
         } else if include_server {
             self.emit(Event::SearchResults {
@@ -2227,6 +2268,18 @@ fn cas_target_key(m: &CasMutation) -> Option<String> {
 
 /// The rated or loved item a remote undo target names (playlists are
 /// announced by the playlist paths themselves).
+/// What an edit of `t` announces, with the copy's source when it names one.
+fn announced_target(t: &RatingTarget) -> (LibraryItemKind, String, Option<SourceId>) {
+    match t {
+        RatingTarget::Track { id, source } => (
+            LibraryItemKind::Track,
+            id.clone(),
+            Some(source.clone()).filter(|s| !s.is_empty()),
+        ),
+        RatingTarget::Album { id } => (LibraryItemKind::Album, id.clone(), None),
+    }
+}
+
 fn announced_item(target: &RemoteTarget) -> Option<(LibraryItemKind, String)> {
     match target {
         RemoteTarget::Track { id } => Some((LibraryItemKind::Track, id.clone())),

@@ -30,7 +30,7 @@ use crate::undo::UndoStack;
 use crate::util::Clock;
 
 use super::io::ConnectIo;
-use super::state::{AccountRegistry, AccountState, PendingCas, Playback, SavedPosition};
+use super::state::{AccountState, PendingCas, Playback, SavedPosition};
 use super::{ActorMsg, BackendChoice, CoreError, Deps, EventSink, Internal, PollFn};
 
 /// Session document persistence debounce.
@@ -180,6 +180,10 @@ pub(crate) struct Actor {
     /// it): a batch that found nothing is not asked for again on every
     /// change, and one that lands after the queue moved on is dropped.
     pub autoplay_prefetched: Option<QueueKey>,
+    /// The batch being fetched: what to cancel it with, and the item
+    /// playing when it was asked for. Cancelled once the queue moves to
+    /// another item (or autoplay goes off): its picks would be dropped.
+    pub autoplay_inflight: Option<(tokio_util::sync::CancellationToken, Option<QueueKey>)>,
     /// Stands in for [`crate::connect::session_adapter::RealReducer`] when set (tests: a room running
     /// another build).
     pub reducer_override: Option<crate::connect::ReducerHandle>,
@@ -196,15 +200,27 @@ pub(crate) struct Actor {
     pub conns: HashMap<PeerId, mpsc::UnboundedSender<WireMessage>>,
     pub listener_port: Option<u16>,
     pub listener_stop: Option<tokio::sync::oneshot::Sender<()>>,
+    /// The upstream connect attempt in flight; a newer one replaces it.
+    pub connect_task: Option<tokio::task::AbortHandle>,
+    /// The last connect attempt id a closed session's engine handed out: the
+    /// next engine's ids continue after it.
+    pub connect_ids_used: u64,
     pub discovery: Option<Box<dyn Discovery>>,
     /// The LAN adverts seen and not lost, for a session opened later (a
-    /// pairing moved this device to another identity).
+    /// sign-in moved this device to its account's scope).
     pub lan_adverts: HashMap<DeviceId, crate::connect::discovery::PeerAdvert>,
     pub lyrics_http: Option<Arc<dyn crate::lyrics::LyricsHttp>>,
 
-    pub accounts: AccountRegistry,
-    /// Accounts added but not yet verified by a probe.
-    pub pending_accounts: HashMap<AccountId, super::PendingAccount>,
+    /// The install's one account (`None`: signed out, setup shows).
+    pub account: Option<AccountState>,
+    /// An account signed in to but not yet verified by a probe.
+    pub pending_account: Option<super::PendingAccount>,
+    /// The Google sign-in whose session check is in flight (its attempt
+    /// number); a logout or a newer sign-in drops it, and the check's
+    /// answer with it.
+    pub pending_ytm_sign_in: Option<u64>,
+    /// The last Google sign-in attempt's number.
+    pub ytm_sign_in_attempts: u64,
     /// Live home shelves by account, with when they were fetched.
     pub live_home: LiveHome,
     pub live_home_fetching: Arc<Mutex<std::collections::HashSet<String>>>,
@@ -214,13 +230,13 @@ pub(crate) struct Actor {
     pub ytm_js_pending:
         HashMap<String, tokio::sync::oneshot::Sender<Result<crate::api::YtmJsAnswer, String>>>,
     pub engine: Option<Engine>,
-    /// The session's scope: the identity id while a session is open.
+    /// The session's scope (the account's) while a session is open.
     pub scope: Option<String>,
-    /// This device's identity (shared with the engine; persisted on change).
-    pub identity: crate::identity::SharedIdentity,
-    /// The coordinator the identity pinned when last looked at: when the pin
-    /// goes away, so does the coordinator address it set.
-    pub pinned_coordinator: Option<String>,
+    /// The hosted coordinator's join key, with the address it is for.
+    pub join_key: Option<crate::core::handlers::connect_auth::StoredJoinKey>,
+    /// The Navidrome LAN key: the one derived for the account's scope and
+    /// password, and the derivation running off the loop.
+    pub lan_key: crate::core::handlers::connect_auth::LanKeyCache,
     pub queued_inputs: VecDeque<Input>,
     /// Effects the reducer reported for the local op being submitted.
     pub pending_effects: Option<Vec<crate::session::Effect>>,
@@ -232,9 +248,6 @@ pub(crate) struct Actor {
     pub snoozes: Vec<crate::api::Snooze>,
     /// Where albums were left off, tombstones included (`crate::album_resume`).
     pub album_resumes: Vec<crate::api::AlbumResumeEntry>,
-    /// The identity's library: manual links, Mixed playlists, the Hocket
-    /// library (`crate::library`), tombstones included.
-    pub library_records: Vec<crate::library::LibraryRecord>,
     /// Track and position the next local load should land on (album resume).
     pub pending_resume_at: Option<(TrackRef, Ms)>,
     /// An album resume write failed: the next one rewrites the whole set, so a lost row
@@ -278,6 +291,10 @@ pub(crate) struct Actor {
     pub device_network: Option<NetworkState>,
     pub visible: bool,
     pub focused: bool,
+    /// The jobs as the platform last heard of them, and progress held back
+    /// since the time given while nothing is visible (`handlers::visibility`).
+    pub shown_jobs: Vec<crate::api::Job>,
+    pub held_jobs: Option<(f64, Vec<crate::api::Job>)>,
     /// The device's own power-save state (`SetPowerSave`).
     pub power_save: bool,
     /// Battery saver as engaged ([`crate::saver::resolve`]).
@@ -336,6 +353,11 @@ pub(crate) struct Actor {
     /// Artists whose cached top songs are being refreshed in the background
     /// (one `getTopSongs` at a time per artist, however often the page asks).
     pub top_songs_refreshing: HashSet<ArtistId>,
+    /// Network answers to queries, shared by their askers; recent failures.
+    pub net_fetches: Arc<crate::core::net_fetches::NetFetches>,
+    /// Sources whose pins are being reconciled with a finished sync off the
+    /// loop; `true`: another sync finished meanwhile, run once more.
+    pub pin_reconciles: HashMap<String, bool>,
     /// Local ops issued from this device (undo labels).
     pub open_report: crate::db::OpenReport,
 }
@@ -358,22 +380,6 @@ impl Actor {
             .map_err(|e| CoreError::Other(format!("open database: {e}")))?;
         let open_report = db.open_report().clone();
         let clock = deps.clock.clone();
-        let identity = Arc::new(Mutex::new(crate::core::handlers::identity::load_identity(
-            &db,
-            &cfg.device_id,
-            &cfg.device_name,
-            clock.now_ms(),
-            deps.identity.clone(),
-        )));
-        // State a version-10 database kept per session scope now belongs to
-        // the identity's session: write it there, once.
-        let scope = identity.lock().id.clone();
-        let pinned_coordinator = identity
-            .lock()
-            .shared
-            .coordinator_pin()
-            .map(|p| p.url.clone());
-        crate::db::restore_v10::finish(&db, &scope, clock.as_ref());
         let settings_store = DbSettingsStore {
             db: db.clone(),
             clock: clock.clone(),
@@ -455,6 +461,7 @@ impl Actor {
             let notify: super::stream_reader::CacheNotify = Arc::new(move |tracks| {
                 let _ = notify_tx.send(ActorMsg::Internal(Internal::StreamCacheChanged { tracks }));
             });
+            downloads.set_change_notify(notify.clone());
             upstream.map(|u| {
                 super::stream_reader::StreamReader::new(downloads.clone(), clock.clone(), u, notify)
             })
@@ -558,12 +565,13 @@ impl Actor {
             cache: Default::default(),
             caches,
             scrobbler: Scrobbler::new(clock.clone()),
-            sleep: SleepTimerMachine::new(clock),
+            sleep: SleepTimerMachine::new(clock.clone()),
             autoplay: Some(Box::new(autoplay)),
             autoplay_generation: 0,
             autoplay_wanted: false,
             autoplay_advance: false,
             autoplay_prefetched: None,
+            autoplay_inflight: None,
             reducer_override: deps.reducer.clone(),
             entropy,
             backend,
@@ -576,19 +584,23 @@ impl Actor {
             conns: HashMap::new(),
             listener_port: None,
             listener_stop: None,
+            connect_task: None,
+            connect_ids_used: 0,
             discovery: None,
             lan_adverts: HashMap::new(),
             lyrics_http: deps.lyrics_http,
-            accounts: AccountRegistry::default(),
-            pending_accounts: HashMap::new(),
+            account: None,
+            pending_account: None,
+            pending_ytm_sign_in: None,
+            ytm_sign_in_attempts: 0,
             ytm_js_pending: HashMap::new(),
             ytm_http: deps.ytm_http.clone(),
             live_home: Arc::default(),
             live_home_fetching: Arc::default(),
             engine: None,
             scope: None,
-            identity,
-            pinned_coordinator,
+            join_key: None,
+            lan_key: Default::default(),
             queued_inputs: VecDeque::new(),
             pending_effects: None,
             last_doc: None,
@@ -596,7 +608,6 @@ impl Actor {
             stash: vec![],
             snoozes: vec![],
             album_resumes: vec![],
-            library_records: vec![],
             pending_resume_at: None,
             album_resume_resave: false,
             album_resume_expires_at: None,
@@ -621,6 +632,8 @@ impl Actor {
             device_network: None,
             visible: true,
             focused: true,
+            shown_jobs: vec![],
+            held_jobs: None,
             power_save: false,
             battery_saver: crate::api::BatterySaver::default(),
             selection: ActionTarget::None,
@@ -653,6 +666,8 @@ impl Actor {
             last_sync_check: 0.0,
             last_meta_prune: now,
             top_songs_refreshing: HashSet::new(),
+            net_fetches: crate::core::net_fetches::NetFetches::new(clock.clone()),
+            pin_reconciles: HashMap::new(),
             open_report,
         };
         actor.undo = UndoStack::new(actor.cfg.device_id.clone(), crate::undo::DEFAULT_MAX_BYTES);
@@ -670,7 +685,7 @@ impl Actor {
             &crate::saver::parse_custom(&actor.settings.get(crate::settings::keys::BATTERY_CUSTOM)),
         );
         crate::devlog::set_detailed(actor.settings.get_bool(keys::DEVELOPER_MODE));
-        for preset in deps.servers {
+        if let Some(preset) = deps.server {
             actor.attach_preset_server(preset);
         }
         Ok(actor)
@@ -727,13 +742,18 @@ impl Actor {
     pub(crate) fn handle_internal(&mut self, internal: Internal) {
         match internal {
             Internal::Tick => self.on_tick(),
+            Internal::LanKeyDerived {
+                scope,
+                password_hash,
+                psk,
+            } => self.on_lan_key_derived(scope, password_hash, psk),
             Internal::Backend(report) => self.on_backend_report(report),
             Internal::PendingLoadDue => self.on_pending_load_due(),
             Internal::BackendCommand(command) => self.emit(Event::Backend { command }),
             Internal::Jobs(ev) => match ev {
                 QueueEvent::JobsChanged(jobs) => {
                     self.on_jobs_changed(&jobs);
-                    self.emit(Event::JobsChanged { jobs });
+                    self.emit_jobs_changed(jobs);
                 }
                 QueueEvent::ProblemsChanged(problems) => {
                     self.emit(Event::ProblemsChanged { problems })
@@ -742,10 +762,11 @@ impl Actor {
             Internal::SyncProgress(p) => self.on_sync_progress(p),
             Internal::Probed { account_id, result } => self.on_probed(account_id, result),
             Internal::YtmProbed {
+                attempt,
                 cookies,
                 js_host,
                 result,
-            } => self.on_ytm_probed(cookies, js_host, result),
+            } => self.on_ytm_probed(attempt, cookies, js_host, result),
             Internal::YtmJs { request, reply } => self.on_ytm_js(request, reply),
             Internal::RemoteStreamResolved {
                 source,
@@ -753,12 +774,21 @@ impl Actor {
                 error,
             } => self.on_remote_stream_resolved(source, track_id, error),
             Internal::LiveHomeFetched { account_id } => self.on_live_home_fetched(account_id),
-            Internal::Connected { peer, url, tx } => {
+            Internal::Connected {
+                attempt_id,
+                peer,
+                url,
+                tx,
+            } => {
                 self.conns.insert(peer.clone(), tx);
-                self.engine_input(Input::Connected { peer, url });
+                self.engine_input(Input::Connected {
+                    attempt_id,
+                    peer,
+                    url,
+                });
             }
-            Internal::ConnectFailed { error } => {
-                self.engine_input(Input::ConnectFailed { error });
+            Internal::ConnectFailed { attempt_id, error } => {
+                self.engine_input(Input::ConnectFailed { attempt_id, error });
             }
             Internal::WireIn { peer, msg } => self.engine_input(Input::WireIn { peer, msg }),
             Internal::Disconnected { peer } => {
@@ -790,12 +820,12 @@ impl Actor {
                     self.engine_input(Input::PeerLost { device_id });
                 }
             },
-            Internal::Exchange(r) => self.on_exchange(r),
             Internal::Autoplay {
                 engine,
                 picks,
                 generation,
-            } => self.on_autoplay_picks(engine, picks, generation),
+                offline_top_up,
+            } => self.on_autoplay_picks(engine, picks, generation, offline_top_up),
             Internal::ServerSearch { seq, results } => self.on_server_search(seq, results),
             Internal::LyricsFetched {
                 server_id,
@@ -805,6 +835,9 @@ impl Actor {
                 failed,
                 generation,
             } => self.on_lyrics_fetched(server_id, track_id, lyrics, announce, failed, generation),
+            Internal::ExternalInfoRefreshed { server_id, id } => {
+                self.on_external_info_refreshed(server_id, id)
+            }
             Internal::TopSongsRefreshed {
                 server_id,
                 artist_id,
@@ -850,19 +883,42 @@ impl Actor {
             } => self.on_analysis_done(server_id, track_id, result),
             Internal::SkipOffline { key } => self.on_skip_offline(key),
             Internal::ClearOfflineSkips => self.clear_offline_skips(),
-            Internal::OfferAlternates => self.offer_alternates(),
             Internal::OrderForMix => self.order_for_mix(),
             Internal::RetryOfflineClear => self.run_offline_clear(false),
             Internal::PrimeDone { generation } => self.on_prime_done(generation),
             Internal::ReportUpload(msg) => self.on_report_upload(msg),
             #[cfg(any(feature = "sim", test))]
             Internal::ReportGrant(grant) => self.reports.grant = Some(grant),
+            Internal::CatalogueFallback {
+                id,
+                want,
+                fallback,
+                reply,
+            } => self.on_catalogue_fallback(id, want, fallback, reply),
+            Internal::LocalSavedApplied(done) => self.on_local_saved_applied(done),
+            Internal::PinsReconciled {
+                source,
+                epoch,
+                done,
+            } => self.on_pins_reconciled(source, epoch, done),
             Internal::TaskDone => {
                 self.in_flight = self.in_flight.saturating_sub(1);
             }
             Internal::Barrier(reply) => {
-                let busy = self.in_flight > 0 || self.flush_in_flight || self.jobs_busy();
+                let busy = self.in_flight > 0
+                    || self.flush_in_flight
+                    || self.jobs_busy()
+                    || self.downloads.housework_pending();
                 let _ = reply.send(busy);
+            }
+            #[cfg(feature = "sim")]
+            Internal::HoldDbWriter { ms, held } => {
+                let db = self.db.clone();
+                std::thread::spawn(move || {
+                    let _writer = db.lock();
+                    let _ = held.send(());
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                });
             }
             #[cfg(feature = "sim")]
             Internal::EngineSlowSync(reply) => {
@@ -933,16 +989,55 @@ impl Actor {
                 "coordinator mode: no audio, no credentials, room served by hocket-coordinator",
             );
         }
-        // Servers (metadata only; credentials arrive with AddAccount).
-        match self.db.accounts() {
-            Ok(list) => {
-                for info in list {
-                    if !self.accounts.contains(&info.id) {
-                        self.accounts.insert(AccountState::new(info));
-                    }
-                }
+        // The account (metadata only; credentials arrive with SignIn).
+        let loaded = match self.db.account() {
+            Ok(Some(info)) if self.account.is_none() => {
+                self.account = Some(AccountState::new(info));
+                true
             }
-            Err(e) => self.error(ErrorKind::Storage, "load accounts", Some(e.to_string())),
+            Ok(_) => true,
+            Err(e) => {
+                self.error(ErrorKind::Storage, "load account", Some(e.to_string()));
+                false
+            }
+        };
+        // Files of accounts no longer here (dropped when the install went
+        // down to one account, or logged out of before a crash) go.
+        if loaded && self.cfg.coordinator_listen.is_none() {
+            let keep: Vec<String> = self
+                .account
+                .iter()
+                .flat_map(|a| [a.info.id.clone(), a.info.source.clone()])
+                .collect();
+            let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+            self.downloads.remove_foreign_files(&keep);
+            self.caches.remove_foreign_images(&keep);
+            // A logout's files, moved aside, that weren't deleted yet.
+            self.sweep_trash();
+        }
+        self.load_join_key();
+        // State kept per session scope by older versions (a version-10
+        // database, the identity system) belongs to the account's session:
+        // move it there, once, and carry the coordinator over.
+        let scope = self
+            .account
+            .as_ref()
+            .map(|a| crate::core::handlers::connect_auth::account_scope(&a.info));
+        if let Some(scope) = &scope {
+            crate::db::restore_v10::finish(&self.db, scope, self.clock.as_ref());
+        }
+        let pinned = crate::core::handlers::connect_auth::migrate_identity_state(
+            &self.db,
+            scope.as_deref(),
+            self.clock.as_ref(),
+        );
+        let key = crate::settings::keys::CONNECT_COORDINATOR_URL;
+        if let (Some(url), None) = (pinned, self.settings.get_string(key)) {
+            self.log(
+                "info",
+                "carried the coordinator address over from the old identity",
+            );
+            self.set_setting_value(key, serde_json::Value::String(url));
         }
         if self.engine.is_none() {
             self.open_session();
@@ -960,8 +1055,8 @@ impl Actor {
             let _ = tx.send(ActorMsg::Internal(Internal::Jobs(ev)));
         });
         self.jobs.start(&self.rt);
-        // Accounts signed in reachable before the start (no probe to
-        // answer): their failed downloads are tried again.
+        // An account signed in reachable before the start (no probe to
+        // answer): its failed downloads are tried again.
         self.retry_all_failed_downloads();
         self.apply_audio_to_backend();
         if let Err(e) = self.backend.set_volume(self.effective_volume()) {
@@ -977,6 +1072,11 @@ impl Actor {
         self.last_engine_tick = self.now();
         self.maybe_start_sync_on_launch();
         self.schedule_flush();
+        // The local saved list on the mirror before any sign-in: an
+        // anonymous account has no sync to do it.
+        if !self.local_saved_sources().is_empty() {
+            self.apply_local_saved();
+        }
     }
 
     fn shutdown(&mut self) {
@@ -997,6 +1097,9 @@ impl Actor {
         }
         if let Some(stop) = self.listener_stop.take() {
             let _ = stop.send(());
+        }
+        if let Some(task) = self.connect_task.take() {
+            task.abort();
         }
         let _ = self.backend.stop();
         self.cancel_prefetch();
@@ -1023,8 +1126,8 @@ impl Actor {
                 snapshot: snapshot.clone(),
             });
         }
-        self.emit(Event::AccountsChanged {
-            accounts: snapshot.accounts.clone(),
+        self.emit(Event::AccountChanged {
+            account: snapshot.account.clone(),
         });
         if let Some(doc) = &snapshot.session {
             self.emit(Event::SessionChanged {
@@ -1054,6 +1157,8 @@ impl Actor {
         self.emit(Event::UndoChanged {
             state: snapshot.undo.clone(),
         });
+        self.held_jobs = None;
+        self.shown_jobs = snapshot.jobs.clone();
         self.emit(Event::JobsChanged {
             jobs: snapshot.jobs.clone(),
         });
@@ -1149,6 +1254,7 @@ impl Actor {
             self.engine_input(Input::Tick);
         }
         self.diagnostics_tick(now);
+        self.flush_held_jobs(false);
         self.prefetch_tick(now);
         self.analysis_tick(now);
         self.flush_pending_load(false);
@@ -1446,18 +1552,43 @@ impl Actor {
         });
     }
 
-    /// The account the session is scoped to (Phase 1: the highest-priority
-    /// Navidrome account). Session-wide state (the document, the stash,
-    /// snoozes, album resume points, shared analysis) lives under it.
+    /// The source of the account the session is scoped to (`None` signed
+    /// out): what library rows, contexts and pins of the session name when
+    /// nothing more specific does.
     pub(crate) fn scope_account(&self) -> Option<String> {
-        self.accounts.primary().map(|s| s.info.id.clone())
+        self.account_source()
     }
 
-    /// The provider whose ids are valid in `source`, once it has credentials.
+    /// The account, when its id is `id` (an answer for an account that has
+    /// gone since finds none).
+    pub(crate) fn account_with_id(&self, id: &str) -> Option<&AccountState> {
+        self.account.as_ref().filter(|a| a.info.id == id)
+    }
+
+    pub(crate) fn account_with_id_mut(&mut self, id: &str) -> Option<&mut AccountState> {
+        self.account.as_mut().filter(|a| a.info.id == id)
+    }
+
+    /// The account, when its ids are valid in `source` (a queue item or pin
+    /// of an account logged out of finds none).
+    pub(crate) fn account_for(&self, source: &str) -> Option<&AccountState> {
+        self.account.as_ref().filter(|a| a.info.source == source)
+    }
+
+    /// The account's id (`None` while signed out).
+    pub(crate) fn account_id(&self) -> Option<AccountId> {
+        self.account.as_ref().map(|a| a.info.id.clone())
+    }
+
+    /// The account's source (`None` while signed out).
+    pub(crate) fn account_source(&self) -> Option<SourceId> {
+        self.account.as_ref().map(|a| a.info.source.clone())
+    }
+
+    /// The provider, when its ids are valid in `source` and it has
+    /// credentials.
     pub(crate) fn provider_for(&self, source: &str) -> Option<Arc<dyn crate::provider::Provider>> {
-        self.accounts
-            .for_source(source)
-            .and_then(|a| a.provider.clone())
+        self.account_for(source).and_then(|a| a.provider.clone())
     }
 
     /// The Subsonic client for `source`, when it is a Navidrome account
@@ -1466,17 +1597,17 @@ impl Actor {
         &self,
         source: &str,
     ) -> Option<Arc<dyn crate::subsonic::SubsonicApi>> {
-        self.accounts.for_source(source).and_then(|a| a.subsonic())
+        self.account_for(source).and_then(|a| a.subsonic())
     }
 
-    /// Every provider with credentials, highest priority first.
-    pub(crate) fn providers(&self) -> crate::provider::ProviderSet {
-        self.accounts.providers()
+    /// The account's provider, once it has credentials.
+    pub(crate) fn provider(&self) -> Option<Arc<dyn crate::provider::Provider>> {
+        self.account.as_ref().and_then(|a| a.provider.clone())
     }
 
-    /// Whether any account can reach its server right now.
+    /// Whether the account has credentials right now.
     pub(crate) fn any_provider(&self) -> bool {
-        self.accounts.iter().any(|a| a.provider.is_some())
+        self.account.as_ref().is_some_and(|a| a.provider.is_some())
     }
 
     /// The gain the backend applies: the volume slider, scaled by the sleep
@@ -1496,7 +1627,7 @@ impl Actor {
     }
 
     pub(crate) fn snapshot(&mut self) -> Snapshot {
-        let accounts = self.account_infos();
+        let account = self.account_info();
         let session = self.engine.as_ref().map(|e| e.document().clone());
         let queue = self.queue_view();
         let transport = self.transport_state();
@@ -1506,7 +1637,7 @@ impl Actor {
         };
         let media_session = self.media_session_state(&queue, &transport);
         Snapshot {
-            accounts,
+            account,
             session,
             queue,
             transport,
@@ -1522,7 +1653,6 @@ impl Actor {
             sleep_timer: self.sleep.state(),
             network: self.network.clone(),
             battery_saver: self.battery_saver.clone(),
-            identity: self.identity_info(),
             sync_progress: self.sync_progress.clone(),
         }
     }

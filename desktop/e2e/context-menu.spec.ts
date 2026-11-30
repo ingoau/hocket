@@ -259,8 +259,8 @@ test.describe("context menu", () => {
     await completeSetup(page);
     // tr-1 has a guest (fake core): two artists.
     await page.evaluate(async () => {
-      const s = (await window.hocket.query({ type: "accounts" })) as { data: { id: string }[] };
-      window.hocket.dispatch({ type: "playTracks", data: { tracks: [{ source: s.data[0]!.id, id: "tr-1" }], start_index: 0, label: "e2e", shuffle: false } });
+      const s = (await window.hocket.query({ type: "account" })) as { data: { id: string } };
+      window.hocket.dispatch({ type: "playTracks", data: { tracks: [{ source: s.data.id, id: "tr-1" }], start_index: 0, label: "e2e", shuffle: false } });
     });
     await expect.poll(async () => ((await page.evaluate(() => window.hocket.query({ type: "snapshot" }))) as { data: { queue: { current?: { track: { id: string } } } } }).data.queue.current?.track.id).toBe("tr-1");
     const artists = ((await page.evaluate(() => window.hocket.query({ type: "snapshot" }))) as { data: { queue: { current?: { track: { artists?: { name: string }[] } } } } }).data.queue.current!.track.artists!;

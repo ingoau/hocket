@@ -30,7 +30,7 @@ impl Actor {
     /// it; otherwise the legacy cached file or server stream URL. With
     /// ReplayGain folded into `gain_db`.
     pub(crate) fn media_source_for(&self, key: &str, track: &Track) -> Option<MediaSource> {
-        // The track's own account resolves it (a queue mixes accounts).
+        // The provider of the track's own source resolves it.
         let provider = self.provider_for(&track.server_id)?;
         let reader = self
             .stream_reader
@@ -845,7 +845,6 @@ impl Actor {
                 added: false,
                 queued: false,
                 ordinal: 0,
-                alts: vec![],
             });
         self.playback.want_playing = play;
         self.load_item(
@@ -1872,7 +1871,7 @@ impl Actor {
                     self.pending_submits
                         .insert((track.clone(), started_at.to_bits()), pending.clone());
                     if self.engine.is_none() {
-                        // No session to ask (between servers): nobody else
+                        // No session to ask (none is open): nobody else
                         // could have scrobbled this play.
                         self.on_scrobble_verdict(track, started_at, true);
                         continue;
@@ -1964,7 +1963,7 @@ impl Actor {
         let (server_id, played_at, played_ms) = match pending {
             Some(p) => (p.server_id, p.played_at, p.played_ms),
             None => {
-                // The play's own account (a queue mixes accounts).
+                // The play's own account.
                 let server_id = track.source.clone();
                 let played_ms = self.scrobbler.played_ms();
                 let played_at = if started_at > 0.0 {
@@ -2158,7 +2157,7 @@ impl Actor {
                 self.media_art = Some((cover, size, Some(path.clone())));
                 Some(path)
             }
-            _ if self.artwork_unreachable(&server_id) => {
+            _ if self.server_unreachable(&server_id) => {
                 // Whatever size is kept (a download's cover), not a fetch
                 // that can only time out. Asked again when the track or
                 // network changes.
@@ -2224,7 +2223,7 @@ impl Actor {
         let Some(server_id) = self.playback.track.as_ref().map(|t| t.server_id.clone()) else {
             return;
         };
-        if self.artwork_unreachable(&server_id)
+        if self.server_unreachable(&server_id)
             || matches!(
                 self.caches.artwork_cached(&server_id, &cover, size),
                 Ok(Some(_))

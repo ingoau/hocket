@@ -243,9 +243,10 @@ toolbar performs them. `FakeCore` serves the same keys and ids.
 
 The core persists server metadata only. `playback/ServerCredentialStore` keeps the password
 AES/GCM-encrypted with an Android Keystore key (`KeystoreCredentialStore`); `CoreHost` replays
-`AddServer` for every stored login once `Started` arrives on each core start, prunes logins on
-`ServersChanged`, and `AppRoot` shows the shell only when a server is known *and* a login is stored
-(otherwise the setup screen). Passwords never reach logs or `toString`.
+`SignIn` for the stored login of the core's one account once `Started` arrives on each core start,
+prunes logins of any other account on `AccountChanged` (all of them once signed out), and `AppRoot`
+shows the shell only when an account is known *and* a login is stored (otherwise the setup
+screen). Passwords never reach logs or `toString`.
 
 ## The real core on the JVM
 

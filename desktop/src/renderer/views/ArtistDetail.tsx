@@ -34,7 +34,7 @@ export function releaseCounts(groups: { kind: ReleaseKind; albums: unknown[] }[]
 }
 
 export function ArtistDetail({ id }: { id: string }) {
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  const serverId = useApp((s) => s.account?.id ?? "");
   const navigate = useApp((s) => s.navigate);
   const playing = useApp((s) => s.nowPlaying?.track.id);
   const artist = useQuery(() => ({ type: "artist", data: { id } }), "artistDetail", [id]);

@@ -56,6 +56,7 @@ impl Library {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeviceEffect {
     Connect {
+        attempt_id: u64,
         candidates: Vec<String>,
     },
     Send {
@@ -125,8 +126,6 @@ pub struct SimDevice {
     pub stash: Vec<StashEntry>,
     /// The account's snoozes as the actor holds them (tombstones included).
     pub snoozes: Vec<Snooze>,
-    /// The identity's library records as the actor holds them.
-    pub library_records: Vec<crate::library::LibraryRecord>,
     pub outbox: Vec<(TrackId, EpochMs)>,
     pub resume_offer: Option<ResumeOfferDraft>,
     pub picker_open: bool,
@@ -174,23 +173,22 @@ pub fn device_info(id: &str) -> DeviceInfo {
 }
 
 impl SimDevice {
-    /// `identity` is the device's (its id is the session scope); it
-    /// outlives the device across restarts, like the app's database.
+    /// `auth` is the device's keys for the world scope; they outlive the
+    /// device across restarts, like the app's database.
     pub fn new(
         id: &str,
-        identity: crate::identity::SharedIdentity,
+        auth: crate::connect::ConnectAuth,
         clock: Arc<DeviceClock>,
         library: Arc<Library>,
         coordinator_url: Option<String>,
         lan: bool,
         persisted: Option<Persisted>,
     ) -> Self {
-        let scope = identity.lock().id.clone();
-        let scope = scope.as_str();
+        let scope = crate::sim::world::SIM_SCOPE;
         let mut cfg = EngineConfig::new(device_info(id), scope);
         cfg.coordinator_url = coordinator_url;
         cfg.lan_enabled = lan;
-        cfg.identity = Some(identity);
+        cfg.auth = auth;
         let now = clock.now_ms();
         let (doc, sync_base, saved, stash, snoozes, outbox, known) = match persisted {
             Some(p) => (
@@ -225,7 +223,6 @@ impl SimDevice {
             saved_queues: saved.clone(),
             stash: stash.clone(),
             snoozes: snoozes.clone(),
-            library_records: vec![],
             outbox: vec![],
             resume_offer: None,
             picker_open: false,
@@ -265,13 +262,6 @@ impl SimDevice {
         // Kick the tier selection (the engine only connects on a config change or tick).
         d.handle(Input::Tick);
         d
-    }
-
-    /// An identity library record, as the actor puts it: put the record, hand the set to the engine.
-    pub fn put_library_record(&mut self, record: crate::library::LibraryRecord) {
-        let now = self.now();
-        crate::library::put(&mut self.library_records, record, now);
-        self.handle(Input::LibraryRecordsChanged(self.library_records.clone()));
     }
 
     pub fn persisted(&self) -> Persisted {
@@ -434,19 +424,17 @@ impl SimDevice {
     fn react(&mut self, o: Output) {
         match o {
             Output::WireOut { peer, msg } => self.effects.push(DeviceEffect::Send { peer, msg }),
-            Output::Connect { candidates } => {
-                self.effects.push(DeviceEffect::Connect { candidates })
-            }
+            Output::Connect {
+                attempt_id,
+                candidates,
+            } => self.effects.push(DeviceEffect::Connect {
+                attempt_id,
+                candidates,
+            }),
             Output::Disconnect { peer } => self.effects.push(DeviceEffect::Close { peer }),
             Output::StartListener => self.effects.push(DeviceEffect::StartListener),
             Output::StopListener => self.effects.push(DeviceEffect::StopListener),
             Output::Advertise(a) => self.effects.push(DeviceEffect::Advertise(a)),
-            Output::IdentityChanged => self.note("identity changed".into()),
-            Output::Paired { device_id, name } => self.note(format!("paired {name} ({device_id})")),
-            Output::PairFailed { message } => self.note(format!("pairing refused: {message}")),
-            Output::CoordinatorInvites { .. }
-            | Output::CoordinatorYtm { .. }
-            | Output::CoordinatorUnreachable => {}
             Output::DocumentChanged {
                 document,
                 cause,
@@ -583,9 +571,6 @@ impl SimDevice {
                 self.snoozes = crate::snooze::merge(&self.snoozes, &list).0;
             }
             Output::AlbumResumeMerged(_) => {}
-            Output::LibraryRecordsMerged(list) => {
-                self.library_records = crate::library::merge(&self.library_records, &list).0;
-            }
             Output::LibraryEditReceived {
                 from,
                 items,
@@ -606,6 +591,7 @@ impl SimDevice {
             }
             Output::ConnectionChanged(_)
             | Output::DevicesChanged(_)
+            | Output::LoginRejected { .. }
             | Output::TransportChanged { .. }
             | Output::SettingsMerged(_)
             | Output::UndoEntryReceived { .. }

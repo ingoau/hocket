@@ -1,4 +1,4 @@
-//! YouTube Music on a Cast device (docs/providers.md, Phase 5): the receiver
+//! YouTube Music on a Cast device (docs/providers.md → *Cast for YouTube Music*): the receiver
 //! gets the direct googlevideo URL, fetched when the track is about to be
 //! handed over; the follow-up's at preload time; anew after a long pause;
 //! and a failure re-resolves once, then skips. The InnerTube transport is a
@@ -41,7 +41,7 @@ fn living_room() -> Renderer {
 async fn casting() -> (TestCore, FakeYtmHttp) {
     let http = fake(players(&[("VISIONOS", "player_visionos")]));
     let t = TestCore::start_with_ytm("cast", navidrome(), Arc::new(http.clone())).await;
-    t.run(Command::AddAccount {
+    t.run(Command::SignIn {
         setup: AccountSetup::YoutubeMusic {
             cookies: None,
             js_host: false,
@@ -98,29 +98,18 @@ fn is_googlevideo(s: &MediaSource) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_mixed_queue_casts_with_direct_urls_and_the_follow_up_is_fetched_at_preload_time() {
+async fn a_queue_casts_with_direct_urls_and_the_follow_up_is_fetched_at_preload_time() {
     let (t, http) = casting().await;
-    play(&t, &[("ytm", A), ("srv", "n1"), ("ytm", B)]).await;
+    play(&t, &[("ytm", A), ("ytm", B)]).await;
 
-    // The YouTube Music track: the googlevideo URL itself, as AAC in MP4.
+    // The current track: the googlevideo URL itself, as AAC in MP4.
     let current = t.backend.current_source().expect("loaded");
     assert!(is_googlevideo(&current), "{}", current.url);
     assert_eq!(current.mime_type.as_deref(), Some("audio/mp4"));
     assert!(!current.transcoded && !current.local);
     assert!(current.headers.is_empty(), "a receiver can't send headers");
     assert_eq!(current.track.id, A);
-    // The Navidrome follow-up: the server's own stream URL.
-    let next = t.backend.next_source().expect("follow-up");
-    assert_eq!(next.track.id, "n1");
-    assert!(next.url.contains("/rest/stream"), "{}", next.url);
-    assert_eq!(player_calls(&http), 1);
-
-    // On to the Navidrome track: B is the follow-up now, and its URL is
-    // fetched straight away, minutes before the receiver needs it.
-    t.run(Command::Next).await;
-    t.run_for(500.0).await;
-    let current = t.backend.current_source().expect("loaded");
-    assert_eq!(current.track.id, "n1");
+    // The follow-up's URL is fetched at preload time, for the receiver too.
     let next = t.backend.next_source().expect("follow-up");
     assert_eq!(next.track.id, B);
     assert!(is_googlevideo(&next), "{}", next.url);

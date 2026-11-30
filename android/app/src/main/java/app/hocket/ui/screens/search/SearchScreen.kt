@@ -1,8 +1,6 @@
 package app.hocket.ui.screens.search
 
 import app.hocket.ui.components.contentMaxWidth
-import app.hocket.ui.components.SourceChips
-import app.hocket.ui.components.SourceFilter
 import app.hocket.ui.components.maxWidthListPadding
 import androidx.compose.foundation.layout.BoxWithConstraints
 import app.hocket.ui.icons.HocketIcons
@@ -108,7 +106,7 @@ import kotlinx.coroutines.flow.debounce
 @Composable
 fun SearchScreen(nav: NavHostController) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val serverId = server?.id ?: return
     var query by rememberSaveable { mutableStateOf("") }
     // The last results stay with the (saved) query, so coming back to Search from a result shows
@@ -144,7 +142,7 @@ fun SearchScreen(nav: NavHostController) {
             // No spinner when the core will not ask the server (offline, or the setting is off).
             pendingRemote = client.network.value?.kind != NetworkKind.Offline &&
                 client.settings.value[SettingKeys.SEARCH_INCLUDE_SERVER]?.value?.trim() != "false"
-            val res = (client.query(Queries.search(client.librarySource.value.let { s -> SourceFilter.current(s, SourceFilter.options(client.accounts.value, false)) }, text, 25, includeServer = true, requestId = id)) as? QueryResult.Search)?.data
+            val res = (client.query(Queries.search("", text, 25, includeServer = true, requestId = id)) as? QueryResult.Search)?.data
             local = res
             // The query itself failed: no server batch is coming for it either.
             if (res == null && remoteRequest == id) pendingRemote = false
@@ -217,7 +215,6 @@ fun SearchScreen(nav: NavHostController) {
         )
         val empty = counts.values.all { it == 0 }
         val show = { k: SearchKind -> (kind == SearchKind.All || kind == k) && (counts[k] ?: 0) > 0 }
-        SourceChips(modifier = Modifier.contentMaxWidth())
         // The kinds to narrow to, each with its count; one with nothing found can't be picked.
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.contentMaxWidth().padding(bottom = 6.dp).testTag("search.kinds")) {
             items(SearchKind.entries.toList(), key = { it.name }) { k ->

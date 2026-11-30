@@ -72,24 +72,51 @@ pub trait Transport: Send + Sync {
     fn connect(&self, peer: PeerId, url: String) -> ConnectFuture;
 }
 
+/// How long [`connect_first`] gives a candidate before it also starts the
+/// next one.
+pub const CANDIDATE_STAGGER: std::time::Duration = std::time::Duration::from_millis(1_500);
+
 /// Try candidate URLs in order (last-known address first) and return the
-/// first that connects.
+/// first that connects. Candidates race, staggered: the next one starts when
+/// the ones started so far have all failed or after [`CANDIDATE_STAGGER`],
+/// whichever comes first, so an address that never answers (a stale LAN
+/// IP, a dropped SYN) does not hold up the rest. The losers are dropped.
 pub async fn connect_first(
     transport: &dyn Transport,
     peer: PeerId,
     candidates: &[String],
 ) -> Result<Connection, TransportError> {
     let mut last = TransportError::NoCandidate;
-    for url in candidates {
-        match transport.connect(peer.clone(), url.clone()).await {
-            Ok(c) => return Ok(c),
-            Err(e) => {
-                tracing::debug!(url, error = %e, "candidate failed");
-                last = e;
+    let mut pending = futures::stream::FuturesUnordered::new();
+    let mut rest = candidates.iter();
+    let start = |url: &String| {
+        let fut = transport.connect(peer.clone(), url.clone());
+        let url = url.clone();
+        async move { (url, fut.await) }
+    };
+    loop {
+        if pending.is_empty() {
+            match rest.next() {
+                Some(url) => pending.push(start(url)),
+                None => return Err(last),
+            }
+        }
+        let more = rest.len() > 0;
+        tokio::select! {
+            Some((url, r)) = pending.next() => match r {
+                Ok(c) => return Ok(c),
+                Err(e) => {
+                    tracing::debug!(url, error = %e, "candidate failed");
+                    last = e;
+                }
+            },
+            _ = tokio::time::sleep(CANDIDATE_STAGGER), if more => {
+                if let Some(url) = rest.next() {
+                    pending.push(start(url));
+                }
             }
         }
     }
-    Err(last)
 }
 
 /// Exponential backoff with a cap: 1 s, 2 s, 4 s … 30 s. Pure.
@@ -433,7 +460,6 @@ mod tests {
             added: i % 4 == 2,
             queued: false,
             ordinal: i as u32,
-            alts: vec![],
         };
         let list: Vec<QueueItem> = (0..MAX_QUEUE_LEN).map(item).collect();
         let context = |label: &str, tracks: Vec<String>| QueueContext {
@@ -563,5 +589,62 @@ mod tests {
         assert!(matches!(r, Err(TransportError::Connect { .. })));
         let r = connect_first(&transport, "x".into(), &[]).await;
         assert!(matches!(r, Err(TransportError::NoCandidate)));
+    }
+
+    /// `dead` never answers, `refused` fails at once, anything else connects.
+    struct FakeTransport;
+
+    impl Transport for FakeTransport {
+        fn connect(&self, peer: PeerId, url: String) -> ConnectFuture {
+            Box::pin(async move {
+                match url.as_str() {
+                    "ws://dead/" => futures::future::pending().await,
+                    "ws://refused/" => Err(TransportError::Connect {
+                        url,
+                        error: "refused".into(),
+                    }),
+                    _ => {
+                        let (tx, _) = mpsc::unbounded_channel();
+                        let (_, rx) = mpsc::unbounded_channel();
+                        Ok(Connection { peer, url, tx, rx })
+                    }
+                }
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_candidate_that_never_answers_does_not_starve_the_rest() {
+        let started = tokio::time::Instant::now();
+        let c = connect_first(
+            &FakeTransport,
+            "x".into(),
+            &["ws://dead/".to_string(), "ws://live/".to_string()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(c.url, "ws://live/");
+        assert_eq!(started.elapsed(), CANDIDATE_STAGGER);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_candidate_hands_over_at_once() {
+        let started = tokio::time::Instant::now();
+        let c = connect_first(
+            &FakeTransport,
+            "x".into(),
+            &["ws://refused/".to_string(), "ws://live/".to_string()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(c.url, "ws://live/");
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+        let r = connect_first(
+            &FakeTransport,
+            "x".into(),
+            &["ws://refused/".to_string(), "ws://refused/".to_string()],
+        )
+        .await;
+        assert!(matches!(r, Err(TransportError::Connect { .. })));
     }
 }

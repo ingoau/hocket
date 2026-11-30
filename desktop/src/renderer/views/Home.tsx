@@ -60,7 +60,7 @@ interface Item {
  */
 export function Home() {
   const stored = useJsonSetting(HOME_SECTIONS_KEY);
-  // The core's shelves (each account's and Continue listening) are sections too.
+  // The core's shelves (the account's and Continue listening) are sections too.
   const shelves = useQuery(() => ({ type: "homeShelves" }), "homeShelves", []).data;
   const prefs = useMemo(() => {
     setShelves(shelves ?? []);
@@ -218,7 +218,9 @@ interface SectionData {
 
 /** A section's items from the core's existing queries (each section only runs its own). */
 function useSectionData(id: string): SectionData {
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  const serverId = useApp((s) => s.account?.id ?? "");
+  // Where the account's track ids are valid (`ytm` for YouTube Music): what a filter context's `source` names.
+  const source = useApp((s) => s.account?.source ?? "");
   const navigate = useApp((s) => s.navigate);
   const filters = useApp((s) => s.filters);
   const saved = useApp((s) => s.savedQueues);
@@ -257,9 +259,9 @@ function useSectionData(id: string): SectionData {
   }));
   const filterItem = (f: Filter): Item => ({
     key: `f:${f.id}`, title: filterName(f), subtitle: t("library.kind.filter"), icon: "filter",
-    open: () => playFilter(serverId, f),
-    play: () => playFilter(serverId, f),
-    menu: (e) => openItemsMenu(e, filterMenuItems(f, serverId)),
+    open: () => playFilter(source, f),
+    play: () => playFilter(source, f),
+    menu: (e) => openItemsMenu(e, filterMenuItems(f, source)),
   });
   const queueItem = (q: SavedQueue): Item => ({
     key: `q:${q.id}`, title: q.label, subtitle: t("savedQueues.tracks", { n: q.trackCount }), coverArt: q.coverArt ?? undefined,

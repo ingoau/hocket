@@ -20,19 +20,18 @@ function writable(p: Pick<Playlist, "isSmart" | "isMine">): boolean {
 }
 
 function refreshReadOnly(): void {
-  const servers = useApp.getState().accounts;
-  for (const s of servers) {
-    void bridge()
-      .query({ type: "playlists", data: { server_id: s.id } })
-      .then((r) => {
-        if (r.type !== "playlists") return;
-        for (const p of r.data) {
-          if (writable(p)) readOnly.delete(p.id);
-          else readOnly.add(p.id);
-        }
-      })
-      .catch(() => undefined);
-  }
+  const account = useApp.getState().account;
+  if (!account) return;
+  void bridge()
+    .query({ type: "playlists", data: { server_id: account.id } })
+    .then((r) => {
+      if (r.type !== "playlists") return;
+      for (const p of r.data) {
+        if (writable(p)) readOnly.delete(p.id);
+        else readOnly.add(p.id);
+      }
+    })
+    .catch(() => undefined);
 }
 
 onDragBegan(refreshReadOnly);
@@ -76,7 +75,7 @@ export async function dropOnPlaylist(p: DragPayload, playlistId: string, name: s
  */
 export function playlistDropZone(playlistId: string, name: string): DropProps & { "data-playlist-drop": string; "data-playlist-name": string } {
   // Known before the first drag, so a quick first drop on a smart playlist isn't let in.
-  if (!primed && useApp.getState().accounts.length) {
+  if (!primed && useApp.getState().account) {
     primed = true;
     queueMicrotask(refreshReadOnly);
   }

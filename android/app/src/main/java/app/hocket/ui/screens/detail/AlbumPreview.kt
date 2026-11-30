@@ -1012,7 +1012,7 @@ private fun BoxScope.PreviewInfo(
 private fun PreviewSongToggles(track: Track) {
     val client = LocalCoreClient.current
     val stash by client.stash.collectAsStateWithLifecycle()
-    // By ref: the same id on another account is another song.
+    // By ref: the same id on another source is another song.
     val entries = stash.filter { it.track.ref == track.ref }.map { it.entryId }
     val stashed = entries.isNotEmpty()
     var loved by remember(track.loved) { mutableStateOf(track.loved) }

@@ -218,7 +218,7 @@ object PebbleProtocol {
 
     /**
      * A track row's id: `track:<sourceTag>:<id>`, so playing it or holding it reaches the right
-     * account (#multi-account: the first account's id named another account's song). An id too long
+     * source. An id too long
      * for that goes as `track:#<hash of source and id>`, which the bridge remembers.
      */
     fun trackRowId(source: String, id: String): String {

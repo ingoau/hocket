@@ -574,114 +574,112 @@ async fn claiming_after_another_device_moved_on_starts_the_new_track_fresh() {
     assert_eq!(last_load, 0);
 }
 
-/// Rooms admit members of the identity only (`connect/mod.rs` rule 7): a
-/// device of another identity on the same network never joins. Pairing by
-/// invite (no password anywhere in it) makes it one of them.
+/// Start a core on `net` signed in to `url` with `password`.
+async fn start_account(
+    name: &str,
+    server: &hocket_core::subsonic::fake::FakeServer,
+    net: &std::sync::Arc<MemoryNet>,
+    seed: u64,
+    clock: &std::sync::Arc<SimTime>,
+    url: &str,
+    password: &str,
+) -> TestCore {
+    TestCore::start_in_with(
+        name,
+        server.clone(),
+        Some(net.clone()),
+        seed,
+        clock.clone(),
+        tempfile::tempdir().unwrap(),
+        true,
+        url,
+        password,
+    )
+    .await
+}
+
+fn alone_on_the_lan(snap: &Snapshot) -> bool {
+    snap.devices.len() == 1
+        && !(snap.connection.connected && snap.connection.tier == ConnectionTier::Lan)
+}
+
+/// Rooms belong to the account (`connect/mod.rs` rule 7): a device of
+/// another account on the same network never joins, and neither does one
+/// of the same account that doesn't know the password (the LAN key comes
+/// from it). One that does joins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_device_of_another_identity_joins_only_once_paired() {
+async fn only_devices_of_the_same_account_share_a_lan_room() {
     let server = seeded_server(6, 200.0);
     let net = MemoryNet::new();
     let clock = SimTime::new(1_700_000_000_000.0);
-    // b has an identity of its own.
-    net.isolate("dev-b");
-    let a = TestCore::start_on("a", server.clone(), Some(net.clone()), 1, clock.clone()).await;
-    let b = TestCore::start_on("b", server.clone(), Some(net.clone()), 2, clock.clone()).await;
-    TestCore::run_all_for(&[&a, &b], 8_000.0).await;
-    for c in [&a, &b] {
-        let snap = c.snapshot().await;
-        assert_eq!(
-            snap.devices.len(),
-            1,
-            "{} sees only itself: {:?}",
-            c.device_id,
-            snap.devices
-        );
+    let url = "https://music.example/";
+    let a = start_account("a", &server, &net, 1, &clock, url, "secret").await;
+    // Another server's account: another scope.
+    let b = start_account(
+        "b",
+        &server,
+        &net,
+        2,
+        &clock,
+        "https://other.example/",
+        "secret",
+    )
+    .await;
+    // The same account with the wrong password: the same scope, another key.
+    let c = start_account("c", &server, &net, 3, &clock, url, "guess").await;
+    TestCore::run_all_for(&[&a, &b, &c], 10_000.0).await;
+    for t in [&a, &b, &c] {
+        let snap = t.snapshot().await;
         assert!(
-            !(snap.connection.connected && snap.connection.tier == ConnectionTier::Lan),
-            "{} joined a LAN room: {:?}",
-            c.device_id,
+            alone_on_the_lan(&snap),
+            "{}: {:?} {:?}",
+            t.device_id,
+            snap.devices,
             snap.connection
         );
     }
-    // a shows an invite; b opens it.
-    a.run(Command::CreatePairingInvite).await;
-    let link = a
-        .events
-        .all()
-        .iter()
-        .find_map(|e| match e {
-            Event::PairingInvite { link, .. } => Some(link.clone()),
-            _ => None,
-        })
-        .expect("an invite");
-    assert!(link.starts_with("hocket://pair?d="));
-    assert!(!link.contains("secret"), "no password in the link");
-    b.run(Command::PairWithInvite { link }).await;
-    b.wait_until(10_000.0, |b| {
-        b.events.all().iter().any(|e| {
-            matches!(
-                e,
-                Event::PairingFinished { .. } | Event::PairingFailed { .. }
-            )
-        })
-    })
-    .await;
+    assert_ne!(
+        a.snapshot().await.session.map(|d| d.scope),
+        b.snapshot().await.session.map(|d| d.scope)
+    );
+    // The right password: a and d share a room.
+    let d = start_account("d", &server, &net, 4, &clock, url, "secret").await;
+    let mut shared = false;
+    for _ in 0..20 {
+        TestCore::run_all_for(&[&a, &b, &c, &d], 1_000.0).await;
+        if a.snapshot().await.devices.len() == 2 && d.snapshot().await.devices.len() == 2 {
+            shared = true;
+            break;
+        }
+    }
     assert!(
-        b.events
-            .all()
-            .iter()
-            .any(|e| matches!(e, Event::PairingFinished { .. })),
-        "{:?}",
-        b.events
-            .all()
-            .iter()
-            .filter(|e| matches!(e, Event::PairingFailed { .. }))
-            .collect::<Vec<_>>()
+        shared,
+        "a and d share a room: {:?}",
+        a.snapshot().await.connection
     );
-    assert!(a
-        .events
-        .all()
-        .iter()
-        .any(|e| matches!(e, Event::DevicePaired { device_id, .. } if device_id == &b.device_id)));
-    TestCore::run_all_for(&[&a, &b], 8_000.0).await;
-    let (ia, ib) = (a.snapshot().await.identity, b.snapshot().await.identity);
-    assert_eq!(ia.id, ib.id, "one identity");
-    assert!(ia.devices.iter().any(|d| d.id == b.device_id));
-    let logs = |c: &TestCore| {
-        c.events
-            .all()
-            .iter()
-            .filter_map(|e| match e {
-                Event::Log { message, .. } => Some(message.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        a.snapshot().await.devices.len(),
-        2,
-        "a and b share a room: {:?}\n{:?}\n{:?}\n{:?}",
-        a.snapshot().await.connection,
-        b.snapshot().await.connection,
-        logs(&a),
-        logs(&b)
-    );
-    assert_eq!(b.snapshot().await.devices.len(), 2);
+    for t in [&b, &c] {
+        assert!(
+            alone_on_the_lan(&t.snapshot().await),
+            "{} still alone",
+            t.device_id
+        );
+    }
 }
 
-/// Removing a device: the others carry on, and the removed one is turned away.
+/// Logging out leaves the account's room: the session goes back to the
+/// signed-out scope, which no room admits, so the old queue can't come back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_removed_device_leaves_the_room() {
+async fn a_logged_out_device_leaves_the_room() {
     let (a, b) = pair().await;
-    a.run(Command::RemoveDevice {
-        device_id: b.device_id.clone(),
-    })
-    .await;
+    b.run(Command::SignOut).await;
     TestCore::run_all_for(&[&a, &b], 8_000.0).await;
-    let ia = a.snapshot().await.identity;
-    assert!(!ia.devices.iter().any(|d| d.id == b.device_id));
-    assert!(b.snapshot().await.identity.removed);
-    assert!(!b.snapshot().await.connection.connected);
+    let sb = b.snapshot().await;
+    assert_eq!(sb.session.as_ref().map(|d| d.scope.as_str()), Some("local"));
+    assert!(sb
+        .session
+        .as_ref()
+        .is_some_and(|d| d.current.is_none() && d.upcoming.is_empty()));
+    assert!(!sb.connection.connected);
     for _ in 0..30 {
         if a.snapshot().await.devices.len() == 1 {
             break;

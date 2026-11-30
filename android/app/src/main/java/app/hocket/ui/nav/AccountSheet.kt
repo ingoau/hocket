@@ -78,7 +78,7 @@ private fun Avatar(server: AccountInfo?, size: Dp) {
 fun AccountButton(modifier: Modifier = Modifier) {
     val shell = LocalShellNavigator.current ?: return
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val description = stringResource(R.string.account_button)
     OfflineIndicator()
     IconButton(onClick = shell.openAccount, modifier = modifier.semantics { contentDescription = description }.testTag("account.button")) {
@@ -106,8 +106,8 @@ fun OfflineIndicator(modifier: Modifier = Modifier) {
 
 /**
  * Who is signed in where (and, while online, whether the server can't be reached), the offline
- * mode switch, then Settings, Listening stats, Devices (the Connect picker) and Set up
- * another device ([PairDeviceSheet]), the places not in the bottom bar (so every place stays reachable) and the bar editor.
+ * mode switch, then Settings, Listening stats and Devices (the Connect picker), the places not in
+ * the bottom bar (so every place stays reachable) and the bar editor.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,13 +116,12 @@ fun AccountSheet(
     onSettings: () -> Unit,
     onStats: () -> Unit,
     onDevices: () -> Unit,
-    onSetUpDevice: () -> Unit,
     onPlace: (NavItem) -> Unit,
     onEditBar: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("account.sheet")) {
-        AccountSheetContent(barItems, onSettings, onStats, onDevices, onSetUpDevice, onPlace, onEditBar)
+        AccountSheetContent(barItems, onSettings, onStats, onDevices, onPlace, onEditBar)
     }
 }
 
@@ -136,12 +135,11 @@ fun AccountSheetContent(
     onSettings: () -> Unit,
     onStats: () -> Unit,
     onDevices: () -> Unit,
-    onSetUpDevice: () -> Unit,
     onPlace: (NavItem) -> Unit,
     onEditBar: () -> Unit,
 ) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val network by client.network.collectAsStateWithLifecycle()
     val offlineMode = setting(SettingKeys.NETWORK_OFFLINE_MODE)
     // Online but the server doesn't answer: worth a word, since only offline music plays then. Not
@@ -187,7 +185,6 @@ fun AccountSheetContent(
         SheetRow(HocketIcons.Filled.Settings, stringResource(R.string.account_settings), "account.settings", onSettings)
         SheetRow(HocketIcons.Filled.BarChart, stringResource(R.string.account_stats), "account.stats", onStats)
         SheetRow(HocketIcons.Filled.Devices, stringResource(R.string.account_devices), "account.devices", onDevices)
-        SheetRow(HocketIcons.Filled.QrCode2, stringResource(R.string.account_set_up_device), "account.setUpDevice", onSetUpDevice)
         val others = NavItem.entries.filter { it !in barItems && it != NavItem.Stats }
         if (others.isNotEmpty()) {
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
