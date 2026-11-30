@@ -91,6 +91,13 @@ pub(crate) fn fanout_event(sinks: &[Arc<dyn EventSink>], event: Event) {
 pub enum Internal {
     /// The periodic tick (250 ms while hot, 1 s while idle; tests drive it explicitly).
     Tick,
+    /// A Navidrome LAN key derived off the loop (it takes ~0.3 s): the
+    /// scope and SHA-256 of the password it is for, and the key.
+    LanKeyDerived {
+        scope: String,
+        password_hash: [u8; 32],
+        psk: crate::connect::auth::Psk,
+    },
     /// A report from the playback backend.
     Backend(BackendReport),
     /// The settle window of a skip burst may have passed: load the item

@@ -236,6 +236,8 @@ pub(crate) struct Actor {
     pub join_key: Option<crate::core::handlers::connect_auth::StoredJoinKey>,
     /// The LAN key derived last: scope, SHA-256 of the password, key.
     pub lan_psk_cache: Option<(String, [u8; 32], crate::connect::auth::Psk)>,
+    /// The LAN key being derived off the loop: scope, SHA-256 of the password.
+    pub lan_psk_pending: Option<(String, [u8; 32])>,
     pub queued_inputs: VecDeque<Input>,
     /// Effects the reducer reported for the local op being submitted.
     pub pending_effects: Option<Vec<crate::session::Effect>>,
@@ -600,6 +602,7 @@ impl Actor {
             scope: None,
             join_key: None,
             lan_psk_cache: None,
+            lan_psk_pending: None,
             queued_inputs: VecDeque::new(),
             pending_effects: None,
             last_doc: None,
@@ -741,6 +744,11 @@ impl Actor {
     pub(crate) fn handle_internal(&mut self, internal: Internal) {
         match internal {
             Internal::Tick => self.on_tick(),
+            Internal::LanKeyDerived {
+                scope,
+                password_hash,
+                psk,
+            } => self.on_lan_key_derived(scope, password_hash, psk),
             Internal::Backend(report) => self.on_backend_report(report),
             Internal::PendingLoadDue => self.on_pending_load_due(),
             Internal::BackendCommand(command) => self.emit(Event::Backend { command }),

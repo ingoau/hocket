@@ -158,7 +158,7 @@ impl Actor {
                 let username = account.info.username.clone();
                 let lan_psk = self.lan_psk_for(&scope, password.expose());
                 ConnectAuth {
-                    lan_psk: Some(lan_psk),
+                    lan_psk,
                     coordinator_psk: join,
                     login: Some(CoordinatorLogin { username, password }),
                 }
@@ -173,17 +173,54 @@ impl Actor {
         }
     }
 
-    /// [`auth::derive_lan_key`], once per scope and password.
-    fn lan_psk_for(&mut self, scope: &str, password: &str) -> Psk {
+    /// [`auth::derive_lan_key`], once per scope and password. It takes a
+    /// few hundred milliseconds, so it runs off the loop: until it is done
+    /// this is `None` (no LAN room yet; the coordinator is unaffected), and
+    /// [`Actor::on_lan_key_derived`] hands the engine the key.
+    fn lan_psk_for(&mut self, scope: &str, password: &str) -> Option<Psk> {
         let pw = crate::connect::crypto::sha256(password.as_bytes());
         if let Some((s, p, k)) = &self.lan_psk_cache {
             if s == scope && *p == pw {
-                return k.clone();
+                return Some(k.clone());
             }
         }
-        let k = auth::derive_lan_key(scope, password);
-        self.lan_psk_cache = Some((scope.to_string(), pw, k.clone()));
-        k
+        let wanted = (scope.to_string(), pw);
+        if self.lan_psk_pending.as_ref() != Some(&wanted) {
+            self.lan_psk_pending = Some(wanted);
+            let tx = self.tx.clone();
+            let scope = scope.to_string();
+            let password = password.to_string();
+            // A counted task, so `Core::settle` (tests) waits for the key.
+            self.spawn(async move {
+                let derived = tokio::task::spawn_blocking(move || {
+                    let psk = auth::derive_lan_key(&scope, &password);
+                    (scope, psk)
+                });
+                if let Ok((scope, psk)) = derived.await {
+                    let _ = tx.send(crate::core::ActorMsg::Internal(
+                        crate::core::Internal::LanKeyDerived {
+                            scope,
+                            password_hash: pw,
+                            psk,
+                        },
+                    ));
+                }
+            });
+        }
+        None
+    }
+
+    /// `Internal::LanKeyDerived`: keep the key, and give it to the engine
+    /// if it is still the account's (the password may have changed since).
+    pub(crate) fn on_lan_key_derived(&mut self, scope: String, password_hash: [u8; 32], psk: Psk) {
+        if self.lan_psk_pending.as_ref() == Some(&(scope.clone(), password_hash)) {
+            self.lan_psk_pending = None;
+        }
+        self.lan_psk_cache = Some((scope, password_hash, psk));
+        if self.engine.is_some() {
+            let auth = self.connect_auth();
+            self.engine_input(Input::SetAuth(auth));
+        }
     }
 
     /// The account, its password or the join key changed: the session

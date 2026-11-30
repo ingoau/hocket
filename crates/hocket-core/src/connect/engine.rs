@@ -2807,9 +2807,6 @@ impl Engine {
             // Devices turned away under the old key get another chance.
             self.lan_blocklist.clear();
             self.lan_strikes.clear();
-            if self.cfg.auth.lan_psk.is_none() {
-                self.lan_peers.clear();
-            }
             self.maybe_advertise(true);
         }
         self.reevaluate();
@@ -2929,7 +2926,10 @@ impl Engine {
         {
             return;
         }
-        if advert.protocol < PROTOCOL_MIN || self.cfg.auth.lan_psk.is_none() {
+        // Kept even without a LAN key (used only once there is one): the
+        // key may still be on its way (it is derived off the actor loop),
+        // and adverts are only reported when they change.
+        if advert.protocol < PROTOCOL_MIN {
             return;
         }
         match self
