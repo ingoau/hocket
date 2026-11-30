@@ -721,6 +721,237 @@ async fn a_forced_lyrics_fetch_asks_a_server_marked_unreachable() {
     ));
 }
 
+fn plain_entry(text: &str) -> StructuredLyrics {
+    StructuredLyrics {
+        synced: false,
+        line: vec![LyricLineBody {
+            start: None,
+            value: text.into(),
+        }],
+        ..Default::default()
+    }
+}
+
+/// What `LyricsChanged` said about `id` since the log was cleared: whether
+/// each had lyrics, and their tier.
+fn lyrics_announced(t: &TestCore, id: &str) -> Vec<Option<LyricsTier>> {
+    t.events
+        .all()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::LyricsChanged { track_id, lyrics } if track_id == id => {
+                Some(lyrics.map(|l| l.tier))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+const TWO_HOURS: f64 = 2.0 * 3600.0 * 1000.0;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_lyrics_are_shown_then_refreshed_in_the_background() {
+    let server = seeded_server(2, 180.0);
+    server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![syllable_entry()]);
+    let t = synced("lyrics-refresh", server).await;
+    assert_eq!(
+        lyrics_of(&t, "t0").await.unwrap().tier,
+        LyricsTier::Syllable
+    );
+    let calls = t.server.calls_to("getLyricsBySongId");
+    // The server's copy changes. Fresh, the cached one is served alone.
+    t.server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![plain_entry("New words")]);
+    lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(t.server.calls_to("getLyricsBySongId"), calls);
+
+    // Stale: the cached copy answers at once, the newer one follows.
+    t.clock.advance(TWO_HOURS);
+    t.events.clear();
+    match t
+        .query(Query::Lyrics {
+            track_id: "t0".into(),
+        })
+        .await
+    {
+        QueryResult::LyricsResult(Some(l)) => assert_eq!(l.tier, LyricsTier::Syllable),
+        other => panic!("{other:?}"),
+    }
+    t.core.settle().await;
+    assert_eq!(t.server.calls_to("getLyricsBySongId"), calls + 1);
+    assert_eq!(lyrics_announced(&t, "t0"), vec![Some(LyricsTier::Unsynced)]);
+
+    // Stale again but unchanged: asked, nothing announced.
+    t.clock.advance(TWO_HOURS);
+    t.events.clear();
+    lyrics_of(&t, "t0").await.unwrap();
+    t.core.settle().await;
+    assert_eq!(t.server.calls_to("getLyricsBySongId"), calls + 2);
+    assert!(lyrics_announced(&t, "t0").is_empty());
+
+    // A refresh that fails keeps what is shown.
+    t.clock.advance(TWO_HOURS);
+    t.server.set_offline(true);
+    t.events.clear();
+    assert!(lyrics_of(&t, "t0").await.is_some());
+    t.core.settle().await;
+    assert!(lyrics_announced(&t, "t0").is_empty());
+    assert_eq!(
+        lyrics_of(&t, "t0").await.unwrap().tier,
+        LyricsTier::Unsynced,
+        "the cache is untouched"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_refresh_that_finds_none_drops_the_lyrics() {
+    let server = seeded_server(2, 180.0);
+    server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![syllable_entry()]);
+    let t = synced("lyrics-gone", server).await;
+    lyrics_of(&t, "t0").await.unwrap();
+    t.server.state.lock().lyrics.remove("t0");
+    t.clock.advance(TWO_HOURS);
+    t.events.clear();
+    assert!(lyrics_of(&t, "t0").await.is_some(), "shown until answered");
+    t.core.settle().await;
+    assert_eq!(lyrics_announced(&t, "t0"), vec![None]);
+    assert!(lyrics_of(&t, "t0").await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refetching_lyrics_replaces_fresh_ones_and_a_failure_keeps_them() {
+    let server = seeded_server(2, 180.0);
+    server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![syllable_entry()]);
+    let t = synced("lyrics-refetch", server).await;
+    lyrics_of(&t, "t0").await.unwrap();
+    t.server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![plain_entry("New words")]);
+    t.events.clear();
+    t.run(Command::FetchLyrics {
+        track_id: "t0".into(),
+    })
+    .await;
+    t.core.settle().await;
+    assert_eq!(lyrics_announced(&t, "t0"), vec![Some(LyricsTier::Unsynced)]);
+    let toasted = |t: &TestCore, text: &str| {
+        t.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, Event::Toast { toast } if toast.message.contains(text)))
+    };
+    assert!(!toasted(&t, "up to date"));
+    // Asked again with nothing new: the user is told so.
+    t.events.clear();
+    t.run(Command::FetchLyrics {
+        track_id: "t0".into(),
+    })
+    .await;
+    t.core.settle().await;
+    assert!(toasted(&t, "Lyrics are up to date"));
+
+    // The server is down: the cached copy stays, and the user is told.
+    t.server.set_offline(true);
+    t.events.clear();
+    t.run(Command::FetchLyrics {
+        track_id: "t0".into(),
+    })
+    .await;
+    t.core.settle().await;
+    assert_eq!(lyrics_announced(&t, "t0"), vec![Some(LyricsTier::Unsynced)]);
+    assert!(t.events.all().iter().any(
+        |e| matches!(e, Event::Toast { toast } if toast.message.contains("refetch the lyrics"))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clearing_the_lyrics_cache_forgets_them_and_refetches_the_playing_track() {
+    let server = seeded_server(2, 180.0);
+    {
+        let mut st = server.state.lock();
+        st.lyrics.insert("t0".into(), vec![syllable_entry()]);
+        st.lyrics.insert("t1".into(), vec![plain_entry("Words")]);
+    }
+    let t = synced("lyrics-clear", server).await;
+    t.run(Command::PlayTracks {
+        tracks: TrackRef::list("srv", ["t0"]),
+        start_index: 0,
+        label: "Sel".into(),
+        shuffle: false,
+        start_position_ms: 0,
+    })
+    .await;
+    t.run_for(500.0).await;
+    lyrics_of(&t, "t1").await.unwrap();
+    // A "none" answer is forgotten too.
+    t.run(Command::FetchLyrics {
+        track_id: "t1".into(),
+    })
+    .await;
+    t.server.state.lock().lyrics.remove("t1");
+    t.run(Command::FetchLyrics {
+        track_id: "t1".into(),
+    })
+    .await;
+    t.core.settle().await;
+    assert!(t.events.all().iter().any(
+        |e| matches!(e, Event::Toast { toast } if toast.message == "No lyrics found for this track")
+    ));
+    assert!(lyrics_of(&t, "t1").await.is_none());
+    t.server
+        .state
+        .lock()
+        .lyrics
+        .insert("t1".into(), vec![plain_entry("Back")]);
+
+    let calls = t.server.calls_to("getLyricsBySongId");
+    t.events.clear();
+    t.run(Command::ClearLyricsCache).await;
+    t.core.settle().await;
+    let events = t.events.all();
+    let cleared = events
+        .iter()
+        .position(|e| matches!(e, Event::LyricsCacheCleared))
+        .expect("cleared");
+    let refetched = events
+        .iter()
+        .position(
+            |e| matches!(e, Event::LyricsChanged { track_id, lyrics: Some(_) } if track_id == "t0"),
+        )
+        .expect("the playing track's lyrics are fetched again");
+    assert!(cleared < refetched);
+    assert_eq!(t.server.calls_to("getLyricsBySongId"), calls + 1);
+    // t1 is asked again: its "none" was forgotten.
+    match t
+        .query(Query::Lyrics {
+            track_id: "t1".into(),
+        })
+        .await
+    {
+        QueryResult::LyricsResult(None) => {}
+        other => panic!("not cached: {other:?}"),
+    }
+    t.core.settle().await;
+    assert!(lyrics_of(&t, "t1").await.is_some());
+}
+
 /// A server reachable again: pages answered without it (notes, top songs)
 /// are told to ask again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -779,6 +1010,9 @@ async fn a_stale_lyrics_answer_leaves_the_newer_fetch_alone() {
             lyrics: None,
             announce: true,
             failed: true,
+            refresh: false,
+            same: false,
+            forced: false,
             generation: 0,
         })
         .unwrap();

@@ -163,6 +163,9 @@ class CoreClient(
     private val _lyrics = MutableStateFlow<Map<TrackId, Lyrics?>>(emptyMap())
     /** Lyrics per track id as they arrive (`null` = fetched, none). */
     val lyrics: StateFlow<Map<TrackId, Lyrics?>> = _lyrics.asStateFlow()
+    private val _lyricsGeneration = MutableStateFlow(0)
+    /** Bumped when the core forgets its cached lyrics: any copy a screen holds of its own is stale. */
+    val lyricsGeneration: StateFlow<Int> = _lyricsGeneration.asStateFlow()
     private val _started = MutableStateFlow(false)
     /** True once the first snapshot has arrived; screens show a loading indicator before that. */
     val started: StateFlow<Boolean> = _started.asStateFlow()
@@ -699,6 +702,8 @@ class CoreClient(
                 while (next.size > LYRICS_CACHE_CAP) next.remove(next.keys.first())
                 next
             }
+            // The core refetches the playing track's lyrics after this (a LyricsChanged).
+            Event.LyricsCacheCleared -> { _lyrics.value = emptyMap(); _lyricsGeneration.value++ }
             is Event.PinsChanged -> _pins.value = event.data.pins
             is Event.StorageChanged -> _storage.value = event.data.storage
             is Event.FiltersChanged -> _filters.value = event.data.filters

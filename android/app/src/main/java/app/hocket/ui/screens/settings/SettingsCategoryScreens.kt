@@ -401,6 +401,11 @@ fun DownloadsSettingsScreen(nav: NavHostController) {
         SettingRow(stringResource(R.string.downloads_clear_cache), formatBytes(storage.cacheBytes), onClick = { clearing = true }, tag = "storage.clearCache")
         if (clearing) app.hocket.ui.components.ConfirmDialog(stringResource(R.string.downloads_clear_cache_confirm, formatBytes(storage.cacheBytes)), stringResource(R.string.downloads_clear_cache_action),
             onConfirm = { client.dispatch(Command.ClearStreamCache) }, onDismiss = { clearing = false })
+        // Downloaded songs' lyrics too: the core fetches them again when needed.
+        var clearingLyrics by remember { mutableStateOf(false) }
+        SettingRow(stringResource(R.string.settings_clear_lyrics_cache), stringResource(R.string.settings_clear_lyrics_cache_body), onClick = { clearingLyrics = true }, tag = "storage.clearLyricsCache")
+        if (clearingLyrics) app.hocket.ui.components.ConfirmDialog(stringResource(R.string.settings_clear_lyrics_cache_confirm), stringResource(R.string.downloads_clear_cache_action),
+            onConfirm = { client.dispatch(Commands.clearLyricsCache()) }, onDismiss = { clearingLyrics = false })
     }
 }
 

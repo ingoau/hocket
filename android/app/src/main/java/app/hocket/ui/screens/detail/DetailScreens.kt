@@ -297,7 +297,7 @@ private const val EXTERNAL_INFO = "externalInfo"
  * Tables a detail page doesn't show: Home's live shelves, the play log (a play changes `tracks` too),
  * top songs and the notes (the pages watch those themselves, [rememberNotesGeneration]).
  */
-private val DETAIL_IGNORED = setOf("home", "play_history", TOP_SONGS, EXTERNAL_INFO)
+internal val DETAIL_IGNORED = setOf("home", "play_history", TOP_SONGS, EXTERNAL_INFO)
 
 /** Moves when the core refreshed [id]'s cached notes (artist biography, album notes) behind the page. */
 @Composable
@@ -311,7 +311,7 @@ private fun rememberNotesGeneration(id: String): Int = rememberLibraryGeneration
  * stream-cache fill or eviction send, does only when [shown] holds one of them. Anything else,
  * "everything" (no tables) included, does.
  */
-private fun touches(change: EventLibraryChangedInner, ignored: Set<String>, shown: (String) -> Boolean): Boolean {
+internal fun touches(change: EventLibraryChangedInner, ignored: Set<String>, shown: (String) -> Boolean): Boolean {
     if (change.tables.isEmpty()) return true
     val tables = change.tables.filter { it !in ignored }
     if (tables.isEmpty()) return false
@@ -327,7 +327,7 @@ private fun touches(change: EventLibraryChangedInner, ignored: Set<String>, show
  * on return.
  */
 @Composable
-private fun rememberLibraryGeneration(key: Any?, relevant: (EventLibraryChangedInner) -> Boolean): Int {
+internal fun rememberLibraryGeneration(key: Any?, relevant: (EventLibraryChangedInner) -> Boolean): Int {
     val client = LocalCoreClient.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val keep by rememberUpdatedState(relevant)

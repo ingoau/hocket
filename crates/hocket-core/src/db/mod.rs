@@ -30,7 +30,6 @@ use std::sync::Arc;
 use parking_lot::{Mutex, MutexGuard};
 use rusqlite::{Connection, OpenFlags, Transaction};
 
-use crate::api::{AlbumId, AlbumResumeEntry};
 use crate::util::{now_ms, Clock};
 
 /// The schema, applied as one migration. Hocket has no users yet: a schema
@@ -41,8 +40,9 @@ use crate::util::{now_ms, Clock};
 ///
 /// Changes since are forward migrations on top, so a version-13 database
 /// keeps its listening history: 14 shares play history between devices; 15
-/// indexes bare ids; 16 records download failures; 17 keeps album resume
-/// points one row per album; 18 records the server file each download was
+/// indexes bare ids; 16 records download failures; 17 kept album resume
+/// points one row per album (unused now: albums resume from their saved
+/// queues); 18 records the server file each download was
 /// fetched from; 19 drops dedup links and Mixed playlists and moves the
 /// Hocket library's saved songs into the local saved list; 20 keeps one
 /// account and drops the others' rows.
@@ -523,14 +523,9 @@ impl Db {
         })
     }
 
-    // -- album_resumes --------------------------------------------------------
-
-    /// Move a scope's album resume records to another scope (a device's
-    /// state moving from its old identity to its account). Records the new
-    /// scope has already win.
     /// Anonymous YouTube Music signed in to Google: the session's state
-    /// (the queue document, its position, the stash, plays
-    /// awaiting a scrobble verdict and album resume points) moves from
+    /// (the queue document, its position, the stash and plays
+    /// awaiting a scrobble verdict) moves from
     /// scope `from` to `to`, in one transaction, replacing what `to` held.
     /// What belongs to `from`'s room (its sync base, its play-log marks)
     /// is dropped: `to` is another room.
@@ -562,83 +557,6 @@ impl Db {
                 tx.execute(
                     "DELETE FROM saved_state WHERE key = ?1",
                     [format!("{prefix}:{from}")],
-                )?;
-            }
-            tx.execute("DELETE FROM album_resumes WHERE scope = ?1", [to])?;
-            tx.execute(
-                "UPDATE album_resumes SET scope = ?2 WHERE scope = ?1",
-                [from, to],
-            )?;
-            Ok(())
-        })
-    }
-
-    pub fn rescope_album_resumes(&self, from: &str, to: &str) -> DbResult<()> {
-        self.with_conn(|c| {
-            c.execute(
-                "UPDATE OR IGNORE album_resumes SET scope = ?2 WHERE scope = ?1",
-                [from, to],
-            )?;
-            c.execute("DELETE FROM album_resumes WHERE scope = ?1", [from])?;
-            Ok(())
-        })
-    }
-
-    /// A scope's album resume records (`crate::album_resume`), by album id. Rows that no
-    /// longer parse are skipped.
-    pub fn album_resumes_get(&self, scope: &str) -> DbResult<Vec<AlbumResumeEntry>> {
-        self.with_conn(|c| {
-            let mut st =
-                c.prepare("SELECT json FROM album_resumes WHERE scope = ?1 ORDER BY album_id")?;
-            let rows = st.query_map([scope], |r| r.get::<_, String>(0))?;
-            let mut out = vec![];
-            for json in rows {
-                match serde_json::from_str(&json?) {
-                    Ok(e) => out.push(e),
-                    Err(e) => tracing::warn!(error = %e, "album resume row unreadable; skipped"),
-                }
-            }
-            Ok(out)
-        })
-    }
-
-    /// Write `put` and delete `removed` (album ids) for a scope, in one transaction: only
-    /// the rows that changed, not the scope's whole set.
-    pub fn album_resumes_write(
-        &self,
-        scope: &str,
-        put: &[&AlbumResumeEntry],
-        removed: &[AlbumId],
-    ) -> DbResult<()> {
-        if put.is_empty() && removed.is_empty() {
-            return Ok(());
-        }
-        self.with_tx(|tx| {
-            for e in put {
-                tx.execute(
-                    "INSERT INTO album_resumes(scope, album_id, json) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(scope, album_id) DO UPDATE SET json = excluded.json",
-                    rusqlite::params![scope, e.album_id, serde_json::to_string(e)?],
-                )?;
-            }
-            for id in removed {
-                tx.execute(
-                    "DELETE FROM album_resumes WHERE scope = ?1 AND album_id = ?2",
-                    rusqlite::params![scope, id],
-                )?;
-            }
-            Ok(())
-        })
-    }
-
-    /// Replace all of `scope`'s rows with `entries`: the whole set, after a write that failed.
-    pub fn album_resumes_replace(&self, scope: &str, entries: &[AlbumResumeEntry]) -> DbResult<()> {
-        self.with_tx(|tx| {
-            tx.execute("DELETE FROM album_resumes WHERE scope = ?1", [scope])?;
-            for e in entries {
-                tx.execute(
-                    "INSERT INTO album_resumes(scope, album_id, json) VALUES (?1, ?2, ?3)",
-                    rusqlite::params![scope, e.album_id, serde_json::to_string(e)?],
                 )?;
             }
             Ok(())
@@ -1130,14 +1048,6 @@ mod tests {
         for key in ["stash:ytm|anon", "position:ytm|anon", "connect:ytm|anon"] {
             db.saved_state_set_raw(key, "{}", &WallClock).unwrap();
         }
-        db.with_conn(|c| {
-            c.execute(
-                "INSERT INTO album_resumes(scope, album_id, json) VALUES ('ytm|anon', 'a1', '{}')",
-                [],
-            )?;
-            Ok(())
-        })
-        .unwrap();
         db.move_session_state("ytm|anon", "ytm|UCme", 1.0).unwrap();
         let moved: serde_json::Value =
             serde_json::from_str(&db.saved_state_get_raw("session:ytm|UCme").unwrap().unwrap())
@@ -1159,14 +1069,6 @@ mod tests {
                 .is_none(),
             "the old room's sync base stays behind"
         );
-        let scopes: Vec<String> = db
-            .with_conn(|c| {
-                let mut st = c.prepare("SELECT scope FROM album_resumes")?;
-                let rows = st.query_map([], |r| r.get(0))?;
-                Ok(rows.collect::<Result<_, _>>()?)
-            })
-            .unwrap();
-        assert_eq!(scopes, vec!["ytm|UCme".to_string()]);
     }
 
     #[test]
@@ -1503,7 +1405,7 @@ mod tests {
     }
 
     #[test]
-    fn album_resumes_live_one_row_per_album_and_write_only_what_changed() {
+    fn a_version_16_database_upgrades() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hocket.db");
         {
@@ -1528,41 +1430,6 @@ mod tests {
         let db = Db::open(&path, &dir.path().join("backups")).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         assert!(db.saved_state_keys("album-resume:").unwrap().is_empty());
-        assert!(db.album_resumes_get("sc").unwrap().is_empty());
-
-        let entry = |album: &str, position_ms: u64, removed: bool| {
-            serde_json::from_value::<crate::api::AlbumResumeEntry>(serde_json::json!({
-                "albumId": album, "trackId": if removed { "" } else { "t1" }, "trackIndex": 1,
-                "positionMs": position_ms, "durationMs": 9000, "updatedAt": 7.0,
-                "removed": removed, "removedAt": if removed { 8.0 } else { 0.0 },
-            }))
-            .unwrap()
-        };
-        let (e1, e2) = (entry("a1", 5_000, false), entry("a2", 0, true));
-        db.album_resumes_write("sc", &[&e1, &e2], &[]).unwrap();
-        let list = db.album_resumes_get("sc").unwrap();
-        assert_eq!(
-            list.iter().map(|e| e.album_id.as_str()).collect::<Vec<_>>(),
-            ["a1", "a2"]
-        );
-        assert_eq!(list[0].position_ms, 5_000);
-        assert!(list[1].removed);
-
-        let mut a1 = list[0].clone();
-        a1.position_ms = 10_000;
-        db.album_resumes_write("sc", &[&a1], &["a2".to_string()])
-            .unwrap();
-        db.album_resumes_write("other", &[&list[1]], &[]).unwrap();
-        assert_eq!(db.album_resumes_get("sc").unwrap(), vec![a1]);
-        assert_eq!(
-            db.album_resumes_get("other").unwrap(),
-            vec![list[1].clone()]
-        );
-
-        // After a failed write the whole set is written again, dropping what's gone.
-        db.album_resumes_replace("sc", std::slice::from_ref(&list[1]))
-            .unwrap();
-        assert_eq!(db.album_resumes_get("sc").unwrap(), vec![list[1].clone()]);
     }
 
     #[test]

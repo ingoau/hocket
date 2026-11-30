@@ -96,6 +96,26 @@ class CoreClientTest {
     }
 
     @Test
+    fun clearingTheLyricsCacheForgetsHeldLyricsAndRefetchesThePlayingTracks() = runTest {
+        val core = FakeCore(seed = 3, timers = false, now = { clock }, dispatcher = Dispatchers.Unconfined)
+        val client = CoreClient(core, backgroundScope, now = { clock })
+        runCurrent()
+        client.requestSnapshot()
+        runCurrent()
+        val playing = client.nowPlaying.value!!.track.id
+        val other = core.library.tracks.first { it.id != playing }.id
+        client.dispatch(Commands.fetchLyrics(other))
+        runCurrent()
+        assertTrue(client.lyrics.value.containsKey(other))
+        val generation = client.lyricsGeneration.value
+        client.dispatch(Commands.clearLyricsCache())
+        runCurrent()
+        assertEquals(generation + 1, client.lyricsGeneration.value)
+        // Only the playing track's lyrics come back (fetched again); the rest are gone.
+        assertEquals(setOf(playing), client.lyrics.value.keys)
+    }
+
+    @Test
     fun eventsUpdateDerivedState() = runTest {
         val core = FakeCore(seed = 3, timers = false, now = { clock }, dispatcher = Dispatchers.Unconfined)
         val client = CoreClient(core, backgroundScope, now = { clock })

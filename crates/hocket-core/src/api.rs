@@ -937,32 +937,9 @@ pub struct SavedQueue {
     pub cover_art: Option<String>,
 }
 
-/// Where an album was left off. One per album in the account's last-write-wins set
-/// (see `crate::album_resume`). A removal is a tombstone (`removed`) so finishing the album
-/// or starting over reaches every device.
-#[typeshare]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct AlbumResumeEntry {
-    /// Where `album_id` and `track_id` are valid.
-    #[serde(default)]
-    pub source: SourceId,
-    pub album_id: AlbumId,
-    pub track_id: TrackId,
-    /// Index into the album's track list when this was saved.
-    pub track_index: u32,
-    pub position_ms: Ms,
-    pub duration_ms: Ms,
-    /// LWW clock of the track and position.
-    pub updated_at: EpochMs,
-    #[serde(default)]
-    pub removed: bool,
-    /// LWW clock of `removed`, separate from `updatedAt`.
-    #[serde(default)]
-    pub removed_at: EpochMs,
-}
-
-/// An album's resume point, as the album page shows it. Absent once cleared or expired.
+/// Where an album was left off, as the album page shows it: read from the album's saved queue
+/// (or the playing queue while the album plays). See `crate::album_resume`. Absent when the album
+/// has no shown saved queue or it is finished.
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -2643,7 +2620,7 @@ pub struct PlayContextArgs {
     /// Keep the outgoing queue as a saved queue (default true).
     #[serde(default = "default_true")]
     pub save_outgoing: bool,
-    /// Where in the starting track to begin. Album resume sets it; absent means the start.
+    /// Where in the starting track to begin; absent means the start.
     /// Older builds ignore it, so a coordinator from before this field drops it on the way through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_position_ms: Option<Ms>,
@@ -3062,12 +3039,13 @@ pub enum Command {
     },
     /// Empty the stash. Toasts with an Undo.
     StashClear,
-    /// Continue an album at its saved track and position. Falls back to the start when
-    /// there is nothing to resume (or the feature is off).
+    /// Continue an album where it was left: restores its saved queue (edits, shuffle and
+    /// position included), or plays on when it is the playing queue. Falls back to the start
+    /// when there is nothing to resume (or the feature is off).
     ResumeAlbum {
         album_id: AlbumId,
     },
-    /// Forget an album's resume point (Start over).
+    /// Forget where an album was left (Start over): deletes its saved queues.
     ClearAlbumResume {
         album_id: AlbumId,
     },
@@ -3257,9 +3235,14 @@ pub enum Command {
     SetExternalLyricsEnabled {
         enabled: bool,
     },
+    /// Ask the track's sources for its lyrics again, past the cache, its
+    /// "none" answers and any retry backoff ("Refetch lyrics").
     FetchLyrics {
         track_id: TrackId,
     },
+    /// Forget every cached lyric (downloads' included, fetched again in the
+    /// background); the playing track's are fetched again now.
+    ClearLyricsCache,
 
     // -- settings ---------------------------------------------------------
     SetSetting {
@@ -4282,6 +4265,9 @@ pub enum Event {
         track_id: TrackId,
         lyrics: Option<Lyrics>,
     },
+    /// The lyrics cache was cleared: lyrics a shell holds are stale. The
+    /// playing track's follow in a `LyricsChanged`.
+    LyricsCacheCleared,
     PinsChanged {
         pins: Vec<Pin>,
     },

@@ -162,9 +162,6 @@ pub(crate) fn migrate_identity_state(
             }
             let _ = db.saved_state_delete(&key);
         }
-        if let Err(e) = db.rescope_album_resumes(&id, scope) {
-            tracing::warn!(error = %e, "moving album resume points to the account");
-        }
     }
     let _ = db.saved_state_delete(OLD_IDENTITY_STATE);
     url

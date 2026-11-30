@@ -1751,7 +1751,13 @@ impl Actor {
 
     /// Server first; external only when opted in; everything cached.
     pub(crate) fn fetch_lyrics(&mut self, track_id: TrackId, force: bool) {
-        self.fetch_lyrics_with(track_id, force, true);
+        self.fetch_lyrics_with(track_id, force, true, true);
+    }
+
+    /// Lyrics the caller already has from the cache: refreshed in the
+    /// background if stale, and announced only if they change.
+    pub(crate) fn refresh_lyrics(&mut self, track_id: TrackId) {
+        self.fetch_lyrics_with(track_id, false, true, false);
     }
 
     /// Warm the cache for a track without announcing it (the next item).
@@ -1759,19 +1765,22 @@ impl Actor {
         let Some(sid) = self.source_for_track(&track_id) else {
             return;
         };
-        let cached = self
+        // Known to have none: asked again when it plays, not ahead of it.
+        let none = self
             .caches
             .lyrics_get_any(&sid, &track_id)
             .ok()
             .flatten()
-            .is_some()
-            || matches!(
+            .is_none()
+            && matches!(
                 self.caches
                     .lyrics_get(&sid, &track_id, LyricsSource::Server),
                 Ok(Some(None))
             );
-        if !cached {
-            self.fetch_lyrics_with(track_id, false, false);
+        // A cached copy is refreshed ahead if stale, so the newer one is in
+        // place before the track plays.
+        if !none {
+            self.fetch_lyrics_with(track_id, false, false, false);
         }
     }
 
@@ -1805,32 +1814,66 @@ impl Actor {
         }
     }
 
-    fn fetch_lyrics_with(&mut self, track_id: TrackId, force: bool, announce: bool) {
+    /// Cached lyrics are shown at once; stale ones
+    /// ([`lyrics_stale`]) are then asked for again in the background and
+    /// announced only if they changed. `force` asks past the cache, "none"
+    /// answers and the retry backoff. `show_cached`: a cache hit is announced
+    /// too (with `announce`).
+    fn fetch_lyrics_with(
+        &mut self,
+        track_id: TrackId,
+        force: bool,
+        mut announce: bool,
+        show_cached: bool,
+    ) {
         let Some(sid) = self.source_for_track(&track_id) else {
             return;
         };
         let Some(api) = self.provider_for(&sid) else {
             return;
         };
+        let now = self.now();
+        // What a background refresh compares its answer with.
+        let mut shown: Option<Lyrics> = None;
         if !force {
-            if let Some(l) = self.cached_lyrics(&track_id) {
-                if announce {
+            if let Some((l, fetched_at)) =
+                self.caches.lyrics_entry_any(&sid, &track_id).ok().flatten()
+            {
+                if announce && show_cached {
+                    let mut with_offset = l.clone();
+                    crate::lyrics::set_user_offset(&mut with_offset, self.lyrics_offset(&track_id));
                     self.emit(Event::LyricsChanged {
-                        track_id,
-                        lyrics: Some(l),
+                        track_id: track_id.clone(),
+                        lyrics: Some(with_offset),
                     });
                 }
-                return;
+                if !lyrics_stale(&l, fetched_at, now) {
+                    return;
+                }
+                shown = Some(l);
             }
         }
+        let refresh = shown.is_some();
+        // What the fetch's answer is compared with: what a refresh showed,
+        // or what a forced fetch replaces.
+        let before = if force {
+            self.caches.lyrics_get_any(&sid, &track_id).ok().flatten()
+        } else {
+            shown
+        };
         let key = (sid.clone(), track_id.clone());
-        if let Some((announced, _, _)) = self.lyrics_inflight.get_mut(&key) {
-            // One fetch per track: its result is announced if any asker
-            // wants it.
-            *announced |= announce;
-            return;
+        if let Some((announced, _, task)) = self.lyrics_inflight.get_mut(&key) {
+            if !force {
+                // One fetch per track: its result is announced if any asker
+                // wants it.
+                *announced |= announce;
+                return;
+            }
+            // The one running may skip what this one asks again: it is
+            // replaced (its answer, by generation, is ignored).
+            announce |= *announced;
+            task.abort();
         }
-        let now = self.now();
         self.lyrics_failed.retain(|_, until| *until > now);
         let external_enabled = self
             .settings
@@ -1843,13 +1886,19 @@ impl Actor {
                 .account_for(&sid)
                 .is_some_and(|a| !a.info.reachable && !a.probing);
         let recently_failed = !force && self.lyrics_failed.contains_key(&key);
-        if self.is_offline() || recently_failed || (server_unreachable && !external_enabled) {
-            // Nothing to ask; the view says there are none for now.
-            if announce {
-                self.emit(Event::LyricsChanged {
-                    track_id,
-                    lyrics: None,
-                });
+        if self.is_offline()
+            || recently_failed
+            || (server_unreachable && (refresh || !external_enabled))
+        {
+            if force {
+                self.toast("Couldn't refetch the lyrics: you're offline", None);
+            }
+            // Nothing to ask; the view keeps what the cache has (a refresh
+            // already showed it).
+            if announce && !refresh {
+                self.lyrics_inflight.remove(&key);
+                let lyrics = self.cached_lyrics(&track_id);
+                self.emit(Event::LyricsChanged { track_id, lyrics });
             }
             return;
         }
@@ -1861,6 +1910,8 @@ impl Actor {
             caches.lyrics_get(&sid, &track_id, LyricsSource::Server),
             Ok(Some(None))
         ) && !force;
+        // External lyrics fetched before this are asked for again by a refresh.
+        let external_stale_before = now - LYRICS_EXTERNAL_REFRESH_MS;
         self.lyrics_generation += 1;
         let generation = self.lyrics_generation;
         let task = self.spawn_abortable(async move {
@@ -1878,6 +1929,7 @@ impl Actor {
                             serde_json::to_value(&entries).and_then(serde_json::from_value);
                         match raw {
                             Err(e) => {
+                                failed = true;
                                 tracing::warn!(target: "hocket_core", error = %e, "server lyrics could not be adapted");
                             }
                             Ok(raw) => match crate::lyrics::adapt_list(&track_id, &raw, LyricsSource::Server) {
@@ -1897,10 +1949,15 @@ impl Actor {
                     }
                 }
             }
-            if found.is_none() && external_enabled {
-                let cached_external = caches.lyrics_get(&sid, &track_id, LyricsSource::External);
+            // A refresh the server failed keeps what is shown: no fallback.
+            if found.is_none() && external_enabled && !(refresh && failed) {
+                let cached_external = caches.lyrics_entry(&sid, &track_id, LyricsSource::External);
                 match cached_external {
-                    Ok(Some(Some(l))) => found = Some(l),
+                    Ok(Some(Some((l, at))))
+                        if !force && !(refresh && at < external_stale_before) =>
+                    {
+                        found = Some(l)
+                    }
                     Ok(Some(None)) if !force => {}
                     _ => {
                         if let Some(t) = &track {
@@ -1937,11 +1994,27 @@ impl Actor {
                     }
                 }
             }
+            let failed = failed && found.is_none();
+            // What the cache now serves, which the next ask is answered
+            // with too (a failed ask left it as it was; an older copy of
+            // another source may outrank or outlive what was found).
+            let lyrics = caches
+                .lyrics_get_any(&sid, &track_id)
+                .ok()
+                .flatten()
+                .or(found);
+            if !failed && lyrics.is_none() {
+                // Answered: it has none (any more).
+                let _ = caches.set_has_lyrics(&sid, &track_id, false);
+            }
             let _ = tx.send(ActorMsg::Internal(Internal::LyricsFetched {
-                failed: failed && found.is_none(),
+                same: lyrics == before,
+                refresh,
+                forced: force,
+                failed,
                 server_id: sid,
                 track_id,
-                lyrics: found,
+                lyrics,
                 announce,
                 generation,
             }));
@@ -1955,10 +2028,13 @@ impl Actor {
         server_id: ServerId,
         track_id: TrackId,
         lyrics: Option<Lyrics>,
-        announce: bool,
-        failed: bool,
+        outcome: LyricsOutcome,
         generation: u64,
     ) {
+        // Sent before the cache was cleared: what it found is gone.
+        if self.lyrics_cleared_at.is_some_and(|g| generation <= g) {
+            return;
+        }
         let key = (server_id, track_id.clone());
         let announce = match self.lyrics_inflight.get(&key) {
             // A fetch since stopped (it had sent this before it was
@@ -1966,16 +2042,26 @@ impl Actor {
             // and its entry (and whoever asked it to announce) stays.
             Some((_, g, _)) if *g != generation => return,
             Some(_) => match self.lyrics_inflight.remove(&key) {
-                Some((announced, _, _)) => announced || announce,
-                None => announce,
+                Some((announced, _, _)) => announced || outcome.announce,
+                None => outcome.announce,
             },
-            None => announce,
+            None => outcome.announce,
         };
-        if failed {
+        if outcome.failed {
             self.lyrics_failed
                 .insert(key, self.now() + LYRICS_RETRY_AFTER_MS);
+            if outcome.forced {
+                self.toast("Couldn't refetch the lyrics", None);
+            }
+        } else if outcome.forced {
+            if lyrics.is_none() {
+                self.toast("No lyrics found for this track", None);
+            } else if outcome.same {
+                self.toast("Lyrics are up to date", None);
+            }
         }
-        if !announce {
+        // A refresh that found what is shown has nothing to say.
+        if !announce || (outcome.refresh && outcome.same) {
             return;
         }
         let lyrics = lyrics.map(|mut l| {
@@ -1983,6 +2069,26 @@ impl Actor {
             l
         });
         self.emit(Event::LyricsChanged { track_id, lyrics });
+    }
+
+    /// Every cached lyric goes, downloads' included (they are fetched again
+    /// in the background); the playing track's are fetched again now.
+    pub(crate) fn clear_lyrics_cache(&mut self) {
+        for (_, (_, _, task)) in self.lyrics_inflight.drain() {
+            task.abort();
+        }
+        self.lyrics_failed.clear();
+        self.lyrics_cleared_at = Some(self.lyrics_generation);
+        if let Err(e) = self.caches.clear_lyrics() {
+            self.toast(format!("Couldn't clear the lyrics: {e}"), None);
+            return;
+        }
+        self.toast("Cleared cached lyrics", None);
+        self.emit(Event::LyricsCacheCleared);
+        self.lyrics_for = None;
+        let queue = self.queue_view();
+        self.lyrics_for_now_playing(&queue);
+        self.keep_download_covers();
     }
 
     // -- search ------------------------------------------------------------------------------
@@ -2216,6 +2322,36 @@ impl crate::lyrics::LyricsHttp for SharedHttp {
 /// How long a lyrics fetch that failed on the network is not tried again
 /// (a network change clears it sooner).
 const LYRICS_RETRY_AFTER_MS: f64 = 5.0 * 60_000.0;
+/// Server lyrics fetched longer ago than this are asked for again in the
+/// background when shown or prefetched. Not on every play: a prefetch and
+/// the play right after, or a track on repeat, ask once.
+const LYRICS_SERVER_REFRESH_MS: f64 = 60.0 * 60_000.0;
+/// External lyrics (LRCLIB, a free community service) are refreshed far
+/// less often.
+const LYRICS_EXTERNAL_REFRESH_MS: f64 = 30.0 * 24.0 * 3600.0 * 1000.0;
+
+/// Whether cached lyrics fetched at `fetched_at` are due a background refresh.
+fn lyrics_stale(l: &Lyrics, fetched_at: f64, now: f64) -> bool {
+    let max = match l.source {
+        LyricsSource::External => LYRICS_EXTERNAL_REFRESH_MS,
+        LyricsSource::Server | LyricsSource::Embedded => LYRICS_SERVER_REFRESH_MS,
+    };
+    now - fetched_at > max
+}
+
+/// How a lyrics fetch ended, for [`Actor::on_lyrics_fetched`].
+pub(crate) struct LyricsOutcome {
+    /// Emit `LyricsChanged` (false for a silent prefetch).
+    pub announce: bool,
+    /// Nothing found because a request failed (not "no lyrics").
+    pub failed: bool,
+    /// A background refresh (announced only if it changed what is shown).
+    pub refresh: bool,
+    /// The answer is what was shown (a refresh) or cached (a forced fetch).
+    pub same: bool,
+    /// Asked for (`FetchLyrics`): a failure is reported.
+    pub forced: bool,
+}
 
 fn rate_label(rating: u32, n: usize) -> String {
     let base = if rating == 0 {
