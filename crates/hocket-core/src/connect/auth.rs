@@ -53,7 +53,7 @@ type HmacSha256 = Hmac<Sha256>;
 pub const NONCE_LEN: usize = 32;
 /// PBKDF2 rounds for the Navidrome PSK. A few milliseconds once per
 /// session open; makes a captured MAC sample an expensive password oracle.
-pub const KEY_ROUNDS: u32 = 20_000;
+pub const KEY_ROUNDS: u32 = 600_000;
 /// Key derivation label for the Navidrome PSK; bump when it changes.
 const LAN_KEY_LABEL: &str = "hocket-lan-v2";
 /// HKDF info label for a join key's PSK.
@@ -150,22 +150,82 @@ pub fn join_psk(key: &JoinKey, scope: &str) -> Psk {
     Psk(out)
 }
 
-/// PBKDF2 with HMAC-SHA256, one 32-byte block. The keyed HMAC state is
-/// set up once and cloned per round (two compressions a round, not four).
+/// PBKDF2 with HMAC-SHA256, one 32-byte block. Rounds after the first
+/// HMAC a 32-byte value, which is always one padded block on top of the
+/// keyed inner and outer states: those are computed once, and each round is
+/// two bare SHA-256 compressions ([`sha2::compress256`], optimised even in
+/// debug builds; see the root `Cargo.toml`).
 fn pbkdf2_sha256(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
-    let keyed = HmacSha256::new_from_slice(password).expect("hmac accepts any key length");
-    let mut mac = keyed.clone();
+    use sha2::digest::generic_array::GenericArray;
+    const IV: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+        sha2::compress256(state, std::slice::from_ref(GenericArray::from_slice(block)));
+    }
+    // HMAC's key block: the password, or its hash when longer than a block.
+    let mut key = [0u8; 64];
+    if password.len() > 64 {
+        key[..32].copy_from_slice(&crypto::sha256(password));
+    } else {
+        key[..password.len()].copy_from_slice(password);
+    }
+    let keyed = |pad: u8| {
+        let mut block = [0u8; 64];
+        for (b, k) in block.iter_mut().zip(key.iter()) {
+            *b = k ^ pad;
+        }
+        let mut state = IV;
+        compress(&mut state, &block);
+        state
+    };
+    let (inner, outer) = (keyed(0x36), keyed(0x5c));
+
+    let mut mac = HmacSha256::new_from_slice(password).expect("hmac accepts any key length");
     mac.update(salt);
     mac.update(&1u32.to_be_bytes());
-    let mut u: [u8; 32] = mac.finalize().into_bytes().into();
-    let mut out = u;
+    let mut out: [u8; 32] = mac.finalize().into_bytes().into();
+    // The round's message: U (32 bytes) after the 64-byte key block, then
+    // the padding and the length in bits (96 * 8 = 768).
+    let mut block = [0u8; 64];
+    block[..32].copy_from_slice(&out);
+    block[32] = 0x80;
+    block[62..].copy_from_slice(&768u16.to_be_bytes());
+    let mut acc = [0u32; 8];
+    for (i, a) in acc.iter_mut().enumerate() {
+        *a = u32::from_be_bytes([out[4 * i], out[4 * i + 1], out[4 * i + 2], out[4 * i + 3]]);
+    }
+    // Plain index loops: this runs 600k times and stays quick unoptimised.
+    let mut state;
     for _ in 1..rounds.max(1) {
-        let mut mac = keyed.clone();
-        mac.update(&u);
-        u = mac.finalize().into_bytes().into();
-        for (o, b) in out.iter_mut().zip(u.iter()) {
-            *o ^= b;
+        state = inner;
+        compress(&mut state, &block);
+        let mut i = 0;
+        while i < 8 {
+            let b = state[i].to_be_bytes();
+            block[4 * i] = b[0];
+            block[4 * i + 1] = b[1];
+            block[4 * i + 2] = b[2];
+            block[4 * i + 3] = b[3];
+            i += 1;
         }
+        state = outer;
+        compress(&mut state, &block);
+        // U_i goes back into the block for the next round, and into the sum.
+        let mut i = 0;
+        while i < 8 {
+            let b = state[i].to_be_bytes();
+            block[4 * i] = b[0];
+            block[4 * i + 1] = b[1];
+            block[4 * i + 2] = b[2];
+            block[4 * i + 3] = b[3];
+            acc[i] ^= state[i];
+            i += 1;
+        }
+    }
+    for (i, a) in acc.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&a.to_be_bytes());
     }
     out
 }
@@ -487,6 +547,24 @@ mod tests {
             hex(pbkdf2_sha256(b"password", b"salt", 4096)),
             "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
         );
+    }
+
+    #[test]
+    fn pbkdf2_matches_hashlib_for_long_passwords_and_many_rounds() {
+        let long = [b'x'; 100];
+        assert_eq!(
+            hex::encode(pbkdf2_sha256(&long, b"hocket", 1000)),
+            "a515ec4f60f4118255cc7a567a56b0d2cc1a1853889d5958baa82818ec1ddb53"
+        );
+    }
+
+    /// How long one Navidrome key takes in this build (`--ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn time_one_lan_key() {
+        let t = std::time::Instant::now();
+        let _ = derive_lan_key("https://m|ann", "pw");
+        eprintln!("{KEY_ROUNDS} rounds: {:?}", t.elapsed());
     }
 
     #[test]
