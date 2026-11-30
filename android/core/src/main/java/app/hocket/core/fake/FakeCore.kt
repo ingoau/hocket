@@ -469,11 +469,15 @@ class FakeCore(
         emit(Event.NowPlayingChanged(EventNowPlayingChangedInner(current?.let(::entry))))
         emit(Event.SessionChanged(EventSessionChangedInner(sessionDocument())))
         emitMedia()
+        // A queue change can move, start or end the playing album's place.
+        emitAlbumResumes()
     }
 
     private fun emitTransport() {
         emit(Event.TransportChanged(EventTransportChangedInner(transport())))
         emitMedia()
+        // Paused, the playing album's place is where it would resume.
+        if (!stamp.isPlaying) emitAlbumResumes()
     }
 
     private fun emitMedia() = emit(Event.MediaSession(EventMediaSessionInner(mediaSessionState())))
@@ -497,11 +501,14 @@ class FakeCore(
         val index = if (src is QueueSource.Context) src.data.index.toInt()
         else history.asReversed().firstNotNullOfOrNull { (it.source as? QueueSource.Context)?.data?.index?.toInt() } ?: 0
         val duration = library.track(cur.track.id)?.durationMs?.toLong() ?: 0L
-        if (src is QueueSource.Context && duration > 0) {
-            val more = upcoming.any { it.source is QueueSource.Context }
-            val kept = history.isNotEmpty() || upcoming.isNotEmpty()
-            val last = !more && (kept || index + 1 >= trackCount)
-            if (last && positionMs + 5_000 >= duration) return null
+        val more = upcoming.any { it.source is QueueSource.Context }
+        val kept = history.isNotEmpty() || upcoming.isNotEmpty()
+        val last = !more && (kept || index + 1 >= trackCount)
+        if (src is QueueSource.Context) {
+            if (last && duration > 0 && positionMs + 5_000 >= duration) return null
+        } else if (last && history.any { it.source is QueueSource.Context }) {
+            // Songs added after the album's last track: the album itself is done.
+            return null
         }
         return AlbumResumePoint(ctx.source, albumId, cur.track.id, index.toUInt(), positionMs.toUInt(), duration.toUInt(), updatedAt)
     }
@@ -525,6 +532,8 @@ class FakeCore(
             val p = savedPoint(q) ?: continue
             if ((out[p.albumId]?.updatedAt ?: Double.NEGATIVE_INFINITY) < p.updatedAt) out[p.albumId] = p
         }
+        // The playing album is read from the playing queue, even when it has nothing left to resume.
+        playingAlbum()?.let { out.remove(it) }
         livePoint()?.let { out[it.albumId] = it }
         return out.values.sortedByDescending { it.updatedAt }
     }
@@ -1749,6 +1758,7 @@ class FakeCore(
         if (key == SettingKeys.NETWORK_OFFLINE_MODE) applyNetwork()
         if (key == SettingKeys.DOWNLOADS_WIFI_ONLY) applyHolds()
         if (key == SettingKeys.QUEUE_SAVED_CAP) value.toIntOrNull()?.let { savedQueueCap = it }
+        if (key == SettingKeys.QUEUE_SAVED_CAP || key == SettingKeys.PLAYBACK_RESUME_ALBUMS) emitAlbumResumes()
         // Open item menus refresh, as the core's do.
         if (key == SettingKeys.MENU_OVERRIDES) emit(Event.ActionsChanged(EventActionsChangedInner("contextMenu")))
         if (key == SettingKeys.QUEUE_SECTION) {

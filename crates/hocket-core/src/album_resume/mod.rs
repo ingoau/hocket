@@ -55,16 +55,31 @@ pub fn point(
             })
             .unwrap_or(0),
     };
-    if matches!(current.source, QueueSource::Context { .. }) && duration_ms > 0 {
-        // The album's own tracks have all played once nothing of it is left to come. A snapshot
-        // too long to keep its entries stores only the current one: the track count decides.
-        let more = upcoming
-            .iter()
-            .any(|i| matches!(i.source, QueueSource::Context { .. }));
-        let entries_kept = !history.is_empty() || !upcoming.is_empty();
-        let last = !more && (entries_kept || index + 1 >= track_count);
-        if last && position_ms.saturating_add(FINISH_BUFFER_MS) >= duration_ms {
-            return None;
+    // The album's own tracks have all played once nothing of it is left to come. A snapshot
+    // too long to keep its entries stores only the current one: the track count decides.
+    let more = upcoming
+        .iter()
+        .any(|i| matches!(i.source, QueueSource::Context { .. }));
+    let entries_kept = !history.is_empty() || !upcoming.is_empty();
+    let last = !more && (entries_kept || index + 1 >= track_count);
+    match current.source {
+        // Its last track (nearly) over.
+        QueueSource::Context { .. } => {
+            if last
+                && duration_ms > 0
+                && position_ms.saturating_add(FINISH_BUFFER_MS) >= duration_ms
+            {
+                return None;
+            }
+        }
+        // Songs added after the album's last track: the album itself is done.
+        _ => {
+            let played = history
+                .iter()
+                .any(|i| matches!(i.source, QueueSource::Context { .. }));
+            if last && played {
+                return None;
+            }
         }
     }
     Some(AlbumResumePoint {

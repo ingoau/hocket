@@ -59,10 +59,25 @@ impl Actor {
         let doc = self.doc()?;
         let current = doc.current.as_ref()?;
         let here = Some(current.track.clone()) == self.playback.track_ref();
-        let position = if here && self.playback.loaded {
-            self.playback.position_now(self.now())
-        } else {
-            self.engine.as_ref().map(|e| e.position_ms()).unwrap_or(0)
+        // Another device plays: its last stamp, when it is for this entry (a new track's commit
+        // can land before its stamp). Here: the loaded or dormant position (after a restart,
+        // the one restored for this entry). Otherwise the track hasn't started.
+        let remote = self
+            .engine
+            .as_ref()
+            .filter(|e| !e.owns_transport() && e.remote_owner().is_some())
+            .and_then(|e| e.remote_position_for_current());
+        let restored = self
+            .playback
+            .restore_position
+            .as_ref()
+            .filter(|(k, _)| *k == current.key)
+            .map(|(_, p)| *p);
+        let position = match (remote, restored) {
+            (Some(p), _) => p,
+            _ if here => self.playback.position_now(self.now()),
+            (_, Some(p)) => p,
+            _ => 0,
         };
         let duration = if here && self.playback.duration_ms() > 0 {
             self.playback.duration_ms()

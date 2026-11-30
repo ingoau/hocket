@@ -136,15 +136,11 @@ fn shuffled_finishes_when_none_of_the_album_is_left_to_come() {
 }
 
 #[test]
-fn a_song_added_after_the_last_track_still_offers_resume() {
-    // The album's last track ended and a song the user added plays next: the queue isn't done,
-    // so it resumes at that song.
+fn songs_added_after_the_last_track_do_not_hold_the_album_open() {
     let mut q = saved("q", "a1", 3, 2, 3 * MIN, 1.0);
     q.history.push(q.current.take().unwrap());
     q.current = Some(item("added", QueueSource::Inserted));
-    let p = of_saved(&q, three_minutes).unwrap();
-    assert_eq!(p.track_id, "added");
-    assert_eq!(p.track_index, 2);
+    assert!(of_saved(&q, three_minutes).is_none());
 }
 
 #[test]

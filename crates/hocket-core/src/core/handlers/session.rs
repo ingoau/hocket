@@ -166,6 +166,8 @@ impl Actor {
         }
         // Plays still waiting for a scrobble verdict when the app stopped.
         self.resume_pending_scrobbles(&scope);
+        // Albums resume from this session's saved queues (a rescope opens another's).
+        self.emit_album_resumes();
     }
 
     // -- engine plumbing ----------------------------------------------------------
@@ -481,7 +483,17 @@ impl Actor {
                 cause,
                 start_position_ms,
             } => self.on_document_changed(document, cause, start_position_ms),
-            Output::TransportChanged { .. } => self.emit_transport(),
+            Output::TransportChanged { .. } => {
+                self.emit_transport();
+                // Another device paused or seeked the playing album: where it would resume moved.
+                let paused_elsewhere = self
+                    .engine
+                    .as_ref()
+                    .is_some_and(|e| !e.owns_transport() && !e.transport().position.is_playing);
+                if paused_elsewhere {
+                    self.album_resume_live_changed();
+                }
+            }
             Output::LeaseChanged {
                 owns,
                 detached,

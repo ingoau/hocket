@@ -1527,11 +1527,14 @@ export class FakeCore implements CoreHandle {
       }
     }
     const durationMs = this.lib?.tracksById.get(cur.track.id)?.durationMs ?? 0;
-    if (cur.source.type === "context" && durationMs > 0) {
-      const more = upcoming.some((i) => i.source.type === "context");
-      const kept = history.length > 0 || upcoming.length > 0;
-      const last = !more && (kept || index + 1 >= trackCount);
-      if (last && positionMs + 5_000 >= durationMs) return undefined;
+    const more = upcoming.some((i) => i.source.type === "context");
+    const kept = history.length > 0 || upcoming.length > 0;
+    const last = !more && (kept || index + 1 >= trackCount);
+    if (cur.source.type === "context") {
+      if (last && durationMs > 0 && positionMs + 5_000 >= durationMs) return undefined;
+    } else if (last && history.some((i) => i.source.type === "context")) {
+      // Songs added after the album's last track: the album itself is done.
+      return undefined;
     }
     return { source: ctx.source, albumId: ctx.kind.data.id, trackId: cur.track.id, trackIndex: index, positionMs, durationMs, updatedAt };
   }
@@ -1573,6 +1576,9 @@ export class FakeCore implements CoreHandle {
       const had = p && out.get(p.albumId);
       if (p && (!had || had.updatedAt < p.updatedAt)) out.set(p.albumId, p);
     }
+    // The playing album is read from the playing queue, even when it has nothing left to resume.
+    const playing = this.playingAlbum();
+    if (playing) out.delete(playing);
     const live = this.livePoint();
     if (live) out.set(live.albumId, live);
     return [...out.values()].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -3096,6 +3102,8 @@ export class FakeCore implements CoreHandle {
   private emitQueue(): void {
     this.emit({ type: "queueChanged", data: { queue: this.queueView() } });
     this.emitMediaSession();
+    // A queue change can move, start or end the playing album's place.
+    this.emitAlbumResumes();
   }
 
   private emitNowPlaying(): void {

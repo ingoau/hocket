@@ -960,6 +960,8 @@ impl Actor {
                 if self.playback.loaded {
                     self.set_playing(false);
                     self.seek_to_inner(0, false);
+                    // Stop rewinds: the playing album resumes from the start of its track.
+                    self.album_resume_live_changed();
                 }
                 self.engine_input(Input::ReleaseTransport);
             }
@@ -1131,7 +1133,7 @@ impl Actor {
         self.seek_to_inner(position_ms, true);
     }
 
-    /// `announce` is false for the rewind Stop does right after its pause announced.
+    /// `announce` is false for the rewind Stop does (it announces once, after it).
     fn seek_to_inner(&mut self, position_ms: Ms, announce: bool) {
         // A seek while paused moves where the playing album would resume; while playing the
         // album page shows Play, and the next pause announces.
