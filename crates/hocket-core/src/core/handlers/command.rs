@@ -248,6 +248,7 @@ impl Actor {
                 );
             }
             Command::FetchLyrics { track_id } => self.fetch_lyrics(track_id, true),
+            Command::ClearLyricsCache => self.clear_lyrics_cache(),
 
             // -- settings --
             Command::SetSetting { key, value } => self.set_setting_json(&key, &value),

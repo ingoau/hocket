@@ -50,6 +50,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   { id: "dataSaved", section: "storage", label: "settings.dataSaved", keywords: "settingsSearch.kw.dataSaved" },
   { id: "storageWarn", section: "storage", label: "settings.storageWarn", keywords: "settingsSearch.kw.storage" },
   { id: "clearCache", section: "storage", label: "downloads.clearCache", keywords: "settingsSearch.kw.cache" },
+  { id: "clearLyricsCache", section: "storage", label: "settings.clearLyricsCache", desc: "settings.clearLyricsCacheDesc", keywords: "settingsSearch.kw.lyricsCache" },
   { id: "batterySaver", section: "storage", label: "settings.batterySaver", desc: "settings.batterySaverNow", keywords: "settingsSearch.kw.batterySaver" },
   { id: "batterySaverAuto", section: "storage", label: "settings.batterySaverAuto", keywords: "settingsSearch.kw.batterySaver" },
   { id: "batterySaverAutoLevel", section: "storage", label: "settings.batterySaverAutoLevel", keywords: "settingsSearch.kw.batterySaver" },

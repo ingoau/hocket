@@ -317,6 +317,9 @@ pub(crate) struct Actor {
     /// Lyrics fetches that failed on the network, until when (ms) they are
     /// not tried again.
     pub lyrics_failed: HashMap<(ServerId, TrackId), f64>,
+    /// The last lyrics fetch generation handed out when the lyrics cache was
+    /// cleared: answers of fetches up to it are dropped.
+    pub lyrics_cleared_at: Option<u64>,
     /// The server search still running: its sequence number (its
     /// `ServerSearch` carries it; callers may reuse a request id), request
     /// id, query and task.
@@ -646,6 +649,7 @@ impl Actor {
             lyrics_inflight: HashMap::new(),
             lyrics_generation: 0,
             lyrics_failed: HashMap::new(),
+            lyrics_cleared_at: None,
             server_search: None,
             server_search_seq: 0,
             media_art_pending: None,
@@ -833,8 +837,23 @@ impl Actor {
                 lyrics,
                 announce,
                 failed,
+                refresh,
+                same,
+                forced,
                 generation,
-            } => self.on_lyrics_fetched(server_id, track_id, lyrics, announce, failed, generation),
+            } => self.on_lyrics_fetched(
+                server_id,
+                track_id,
+                lyrics,
+                super::handlers::library::LyricsOutcome {
+                    announce,
+                    failed,
+                    refresh,
+                    same,
+                    forced,
+                },
+                generation,
+            ),
             Internal::ExternalInfoRefreshed { server_id, id } => {
                 self.on_external_info_refreshed(server_id, id)
             }

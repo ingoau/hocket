@@ -930,7 +930,9 @@ impl Provider for YtmProvider {
             let Some(browse) = browse else {
                 return Ok(vec![]);
             };
-            let l = self.browse_cached(&browse).await?;
+            // The lyrics page itself is not reused: the core caches lyrics,
+            // and asks here only to refresh or refetch them.
+            let l = self.it.browse(&browse, None).await?;
             Ok(parse_lyrics(&l)
                 .map(|(text, _)| vec![to_lyrics(&text)])
                 .unwrap_or_default())

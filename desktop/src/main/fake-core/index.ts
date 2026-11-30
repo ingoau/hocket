@@ -731,6 +731,12 @@ export class FakeCore implements CoreHandle {
       case "fetchLyrics":
         this.emitLyrics(cmd.data.track_id);
         return;
+      case "clearLyricsCache":
+        // Fake lyrics are made up on the spot (offsets are settings, kept): nothing cached to drop.
+        // Like the core: shells drop what they hold, then the playing track's arrive again.
+        this.emit({ type: "lyricsCacheCleared" });
+        if (this.cur()) this.emitLyrics(this.cur()!.track.id);
+        return;
       case "setSetting":
         // Like the core's validator: menu.overrides must be an object of tiers.
         if (cmd.data.key === "menu.overrides" && !overridesValid(parseOrUndefined(cmd.data.value))) return;

@@ -155,3 +155,19 @@ describe("FakeCore queue", () => {
     expect(v.historyCount).toBe(2);
   });
 });
+
+describe("FakeCore lyrics", () => {
+  it("clearing the lyrics cache tells shells, then sends the playing track's lyrics again", () => {
+    const lib = (core as unknown as { lib: { tracks: { id: string }[] } }).lib;
+    const id = lib.tracks[0]!.id;
+    core.dispatch({ type: "playTracks", data: { tracks: refs([id]), start_index: 0, label: "A", shuffle: false } });
+    const seen: string[] = [];
+    const off = core.onEvent((e) => {
+      if (e.type === "lyricsCacheCleared") seen.push(e.type);
+      if (e.type === "lyricsChanged") seen.push(`${e.type}:${e.data.track_id}`);
+    });
+    core.dispatch({ type: "clearLyricsCache" });
+    off();
+    expect(seen).toEqual(["lyricsCacheCleared", `lyricsChanged:${id}`]);
+  });
+});

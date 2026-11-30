@@ -249,6 +249,9 @@ export function reduce(state: CoreState, e: Event): CoreState {
       return { ...state, resumeOffer: e.data.offer };
     case "lyricsChanged":
       return { ...state, lyrics: { trackId: e.data.track_id, lyrics: e.data.lyrics } };
+    case "lyricsCacheCleared":
+      // What we hold is stale; the playing track's follow in a lyricsChanged.
+      return { ...state, lyrics: undefined };
     case "pinsChanged":
       return { ...state, pins: e.data.pins };
     case "storageChanged":

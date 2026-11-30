@@ -1103,6 +1103,12 @@ class FakeCore(
             }
             is Command.SetExternalLyricsEnabled -> { externalLyrics = c.data.enabled; setSetting(SettingKeys.LYRICS_EXTERNAL_ENABLED, c.data.enabled.toString()) }
             is Command.FetchLyrics -> emit(Event.LyricsChanged(EventLyricsChangedInner(c.data.track_id, lyricsFor(c.data.track_id))))
+            // The fake caches nothing (its lyrics are the library's): like the core, it announces the
+            // clear and fetches the playing track's again.
+            Command.ClearLyricsCache -> {
+                emit(Event.LyricsCacheCleared)
+                current?.trackId?.let { emit(Event.LyricsChanged(EventLyricsChangedInner(it, lyricsFor(it)))) }
+            }
 
             is Command.SetSetting -> setSetting(c.data.key, c.data.value)
             is Command.ResetSetting -> settings[c.data.key]?.let { setSetting(c.data.key, defaults[c.data.key] ?: it.value) }
