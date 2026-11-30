@@ -13,6 +13,8 @@ import app.hocket.core.api.EventAccountChangedInner
 import app.hocket.core.api.EventSnapshotInner
 import app.hocket.core.api.EventStartedInner
 import app.hocket.core.api.EventYtmSignInExpiredInner
+import app.hocket.core.api.EventYtmSignInFailedInner
+import app.hocket.core.api.EventYtmSignedInInner
 import app.hocket.core.api.Query
 import app.hocket.core.api.QueryResult
 import app.hocket.core.api.ServerCapabilities
@@ -112,6 +114,8 @@ class CoreHostReplayTest {
         return AccountInfo("UCme", AccountKind.YoutubeMusic, "ytm", YtmLogin.URL, "Test User", "YouTube Music (Test User)", features, caps, null, reachable = true)
     }
 
+    private fun signedIn(account: AccountInfo) = Event.YtmSignedIn(EventYtmSignedInInner(account.id))
+
     private val bob = ServerCredential("https://other.example.net", "bob", "pw", null)
 
     @Test
@@ -121,6 +125,8 @@ class CoreHostReplayTest {
         CoreHost.ytmLogin(core::dispatch, "SAPISID=abc")
         assertTrue("not stored before the core accepts it", store.keys().isEmpty())
         core.emit(accountChanged(ytm()))
+        assertTrue("an account update alone doesn't store it", store.keys().isEmpty())
+        core.emit(signedIn(ytm()))
         assertEquals(listOf(YtmLogin.KEY), store.keys())
         // The next core start replays it with its cookies.
         replay?.cancel()
@@ -144,6 +150,7 @@ class CoreHostReplayTest {
         assertNull("anonymous: replayed without cookies", (core.signIns.single() as AccountSetup.YoutubeMusic).data.cookies)
         CoreHost.ytmLogin(core::dispatch, "SAPISID=abc")
         core.emit(accountChanged(ytm()))
+        core.emit(signedIn(ytm()))
         assertEquals("SAPISID=abc", store.get(YtmLogin.URL, YtmLogin.USER)?.password)
     }
 
@@ -303,6 +310,7 @@ class CoreHostReplayTest {
         assertFalse(CoreHost.hasLogin(ytm(), CoreHost.logins.value))
         CoreHost.ytmLogin(core::dispatch, "SAPISID=abc")
         core.emit(accountChanged(ytm()))
+        core.emit(signedIn(ytm()))
         assertTrue("a channel id account is logged in through YtmLogin.KEY", CoreHost.hasLogin(ytm(), CoreHost.logins.value))
         assertTrue(CoreHost.hasLogin(ytm().copy(id = AccountIds.YTM_ANON), emptySet()))
         assertTrue("YouTube Music has no version floor", CoreHost.meetsFloor(ytm().copy(capabilities = caps.copy(meetsFloor = false))))
@@ -353,5 +361,22 @@ class CoreHostReplayTest {
         assertFalse("anonymous has nothing to read", CoreHost.needsRelogin(ytm().copy(id = AccountIds.YTM_ANON), unreadable))
         assertTrue(CoreHost.needsRelogin(server(), setOf(server().id)))
         assertFalse(CoreHost.needsRelogin(server(), unreadable))
+    }
+
+    @Test
+    fun aYouTubeMusicSignInTheCoreRefusesIsNeverStored() = runBlocking {
+        startReplay()
+        core.emit(started(ytm()))
+        val signedInBefore = YtmLogin.credential("SAPISID=first")
+        store.save(signedInBefore)
+        // Another Google account's cookies: the core's account update shows the account already
+        // signed in, unchanged, then refuses the new cookies.
+        CoreHost.ytmLogin(core::dispatch, "SAPISID=other")
+        core.emit(accountChanged(ytm()))
+        core.emit(Event.YtmSignInFailed(EventYtmSignInFailedInner("You're signed in to another account. Log out first.")))
+        assertEquals("the first sign-in stays", "SAPISID=first", store.get(YtmLogin.URL, YtmLogin.USER)?.password)
+        // A late YtmSignedIn for something else doesn't store the dropped cookies either.
+        core.emit(signedIn(ytm()))
+        assertEquals("SAPISID=first", store.get(YtmLogin.URL, YtmLogin.USER)?.password)
     }
 }

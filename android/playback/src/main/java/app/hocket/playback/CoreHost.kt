@@ -270,7 +270,8 @@ object CoreHost {
      * first"). The core emits `Started` once per instance (`RequestSnapshot` and `SignOut` re-emit
      * everything as `Snapshot`); should a second `Started` ever arrive it is not replayed either.
      * `AccountChanged` prunes logins of any other account (all of them once signed out) and
-     * confirms a pending setup login (saved only once the account is reachable with it);
+     * confirms a pending server login (saved only once the account is reachable with it), `YtmSignedIn`
+     * a pending YouTube Music one;
      * `Error{auth}` drops a pending login, or removes the stored one the server now refuses.
      *
      * Events are collected in the caller's context; the ones acted on are handled in [work] (the
@@ -314,7 +315,10 @@ object CoreHost {
                 is Event.AccountChanged -> {
                     val account = event.data.account
                     lastAccount = account
-                    pendingLogin?.let { p ->
+                    // A server login is confirmed here; YouTube Music's only by its YtmSignedIn (an
+                    // account update alone could be the account already signed in, unchanged, while
+                    // the core refuses these cookies).
+                    pendingLogin?.takeUnless(YtmLogin::isYtm)?.let { p ->
                         if (account != null && account.reachable && matches(account, p)) {
                             store.save(p)
                             pendingLogin = null
@@ -338,6 +342,12 @@ object CoreHost {
                         refreshLogins(store)
                     }
                 }
+                // The core checked these cookies (or none) and is signed in with them: kept from now on.
+                is Event.YtmSignedIn -> pendingLogin?.takeIf(YtmLogin::isYtm)?.let { p ->
+                    store.save(p)
+                    pendingLogin = null
+                    refreshLogins(store)
+                }
                 // The core dropped a YouTube Music sign-in, or a new one didn't go through: a sign-in
                 // still held for it is void too.
                 is Event.YtmSignInExpired, is Event.YtmSignInFailed -> if (pendingLogin?.let { YtmLogin.isYtm(it) } == true) pendingLogin = null
@@ -353,7 +363,7 @@ object CoreHost {
 
     /** The events [replayCredentials] handles; everything else is skipped without leaving the collector's thread. */
     private fun replayActsOn(event: Event): Boolean = when (event) {
-        is Event.Started, is Event.Snapshot, is Event.AccountChanged, is Event.YtmSignInExpired, is Event.YtmSignInFailed -> true
+        is Event.Started, is Event.Snapshot, is Event.AccountChanged, is Event.YtmSignedIn, is Event.YtmSignInExpired, is Event.YtmSignInFailed -> true
         is Event.Error -> event.data.kind == ErrorKind.Auth
         else -> false
     }
@@ -430,8 +440,8 @@ object CoreHost {
 
     /**
      * YouTube Music on this device: signed in with [cookies] from the sign-in WebView, or anonymous
-     * (null). Held like a Navidrome login until the core lists a YouTube Music account, then kept
-     * under one fixed key (its account id, a channel id, is only known once the core checked it).
+     * (null). Held until the core's `YtmSignedIn` (dropped on `YtmSignInFailed` or a refusal), then
+     * kept under one fixed key (its account id, a channel id, is only known once the core checked it).
      */
     fun ytmLogin(dispatch: (Command) -> Unit, cookies: String?) {
         pendingLogin = YtmLogin.credential(cookies)
