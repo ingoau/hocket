@@ -47,27 +47,22 @@ class ServerSetupFlowTest {
     }
 
     @Test
-    fun anOutsidePairingLinkAsksBeforePairing() {
+    fun aJoinLinkOpenedDuringSetupSetsTheCoordinatorAndSetupHasNoPairing() {
         val core = TestCore(startWithServer = false, startPlaying = false)
         compose.setThemedContent(core) { AppRoot(core.client) }
         core.start()
         compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.start") == 1 }
+        // No "I use Hocket on another device" card any more.
+        assertEquals(0, compose.onAllNodesWithTagCount("setup.device"))
         try {
-            app.hocket.AppLinks.openPair("hocket://pair?v=1&invite=abc")
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("pair.prompt") == 1 }
-            // Nothing is dispatched yet: setup is still on its welcome.
+            app.hocket.AppLinks.openCoordinator(app.hocket.ui.screens.settings.JoinLink("wss://c.example/ws", "ab".repeat(32)))
+            compose.waitUntil(5_000) { core.client.connection.value.joinKey == true }
+            assertEquals("wss://c.example/ws", core.client.connection.value.coordinatorUrl)
+            assertEquals(null, app.hocket.AppLinks.coordinator.value)
+            // Setup carries on where it was.
             compose.onNodeWithTag("setup.start").assertIsDisplayed()
-            compose.onNodeWithTag("pair.prompt.cancel").performClick()
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("pair.prompt") == 0 }
-            assertEquals(null, app.hocket.AppLinks.pair.value)
-            compose.onNodeWithTag("setup.start").assertIsDisplayed()
-            // Pair goes on to the device form.
-            app.hocket.AppLinks.openPair("hocket://pair?v=1&invite=abc")
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("pair.prompt") == 1 }
-            compose.onNodeWithTag("pair.prompt.confirm").performClick()
-            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.start") == 0 }
         } finally {
-            app.hocket.AppLinks.pair.value?.let(app.hocket.AppLinks::consumePair)
+            app.hocket.AppLinks.coordinator.value?.let(app.hocket.AppLinks::consumeCoordinator)
         }
     }
 

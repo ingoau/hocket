@@ -49,19 +49,6 @@ class CoreClientTest {
     }
 
     @Test
-    fun aNewPairingInviteNeverShowsThePreviousOne() = runTest {
-        val core = FakeCore(seed = 3, timers = false, now = { clock }, dispatcher = Dispatchers.Unconfined)
-        val client = CoreClient(core, backgroundScope, now = { clock })
-        runCurrent()
-        client.onEvent(Event.PairingInvite(EventPairingInviteInner("hocket://pair?old", 1.0)))
-        client.createPairingInvite()
-        assertTrue(client.pairingInvite.value?.link != "hocket://pair?old")
-        client.onEvent(Event.PairingInvite(EventPairingInviteInner("hocket://pair?new", 2.0)))
-        client.onEvent(Event.PairingFailed(EventPairingFailedInner("no network")))
-        assertEquals(null, client.pairingInvite.value)
-    }
-
-    @Test
     fun reportUploadFollowsTheCoresEvents() = runTest {
         val core = FakeCore(seed = 3, timers = false, now = { clock }, dispatcher = Dispatchers.Unconfined)
         val client = CoreClient(core, backgroundScope, now = { clock })
@@ -126,30 +113,29 @@ class CoreClientTest {
     }
 
     @Test
-    fun theCoordinatorsYouTubeMusicStatusFollowsItsSignInAndOut() = runTest {
+    fun aJoinLinkSetsTheCoordinatorAndItsKeyAndANewAddressForgetsTheKey() = runTest {
         val core = FakeCore(seed = 3, timers = false, now = { clock }, dispatcher = Dispatchers.Unconfined)
         val client = CoreClient(core, backgroundScope, now = { clock })
         runCurrent()
-        assertEquals(null, client.coordinatorYtm.value)
-        // Not the owner: nothing to show, nothing answered.
-        client.dispatch(Command.CoordinatorYtmStatus)
+        assertEquals(false, client.connection.value.joinKey)
+        client.dispatch(Command.SetCoordinatorJoin(CommandSetCoordinatorJoinInner("wss://c.example/ws", "ab".repeat(32))))
         runCurrent()
-        assertEquals(null, client.coordinatorYtm.value)
-        client.dispatch(Command.ClaimCoordinator(CommandClaimCoordinatorInner("wss://c.example/ws", "CODE")))
-        client.dispatch(Command.CoordinatorYtmStatus)
+        assertEquals("wss://c.example/ws", client.connection.value.coordinatorUrl)
+        assertEquals(true, client.connection.value.joinKey)
+        // The same address keeps the key; forgetting it keeps the address.
+        client.dispatch(Commands.setCoordinatorUrl("wss://c.example/ws"))
         runCurrent()
-        assertEquals(EventCoordinatorYtmStatusInner(enabled = true, signed_in = false), client.coordinatorYtm.value)
-        // A fresh session signs it in; a jar without one is refused and changes nothing.
-        client.dispatch(Command.SignCoordinatorInToYoutubeMusic(CommandSignCoordinatorInToYoutubeMusicInner("PREF=x")))
+        assertEquals(true, client.connection.value.joinKey)
+        client.dispatch(Command.SetCoordinatorJoin(CommandSetCoordinatorJoinInner("wss://c.example/ws", null)))
         runCurrent()
-        assertEquals(false, client.coordinatorYtm.value?.signed_in)
-        assertNotNull(client.coordinatorYtm.value?.error)
-        client.dispatch(Command.SignCoordinatorInToYoutubeMusic(CommandSignCoordinatorInToYoutubeMusicInner("SID=a; SAPISID=b")))
+        assertEquals("wss://c.example/ws", client.connection.value.coordinatorUrl)
+        assertEquals(false, client.connection.value.joinKey)
+        // Another address forgets it.
+        client.dispatch(Command.SetCoordinatorJoin(CommandSetCoordinatorJoinInner("wss://c.example/ws", "cd".repeat(32))))
+        client.dispatch(Commands.setCoordinatorUrl("wss://other.example/ws"))
         runCurrent()
-        assertEquals(EventCoordinatorYtmStatusInner(enabled = true, signed_in = true, account = FakeCore.FAKE_COORDINATOR_YTM_ACCOUNT), client.coordinatorYtm.value)
-        client.dispatch(Command.SignCoordinatorInToYoutubeMusic(CommandSignCoordinatorInToYoutubeMusicInner(null)))
-        runCurrent()
-        assertEquals(EventCoordinatorYtmStatusInner(enabled = true, signed_in = false), client.coordinatorYtm.value)
+        assertEquals("wss://other.example/ws", client.connection.value.coordinatorUrl)
+        assertEquals(false, client.connection.value.joinKey)
     }
 
     @Test

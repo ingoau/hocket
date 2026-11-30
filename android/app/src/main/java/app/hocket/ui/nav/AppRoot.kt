@@ -134,6 +134,7 @@ import app.hocket.ui.screens.settings.PebbleSettingsScreen
 import app.hocket.ui.screens.settings.PlaybackSettingsScreen
 import app.hocket.ui.screens.settings.AudioSettingsScreen
 import app.hocket.ui.screens.settings.ConnectSettingsScreen
+import app.hocket.ui.screens.settings.CoordinatorLinkCollector
 import app.hocket.ui.screens.settings.CustomiseSettingsScreen
 import app.hocket.ui.screens.settings.SettingsScreen
 import app.hocket.ui.screens.settings.TranscodingSettingsScreen
@@ -178,6 +179,7 @@ fun AppRoot(
         val snackbarScope = rememberCoroutineScope()
         val appSnackbar = remember(snackbar, snackbarScope) { app.hocket.ui.components.AppSnackbar(snackbar, snackbarScope) }
         ToastCollector(snackbar)
+        CoordinatorLinkCollector(snackbar)
         val fakeBanner = BuildConfig.DEBUG && client.kind == CoreKind.Fake && LocalFakeCoreBanner.current
         // Set when the setup form signs in: setup stays up for the server's summary until Continue.
         var holdSetup by rememberSaveable { mutableStateOf(false) }
@@ -473,8 +475,6 @@ private fun MainShell(snackbar: SnackbarHostState) {
     val client = LocalCoreClient.current
     val nowPlaying = client.nowPlaying.collectAsStateWithLifecycle()
     val playerVisible by remember { derivedStateOf { nowPlaying.value != null } }
-    // Another device's pairing link or a coordinator claim, opened while this one is set up: asked first.
-    IdentityLinkPrompts(snackbar)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // The phone's bar: the compact floating pill, or the standard full-width bar.
         val floatingBar = setting(SettingKeys.DISPLAY_FLOATING_NAV_BAR).bool ?: true
@@ -544,7 +544,6 @@ private fun MainShell(snackbar: SnackbarHostState) {
             var accountOpen by rememberSaveable { mutableStateOf(false) }
             var editorOpen by rememberSaveable { mutableStateOf(false) }
             var devicesOpen by rememberSaveable { mutableStateOf(false) }
-            var setUpDeviceOpen by rememberSaveable { mutableStateOf(false) }
             // The phone navigation bar's height (including the edge-to-edge navigation-bar inset), so
             // the content column ends above it and the sheet's collapsed anchor sits on it. Known from
             // the first frame (fixed height + inset); the measurement only corrects it when it differs.
@@ -930,7 +929,6 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     onSettings = { accountOpen = false; nav.navigate(Route.Settings) { launchSingleTop = true } },
                     onStats = { accountOpen = false; go(NavItem.Stats) },
                     onDevices = { accountOpen = false; devicesOpen = true },
-                    onSetUpDevice = { accountOpen = false; setUpDeviceOpen = true },
                     onPlace = { accountOpen = false; go(it) },
                     onEditBar = { accountOpen = false; editorOpen = true },
                     onDismiss = { accountOpen = false },
@@ -938,7 +936,6 @@ private fun MainShell(snackbar: SnackbarHostState) {
             }
             if (editorOpen) BottomBarEditorSheet(onDismiss = { editorOpen = false })
             if (devicesOpen) app.hocket.ui.player.HandoffSheet(onDismiss = { devicesOpen = false })
-            if (setUpDeviceOpen) PairDeviceSheet(onDismiss = { setUpDeviceOpen = false })
             }
         }
     }

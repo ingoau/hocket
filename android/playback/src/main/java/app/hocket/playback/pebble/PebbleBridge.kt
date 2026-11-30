@@ -149,7 +149,7 @@ class PebbleBridge(
     private var network: NetworkState? = null
     /** The device holding the transport lease, and this one: offline, only songs played here are refused. */
     private var leaseOwner: String? = null
-    private var selfDeviceId = ""
+    private val selfDeviceId: String get() = devices.firstOrNull { it.isSelf }?.id.orEmpty()
     /** Queue entries sent to the watch by row id, so a row past the core's window still acts. */
     private val servedQueue = object : LinkedHashMap<String, QueueEntry>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, QueueEntry>?) = size > SERVED_QUEUE_MAX
@@ -186,7 +186,6 @@ class PebbleBridge(
             is Event.TransportChanged -> { volumeKnown = event.data.transport.volumeDevice != null; leaseOwner = event.data.transport.lease.owner }
             is Event.AccountChanged -> account = event.data.account
             is Event.NetworkChanged -> network = event.data.network
-            is Event.IdentityChanged -> selfDeviceId = event.data.identity.deviceId
             is Event.ResumeOfferChanged -> { resumeOffer = event.data.offer; nowDirty = true; pushNowSoon() }
             is Event.ConnectionChanged -> clockOffsetMs = event.data.state.clockOffsetMs
             is Event.SettingChanged -> {
@@ -209,7 +208,6 @@ class PebbleBridge(
         leaseOwner = snapshot.transport.lease.owner
         account = snapshot.account
         network = snapshot.network
-        selfDeviceId = snapshot.identity.deviceId
         snapshot.settings.forEach { settings[it.key] = it.value }
         settingsLoaded = true
         if (open) scope.launch { sendSettings() }

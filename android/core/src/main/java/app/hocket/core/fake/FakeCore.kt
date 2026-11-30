@@ -117,7 +117,7 @@ class FakeCore(
     private var batterySaver = Saver.OFF
     private var started = false
     private var syncProgress: SyncProgress? = null
-    private var connection = ConnectionState(ConnectionTier.Lan, true, null, 0.0, 12.0, 2u, null)
+    private var connection = ConnectionState(ConnectionTier.Lan, true, null, joinKey = false, clockOffsetMs = 0.0, roundTripMs = 12.0, peerCount = 2u, error = null)
     private val devices = ArrayList<DeviceInfo>()
     private var pickerOpen = false
     private var resumeOffer: ResumeOffer? = null
@@ -388,21 +388,8 @@ class FakeCore(
         account = account, session = sessionDocument(), queue = queueView(), transport = transport(), connection = connection,
         devices = devices.toList(), jobs = jobs.toList(), problems = problems.toList(), undo = undoState(), settings = settings.values.toList(),
         audio = audio, mediaSession = mediaSessionState(), resumeOffer = resumeOffer, sleepTimer = sleepTimer, network = network,
-        batterySaver = batterySaver, syncProgress = syncProgress, identity = identity,
+        batterySaver = batterySaver, syncProgress = syncProgress,
     )
-
-    // -- identity: one device, enough for the pairing and devices screens -------------------------
-    private fun freshIdentity() = IdentityInfo("fake-identity", deviceId, listOf(IdentityDevice(deviceId, "This phone", true, now())), removed = false, credentialSync = false)
-    private var identity: IdentityInfo = freshIdentity()
-    private val coordinatorInvites = mutableListOf<CoordinatorInviteInfo>()
-    private fun emitIdentity() = emit(Event.IdentityChanged(EventIdentityChangedInner(identity)))
-    private var coordinatorYtmAccount: String? = null
-
-    private fun emitCoordinatorYtm(error: String? = null) = emit(
-        Event.CoordinatorYtmStatus(EventCoordinatorYtmStatusInner(enabled = true, signed_in = coordinatorYtmAccount != null, account = coordinatorYtmAccount, error = error)),
-    )
-
-    private fun emitInvites(created: String? = null) = emit(Event.CoordinatorInvites(EventCoordinatorInvitesInner(coordinatorInvites.toList(), created)))
 
     private fun sessionDocument() = SessionDocument(1u, "fake-session", "$serverId:ada", revision, now(), context, history.toList(), current,
         upcoming.toList(), shuffle, repeat, autoplay, transport(), shownSaved(), null)
@@ -1128,9 +1115,18 @@ class FakeCore(
             is Command.SetOutputDevice -> { audio = audio.copy(outputDevice = c.data.id); emit(Event.AudioSettingsChanged(EventAudioSettingsChangedInner(audio))) }
             Command.RefreshOutputDevices -> emit(Event.OutputDevicesChanged(EventOutputDevicesChangedInner(listOf(OutputDevice("default", "Phone speaker", true), OutputDevice("bt", "Headphones", false)))))
 
+            // As the core: a different address forgets the join key (it belongs to the old coordinator).
             is Command.SetCoordinatorUrl -> {
                 setSetting(SettingKeys.CONNECT_COORDINATOR_URL, c.data.url?.let { "\"$it\"" } ?: "null")
-                connection = connection.copy(coordinatorUrl = c.data.url, tier = if (c.data.url != null) ConnectionTier.Coordinator else ConnectionTier.Lan)
+                val keep = connection.joinKey == true && c.data.url == connection.coordinatorUrl
+                connection = connection.copy(coordinatorUrl = c.data.url, joinKey = keep, tier = if (c.data.url != null) ConnectionTier.Coordinator else ConnectionTier.Lan)
+                emit(Event.ConnectionChanged(EventConnectionChangedInner(connection)))
+            }
+            // A join link: this coordinator and its key (none keeps the address and forgets the key).
+            is Command.SetCoordinatorJoin -> {
+                val url = c.data.url.trim()
+                setSetting(SettingKeys.CONNECT_COORDINATOR_URL, "\"$url\"")
+                connection = connection.copy(coordinatorUrl = url, joinKey = c.data.join_key != null, tier = ConnectionTier.Coordinator)
                 emit(Event.ConnectionChanged(EventConnectionChangedInner(connection)))
             }
             // As the core: nothing to connect to without an address.
@@ -1221,47 +1217,7 @@ class FakeCore(
                 ?: emit(Event.Error(EventErrorInner(ErrorKind.Internal, "${c.data.id} can't be ${c.data.tier.string}", null)))
             is Command.SetSelection -> { selection = c.data.target }
             is Command.Touch -> Unit
-            Command.CreatePairingInvite -> emit(Event.PairingInvite(EventPairingInviteInner("hocket://pair?d=ZmFrZS1wYWlyaW5nLWludml0ZQ", now() + 600_000.0)))
-            is Command.PairWithInvite -> emit(Event.PairingFinished(EventPairingFinishedInner(emptyList())))
-            is Command.RemoveDevice -> {
-                identity = if (c.data.device_id == deviceId) freshIdentity() else identity.copy(devices = identity.devices.filter { it.id != c.data.device_id })
-                emitIdentity()
-            }
-            Command.ResetIdentity -> { identity = freshIdentity(); emitIdentity() }
-            is Command.SetCredentialSync -> { identity = identity.copy(credentialSync = c.data.on); emitIdentity() }
-            is Command.ClaimCoordinator, is Command.RedeemCoordinatorInvite -> {
-                val owner = c is Command.ClaimCoordinator
-                val url = (c as? Command.ClaimCoordinator)?.data?.url ?: (c as Command.RedeemCoordinatorInvite).data.url
-                val shown = url.ifBlank { "wss://coordinator.example/ws" }
-                identity = identity.copy(coordinator = CoordinatorInfo(shown, owner, identity.credentialSync))
-                emitIdentity()
-                // As the core does: the pinned coordinator becomes the one to connect to, and it connects.
-                setSetting(SettingKeys.CONNECT_COORDINATOR_URL, "\"$shown\"")
-                connection = connection.copy(coordinatorUrl = shown, connected = true, tier = ConnectionTier.Coordinator, error = null, roundTripMs = 48.0)
-                emit(Event.ConnectionChanged(EventConnectionChangedInner(connection)))
-                emit(Event.CoordinatorJoined(EventCoordinatorJoinedInner(shown, owner)))
-            }
-            Command.CreateCoordinatorInvite -> {
-                val code = "FAKE-" + (coordinatorInvites.size + 1).toString().padStart(4, '0')
-                coordinatorInvites += CoordinatorInviteInfo(code, now(), now() + 7 * 86_400_000.0, false)
-                emitInvites(code)
-            }
-            is Command.RevokeCoordinatorInvite -> { coordinatorInvites.removeAll { it.code == c.data.code }; emitInvites() }
             is Command.YtmJsAnswer -> Unit
-            Command.ListCoordinatorInvites -> emitInvites()
-            // The coordinator's YouTube Music analysis, as an owned coordinator with --analysis-ytm
-            // answers: a session with SAPISID signs it in as "Coordinator Account", anything else is
-            // refused, none signs it out.
-            is Command.SignCoordinatorInToYoutubeMusic -> {
-                val cookies = c.data.cookies
-                when {
-                    identity.coordinator == null -> emit(Event.CoordinatorFailed(EventCoordinatorFailedInner("No coordinator: claim one first.")))
-                    cookies == null -> { coordinatorYtmAccount = null; emitCoordinatorYtm() }
-                    "SAPISID=" in cookies -> { coordinatorYtmAccount = FAKE_COORDINATOR_YTM_ACCOUNT; emitCoordinatorYtm() }
-                    else -> emitCoordinatorYtm(error = "that isn't a signed-in YouTube session")
-                }
-            }
-            Command.CoordinatorYtmStatus -> if (identity.coordinator?.owner == true) emitCoordinatorYtm()
         }
     }
 
@@ -2103,7 +2059,6 @@ class FakeCore(
         Query.ReportUpload -> QueryResult.ReportUpload(reportUpload)
         is Query.ConfigDocument -> QueryResult.Text(configDocument(q.data.include_secrets))
         Query.SetupSettings -> QueryResult.Text(setupSettings())
-        Query.Identity -> QueryResult.Identity(identity)
         is Query.CreateShare -> QueryResult.Share(q.data.ids.filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }?.let { CreatedShare("https://navidrome.example/share/${it.joinToString("-")}") })
         is Query.ExportAudio -> QueryResult.AudioFile(null)
         is Query.SongLink -> QueryResult.SongLink(
@@ -2205,8 +2160,6 @@ class FakeCore(
     }
 
     companion object {
-        /** The account the fake coordinator's YouTube Music analysis is signed in as. */
-        const val FAKE_COORDINATOR_YTM_ACCOUNT = "Coordinator Account"
         private const val ANON_YTM = "ytm:anon"
         /** Rows the queue view carries on each side of the pointer, as the core's `QUEUE_VIEW_BEFORE` / `_AFTER`. */
         const val QUEUE_VIEW_SIDE = 100

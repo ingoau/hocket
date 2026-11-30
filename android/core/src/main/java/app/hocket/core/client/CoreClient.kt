@@ -109,24 +109,6 @@ class CoreClient(
     val connection: StateFlow<ConnectionState> = _connection.asStateFlow()
     private val _devices = MutableStateFlow<List<DeviceInfo>>(emptyList())
     val devices: StateFlow<List<DeviceInfo>> = _devices.asStateFlow()
-    private val _identity = MutableStateFlow(IdentityInfo(id = "", deviceId = "", devices = emptyList(), removed = false, credentialSync = false))
-    /** This device's Hocket identity: its devices, credential sync, the coordinator. */
-    val identity: StateFlow<IdentityInfo> = _identity.asStateFlow()
-    private val _pairingInvite = MutableStateFlow<EventPairingInviteInner?>(null)
-    /** The pairing invite this device shows (Add a device), until it is used or replaced. */
-    val pairingInvite: StateFlow<EventPairingInviteInner?> = _pairingInvite.asStateFlow()
-    private val _coordinatorInvites = MutableStateFlow<EventCoordinatorInvitesInner?>(null)
-    /** The coordinator's invites (owner only), with the code just made. */
-    val coordinatorInvites: StateFlow<EventCoordinatorInvitesInner?> = _coordinatorInvites.asStateFlow()
-    private val _coordinatorYtm = MutableStateFlow<EventCoordinatorYtmStatusInner?>(null)
-    /** The coordinator's YouTube Music analysis (owner only), once asked: on, signed in as, a refusal. */
-    val coordinatorYtm: StateFlow<EventCoordinatorYtmStatusInner?> = _coordinatorYtm.asStateFlow()
-    private val _identityEvents = MutableSharedFlow<Event>(extraBufferCapacity = 8)
-    /**
-     * Pairing and coordinator answers as they arrive: `DevicePaired`, `PairingFinished`,
-     * `PairingFailed`, `CredentialsSynced`, `CoordinatorJoined`, `CoordinatorFailed`.
-     */
-    val identityEvents: SharedFlow<Event> = _identityEvents.asSharedFlow()
     private val _handoff = MutableStateFlow(HandoffPicker())
     val handoffPicker: StateFlow<HandoffPicker> = _handoff.asStateFlow()
     private val _jobs = MutableStateFlow<List<Job>>(emptyList())
@@ -488,12 +470,6 @@ class CoreClient(
 
     fun dispatch(command: Command) = core.dispatch(command)
 
-    /** Asks for a new pairing invite; the previous one is gone until it arrives (never shown again). */
-    fun createPairingInvite() {
-        _pairingInvite.value = null
-        core.dispatch(Command.CreatePairingInvite)
-    }
-
     /** Saves a report on the coordinator (`docs/reports.md`); progress arrives on [reportUpload]. */
     fun startReportUpload(note: String, bundle: String, attachments: List<ReportAttachment>) =
         dispatch(Command.StartReportUpload(CommandStartReportUploadInner(note, bundle, attachments)))
@@ -624,7 +600,6 @@ class CoreClient(
 
     fun applySnapshot(s: Snapshot) {
         _account.value = s.account
-        _identity.value = s.identity
         _session.value = s.session
         setQueue(s.queue)
         clockTransport = s.transport
@@ -653,15 +628,6 @@ class CoreClient(
             is Event.Started -> { applySnapshot(event.data.snapshot); refreshReportUpload(); refreshStash(); refreshSnoozes() }
             is Event.Snapshot -> { applySnapshot(event.data.snapshot); refreshReportUpload(); refreshStash(); refreshSnoozes() }
             is Event.AccountChanged -> _account.value = event.data.account
-            is Event.IdentityChanged -> _identity.value = event.data.identity
-            is Event.PairingInvite -> _pairingInvite.value = event.data
-            is Event.CoordinatorInvites -> _coordinatorInvites.value = event.data
-            is Event.CoordinatorYtmStatus -> _coordinatorYtm.value = event.data
-            is Event.DevicePaired -> { _pairingInvite.value = null; _identityEvents.tryEmit(event) }
-            // A failed invite leaves no stale one up (a failed join has none to show either).
-            is Event.PairingFailed -> { _pairingInvite.value = null; _identityEvents.tryEmit(event) }
-            is Event.PairingFinished, is Event.CredentialsSynced,
-            is Event.CoordinatorJoined, is Event.CoordinatorFailed -> _identityEvents.tryEmit(event)
             is Event.SyncProgress -> _syncProgress.value = event.data.progress
             is Event.LibraryChanged -> {
                 val sid = event.data.server_id
@@ -833,7 +799,7 @@ class CoreClient(
         const val LIBRARY_LOG = 64
         fun emptyQueue() = QueueView(null, null, emptyList(), 0u, 0u, 0u, null, 0u, 0u, null, false, RepeatMode.Off, false)
         fun emptyTransport() = TransportState(TransportLease(null, 0u, 0.0), PositionStamp(0u, 0.0, 1.0, false), false, 0u, 1.0)
-        fun emptyConnection() = ConnectionState(ConnectionTier.Local, false, null, 0.0, null, 0u, null)
+        fun emptyConnection() = ConnectionState(ConnectionTier.Local, false, null, joinKey = false, clockOffsetMs = 0.0, roundTripMs = null, peerCount = 0u, error = null)
         fun emptyUndo() = UndoState(false, null, false, null, emptyList())
         fun emptyMediaSession() = MediaSessionState(null, false, PositionStamp(0u, 0.0, 1.0, false), false, RepeatMode.Off, 1.0, false, emptyList(), true)
         fun defaultAudioSettings() = AudioSettings(ReplayGainMode.Auto, 0.0, false, EqSettings(false, 0.0, emptyList(), null), true, null, false)

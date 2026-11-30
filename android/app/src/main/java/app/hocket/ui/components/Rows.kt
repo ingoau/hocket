@@ -176,14 +176,14 @@ fun effectivelyOffline(): Boolean = LocalCoreClient.current.network.collectAsSta
  * Whether a tap that plays [state] is refused here: offline, the song needs the network, and the
  * tap would play on this device. While another device plays (this one is a remote control) the
  * core forwards the tap over the LAN to a device that may well have it, so nothing is refused;
- * with the owner unknown (nobody playing, identity not loaded yet) the tap plays here.
+ * with the owner unknown (nobody playing, devices not loaded yet) the tap plays here.
  */
 @Composable
 fun unavailableOffline(state: OfflineState): Boolean {
     if (!effectivelyOffline() || playsOffline(state)) return false
     val client = LocalCoreClient.current
     val owner = client.transport.collectAsStateWithLifecycle().value.lease.owner
-    val self = client.identity.collectAsStateWithLifecycle().value.deviceId
+    val self = client.devices.collectAsStateWithLifecycle().value.firstOrNull { it.isSelf }?.id.orEmpty()
     return !(owner != null && self.isNotEmpty() && owner != self)
 }
 

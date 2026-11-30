@@ -325,14 +325,6 @@ object CoreHost {
                     if (replayed) store.retainOnly(account?.let(::loginKeys).orEmpty())
                     refreshLogins(store)
                 }
-                // Credential sync brought a password (the core already signed in): keep the one for
-                // this install's account as if typed here.
-                is Event.CredentialsSynced -> {
-                    event.data.credentials.map { c -> ServerCredential(c.url.trimEnd('/'), c.username, c.password, null) }
-                        .filter { c -> lastAccount.let { it == null || matches(it, c) } }
-                        .forEach(store::save)
-                    refreshLogins(store)
-                }
                 is Event.Error -> if (event.data.kind == ErrorKind.Auth) {
                     val pending = pendingLogin
                     val refused = refusedAccount(event.data.account_id, lastAccount)
@@ -360,7 +352,7 @@ object CoreHost {
 
     /** The events [replayCredentials] handles; everything else is skipped without leaving the collector's thread. */
     private fun replayActsOn(event: Event): Boolean = when (event) {
-        is Event.Started, is Event.Snapshot, is Event.AccountChanged, is Event.CredentialsSynced, is Event.YtmSignInExpired -> true
+        is Event.Started, is Event.Snapshot, is Event.AccountChanged, is Event.YtmSignInExpired -> true
         is Event.Error -> event.data.kind == ErrorKind.Auth
         else -> false
     }
