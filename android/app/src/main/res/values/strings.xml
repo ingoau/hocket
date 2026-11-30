@@ -151,7 +151,6 @@
     <string name="setup_relogin_notice">Your saved password could not be read from this device’s secure storage right now. Enter it again to continue; nothing has been deleted.</string>
     <string name="setup_ytm_relogin_notice">Your YouTube Music sign-in could not be read from this device’s secure storage right now. Sign in again to continue; nothing has been deleted.</string>
     <string name="setup_reauth_notice">Sign in to %1$s again to continue. Your library and downloads stay on this device.</string>
-    <string name="setup_ytm_refused">YouTube Music didn’t accept that sign-in. Try again.</string>
     <string name="cap_yes">available</string>
     <string name="cap_no">not available</string>
 

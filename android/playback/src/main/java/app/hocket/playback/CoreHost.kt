@@ -338,8 +338,9 @@ object CoreHost {
                         refreshLogins(store)
                     }
                 }
-                // The core dropped a YouTube Music sign-in: a sign-in still held for it is void too.
-                is Event.YtmSignInExpired -> if (pendingLogin?.let { YtmLogin.isYtm(it) } == true) pendingLogin = null
+                // The core dropped a YouTube Music sign-in, or a new one didn't go through: a sign-in
+                // still held for it is void too.
+                is Event.YtmSignInExpired, is Event.YtmSignInFailed -> if (pendingLogin?.let { YtmLogin.isYtm(it) } == true) pendingLogin = null
                 else -> Unit
             } }
         }
@@ -352,7 +353,7 @@ object CoreHost {
 
     /** The events [replayCredentials] handles; everything else is skipped without leaving the collector's thread. */
     private fun replayActsOn(event: Event): Boolean = when (event) {
-        is Event.Started, is Event.Snapshot, is Event.AccountChanged, is Event.YtmSignInExpired -> true
+        is Event.Started, is Event.Snapshot, is Event.AccountChanged, is Event.YtmSignInExpired, is Event.YtmSignInFailed -> true
         is Event.Error -> event.data.kind == ErrorKind.Auth
         else -> false
     }

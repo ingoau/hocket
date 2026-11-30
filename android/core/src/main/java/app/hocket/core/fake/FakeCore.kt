@@ -1534,12 +1534,24 @@ class FakeCore(
                     is AccountSetup.YoutubeMusic -> if (setup.data.cookies == null) ANON_YTM else null
                 }
                 emit(Event.Error(EventErrorInner(ErrorKind.Auth, message, null, tried)))
+                // Setup waits for a Google sign-in's answer.
+                if (setup is AccountSetup.YoutubeMusic && setup.data.cookies != null) emit(Event.YtmSignInFailed(EventYtmSignInFailedInner("You're signed in to another account. Log out first.")))
                 return
             }
         }
         when (setup) {
             is AccountSetup.Navidrome -> addServer(setup.data)
-            is AccountSetup.YoutubeMusic -> addYoutubeMusic(setup.data.cookies != null)
+            is AccountSetup.YoutubeMusic -> {
+                val cookies = setup.data.cookies
+                // As the core's `Cookies::parse`: a Google sign-in needs a YouTube session (SAPISID).
+                if (cookies != null && !hasYoutubeSession(cookies)) {
+                    val message = "That Google sign-in didn't include a YouTube session. Try signing in again."
+                    toast(message)
+                    emit(Event.YtmSignInFailed(EventYtmSignInFailedInner(message)))
+                    return
+                }
+                addYoutubeMusic(cookies != null)
+            }
         }
     }
 
@@ -2183,6 +2195,12 @@ class FakeCore(
         /** The core's automatic stream-cache budget on a roomy volume: min(2 GiB, 10% of the space). */
         const val AUTO_CACHE_BUDGET = 2.0 * 1024 * 1024 * 1024
         const val BUILTIN_AVAILABLE_OFFLINE = "builtin:available-offline"
+
+        /** Whether a cookie header holds a YouTube session, as the core's `Cookies::sapisid`: a non-empty `SAPISID` or `__Secure-3PAPISID`. */
+        fun hasYoutubeSession(cookies: String): Boolean = cookies.split(';').map { it.trim() }.any { part ->
+            val name = part.substringBefore('=', "")
+            (name == "SAPISID" || name == "__Secure-3PAPISID") && part.substringAfter('=').isNotEmpty()
+        }
 
         /** A join key as the core's `JoinKey::parse` takes it: 32 bytes in hex. */
         private val JOIN_KEY = Regex("[0-9a-fA-F]{64}")

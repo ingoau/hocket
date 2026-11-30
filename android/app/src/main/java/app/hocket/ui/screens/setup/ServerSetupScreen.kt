@@ -144,10 +144,11 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
             if (ytmBusy && a?.kind == app.hocket.core.api.AccountKind.YoutubeMusic) { ytmBusy = false; ytm = false }
         }
     }
-    // ...or failed: the core no longer accepts it (it toasts why).
+    // ...or didn't go through (Google refused it, YouTube Music unreachable, another account signed
+    // in): the core's words. They take the place of an error already shown for the same attempt.
     LaunchedEffect(client) {
-        client.ytmSignInExpired.collect {
-            if (ytmBusy) { ytmBusy = false; error = loginContext.getString(R.string.setup_ytm_refused) }
+        client.ytmSignInFailed.collect { message ->
+            if (ytmBusy || onYtmStep) { ytmBusy = false; ytmError = false; error = message }
         }
     }
     LaunchedEffect(existing) { if (existing != null) connecting = false }

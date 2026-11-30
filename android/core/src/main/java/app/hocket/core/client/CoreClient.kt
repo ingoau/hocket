@@ -183,9 +183,9 @@ class CoreClient(
      * same account (same id, same details) still answers here.
      */
     val accountUpdates: SharedFlow<AccountInfo?> = _accountUpdates.asSharedFlow()
-    private val _ytmSignInExpired = MutableSharedFlow<String>(extraBufferCapacity = 16)
-    /** `YtmSignInExpired`: the account id whose YouTube Music sign-in the core no longer accepts. */
-    val ytmSignInExpired: SharedFlow<String> = _ytmSignInExpired.asSharedFlow()
+    private val _ytmSignInFailed = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    /** `YtmSignInFailed`: a Google sign-in didn't go through; the core's words for setup to show. */
+    val ytmSignInFailed: SharedFlow<String> = _ytmSignInFailed.asSharedFlow()
     private val _libraryChanged = MutableSharedFlow<EventLibraryChangedInner>(extraBufferCapacity = 16)
     val libraryChanged: SharedFlow<EventLibraryChangedInner> = _libraryChanged.asSharedFlow()
     private val _libraryItemsChanged = MutableSharedFlow<EventLibraryItemsChangedInner>(extraBufferCapacity = 16)
@@ -732,9 +732,10 @@ class CoreClient(
             is Event.Backend -> Unit // consumed by the playback service
             is Event.Error -> _errors.tryEmit(event.data)
             is Event.Log -> Unit
-            // CoreHost answers the JS host (a hidden WebView); the core toasts an expired sign-in itself.
-            is Event.YtmJsRequest -> Unit
-            is Event.YtmSignInExpired -> _ytmSignInExpired.tryEmit(event.data.account_id)
+            // CoreHost answers the JS host (a hidden WebView); the core toasts an expired sign-in itself
+            // (and sends YtmSignInFailed when setup was waiting for it).
+            is Event.YtmJsRequest, is Event.YtmSignInExpired -> Unit
+            is Event.YtmSignInFailed -> _ytmSignInFailed.tryEmit(event.data.message)
         }
     }
 

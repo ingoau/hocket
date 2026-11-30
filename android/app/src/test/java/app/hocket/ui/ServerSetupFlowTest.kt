@@ -233,17 +233,9 @@ class ServerSetupFlowTest {
         core.start()
         core.client.dispatch(app.hocket.core.Commands.addYoutubeMusic("SAPISID=abc"))
         // The Google sign-in comes straight back with cookies for the same account.
-        var launches = 0
-        val owner = object : androidx.activity.result.ActivityResultRegistryOwner {
-            override val activityResultRegistry = object : androidx.activity.result.ActivityResultRegistry() {
-                override fun <I, O> onLaunch(requestCode: Int, contract: androidx.activity.result.contract.ActivityResultContract<I, O>, input: I, options: androidx.core.app.ActivityOptionsCompat?) {
-                    launches++
-                    dispatchResult(requestCode, android.app.Activity.RESULT_OK, android.content.Intent().putExtra(app.hocket.YtmSignInActivity.EXTRA_COOKIES, "SAPISID=abc"))
-                }
-            }
-        }
+        val google = GoogleSignIn("SAPISID=abc")
         compose.setThemedContent(core) {
-            androidx.compose.runtime.CompositionLocalProvider(androidx.activity.compose.LocalActivityResultRegistryOwner provides owner) { SigningInAgain(core) }
+            androidx.compose.runtime.CompositionLocalProvider(androidx.activity.compose.LocalActivityResultRegistryOwner provides google) { SigningInAgain(core) }
         }
         compose.waitUntil(5_000) { core.client.account.value?.kind == app.hocket.core.api.AccountKind.YoutubeMusic }
         // YouTube Music's step for that account: sign in again or log out, not "without an account".
@@ -252,10 +244,66 @@ class ServerSetupFlowTest {
         assertEquals(0, compose.onAllNodesWithTagCount("setup.ytm.anonymous"))
         compose.onNodeWithTag("setup.ytm.signIn").performClick()
         compose.waitForIdle()
-        assertEquals(1, launches)
+        assertEquals(1, google.launches)
         // The core answered with the same account: not held busy any more.
         compose.onNodeWithTag("setup.ytm.signIn").assertIsEnabled()
         compose.onNodeWithTag("setup.logOut").assertIsEnabled()
+    }
+
+    /** Stands in for YouTube Music's sign-in activity: every launch comes straight back with [cookies]. */
+    private class GoogleSignIn(val cookies: String) : androidx.activity.result.ActivityResultRegistryOwner {
+        var launches = 0
+        override val activityResultRegistry = object : androidx.activity.result.ActivityResultRegistry() {
+            override fun <I, O> onLaunch(requestCode: Int, contract: androidx.activity.result.contract.ActivityResultContract<I, O>, input: I, options: androidx.core.app.ActivityOptionsCompat?) {
+                launches++
+                dispatchResult(requestCode, android.app.Activity.RESULT_OK, android.content.Intent().putExtra(app.hocket.YtmSignInActivity.EXTRA_COOKIES, cookies))
+            }
+        }
+    }
+
+    @Test
+    fun aGoogleSignInThatDoesNotGoThroughStopsWaitingAndSaysWhy() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        // Cookies without a YouTube session: the core says so (YtmSignInFailed) and nothing is signed in.
+        val core = TestCore(startWithServer = false, startPlaying = false)
+        val google = GoogleSignIn("PREF=f6=8; YSC=abc")
+        compose.setThemedContent(core) {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.activity.compose.LocalActivityResultRegistryOwner provides google) { AppRoot(core.client) }
+        }
+        core.start()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm") == 1 }
+        compose.onNodeWithTag("setup.ytm").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm.signIn") == 1 }
+        compose.onNodeWithTag("setup.ytm.signIn").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.error") == 1 }
+        assertEquals(1, google.launches)
+        // On the step itself (the core's toast says it too).
+        compose.onNode(androidx.compose.ui.test.hasTestTag("setup.error") and androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText("That Google sign-in didn't include a YouTube session. Try signing in again.")), useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("setup.ytm.signIn").assertIsEnabled()
+        compose.onNodeWithTag("setup.ytm.anonymous").assertIsEnabled()
+        assertEquals(null, core.client.account.value)
+    }
+
+    @Test
+    fun aGoogleSignInWhileAnotherAccountIsSignedInSaysLogOutFirst() {
+        // The core is signed in to a server; setup (as on a device whose stored login went) tries Google.
+        val core = TestCore(startPlaying = false)
+        val google = GoogleSignIn("SAPISID=abc")
+        compose.setThemedContent(core) {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.activity.compose.LocalActivityResultRegistryOwner provides google) {
+                app.hocket.ui.screens.setup.ServerSetupScreen(existing = null, needsRelogin = false)
+            }
+        }
+        core.start()
+        compose.waitUntil(5_000) { core.client.account.value != null }
+        compose.onNodeWithTag("setup.ytm").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm.signIn") == 1 }
+        compose.onNodeWithTag("setup.ytm.signIn").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.error") == 1 }
+        // On the step itself (the core's toast says it too).
+        compose.onNode(androidx.compose.ui.test.hasTestTag("setup.error") and androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText("You're signed in to another account. Log out first.")), useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("setup.ytm.signIn").assertIsEnabled()
+        assertEquals(app.hocket.core.api.AccountKind.Navidrome, core.client.account.value?.kind)
     }
 }
 

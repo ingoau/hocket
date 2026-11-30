@@ -711,4 +711,18 @@ class FakeCoreTest {
         assertEquals(true, after.joinKey)
         job.cancel()
     }
+
+    @Test
+    fun aGoogleSignInWithoutAYouTubeSessionFailsAsTheCoreSaysSo() = runTest {
+        assertTrue(FakeCore.hasYoutubeSession("SID=x; SAPISID=abc"))
+        assertTrue(FakeCore.hasYoutubeSession("__Secure-3PAPISID=abc"))
+        assertFalse(FakeCore.hasYoutubeSession("PREF=f6=8; SAPISID="))
+        val core = FakeCore(startWithServer = false, startPlaying = false, timers = false, dispatcher = Dispatchers.Unconfined)
+        val failed = mutableListOf<String>()
+        val job = launch(Dispatchers.Unconfined) { core.events.filterIsInstance<Event.YtmSignInFailed>().collect { failed += it.data.message } }
+        core.dispatch(Commands.addYoutubeMusic("PREF=f6=8"))
+        assertEquals(1, failed.size)
+        assertNull((core.query(Query.Account) as QueryResult.Account).data)
+        job.cancel()
+    }
 }
