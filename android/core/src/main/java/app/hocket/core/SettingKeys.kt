@@ -158,8 +158,6 @@ object ActionIds {
     const val OPEN_STASH = "openStash" // ui-handled
     const val REMOVE_FROM_STASH = "removeFromStash"
     const val CLEAR_STASH = "clearStash"
-    const val SNOOZE = "snooze"
-    const val UNSNOOZE = "unsnooze"
     const val ADD_TO_LIBRARY = "addToLibrary"
     const val REMOVE_FROM_LIBRARY = "removeFromLibrary"
 
@@ -212,9 +210,9 @@ object MenuItemIds {
  */
 object SwipeOptions {
     const val NONE = "none"
-    val QUEUE = listOf(NONE, ActionIds.REMOVE_FROM_QUEUE, ActionIds.PLAY_NEXT, ActionIds.LOVE, ActionIds.ADD_TO_PLAYLIST, ActionIds.DOWNLOAD, ActionIds.SNOOZE, ActionIds.UNSNOOZE, ActionIds.PREVIEW)
-    val LIST = listOf(NONE, ActionIds.PLAY_NEXT, ActionIds.ADD_TO_QUEUE, ActionIds.PLAY_LATER, ActionIds.LOVE, ActionIds.ADD_TO_PLAYLIST, ActionIds.DOWNLOAD, ActionIds.STASH, ActionIds.SNOOZE, ActionIds.UNSNOOZE, ActionIds.PREVIEW)
-    val STASH = listOf(NONE, ActionIds.REMOVE_FROM_STASH, ActionIds.PLAY_NEXT, ActionIds.ADD_TO_QUEUE, ActionIds.PLAY_LATER, ActionIds.LOVE, ActionIds.ADD_TO_PLAYLIST, ActionIds.DOWNLOAD, ActionIds.SNOOZE, ActionIds.UNSNOOZE, ActionIds.PREVIEW)
+    val QUEUE = listOf(NONE, ActionIds.REMOVE_FROM_QUEUE, ActionIds.PLAY_NEXT, ActionIds.LOVE, ActionIds.ADD_TO_PLAYLIST, ActionIds.DOWNLOAD, ActionIds.PREVIEW)
+    val LIST = listOf(NONE, ActionIds.PLAY_NEXT, ActionIds.ADD_TO_QUEUE, ActionIds.PLAY_LATER, ActionIds.LOVE, ActionIds.ADD_TO_PLAYLIST, ActionIds.DOWNLOAD, ActionIds.STASH, ActionIds.PREVIEW)
+    val STASH = listOf(NONE, ActionIds.REMOVE_FROM_STASH, ActionIds.PLAY_NEXT, ActionIds.ADD_TO_QUEUE, ActionIds.PLAY_LATER, ActionIds.LOVE, ActionIds.ADD_TO_PLAYLIST, ActionIds.DOWNLOAD, ActionIds.PREVIEW)
     val DEFAULTS = mapOf(
         SettingKeys.SWIPE_QUEUE_START_TO_END to ActionIds.REMOVE_FROM_QUEUE,
         SettingKeys.SWIPE_QUEUE_END_TO_START to ActionIds.REMOVE_FROM_QUEUE,

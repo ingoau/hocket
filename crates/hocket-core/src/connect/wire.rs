@@ -30,8 +30,8 @@ use typeshare::typeshare;
 use crate::api::{
     AnalysisRecord, AutoplayProvider, Command, DeviceId, DeviceInfo, DeviceVolume, EpochMs,
     LibraryItemState, Ms, PlayContextArgs, Playlist, PlaylistId, PositionStamp, QueueKey,
-    RepeatMode, SavedQueue, SessionDocument, SessionId, Setting, Snooze, StashEntry, TrackId,
-    TrackRef, TransportLease, UndoEntry,
+    RepeatMode, SavedQueue, SessionDocument, SessionId, Setting, StashEntry, TrackId, TrackRef,
+    TransportLease, UndoEntry,
 };
 
 /// Highest protocol version this build speaks.
@@ -308,10 +308,6 @@ pub struct ReplicaState {
     /// (`crate::stash`).
     #[serde(default)]
     pub stash: Vec<StashEntry>,
-    /// The account's snoozes: LWW set keyed on track id, tombstones included
-    /// (`crate::snooze`).
-    #[serde(default)]
-    pub snoozes: Vec<Snooze>,
     /// Per-device last seen.
     #[serde(default)]
     pub devices: Vec<DeviceLease>,
@@ -1246,11 +1242,6 @@ pub enum Msg {
     StashSync {
         entries: Vec<StashEntry>,
     },
-    /// Either direction. Snoozes, merged LWW on `updatedAt` per track id
-    /// (`crate::snooze::merge`). Older builds drop it.
-    SnoozeSync {
-        entries: Vec<Snooze>,
-    },
 
     // -- undo -----------------------------------------------------------
     /// Either direction. A session-tier undo entry shared with the session,
@@ -1418,7 +1409,6 @@ impl Msg {
         "savedQueuesSync",
         "settingsSync",
         "stashSync",
-        "snoozeSync",
         "undoEntryShared",
         "libraryEdited",
         "playsPush",
@@ -1479,7 +1469,6 @@ impl Msg {
             Msg::SavedQueuesSync { .. } => "savedQueuesSync",
             Msg::SettingsSync { .. } => "settingsSync",
             Msg::StashSync { .. } => "stashSync",
-            Msg::SnoozeSync { .. } => "snoozeSync",
             Msg::UndoEntryShared { .. } => "undoEntryShared",
             Msg::LibraryEdited { .. } => "libraryEdited",
             Msg::PlaysPush { .. } => "playsPush",
@@ -1825,7 +1814,6 @@ mod tests {
             saved_queues: vec![],
             settings: vec![],
             stash: vec![],
-            snoozes: vec![],
             devices: vec![],
             transport_lease: TransportLease::default(),
             last_stamp: None,

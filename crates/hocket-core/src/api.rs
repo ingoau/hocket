@@ -63,7 +63,7 @@ pub type TrackId = String;
 pub const YTM_SOURCE: &str = "ytm";
 
 /// A track, named by where its id is valid. Every track crossing a subsystem or session boundary
-/// (queue items, history, saved queues, stash, snoozes, AutoMix records, the outbox) is one.
+/// (queue items, history, saved queues, stash, AutoMix records, the outbox) is one.
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 #[serde(rename_all = "camelCase")]
@@ -999,45 +999,6 @@ pub struct StashEntry {
 pub struct StashItem {
     pub entry_id: String,
     pub added_at: EpochMs,
-    pub track: Track,
-}
-
-/// How long a snooze lasts, measured from when it is set.
-#[typeshare]
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum SnoozeFor {
-    Day,
-    ThreeDays,
-    Week,
-    Month,
-    /// Until the listener unsnoozes it.
-    Indefinite,
-}
-
-/// One snoozed song in the account's last-write-wins set (see `crate::snooze`).
-/// `until` is when it ends; `None` means it doesn't. A removal is a tombstone.
-#[typeshare]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Snooze {
-    pub track: TrackRef,
-    /// When the snooze ends. Absent when it lasts until unsnoozed.
-    pub until: Option<EpochMs>,
-    /// LWW clock.
-    pub updated_at: EpochMs,
-    #[serde(default)]
-    pub removed: bool,
-}
-
-/// A snoozed song as the UI lists it, with the track it hides.
-#[typeshare]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct SnoozeItem {
-    pub track_ref: TrackRef,
-    /// When it ends. Absent when the snooze doesn't end.
-    pub until: Option<EpochMs>,
     pub track: Track,
 }
 
@@ -2394,8 +2355,6 @@ pub enum MenuSection {
     Keep,
     /// Info, Open in Genius, Lyrics timing.
     About,
-    /// Snooze.
-    Tune,
     /// Removing and deleting: always last, never folded.
     Danger,
 }
@@ -2416,7 +2375,7 @@ pub enum MenuTier {
 #[serde(rename_all = "camelCase")]
 pub struct MenuItem {
     /// The menu item's id. For a registry item it is the action id of its "on"
-    /// half (`love`, `download`, `pinToLibrary`, `addToLibrary`, `snooze`,
+    /// half (`love`, `download`, `pinToLibrary`, `addToLibrary`,
     /// `pinSavedQueue`), or `rating` for the stars; app-handled items are
     /// `share`, `info`, `genius` and `lyricsTiming`.
     pub id: String,
@@ -2654,8 +2613,7 @@ pub struct StorageSummary {
 #[serde(rename_all = "camelCase")]
 pub struct PlayContextArgs {
     pub context: QueueContext,
-    /// Index into the unshuffled track list to start from. Absent means the start of the list,
-    /// which is not a song the listener picked (a snoozed song there is left out).
+    /// Index into the unshuffled track list to start from. Absent means the start of the list.
     #[serde(default)]
     pub start_index: Option<u32>,
     pub shuffle: bool,
@@ -2885,7 +2843,7 @@ pub enum Command {
     /// Log out: everything account-scoped goes (the library mirror, the
     /// outbox with its unsent changes, history, pins and their downloaded
     /// files, the stream cache, image/lyrics/metadata caches, AutoMix
-    /// records, saved queues, the stash, snoozes, session state). Device
+    /// records, saved queues, the stash, session state). Device
     /// settings and the coordinator stay. [`Query::SignOutPreview`] says
     /// what will be lost, for the confirmation.
     SignOut,
@@ -3094,23 +3052,6 @@ pub enum Command {
     /// Put removed entries back where they were (the Undo of remove and clear).
     StashRestore {
         entry_ids: Vec<String>,
-    },
-
-    // -- snooze -----------------------------------------------------------
-    /// Leave songs out of shuffle, playlists, artist play and autoplay for `duration`.
-    /// Goes through global undo.
-    Snooze {
-        tracks: Vec<TrackRef>,
-        duration: SnoozeFor,
-    },
-    /// Snooze songs until a chosen moment (the menu's Custom row). Goes through global undo.
-    SnoozeUntil {
-        tracks: Vec<TrackRef>,
-        until: EpochMs,
-    },
-    /// Bring snoozed songs back. Goes through global undo.
-    Unsnooze {
-        tracks: Vec<TrackRef>,
     },
 
     // -- undo -------------------------------------------------------------
@@ -3620,8 +3561,6 @@ pub enum Query {
     SavedQueues,
     /// The stash, in order.
     Stash,
-    /// Songs snoozed right now, soonest ending first.
-    Snoozes,
 
     /// Home's provider shelves plus Hocket's own Continue listening.
     HomeShelves,
@@ -3907,7 +3846,6 @@ pub enum QueryResult {
     Queue(QueueView),
     SavedQueues(Vec<SavedQueue>),
     StashItems(Vec<StashItem>),
-    SnoozeItems(Vec<SnoozeItem>),
     /// `AlbumResumePoint`: the album's resume point, or none.
     AlbumResumeState(Option<AlbumResumePoint>),
     LyricsResult(Option<Lyrics>),
@@ -4265,10 +4203,6 @@ pub enum Event {
     /// The stash changed (here or on another device): the whole list, in order.
     StashChanged {
         items: Vec<StashItem>,
-    },
-    /// Snoozes changed (here or on another device): the songs still snoozed.
-    SnoozesChanged {
-        items: Vec<SnoozeItem>,
     },
     /// Albums that currently offer resume. Empty when the feature is off.
     AlbumResumesChanged {

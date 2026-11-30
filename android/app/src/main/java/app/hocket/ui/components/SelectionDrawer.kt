@@ -126,7 +126,7 @@ enum class DrawerValue { Hidden, Peek, Open }
  * the first four actions). Swiping it up (or tapping the handle) opens the rest over a scrim: for
  * one item (named by id: not an inverted select-all, whose items aren't listed) the very menu its three dots open, [MenuSheet] embedded (its
  * header, go-to rows and info); for several songs (or queue entries) their menu ("3 songs · 11 min",
- * love, the rating starting "Mixed" while they differ, "Download 3 songs", Share, Snooze, "Remove 3
+ * love, the rating starting "Mixed" while they differ, "Download 3 songs", Share, "Remove 3
  * from Late night"); for several albums, artists or playlists the rest of their actions, the rateN
  * entries folded into one "Set rating…" whose dialog rates every selected item. Swiping down, the scrim or back brings it
  * back to the peek; swiping the peek away, Clear or back from the peek ends the selection. An action
@@ -259,7 +259,7 @@ private fun Drawer(
     }
     val opened by remember { derivedStateOf { openness() > 0f } }
     // Each time the drawer comes back down to its peek (or below), the songs' menu goes back to its
-    // first page: a sub-page left open (Share, Snooze) would otherwise hold on to back.
+    // first page: a sub-page left open (Share, Add to playlist) would otherwise hold on to back.
     var menuResets by remember { mutableIntStateOf(0) }
     LaunchedEffect(state) { snapshotFlow { state.settledValue != DrawerValue.Open }.collect { if (it) menuResets++ } }
     val canOpen by remember { derivedStateOf { state.anchors.hasPositionFor(DrawerValue.Open) } }

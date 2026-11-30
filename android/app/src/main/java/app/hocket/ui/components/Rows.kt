@@ -269,7 +269,6 @@ fun TrackRow(
     var rating by remember { mutableStateOf(false) }
     var playlistPicker by remember { mutableStateOf(false) }
     val target = actionTarget ?: Commands.tracks(listOf(track.ref))
-    val faded = LocalCoreClient.current.snoozes.collectAsStateWithLifecycle().value.any { it.trackRef.id == track.id }
     // Offline, a song that isn't downloaded or cached can't play here: dimmed, and a tap says why
     // rather than starting a queue that skips it. Only for rows whose tap plays ([offlineGate]).
     val unavailable = offlineGate && unavailableOffline(track.offline)
@@ -308,7 +307,7 @@ fun TrackRow(
             swipeSurface = color,
             swipeShape = shape,
         ) {
-            Row(Modifier.alpha(if (faded || unavailable) 0.45f else 1f).heightIn(min = if (showSubtitle) 64.dp else 56.dp).padding(start = if (segment == null) 16.dp else 8.dp, end = if (segment == null) 16.dp else 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.alpha(if (unavailable) 0.45f else 1f).heightIn(min = if (showSubtitle) 64.dp else 56.dp).padding(start = if (segment == null) 16.dp else 8.dp, end = if (segment == null) 16.dp else 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 leading?.invoke()
                 if (showArtwork) {
                     Box(Modifier.size(48.dp)) {

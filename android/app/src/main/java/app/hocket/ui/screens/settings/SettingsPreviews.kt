@@ -312,7 +312,6 @@ fun actionIdIcon(id: String): ImageVector = when (id) {
     ActionIds.PIN_TO_LIBRARY, ActionIds.PIN_SAVED_QUEUE -> HocketIcons.Filled.PushPin
     ActionIds.GO_TO_ALBUM -> HocketIcons.Filled.Album
     ActionIds.GO_TO_ARTIST -> HocketIcons.Filled.Person
-    ActionIds.SNOOZE, ActionIds.UNSNOOZE -> HocketIcons.Filled.Snooze
     ActionIds.REMOVE_FROM_QUEUE, ActionIds.REMOVE_FROM_PLAYLIST -> HocketIcons.Filled.PlaylistRemove
     ActionIds.RESTORE_SAVED_QUEUE -> HocketIcons.Filled.History
     ActionIds.SAVE_QUEUE_AS_PLAYLIST -> HocketIcons.Filled.Save

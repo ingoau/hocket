@@ -48,7 +48,7 @@ later. The spikes behind the YouTube Music choices are in [spikes/](spikes/READM
   once, so `resolve_with` takes it with `now_or_never`; a provider that must go to the network
   plays through the stream reader, which awaits it.
 - **Track references.** `TrackRef {source, id}` is in queue items, the session context, saved
-  queues, ops on the wire, autoplay items, stash entries, snoozes, undo, scrobble dedupe records,
+  queues, ops on the wire, autoplay items, stash entries, undo, scrobble dedupe records,
   prime/handoff messages, AutoMix entries and pending scrobbles. `source` names where the id is
   valid: the server id for Navidrome, one global `ytm` for YouTube Music (video ids are the same
   for every account, so signing in from anonymous orphans no pins, cache entries or queue items).

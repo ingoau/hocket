@@ -8,7 +8,7 @@
 #endif
 
 // Bumped on any incompatible change to the messages below. The phone checks it on Hello.
-#define HOCKET_PROTO 2
+#define HOCKET_PROTO 3
 
 // -- Message types (MESSAGE_KEY_Type) ------------------------------------------------------------
 
@@ -19,7 +19,6 @@ enum {
   MsgArt = 3,       // one chunk of the album art
   MsgSettings = 4,  // the settings blob
   MsgHelloReply = 5,// Proto / Build of the phone, after a Hello
-  MsgNotice = 6,    // a short message to flash (Notice)
 };
 
 // Watch -> phone
@@ -107,12 +106,11 @@ typedef enum {
   ItemLyrics = 15,
   ItemStash = 16,
   ItemQueues = 17,
-  ItemSnooze = 18,
-  ItemOffline = 19,
+  ItemOffline = 18,
   ItemCount,
 } MenuItemId;
 
-#define MAX_MENU_ITEMS 20
+#define MAX_MENU_ITEMS 19
 
 typedef struct {
   bool touch_navigation;

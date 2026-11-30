@@ -95,7 +95,7 @@ export async function setSettings(page: Page, values: Record<string, unknown>): 
   }, values);
 }
 
-/** Puts item menu rows that are hidden by default (Rating, Genius, Snooze, Lyrics timing) back in the menu. */
+/** Puts item menu rows that are hidden by default (Rating, Genius, Lyrics timing) back in the menu. */
 export async function showMenuRows(page: Page, ...ids: string[]): Promise<void> {
   await setSettings(page, { "menu.overrides": Object.fromEntries(ids.map((id) => [id, "shown"])) });
 }

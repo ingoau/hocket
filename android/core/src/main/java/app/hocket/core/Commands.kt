@@ -35,14 +35,6 @@ object Commands {
     fun setTranscodingProfile(networkId: String?, profile: TranscodingProfile) =
         Command.SetTranscodingProfile(CommandSetTranscodingProfileInner(networkId, profile))
 
-    fun snooze(tracks: List<TrackRef>, duration: app.hocket.core.api.SnoozeFor) =
-        Command.Snooze(CommandSnoozeInner(tracks, duration))
-
-    fun snoozeUntil(tracks: List<TrackRef>, until: Double) =
-        Command.SnoozeUntil(CommandSnoozeUntilInner(tracks, until))
-
-    fun unsnooze(tracks: List<TrackRef>) = Command.Unsnooze(CommandUnsnoozeInner(tracks))
-
     fun playContext(context: QueueContext, startIndex: Int? = null, shuffle: Boolean = false, saveOutgoing: Boolean = true) =
         Command.PlayContext(CommandPlayContextInner(PlayContextArgs(context, startIndex?.toUInt(), shuffle, saveOutgoing)))
     fun resumeAlbum(albumId: AlbumId) = Command.ResumeAlbum(CommandResumeAlbumInner(albumId))

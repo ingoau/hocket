@@ -63,9 +63,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.hocket.core.api.SnoozeFor
-import java.text.DateFormat
-import java.util.Date
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -265,15 +262,13 @@ suspend fun app.hocket.core.client.CoreClient.itemMenu(
  * remove or delete (the core's, then the context's destructive extras) come last, never folded. An
  * extra that [SongMenuExtra.replaces] a row stands in for it; one that is an app [SongMenuExtra.item]
  * sits where the core put that item. Go-to rows need somewhere to go ([canGoToAlbum],
- * [canGoToArtist]). Snooze shows Snooze or Unsnooze by [snoozed] (null, a selection: whichever the
- * core offers). A short list left empty takes More's rows.
+ * [canGoToArtist]). A short list left empty takes More's rows.
  */
 fun sheetLayout(
     menu: CoreMenu,
     extras: List<SongMenuExtra> = emptyList(),
     canGoToAlbum: Boolean = false,
     canGoToArtist: Boolean = false,
-    snoozed: Boolean? = null,
     /** Whether the saved queue the menu is for is pinned (null: not a saved queue, or not known). */
     queuePinned: Boolean? = null,
 ): SheetLayout {
@@ -303,11 +298,6 @@ fun sheetLayout(
             ActionIds.DOWNLOAD -> listOf(MenuEntry.Download(action(ActionIds.DOWNLOAD), action(ActionIds.UNPIN)))
             ActionIds.GO_TO_ALBUM -> listOfNotNull(action(ActionIds.GO_TO_ALBUM)?.takeIf { canGoToAlbum }?.let { MenuEntry.GoTo(it) })
             ActionIds.GO_TO_ARTIST -> listOfNotNull(action(ActionIds.GO_TO_ARTIST)?.takeIf { canGoToArtist }?.let { MenuEntry.GoTo(it) })
-            ActionIds.SNOOZE -> when (snoozed) {
-                true -> listOfNotNull(action(ActionIds.UNSNOOZE))
-                false -> listOfNotNull(action(ActionIds.SNOOZE))
-                null -> item.actions.filter { it.enabled }.ifEmpty { item.actions.take(1) }
-            }.map { MenuEntry.Action(it) }
             MenuItemIds.SHARE -> listOf(MenuEntry.Share)
             MenuItemIds.INFO -> listOf(MenuEntry.Info)
             MenuItemIds.GENIUS -> listOf(MenuEntry.Genius)
@@ -360,7 +350,7 @@ fun connectedShape(index: Int, count: Int, outer: Dp = 20.dp, inner: Dp = 6.dp):
  * "More", then the rows that remove or delete, always in view), and grows to the rest when More,
  * the handle or an upward drag asks; "Show less" shrinks it again. Toggles (love, rating, download,
  * pin) apply in place; every other row closes the sheet with its hide animation, its action or
- * navigation starting at once behind it. Add to playlist, Share, Snooze, Go to artist for a song of
+ * navigation starting at once behind it. Add to playlist, Share, Go to artist for a song of
  * several artists and (a context's extras, [SongMenuExtra.page]) the player's sleep timer open as
  * sub-pages of the sheet instead, back or Done bringing the menu back or closing it. The header's
  * artist and album names go there too, where the menu has the row. [onGoToArtist] opens an artist
@@ -408,9 +398,6 @@ fun MenuSheet(
     DisposableEffect(Unit) {
         onDispose { client.dispatch(Command.PreviewStop) }
     }
-    val snoozeItems by client.snoozes.collectAsStateWithLifecycle()
-    val snoozed = subject.trackId?.let { id -> snoozeItems.any { it.trackRef.id == id } }
-    val snoozeUntil = subject.trackId?.let { id -> snoozeItems.firstOrNull { it.trackRef.id == id }?.until }
     // The sleep timer (the player's extra row and its sub-page; nothing else on the menu sees it).
     val sleepTimer by client.sleepTimer.collectAsStateWithLifecycle()
     val sheetState = rememberPulledSheetState(pull)
@@ -426,12 +413,12 @@ fun MenuSheet(
     // A saved queue's menu pins or unpins it by whether it is pinned.
     val savedQueues by client.savedQueues.collectAsStateWithLifecycle()
     val queuePinned = (target as? ActionTarget.SavedQueue)?.let { t -> savedQueues.firstOrNull { it.id == t.data.id }?.pinned }
-    val layout = remember(menu, extras, onGoToAlbum != null, onGoToArtist != null && artistChoices.isNotEmpty(), snoozed, queuePinned) {
-        sheetLayout(menu, extras, canGoToAlbum = onGoToAlbum != null, canGoToArtist = onGoToArtist != null && artistChoices.isNotEmpty(), snoozed = snoozed, queuePinned = queuePinned)
+    val layout = remember(menu, extras, onGoToAlbum != null, onGoToArtist != null && artistChoices.isNotEmpty(), queuePinned) {
+        sheetLayout(menu, extras, canGoToAlbum = onGoToAlbum != null, canGoToArtist = onGoToArtist != null && artistChoices.isNotEmpty(), queuePinned = queuePinned)
     }
     val entries = layout.primary + layout.more + layout.danger
     var expanded by rememberSaveable { mutableStateOf(embedded) }
-    // The sub-page in view (Share, Snooze), or the menu itself. Back (the header's arrow, the
+    // The sub-page in view (Share, Add to playlist), or the menu itself. Back (the header's arrow, the
     // system's back or its gesture) returns to the menu rather than closing the sheet.
     // Seekable, so a predictive back gesture can scrub the way back to the menu.
     val pages = remember { SeekableTransitionState(MenuPage.Main) }
@@ -476,7 +463,6 @@ fun MenuSheet(
     var downloaded by remember { mutableStateOf(subject.downloaded) }
     val pinEntry = (layout.more + layout.primary).filterIsInstance<MenuEntry.LibraryPin>().firstOrNull()
     var pinned by remember { mutableStateOf(pinEntry?.unpin?.enabled == true) }
-    var snoozeCustom by remember { mutableStateOf(false) }
     val size by produceState<Double?>(initialValue = null, subject.trackId) {
         value = subject.trackRef?.let { (client.query(Queries.track(it)) as? QueryResult.TrackDetail)?.data?.sizeBytes }
     }
@@ -559,18 +545,14 @@ fun MenuSheet(
                     ActionIds.REMOVE_FROM_QUEUE -> if (subject.count > 1) stringResource(R.string.menu_remove_n_from, subject.count, stringResource(R.string.menu_queue)) else stringResource(R.string.action_remove_from_queue)
                     ActionIds.ADD_TO_PLAYLIST -> stringResource(R.string.action_add_to_playlist)
                     ActionIds.STASH -> stringResource(R.string.action_stash)
-                    ActionIds.SNOOZE -> stringResource(R.string.action_snooze)
-                    ActionIds.UNSNOOZE -> stringResource(R.string.action_unsnooze)
                     else -> a.label
                 }
-                val untilText = if (a.id == ActionIds.UNSNOOZE && subject.count <= 1) snoozeEnds(snoozeUntil) else null
                 val icon = if (a.id == ActionIds.ADD_TO_PLAYLIST) HocketIcons.AutoMirrored.Filled.PlaylistAdd else actionIcon(a.icon)
-                MenuRow(AnnotatedString(label), icon, shape, supporting = untilText, enabled = a.enabled, destructive = a.destructive, tag = "$tag.action.${a.id}",
-                    trailing = if (a.id == ActionIds.ADD_TO_PLAYLIST || a.id == ActionIds.SNOOZE) { { Icon(HocketIcons.Filled.ChevronRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } } else null,
+                MenuRow(AnnotatedString(label), icon, shape, enabled = a.enabled, destructive = a.destructive, tag = "$tag.action.${a.id}",
+                    trailing = if (a.id == ActionIds.ADD_TO_PLAYLIST) { { Icon(HocketIcons.Filled.ChevronRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } } else null,
                 ) {
                     when (a.id) {
                         ActionIds.ADD_TO_PLAYLIST -> goTo(MenuPage.Playlist)
-                        ActionIds.SNOOZE -> goTo(MenuPage.Snooze)
                         else -> runAndClose(a)
                     }
                 }
@@ -682,13 +664,6 @@ fun MenuSheet(
             when (shownPage) {
             MenuPage.Share -> SharePage(shareOptions, tag) { choice -> if (sharing != null) Unit else if (choice == null) goTo(MenuPage.Main) else share(choice) }
             MenuPage.Sharing -> SharingPage(sharing, tag)
-            MenuPage.Snooze -> SnoozePage(tag, onCustom = { snoozeCustom = true }) { duration ->
-                if (duration == null) goTo(MenuPage.Main)
-                else hideThen {
-                    val ids = snoozeTrackRefs(target, subject.trackRef, client.queue.value)
-                    if (ids.isNotEmpty()) client.dispatch(Commands.snooze(ids, duration))
-                }
-            }
             MenuPage.Playlist -> PlaylistMenuPage(tag, target, onBack = { goTo(MenuPage.Main) }, onClose = { hideThen(onRan) })
             MenuPage.Artists -> ArtistsMenuPage(tag, artistChoices, onBack = { goTo(MenuPage.Main) }) { id -> onGoToArtist?.invoke(id); hideThen() }
             MenuPage.Sleep -> SleepMenuPage(tag, sleepTimer, onBack = { goTo(MenuPage.Main) }) { timer ->
@@ -763,19 +738,10 @@ fun MenuSheet(
             modifier = Modifier.pulled(pull).backPulled { backPull.value }.testTag(tag),
         ) { body() }
     }
-    if (snoozeCustom) {
-        SnoozeUntilPicker(tag, onDismiss = { snoozeCustom = false }) { until ->
-            snoozeCustom = false
-            hideThen {
-                val ids = snoozeTrackRefs(target, subject.trackRef, client.queue.value)
-                if (ids.isNotEmpty()) client.dispatch(Commands.snoozeUntil(ids, until.toDouble()))
-            }
-        }
-    }
 }
 
 /** What the sheet shows under its header: the menu, or one of its sub-pages. Public for [SongMenuExtra.page]. */
-enum class MenuPage { Main, Share, Snooze, Sharing, Playlist, Sleep, Artists }
+enum class MenuPage { Main, Share, Sharing, Playlist, Sleep, Artists }
 
 /** Material's predictive back easing: the gesture's progress as the sheet follows it. */
 private val PredictiveBackEasing = CubicBezierEasing(0.1f, 0.1f, 0f, 1f)
@@ -1066,28 +1032,6 @@ private fun RatingRow(rating: Int?, onRate: (Int) -> Unit) {
     }
 }
 
-/**
- * The songs Snooze's page snoozes: a selection's tracks, a queue selection's rows looked up in
- * [queue] (the rows on screen are in it), else the one song the menu is for.
- */
-internal fun snoozeTrackRefs(target: app.hocket.core.api.ActionTarget, track: app.hocket.core.api.TrackRef?, queue: app.hocket.core.api.QueueView): List<app.hocket.core.api.TrackRef> = when (target) {
-    is app.hocket.core.api.ActionTarget.Tracks -> target.data.tracks
-    is app.hocket.core.api.ActionTarget.QueueItems -> {
-        val entries = queue.entries + listOfNotNull(queue.current)
-        val byKey = entries.associate { it.item.key to it.item.track }
-        target.data.keys.mapNotNull { byKey[it] }.distinct().ifEmpty { listOfNotNull(track) }
-    }
-    else -> listOfNotNull(track)
-}
-
-/** When a snooze ends, for the Unsnooze row. */
-@Composable
-private fun snoozeEnds(until: Double?): String = if (until == null) {
-    stringResource(R.string.snooze_until_never)
-} else {
-    stringResource(R.string.snooze_until, DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(until.toLong())))
-}
-
 /** A share on its way: the loading indicator and what it is getting, with no way back. Tag: `[tag].sharing`. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -1100,24 +1044,6 @@ private fun SharingPage(choice: ShareChoice?, tag: String) {
     ) {
         LoadingIndicator(Modifier.size(56.dp))
         Text(label, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-    }
-}
-
-/** Snooze's page: its title with back, then each duration and Custom. Null from [onChoose] is back. */
-@Composable
-private fun SnoozePage(tag: String, onCustom: () -> Unit, onChoose: (SnoozeFor?) -> Unit) {
-    val rows = listOf(
-        SnoozeFor.Day to R.string.snooze_day,
-        SnoozeFor.ThreeDays to R.string.snooze_three_days,
-        SnoozeFor.Week to R.string.snooze_week,
-        SnoozeFor.Month to R.string.snooze_month,
-        SnoozeFor.Indefinite to R.string.snooze_indefinite,
-    )
-    SubPage(stringResource(R.string.action_snooze), "$tag.snooze", onBack = { onChoose(null) }) {
-        rows.forEachIndexed { i, (duration, label) ->
-            MenuRow(AnnotatedString(stringResource(label)), HocketIcons.Filled.Bedtime, connectedShape(i, rows.size + 1), tag = "$tag.snooze.${duration.string}") { onChoose(duration) }
-        }
-        MenuRow(AnnotatedString(stringResource(R.string.snooze_custom)), HocketIcons.Filled.CalendarToday, connectedShape(rows.size, rows.size + 1), tag = "$tag.snooze.custom", onClick = onCustom)
     }
 }
 
@@ -1144,8 +1070,8 @@ private fun SharePage(choices: app.hocket.share.ShareChoices, tag: String, onCho
 
 /**
  * The sleep timer as a sub-page: each duration (a check on the one running), end of track and, when
- * one is set, Stop. A choice sets (or, on Stop, clears) the timer and closes the menu — like Snooze,
- * the countdown keeps showing on the row that opened the sub-page. A timer with no end and not
+ * one is set, Stop. A choice sets (or, on Stop, clears) the timer and closes the menu; the
+ * countdown keeps showing on the row that opened the sub-page. A timer with no end and not
  * stop-at-end-of-track is "stop now". Tags: `[tag].sleep`.
  */
 @Composable
@@ -1195,7 +1121,7 @@ private fun ArtistsMenuPage(tag: String, choices: List<Pair<String, String>>, on
 }
 
 /**
- * A sub-page of the menu (Share, Snooze): a back arrow and the row's name as its title, then its
+ * A sub-page of the menu (Share, Add to playlist): a back arrow and the row's name as its title, then its
  * own connected list. [horizontal] insets the list (the header keeps the usual inset): the add to
  * playlist page passes 0 to hold the picker, which indents itself like it does on its own sheet.
  * Tags: `[tag].back`, `[tag].title`.

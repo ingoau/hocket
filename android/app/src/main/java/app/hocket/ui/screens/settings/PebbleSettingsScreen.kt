@@ -150,7 +150,6 @@ private fun itemIcon(id: String): ImageVector = when (id) {
     "search" -> HocketIcons.Filled.Search
     "lyrics" -> HocketIcons.Filled.Lyrics
     "queues" -> HocketIcons.Filled.PushPin
-    "snooze" -> HocketIcons.Filled.Snooze
     "offline" -> HocketIcons.Outlined.OfflineBolt
     else -> HocketIcons.Filled.MusicNote
 }
@@ -189,7 +188,6 @@ private fun itemLabel(id: String): String = stringResource(
         "search" -> R.string.pebble_item_search
         "lyrics" -> R.string.pebble_item_lyrics
         "queues" -> R.string.pebble_item_queues
-        "snooze" -> R.string.pebble_item_snooze
         "offline" -> R.string.pebble_item_offline
         else -> R.string.pebble_item_now_playing
     },

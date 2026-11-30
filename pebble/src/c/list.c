@@ -108,10 +108,6 @@ static void prv_demo_page(List *l, uint16_t offset) {
     {RowCurrent, "sq:1", "Night Drives", "Playing"}, {0, "sq:2", "Morning run", "Pinned · 42 songs"},
     {0, "sq:3", "Signal Fires", "12 songs"}, {0, "sq:4", "Focus", "87 songs"},
   };
-  static const DemoRow SNOOZE[] = {
-    {0, "snooze:day", "1 day", ""}, {0, "snooze:threeDays", "3 days", ""}, {0, "snooze:week", "1 week", ""},
-    {0, "snooze:month", "1 month", ""}, {0, "snooze:indefinite", "Indefinitely", ""},
-  };
   l->base = 0;
   l->have_total = true;
 #define DEMO(rows) prv_demo_fill(l, rows, ARRAY_LENGTH(rows))
@@ -120,7 +116,6 @@ static void prv_demo_page(List *l, uint16_t offset) {
   else if (!strcmp(l->path, "offline")) DEMO(OFFLINE);
   else if (!strcmp(l->path, "devices")) DEMO(DEVICES);
   else if (!strcmp(l->path, "queues")) DEMO(QUEUES);
-  else if (!strcmp(l->path, "snooze")) DEMO(SNOOZE);
   else DEMO(ALBUM_OFFLINE);
 #undef DEMO
   menu_layer_reload_data(l->menu);

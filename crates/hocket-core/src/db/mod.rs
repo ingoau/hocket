@@ -524,13 +524,13 @@ impl Db {
     }
 
     /// Anonymous YouTube Music signed in to Google: the session's state
-    /// (the queue document, its position, the stash, snoozes and plays
+    /// (the queue document, its position, the stash and plays
     /// awaiting a scrobble verdict) moves from
     /// scope `from` to `to`, in one transaction, replacing what `to` held.
     /// What belongs to `from`'s room (its sync base, its play-log marks)
     /// is dropped: `to` is another room.
     pub fn move_session_state(&self, from: &str, to: &str, now: f64) -> DbResult<()> {
-        const MOVED: &[&str] = &["session", "position", "stash", "snooze", "pendingScrobbles"];
+        const MOVED: &[&str] = &["session", "position", "stash", "pendingScrobbles"];
         const DROPPED: &[&str] = &["connect", "playLogMarks"];
         self.with_tx(|tx| {
             for prefix in MOVED {

@@ -1,7 +1,7 @@
 import type { Route, ViewName } from "../store/app";
 
 /** Views that belong to the library: Library lights up on them when no sidebar item of their own is shown. */
-const LIBRARY_VIEWS: ViewName[] = ["library", "albums", "artists", "playlists", "songs", "genres", "filters", "downloads", "stats", "snoozed", "album", "artist", "playlist", "genre", "filter"];
+const LIBRARY_VIEWS: ViewName[] = ["library", "albums", "artists", "playlists", "songs", "genres", "filters", "downloads", "stats", "album", "artist", "playlist", "genre", "filter"];
 
 /** Whether the sidebar item for [view] is the current page's, leaving Library's fallback aside. */
 function ownActive(view: ViewName, route: Route): boolean {

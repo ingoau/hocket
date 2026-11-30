@@ -287,61 +287,6 @@ fn clear_stash(_: &ActionTarget, _: &StateView, _: &dyn Resolver) -> Vec<Command
     vec![Command::StashClear]
 }
 
-fn snoozed(id: &str, s: &StateView) -> bool {
-    s.snoozed_tracks.iter().any(|t| t == id)
-}
-
-fn snoozed_ref(t: &TrackRef, s: &StateView) -> bool {
-    snoozed(&t.id, s)
-}
-
-/// Snooze is on when any selected song isn't snoozed. A queue row's track isn't known here, so the
-/// menu decides; the action stays available.
-fn snooze_enabled(t: &ActionTarget, s: &StateView) -> bool {
-    match t {
-        ActionTarget::Tracks { tracks } if !tracks.is_empty() => {
-            tracks.iter().any(|t| !snoozed_ref(t, s))
-        }
-        ActionTarget::QueueItems { keys } if !keys.is_empty() => true,
-        ActionTarget::None => s
-            .current_track_id
-            .as_ref()
-            .is_some_and(|id| !snoozed(id, s)),
-        _ => false,
-    }
-}
-
-fn unsnooze_enabled(t: &ActionTarget, s: &StateView) -> bool {
-    match t {
-        ActionTarget::Tracks { tracks } if !tracks.is_empty() => {
-            tracks.iter().any(|t| snoozed_ref(t, s))
-        }
-        ActionTarget::QueueItems { keys } if !keys.is_empty() => true,
-        ActionTarget::None => s.current_track_id.as_ref().is_some_and(|id| snoozed(id, s)),
-        _ => false,
-    }
-}
-
-fn snooze(t: &ActionTarget, s: &StateView, r: &dyn Resolver) -> Vec<Command> {
-    let tracks = track_refs_of(t, s, r);
-    if tracks.is_empty() {
-        return vec![];
-    }
-    // The song menu offers every duration itself. A swipe or the palette uses a week.
-    vec![Command::Snooze {
-        tracks,
-        duration: crate::api::SnoozeFor::Week,
-    }]
-}
-
-fn unsnooze(t: &ActionTarget, s: &StateView, r: &dyn Resolver) -> Vec<Command> {
-    let tracks = track_refs_of(t, s, r);
-    if tracks.is_empty() {
-        return vec![];
-    }
-    vec![Command::Unsnooze { tracks }]
-}
-
 macro_rules! rate_fn {
     ($name:ident, $n:literal) => {
         fn $name(t: &ActionTarget, s: &StateView, r: &dyn Resolver) -> Vec<Command> {
@@ -974,34 +919,6 @@ static ALL: &[ActionDef] = &[
         GLOBAL,
         always,
         clear_stash
-    ),
-    action!(
-        "snooze",
-        "Snooze",
-        "bedtime",
-        Queue,
-        &[
-            TargetKind::Tracks,
-            TargetKind::QueueItems,
-            TargetKind::Global
-        ],
-        snooze_enabled,
-        snooze,
-        undoable = true
-    ),
-    action!(
-        "unsnooze",
-        "Unsnooze",
-        "bedtime",
-        Queue,
-        &[
-            TargetKind::Tracks,
-            TargetKind::QueueItems,
-            TargetKind::Global
-        ],
-        unsnooze_enabled,
-        unsnooze,
-        undoable = true
     ),
     action!(
         "removeFromQueue",

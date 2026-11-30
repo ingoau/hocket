@@ -192,31 +192,31 @@ test.describe("window chrome", () => {
     await rating.click();
     await expect(options).toHaveText(["Shown", "Hidden"]);
     await page.keyboard.press("Escape");
-    const snooze = list.getByTestId("menu-tier-snooze");
-    await expect(snooze).toHaveAttribute("data-value", "hidden");
-    await snooze.click();
+    const genius = list.getByTestId("menu-tier-genius");
+    await expect(genius).toHaveAttribute("data-value", "hidden");
+    await genius.click();
     await expect(options).toHaveText(["Shown", "Under More (phone)", "Hidden"]);
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("menu-items-reset")).toBeDisabled();
     // Preview isn't a row: the menu's cover plays it.
     await expect(list.getByTestId("menu-item-preview")).toHaveCount(0);
-    // Snooze is hidden until added; under More is the phone's, so this computer shows it. Hidden takes Stash out.
-    await chooseOption(snooze, "more");
+    // Genius is hidden until added; under More is the phone's, so this computer shows it. Hidden takes Stash out.
+    await chooseOption(genius, "more");
     await chooseOption(list.getByTestId("menu-tier-stash"), "hidden");
     const menu = page.getByTestId("context-menu");
     await page.getByTestId("queue-row-rest").first().click({ button: "right" });
     await expect(menu).toBeVisible();
-    await expect(menu.locator('[data-action="snooze"]')).toBeVisible();
+    await expect(menu.locator('[data-action="genius"]')).toBeVisible();
     await expect(menu.locator('[data-action="stash"]')).toHaveCount(0);
     await expect(menu.getByRole("menuitem", { name: "Remove from queue" })).toBeVisible();
     await page.keyboard.press("Escape");
-    // Reset brings Stash back (under the phone's More) and hides Snooze again.
+    // Reset brings Stash back (under the phone's More) and hides Genius again.
     await page.getByTestId("menu-items-reset").click();
     await expect(list.getByTestId("menu-tier-stash")).toHaveAttribute("data-value", "more");
-    await expect(snooze).toHaveAttribute("data-value", "hidden");
+    await expect(genius).toHaveAttribute("data-value", "hidden");
     await page.getByTestId("queue-row-rest").first().click({ button: "right" });
     await expect(menu.locator('[data-action="stash"]')).toBeVisible();
-    await expect(menu.locator('[data-action="snooze"]')).toHaveCount(0);
+    await expect(menu.locator('[data-action="genius"]')).toHaveCount(0);
     await page.keyboard.press("Escape");
   });
 

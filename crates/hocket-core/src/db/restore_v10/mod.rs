@@ -36,7 +36,7 @@
 //! - **device-local saved state**: volume, mute, renderer formats, traffic
 //!   totals, autoplay exclusions, lyric offsets.
 //! - **scope-keyed saved state** (the queue document, resume position,
-//!   stash, snoozes, plays awaiting a scrobble verdict):
+//!   stash, plays awaiting a scrobble verdict):
 //!   the session belongs to the account's scope, which the actor knows once
 //!   it has loaded the account. These are converted to track references here
 //!   and parked under [`PENDING_KEY`]; [`finish`] writes them under that
@@ -69,7 +69,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{Db, DbResult};
-use crate::api::{SessionDocument, Snooze, StashEntry};
+use crate::api::{SessionDocument, StashEntry};
 use crate::util::Clock;
 
 /// The only version restored: what released devices run.
@@ -140,7 +140,6 @@ struct Pending {
     session: Option<SessionDocument>,
     position: Option<Value>,
     stash: Vec<StashEntry>,
-    snoozes: Vec<Snooze>,
     /// `core::state::PendingScrobble`s; their format did not change.
     pending_scrobbles: Vec<Value>,
 }
@@ -150,7 +149,6 @@ impl Pending {
         self.session.is_none()
             && self.position.is_none()
             && self.stash.is_empty()
-            && self.snoozes.is_empty()
             && self.pending_scrobbles.is_empty()
     }
 }
@@ -504,12 +502,6 @@ pub fn finish(db: &Db, scope: &str, clock: &dyn Clock) -> usize {
             docs.push((
                 crate::stash::state_key(scope),
                 serde_json::to_string(&pending.stash)?,
-            ));
-        }
-        if !pending.snoozes.is_empty() {
-            docs.push((
-                crate::snooze::state_key(scope),
-                serde_json::to_string(&pending.snoozes)?,
             ));
         }
         if !pending.pending_scrobbles.is_empty() {
@@ -1002,26 +994,6 @@ fn restore_deferred(ctx: &Ctx) -> DbResult<(usize, usize)> {
                     kept += 1;
                 }
                 Some(_) => {}
-                None => skipped += 1,
-            }
-        }
-    }
-    for (_, account, json) in old_scoped(ctx, "snooze")? {
-        for mut e in entries(&json) {
-            let mapped = e.as_object_mut().and_then(|o| {
-                let id = o.remove("trackId")?;
-                o.insert("track".into(), track_ref(&account, id.as_str()?));
-                Some(())
-            });
-            match mapped.and_then(|()| serde_json::from_value::<Snooze>(e).ok()) {
-                Some(s) => {
-                    match pending.snoozes.iter_mut().find(|x| x.track == s.track) {
-                        Some(x) if x.updated_at < s.updated_at => *x = s,
-                        Some(_) => {}
-                        None => pending.snoozes.push(s),
-                    }
-                    kept += 1;
-                }
                 None => skipped += 1,
             }
         }

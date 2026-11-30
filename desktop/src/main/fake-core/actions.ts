@@ -33,8 +33,6 @@ export const REGISTRY: RegistryEntry[] = [
   { id: "openStash", label: "Open stash", icon: "stash", category: "view", targets: ["none"], surfaces: ["palette"], defaultShortcut: "Mod+Shift+S" },
   { id: "removeFromStash", label: "Remove from stash", icon: "remove", category: "queue", targets: ["tracks"], surfaces: ["palette"], undoable: true },
   { id: "clearStash", label: "Clear stash", icon: "clear_all", category: "queue", targets: ["none"], surfaces: ["palette"] },
-  { id: "snooze", label: "Snooze", icon: "bedtime", category: "queue", targets: ["tracks", "queueItems"], surfaces: ["contextMenu", "palette"], undoable: true },
-  { id: "unsnooze", label: "Unsnooze", icon: "bedtime", category: "queue", targets: ["tracks", "queueItems"], surfaces: ["contextMenu", "palette"], undoable: true },
   { id: "love", label: "Love", icon: "favorite", category: "library", targets: ["none", "tracks", "albums", "artists", "queueItems"], surfaces: ["contextMenu", "palette", "mediaSession"], undoable: true, defaultShortcut: "Mod+L" },
   { id: "unlove", label: "Unlove", icon: "heart_minus", category: "library", targets: ["none", "tracks", "albums", "artists", "queueItems"], surfaces: ["contextMenu", "palette"], undoable: true },
   { id: "rate5", label: "Rate 5 stars", icon: "star", category: "library", targets: ["tracks", "albums", "queueItems"], surfaces: ["contextMenu"], undoable: true, defaultShortcut: "5" },

@@ -39,7 +39,7 @@ class PebbleProtocolTest {
     @Test
     fun settingsBlobMatchesTheWatchLayout() {
         val blob = PebbleProtocol.encodeSettings(PebbleProtocol.WatchSettings(gestures = listOf("queue", "lyrics", "library", "back", "actions"), menu = listOf("queue", "lyrics"), actions = listOf("love")))
-        assertArrayEquals(byteArrayOf(1, 28, 1, 5, 2, 4, 3, 5, 2, 1, 15, 1, 3, 0), blob)
+        assertArrayEquals(byteArrayOf(2, 28, 1, 5, 2, 4, 3, 5, 2, 1, 15, 1, 3, 0), blob)
         val closing = PebbleProtocol.encodeSettings(PebbleProtocol.WatchSettings(closeWhenPausedMinutes = 10))
         assertEquals(10, closing.last().toInt())
     }
@@ -90,10 +90,8 @@ class PebbleProtocolTest {
     fun newItemsHaveTheWatchsIds() {
         // MenuItemId in hocket.h.
         assertEquals(17, PebbleProtocol.MENU_ITEMS.indexOf("queues"))
-        assertEquals(18, PebbleProtocol.MENU_ITEMS.indexOf("snooze"))
-        assertEquals(19, PebbleProtocol.MENU_ITEMS.indexOf("offline"))
+        assertEquals(18, PebbleProtocol.MENU_ITEMS.indexOf("offline"))
         assertEquals(PebbleProtocol.MAX_MENU_ITEMS, PebbleProtocol.MENU_ITEMS.size)
-        assertEquals(true, "snooze" in PebbleProtocol.DEFAULT_ACTIONS)
         assertEquals(true, "offline" in PebbleProtocol.LIBRARY_SECTIONS)
         // Every item fits one settings blob.
         val blob = PebbleProtocol.encodeSettings(PebbleProtocol.WatchSettings(menu = PebbleProtocol.MENU_ITEMS))
