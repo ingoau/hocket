@@ -1,4 +1,4 @@
-// A context menu's list submenu (Share, Snooze): beside the menu, one row per choice, each closing
+// A context menu's list submenu (Share, Go to artist): beside the menu, one row per choice, each closing
 // the menu and running. The Add to playlist submenu (PlaylistSubmenu) has its own search and rows
 // but places and goes back the same way.
 //

@@ -25,7 +25,6 @@ pub(crate) mod remote_streams;
 pub(crate) mod reports;
 pub(crate) mod session;
 pub(crate) mod settings;
-pub(crate) mod snooze;
 pub(crate) mod stash;
 pub(crate) mod transitions;
 pub(crate) mod visibility;

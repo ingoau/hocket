@@ -269,7 +269,6 @@ impl Actor {
         self.on_analysis_store(false);
         self.scope = None;
         self.drop_stash();
-        self.drop_snoozes();
         self.drop_album_resumes();
         self.last_doc = None;
     }
@@ -277,7 +276,7 @@ impl Actor {
     /// The session belongs to the account: when it changed (signed in,
     /// anonymous YouTube Music moving to a Google account), close the old
     /// session and open the new one's. Anonymous YouTube Music's session
-    /// (the queue, position, stash, snoozes, album resume points) moves to
+    /// (the queue, position, stash, album resume points) moves to
     /// the Google account's: playback carries on.
     pub(crate) fn rescope_session(&mut self) {
         let want = self.session_scope();

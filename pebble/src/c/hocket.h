@@ -8,7 +8,7 @@
 #endif
 
 // Bumped on any incompatible change to the messages below. The phone checks it on Hello.
-#define HOCKET_PROTO 2
+#define HOCKET_PROTO 3
 
 // -- Message types (MESSAGE_KEY_Type) ------------------------------------------------------------
 
@@ -107,12 +107,11 @@ typedef enum {
   ItemLyrics = 15,
   ItemStash = 16,
   ItemQueues = 17,
-  ItemSnooze = 18,
-  ItemOffline = 19,
+  ItemOffline = 18,
   ItemCount,
 } MenuItemId;
 
-#define MAX_MENU_ITEMS 20
+#define MAX_MENU_ITEMS 19
 
 typedef struct {
   bool touch_navigation;

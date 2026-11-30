@@ -23,9 +23,9 @@ export const SWIPE_DEFAULTS = {
 } as const;
 
 /** The choices each list offers, in the core's order. */
-export const SWIPE_LIST_ACTIONS = ["none", "playNext", "addToQueue", "playLater", "love", "addToPlaylist", "download", "stash", "snooze", "unsnooze", "preview"] as const;
-export const SWIPE_QUEUE_ACTIONS = ["none", "removeFromQueue", "playNext", "love", "addToPlaylist", "download", "snooze", "unsnooze", "preview"] as const;
-export const SWIPE_STASH_ACTIONS = ["none", "removeFromStash", "playNext", "addToQueue", "playLater", "love", "addToPlaylist", "download", "snooze", "unsnooze", "preview"] as const;
+export const SWIPE_LIST_ACTIONS = ["none", "playNext", "addToQueue", "playLater", "love", "addToPlaylist", "download", "stash", "preview"] as const;
+export const SWIPE_QUEUE_ACTIONS = ["none", "removeFromQueue", "playNext", "love", "addToPlaylist", "download", "preview"] as const;
+export const SWIPE_STASH_ACTIONS = ["none", "removeFromStash", "playNext", "addToQueue", "playLater", "love", "addToPlaylist", "download", "preview"] as const;
 
 export type SwipeTone = "primary" | "secondary" | "tertiary" | "danger";
 
@@ -43,7 +43,6 @@ export interface RowSwipeAction {
 export interface RowFacts {
   loved: boolean;
   downloaded: boolean;
-  snoozed: boolean;
   /** The queue section setting: without it "add to queue" is "play later". */
   queueSection: boolean;
 }
@@ -57,7 +56,7 @@ const act = (runId: string, label: StringId, icon: string, tone: SwipeTone, dism
 
 /**
  * The action a swipe setting's `id` means for one row, or null: none, or nothing to do ("download"
- * on a song already downloaded, "unsnooze" on one that isn't snoozed). A side with null doesn't move.
+ * on a song already downloaded). A side with null doesn't move.
  */
 export function rowSwipeAction(id: string, f: RowFacts): RowSwipeAction | null {
   switch (id) {
@@ -79,10 +78,6 @@ export function rowSwipeAction(id: string, f: RowFacts): RowSwipeAction | null {
       return f.downloaded ? null : act("download", "swipe.choice.download", "download", "primary");
     case "stash":
       return act("stash", "swipe.choice.stash", "stash", "tertiary");
-    case "snooze":
-      return f.snoozed ? null : act("snooze", "swipe.choice.snooze", "sleep", "tertiary");
-    case "unsnooze":
-      return f.snoozed ? act("unsnooze", "swipe.choice.unsnooze", "sleep", "tertiary") : null;
     case "preview":
       return act("preview", "swipe.choice.preview", "headphones", "primary");
     default:

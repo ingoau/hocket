@@ -20,7 +20,7 @@ We cannot replace the system music app; this is a separate "Hocket" watchapp in 
 
 `api.rs` did not change: rating, love, shuffle, repeat, seek, handoff, search, lyrics and library queries already existed.
 
-**Protocol** (`pebble/src/c/hocket.h`, mirrored by `PebbleProtocol.kt`; bump `HOCKET_PROTO` on any incompatible change). Phone → watch: Now (state), List (one page of ≤ 12 packed rows), Art (chunks), Settings (a small blob the watch persists), HelloReply, Notice. Watch → phone: Hello (protocol + build), Cmd (command, argument, list path and row id), ListReq (path + offset), ArtReq. Lists are addressed by path: `queue`, `queues`, `library`, `playlists`, `albums`, `artists`, `recent`, `offline`, `downloads`, `devices`, `snooze`, `lyrics`, `album:<id>`, `playlist:<id>`, `artist:<id>`, `search:<text>`, `goAlbum`, `goArtist`; a browsable row's id is itself a path. Row flags: browsable, current, search, track, header (a section heading the selection skips over) and unavailable (below). The phone pushes Now (debounced) and Settings only while the watchapp is open.
+**Protocol** (`pebble/src/c/hocket.h`, mirrored by `PebbleProtocol.kt`; bump `HOCKET_PROTO` on any incompatible change). Phone → watch: Now (state), List (one page of ≤ 12 packed rows), Art (chunks), Settings (a small blob the watch persists), HelloReply, Notice. Watch → phone: Hello (protocol + build), Cmd (command, argument, list path and row id), ListReq (path + offset), ArtReq. Lists are addressed by path: `queue`, `queues`, `library`, `playlists`, `albums`, `artists`, `recent`, `offline`, `downloads`, `devices`, `lyrics`, `album:<id>`, `playlist:<id>`, `artist:<id>`, `search:<text>`, `goAlbum`, `goArtist`; a browsable row's id is itself a path. Row flags: browsable, current, search, track, header (a section heading the selection skips over) and unavailable (below). The phone pushes Now (debounced) and Settings only while the watchapp is open.
 
 **Link behaviour.** Now goes out when something the watch draws changes, on a seek or a stall (the stamp drifting 1.5 s from the last one sent), and otherwise once a minute while playing as a safety net; the watch interpolates position in between. Settings go out only when the blob differs from the one the watch last took. The phone answers Hello off the watch's message (its ack is not held up by the three replies), sends a message the watch nacked or did not answer again after 250 ms and 500 ms, counts a Now as pushed only once delivered, and stops pushing when the watchapp turns out to be closed (until the next Hello). The watch says Hello again (5 s, doubling to 60 s) until a HelloReply arrives, so a phone service that was still starting cannot leave it on "Open Hocket". An art transfer with a missing chunk is dropped rather than shown with a blank band; the request's retry fetches it again. The watch's inbox is 4 KB with art, 2 KB without (a list page is under 1.8 KB). Inbox handlers keep their stack small: the app stack is 2 KB on all but Time 2 and Round 2.
 
@@ -103,7 +103,7 @@ Go to artist
 Play on…
 ```
 
-Snooze, Queues and Available offline can be added too (Settings).
+Queues and Available offline can be added too (Settings).
 
 - Picking an action applies it and returns to Now Playing. Exceptions that open their own screen first: Rating (star picker, then Now Playing), Go to album / artist, Play on….
 - **Timeout:** after 5 s without a button press the menu returns to Now Playing; any press restarts it. Opening Queue or Library cancels it.
@@ -117,7 +117,6 @@ Snooze, Queues and Available offline can be added too (Settings).
 Press and hold on Now Playing (touch mode), or the lower half of the menu (buttons-only):
 
 - Rate (1–5 stars), Love and Stash (stashes the playing track, then back to Now Playing with a short "Stashed")
-- Snooze: 1 day, 3 days, 1 week, 1 month or Indefinitely, as the phone's song menu; back to Now Playing with "Snoozed for 1 week"
 - Shuffle, Repeat (off / all / one)
 - Go to album, Go to artist
 - Play on…: Hocket Connect devices (a handoff), then this phone's Cast receivers (while casting, "This phone" stops it). Opening it runs an active Cast scan for 15 s, waiting up to 2 s for a first receiver, as the phone's device sheet scans while open.
@@ -165,7 +164,7 @@ A Pebble page in the Android app's Settings. Keys are `pebble.*` in the core set
 - Touch navigation: On / Off (default Off)
 - Buttons-only mode (Time 2)
 - Gestures: swipe up / down / left / right and press-and-hold, each one of Queue, Library, Actions, Back, Lyrics, Nothing. Defaults as in Now Playing. The back button always goes back, so no assignment can trap you.
-- Buttons-only menu: items and order. Items can be screens (Now Playing, Queue, Queues, Library, Lyrics), actions (Love, Stash, Snooze, Rating, Shuffle, Repeat, Go to album / artist, Play on…), or shortcuts (Playlists, Albums, Artists, Available offline, Downloads, Search).
+- Buttons-only menu: items and order. Items can be screens (Now Playing, Queue, Queues, Library, Lyrics), actions (Love, Stash, Rating, Shuffle, Repeat, Go to album / artist, Play on…), or shortcuts (Playlists, Albums, Artists, Available offline, Downloads, Search).
 - Actions menu: items and order
 - Library sections: items and order
 - Menu timeout: Off / 3 / 5 / 10 s (default 5)
@@ -198,7 +197,7 @@ PebbleKit 2 works only with Core's phone app. A PebbleKit Classic fallback (for 
 3. Queue and library, including album / playlist screens and the Downloads filter.
 4. Voice search, album art, auto-open, settings page, install flow and version check, CI job for the `.pbw`.
 
-Testing: `HOCKET_DEMO=1 pebble build` gives the emulator sample state for screenshots (`docs/screenshots/pebble/`); add `HOCKET_DEMO_BUTTONS=1` to put a touch watch in buttons-only mode with Snooze, Queues and Available offline in the menu, so `pebble emu-button` reaches every screen; and `PebbleProtocolTest` covers the byte layouts. Automated emulator screenshot tests per platform are still to do.
+Testing: `HOCKET_DEMO=1 pebble build` gives the emulator sample state for screenshots (`docs/screenshots/pebble/`); add `HOCKET_DEMO_BUTTONS=1` to put a touch watch in buttons-only mode with Queues and Available offline in the menu, so `pebble emu-button` reaches every screen; and `PebbleProtocolTest` covers the byte layouts. Automated emulator screenshot tests per platform are still to do.
 
 
 ## Open  

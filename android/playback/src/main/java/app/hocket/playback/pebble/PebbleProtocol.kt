@@ -10,13 +10,13 @@ import java.util.UUID
  */
 object PebbleProtocol {
     val APP_UUID: UUID = UUID.fromString("2447e130-2efa-41b2-a729-e57ee2f531b2")
-    const val PROTO = 2
+    const val PROTO = 3
 
     /** Rows per list page; the watch caches two pages. */
     const val PAGE = 12
 
     /** `MAX_MENU_ITEMS` in hocket.h: how many menu or action ids one settings blob carries. */
-    const val MAX_MENU_ITEMS = 20
+    const val MAX_MENU_ITEMS = 19
 
     /** Album-art bytes per message (the watch's inbox is 4 KiB). */
     const val ART_CHUNK = 1800
@@ -302,10 +302,10 @@ object PebbleProtocol {
     val MENU_ITEMS = listOf(
         "nowPlaying", "queue", "library", "love", "rating", "shuffle", "repeat", "goAlbum",
         "goArtist", "playOn", "playlists", "albums", "artists", "downloads", "search", "lyrics", "stash",
-        "queues", "snooze", "offline",
+        "queues", "offline",
     )
     val DEFAULT_MENU = listOf("nowPlaying", "queue", "library", "love", "stash", "rating", "shuffle", "repeat", "goAlbum", "goArtist", "playOn")
-    val DEFAULT_ACTIONS = listOf("rating", "love", "stash", "snooze", "shuffle", "repeat", "goAlbum", "goArtist", "playOn")
+    val DEFAULT_ACTIONS = listOf("rating", "love", "stash", "shuffle", "repeat", "goAlbum", "goArtist", "playOn")
     val ACTION_ITEMS = DEFAULT_ACTIONS + listOf("lyrics", "queues")
     val LIBRARY_SECTIONS = listOf("playlists", "albums", "artists", "recent", "offline", "downloads", "search")
 

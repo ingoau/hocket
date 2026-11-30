@@ -287,8 +287,8 @@ object StashChipDefaults {
 /**
  * The stash as a sheet: its songs listed as a playlist's are (drag the handle to reorder, tap to
  * pick some), then the menu the selection drawer would open for them, without its header: for
- * several songs the songs' menu (the play group, the stars, Add to playlist, Download, Share,
- * Snooze); for one song (picked, or all the stash holds) that song's own menu (Preview, Go to
+ * several songs the songs' menu (the play group, the stars, Add to playlist, Download,
+ * Share); for one song (picked, or all the stash holds) that song's own menu (Preview, Go to
  * album, Song info, ...). With nothing picked the menu acts on the whole stash, otherwise on the
  * songs picked ("Remove 2 from stash" then too); either way the stash is kept. Play and Shuffle
  * play it as a queue named after the stash and close the sheet; going to an album or artist closes
@@ -330,7 +330,7 @@ fun StashSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, navigator: 
         if (value == StashAt.Peek) scope.launch { listState.animateScrollToItem(0) }
     }
     // Each time it comes down to its rest (or away), the menu goes back to its first page: a
-    // sub-page (Share, Snooze) has no play buttons to rest on, and would hold on to back.
+    // sub-page (Share, Add to playlist) has no play buttons to rest on, and would hold on to back.
     var menuResets by remember { mutableIntStateOf(0) }
     LaunchedEffect(state) { snapshotFlow { state.settledValue != StashAt.Open }.collect { if (it) menuResets++ } }
     // Swiped off the bottom edge: closed.

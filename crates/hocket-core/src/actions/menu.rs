@@ -61,7 +61,7 @@ const fn def(
     }
 }
 
-use MenuSection::{About, Danger, GoTo, Keep, Organise, Play, Rate, Tune};
+use MenuSection::{About, Danger, GoTo, Keep, Organise, Play, Rate};
 use MenuTier::{Hidden as H, More as M, Shown as S};
 use Source::{Actions as A, App};
 
@@ -140,7 +140,6 @@ static DEFS: &[Def] = &[
     def("info", About, M, 12, true, App),
     def("genius", About, H, 10, true, App),
     def("lyricsTiming", About, H, 8, true, App),
-    def("snooze", Tune, H, 5, false, A(&["snooze", "unsnooze"])),
     def(
         "removeFromQueue",
         Danger,
@@ -459,7 +458,7 @@ mod tests {
         let ids: Vec<&str> = m.items.iter().map(|i| i.id.as_str()).collect();
         assert!(ids.starts_with(&["play", "playNext", "addToQueue", "playLater", "love"]));
         assert!(!ids.contains(&"removeFromPlaylist"));
-        for hidden in ["rating", "genius", "lyricsTiming", "snooze", "preview"] {
+        for hidden in ["rating", "genius", "lyricsTiming", "preview"] {
             assert!(!ids.contains(&hidden), "{hidden} shows by default");
         }
     }
@@ -642,10 +641,10 @@ mod tests {
             MenuScreen::List,
             &["share"],
             0,
-            json!({"snooze": "more"}),
+            json!({"stash": "more"}),
         );
-        assert_eq!(shown, ["addToPlaylist", "stash", "download", "share"]);
-        assert_eq!(more, ["snooze"]);
+        assert_eq!(shown, ["addToPlaylist", "download", "share"]);
+        assert_eq!(more, ["stash"]);
     }
 
     #[test]
@@ -667,12 +666,12 @@ mod tests {
         let (shown, more, _) = layout(
             &tracks(&["a"]),
             MenuScreen::List,
-            SONG_APPS,
+            &["share", "info", "genius", "lyricsTiming"],
             2,
-            json!({"info": "shown", "genius": "shown", "snooze": "shown"}),
+            json!({"info": "shown", "genius": "shown", "lyricsTiming": "shown"}),
         );
         // Room is 6 - 2 extras - 3 promoted = 1: Go to artist, the highest default, keeps it.
-        assert_eq!(shown, ["goToArtist", "info", "genius", "snooze"]);
+        assert_eq!(shown, ["goToArtist", "info", "genius", "lyricsTiming"]);
         assert_eq!(
             more,
             [

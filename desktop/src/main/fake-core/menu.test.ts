@@ -4,7 +4,7 @@ import type { ActionDescriptor, ActionTarget, MenuScreen } from "@core/api";
 import { menuItemsInfo, menuLayout, overridesValid, parseOverrides, withOverride } from "./menu";
 
 const d = (id: string): ActionDescriptor => ({ id, label: id, icon: "", category: "", enabled: true, undoable: false, destructive: false });
-const SONG = ["play", "playNext", "addToQueue", "playLater", "rate5", "rate4", "rate3", "rate2", "rate1", "rate0", "love", "addToPlaylist", "stash", "pinToLibrary", "goToAlbum", "goToArtist", "download", "preview", "snooze", "removeFromPlaylist"].map(d);
+const SONG = ["play", "playNext", "addToQueue", "playLater", "rate5", "rate4", "rate3", "rate2", "rate1", "rate0", "love", "addToPlaylist", "stash", "pinToLibrary", "goToAlbum", "goToArtist", "download", "preview", "removeFromPlaylist"].map(d);
 const ALBUM = ["play", "playShuffled", "addToPlaylist", "stash", "pinToLibrary", "goToArtist", "download"].map(d);
 const tracks = (n: number): ActionTarget => ({ type: "tracks", data: { tracks: Array.from({ length: n }, (_, i) => ({ source: "s", id: `t${i}` })) } });
 const album: ActionTarget = { type: "albums", data: { ids: ["al"] } };
@@ -22,9 +22,9 @@ describe("fake core item menus", () => {
     expect(m.shown).toEqual(["addToPlaylist", "goToAlbum", "goToArtist"]);
     expect(m.more).toEqual(["stash", "pinToLibrary", "download", "share", "info"]);
     expect(m.ids).not.toContain("removeFromPlaylist");
-    // The stars, Genius, lyrics timing and snooze wait until the user adds them; Preview is the artwork's.
+    // The stars, Genius and lyrics timing wait until the user adds them; Preview is the artwork's.
     expect(m.ids.slice(0, 5)).toEqual(["play", "playNext", "addToQueue", "playLater", "love"]);
-    for (const hidden of ["rating", "genius", "lyricsTiming", "snooze", "preview"]) expect(m.ids).not.toContain(hidden);
+    for (const hidden of ["rating", "genius", "lyricsTiming", "preview"]) expect(m.ids).not.toContain(hidden);
   });
 
   it("drops what the screen doesn't offer", () => {
@@ -67,9 +67,9 @@ describe("fake core item menus", () => {
   });
 
   it("keeps a row the user put under More there, in a short menu and alone", () => {
-    const m = layout(tracks(2), "list", ["share"], 0, JSON.stringify({ snooze: "more" }));
-    expect(m.shown).toEqual(["addToPlaylist", "stash", "download", "share"]);
-    expect(m.more).toEqual(["snooze"]);
+    const m = layout(tracks(2), "list", ["share"], 0, JSON.stringify({ stash: "more" }));
+    expect(m.shown).toEqual(["addToPlaylist", "download", "share"]);
+    expect(m.more).toEqual(["stash"]);
   });
 
   it("folds nothing in a menu of seven rows", () => {
@@ -79,9 +79,9 @@ describe("fake core item menus", () => {
   });
 
   it("keeps promoted rows and pushes the defaults down", () => {
-    const m = layout(tracks(1), "list", SONG_APPS, 2, JSON.stringify({ info: "shown", genius: "shown", snooze: "shown" }));
+    const m = layout(tracks(1), "list", ["share", "info", "genius", "lyricsTiming"], 2, JSON.stringify({ info: "shown", genius: "shown", lyricsTiming: "shown" }));
     // Room is 6 - 2 extras - 3 promoted = 1: Go to artist, the highest default, keeps it.
-    expect(m.shown).toEqual(["goToArtist", "info", "genius", "snooze"]);
+    expect(m.shown).toEqual(["goToArtist", "info", "genius", "lyricsTiming"]);
     expect(m.more).toEqual(["addToPlaylist", "stash", "pinToLibrary", "goToAlbum", "download", "share"]);
   });
 

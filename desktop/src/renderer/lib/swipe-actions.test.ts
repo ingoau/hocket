@@ -5,7 +5,7 @@ import { hasString } from "@shared/strings";
 import { rowSwipeAction, sideKey, SWIPE_DEFAULTS, SWIPE_LIST_ACTIONS, SWIPE_QUEUE_ACTIONS, SWIPE_STASH_ACTIONS, swipeChoiceLabel } from "./swipe-actions";
 import { DEFAULT_GESTURE_PREFS, normaliseGesturePrefs } from "./gesture-prefs";
 
-const facts = { loved: false, downloaded: false, snoozed: false, queueSection: true };
+const facts = { loved: false, downloaded: false, queueSection: true };
 
 describe("the core's swipe settings", () => {
   const registry = readFileSync(new URL("../../../../crates/hocket-core/src/settings/registry.rs", import.meta.url), "utf8");
@@ -37,13 +37,10 @@ describe("rowSwipeAction", () => {
     expect(rowSwipeAction("none", facts)).toBeNull();
   });
 
-  it("follows the row's state: love or unlove, nothing to download, snooze or unsnooze", () => {
+  it("follows the row's state: love or unlove, nothing to download", () => {
     expect(rowSwipeAction("love", facts)?.runId).toBe("love");
     expect(rowSwipeAction("love", { ...facts, loved: true })?.runId).toBe("unlove");
     expect(rowSwipeAction("download", { ...facts, downloaded: true })).toBeNull();
-    expect(rowSwipeAction("snooze", { ...facts, snoozed: true })).toBeNull();
-    expect(rowSwipeAction("unsnooze", facts)).toBeNull();
-    expect(rowSwipeAction("unsnooze", { ...facts, snoozed: true })?.runId).toBe("unsnooze");
   });
 
   it("adds to the end while the queue section is off", () => {

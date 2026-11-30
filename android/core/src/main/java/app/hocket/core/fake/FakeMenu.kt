@@ -14,7 +14,6 @@ import app.hocket.core.api.MenuSection.Keep
 import app.hocket.core.api.MenuSection.Organise
 import app.hocket.core.api.MenuSection.Play
 import app.hocket.core.api.MenuSection.Rate
-import app.hocket.core.api.MenuSection.Tune
 import app.hocket.core.api.MenuTier
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -57,7 +56,6 @@ internal object FakeMenu {
         Def("info", About, M, 12, true, null),
         Def("genius", About, H, 10, true, null),
         Def("lyricsTiming", About, H, 8, true, null),
-        Def("snooze", Tune, H, 5, false, listOf("snooze", "unsnooze")),
         Def("removeFromQueue", Danger, S, 0, false, listOf("removeFromQueue")),
         Def("removeFromPlaylist", Danger, S, 0, false, listOf("removeFromPlaylist")),
         Def("deleteSavedQueue", Danger, S, 0, false, listOf("deleteSavedQueue")),

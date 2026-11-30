@@ -50,12 +50,12 @@ class MenuPredictiveBackTest {
 
         compose.onNodeWithTag("songMenu.more").performSemanticsAction(SemanticsActions.OnClick)
         settle()
-        compose.onNodeWithTag("songMenu.action.${ActionIds.SNOOZE}").performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithTag("songMenu.action.${ActionIds.ADD_TO_PLAYLIST}").performSemanticsAction(SemanticsActions.OnClick)
         settle()
-        assertTrue(has("songMenu.snooze.week"))
+        assertTrue(has("songMenu.picker.title"))
         compose.runOnUiThread { dispatcher().onBackPressed() }
         settle()
-        assertEquals("a back key returns to the menu", false, has("songMenu.snooze.week"))
+        assertEquals("a back key returns to the menu", false, has("songMenu.picker.title"))
         assertTrue(has("songMenu.header"))
 
         gesture(1f, commit = true)
@@ -108,8 +108,8 @@ class MenuPredictiveBackTest {
         val lib = core.fake.library
         core.start()
         compose.waitUntil(5_000) { core.client.started.value }
-        // Share and Snooze in the short list (by default under More, and hidden).
-        core.client.dispatch(app.hocket.core.Commands.setSetting(app.hocket.core.SettingKeys.MENU_OVERRIDES, """{"share":"shown","snooze":"shown"}"""))
+        // Share in the short list (by default under More).
+        core.client.dispatch(app.hocket.core.Commands.setSetting(app.hocket.core.SettingKeys.MENU_OVERRIDES, """{"share":"shown"}"""))
         val title = lib.track(lib.playlistTracks.getValue("pl0").first())!!.title
         compose.setThemedContent(core) {
             CompositionLocalProvider(LocalDetailNavigator provides DetailNavigator({}, {}, {})) {

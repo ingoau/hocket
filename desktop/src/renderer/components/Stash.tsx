@@ -151,12 +151,11 @@ function StashPopover({ items, exitProps, motion, close }: { items: StashItem[];
   const queueSection = useSetting<boolean>(SK.queueSection, true);
   const swipeStart = useSetting<string>(SWIPE_KEYS.stash.startToEnd, SWIPE_DEFAULTS.stash.startToEnd);
   const swipeEnd = useSetting<string>(SWIPE_KEYS.stash.endToStart, SWIPE_DEFAULTS.stash.endToStart);
-  const snoozedIds = useApp((s) => s.snoozes.map((x) => x.trackRef.id).join("\n"));
   /** The actions a row's swipe right and left run (right is start-to-end in left-to-right text). */
   const swipeActions = (item: StashItem | undefined): { right: RowSwipeAction | null; left: RowSwipeAction | null } => {
     if (!item) return { right: null, left: null };
     const tr = item.track;
-    const facts = { loved: !!tr.loved, downloaded: tr.offline === "downloaded", snoozed: snoozedIds.split("\n").includes(tr.id), queueSection };
+    const facts = { loved: !!tr.loved, downloaded: tr.offline === "downloaded", queueSection };
     const rtl = isRtl();
     return { right: rowSwipeAction(rtl ? swipeEnd : swipeStart, facts), left: rowSwipeAction(rtl ? swipeStart : swipeEnd, facts) };
   };

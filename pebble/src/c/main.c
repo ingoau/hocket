@@ -202,7 +202,7 @@ static void prv_send_hello(void) {
 
 static const uint8_t DEFAULT_MENU[] = {ItemNowPlaying, ItemQueue, ItemLibrary, ItemLove, ItemStash, ItemRating,
                                        ItemShuffle, ItemRepeat, ItemGoAlbum, ItemGoArtist, ItemPlayOn};
-static const uint8_t DEFAULT_ACTIONS[] = {ItemRating, ItemLove, ItemStash, ItemSnooze, ItemShuffle, ItemRepeat,
+static const uint8_t DEFAULT_ACTIONS[] = {ItemRating, ItemLove, ItemStash, ItemShuffle, ItemRepeat,
                                           ItemGoAlbum, ItemGoArtist, ItemPlayOn};
 
 static void prv_default_settings(Settings *s) {
@@ -604,14 +604,6 @@ void open_menu_item(MenuItemId id, bool from_menu) {
     case ItemPlayOn: list_push_remote("devices", "Play on"); break;
     case ItemQueues: list_push_remote("queues", "Queues"); break;
     case ItemOffline: list_push_remote("offline", "Available offline"); break;
-    case ItemSnooze:
-      if (g_now.flags & NowHasTrack) {
-        list_push_remote("snooze", "Snooze for");
-      } else {
-        pop_to_now_playing();
-        show_notice("Nothing playing");
-      }
-      break;
     case ItemLove:
       send_cmd(CmdToggleLove, 0, NULL, NULL);
       g_now.flags ^= NowLoved;  // optimistic; the phone's next state confirms
@@ -668,7 +660,6 @@ const char *menu_item_label(MenuItemId id, char *buf, size_t n) {
     case ItemSearch: return "Search";
     case ItemLyrics: return "Lyrics";
     case ItemQueues: return "Queues";
-    case ItemSnooze: return "Snooze";
     case ItemOffline: return "Available offline";
     case ItemCount: break;
   }
@@ -733,7 +724,7 @@ static void prv_demo(void) {
 #ifdef HOCKET_DEMO_BUTTONS
   // Emulator screenshots on a touch watch: Back opens the menu, so the buttons reach every screen.
   g_settings.buttons_only = true;
-  static const uint8_t MORE[] = {ItemSnooze, ItemQueues, ItemOffline};
+  static const uint8_t MORE[] = {ItemQueues, ItemOffline};
   for (size_t i = 0; i < sizeof(MORE) && g_settings.menu_count < MAX_MENU_ITEMS; i++) g_settings.menu[g_settings.menu_count++] = MORE[i];
   prv_apply_settings();
 #endif

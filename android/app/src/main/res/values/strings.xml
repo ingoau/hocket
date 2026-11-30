@@ -862,7 +862,6 @@
     <string name="settings_menu_section_go_to">Go to</string>
     <string name="settings_menu_section_keep">Keep and share</string>
     <string name="settings_menu_section_about">About</string>
-    <string name="settings_menu_section_tune">Tune</string>
     <string name="settings_menu_section_danger">Remove and delete</string>
     <string name="settings_menu_tier_shown">Shown</string>
     <string name="settings_menu_tier_more">Under More</string>
@@ -1160,22 +1159,6 @@
     <string name="action_label_rate5">Rate 5 stars</string>
     <string name="action_label_download">Download</string>
     <string name="action_label_stash">Stash</string>
-    <string name="action_label_snooze">Snooze</string>
-    <string name="action_label_unsnooze">Unsnooze</string>
-    <string name="action_snooze">Snooze</string>
-    <string name="action_unsnooze">Unsnooze</string>
-    <string name="snooze_day">1 day</string>
-    <string name="snooze_three_days">3 days</string>
-    <string name="snooze_week">1 week</string>
-    <string name="snooze_month">1 month</string>
-    <string name="snooze_indefinite">Indefinitely</string>
-    <string name="snooze_custom">Custom…</string>
-    <string name="snooze_custom_title">Snooze until</string>
-    <string name="snooze_custom_next">Next</string>
-    <string name="snooze_until">Until %1$s</string>
-    <string name="snooze_until_never">Until you unsnooze it</string>
-    <string name="snooze_title">Snoozed</string>
-    <string name="snooze_empty">Nothing snoozed. Snooze a song from its menu to leave it out of shuffle, playlists and autoplay for a while.</string>
     <string name="action_label_clear_stash">Clear stash</string>
     <string name="action_label_remove_from_stash">Remove from stash</string>
     <string name="action_label_unpin">Remove download</string>
@@ -1304,7 +1287,6 @@
     <string name="pebble_item_search">Search</string>
     <string name="pebble_item_lyrics">Lyrics</string>
     <string name="pebble_item_queues">Queues</string>
-    <string name="pebble_item_snooze">Snooze</string>
     <string name="pebble_item_offline">Available offline</string>
     <!-- Home sections (home.sections) -->
     <string name="home_title">Home</string>

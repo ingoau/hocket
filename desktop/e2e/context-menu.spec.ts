@@ -35,10 +35,9 @@ test.describe("context menu", () => {
     }
     await expect(menu.getByRole("menuitemcheckbox", { name: /Love/ })).toHaveAttribute("aria-checked", "false");
     await expect(menu.locator('[data-action="removeFromPlaylist"]')).toHaveText(/^Remove from Slow SundaysDel$/);
-    // The stars, Genius and Snooze wait until the user adds them (Settings → Customisation).
+    // The stars and Genius wait until the user adds them (Settings → Customisation).
     await expect(menu.getByRole("group", { name: "Rating" })).toHaveCount(0);
     await expect(menu.getByRole("menuitem", { name: "Open in Genius" })).toHaveCount(0);
-    await expect(menu.locator('[data-action="snooze"]')).toHaveCount(0);
     await page.keyboard.press("Escape");
     await showMenuRows(page, "rating", "genius");
     await page.getByTestId("track-row").first().click({ position: onTitle, button: "right" });

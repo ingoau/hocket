@@ -66,7 +66,6 @@ export function Library() {
           {link("cached", t("downloads.tab.offline"), () => navigate({ view: "downloads", param: "offline" }), "library-offline", "pill")}
           {link("download", t("nav.downloads"), () => navigate({ view: "downloads" }), "library-downloads", "circle")}
           {link("stats", t("library.statistics"), () => navigate({ view: "stats" }), "library-stats", "squircle")}
-          {link("sleep", t("snooze.title"), () => navigate({ view: "snoozed" }), "library-snoozed", "pill")}
         </nav>
         <div className="lib-recent-head">
           <h2 className="section-heading">{t("library.recentlyAdded")}</h2>

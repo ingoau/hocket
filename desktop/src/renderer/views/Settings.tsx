@@ -846,7 +846,7 @@ function SwipeChoice({ anchor, settingKey, fallback, choices, title, testId }: {
 const MENU_ITEM_ICONS: Record<string, string> = {
   rating: "star", love: "heart", addToPlaylist: "playlistAdd", stash: "stash", pinToLibrary: "pin", addToLibrary: "library",
   restoreSavedQueue: "restore", pinSavedQueue: "pin", saveQueueAsPlaylist: "playlistAdd", goToAlbum: "album", goToArtist: "artist",
-  download: "download", share: "share", info: "info", genius: "external", lyricsTiming: "lyrics", snooze: "sleep",
+  download: "download", share: "share", info: "info", genius: "external", lyricsTiming: "lyrics",
   removeFromQueue: "remove", removeFromPlaylist: "remove", deleteSavedQueue: "trash", deletePlaylist: "trash",
 };
 

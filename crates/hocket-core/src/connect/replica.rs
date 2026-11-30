@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::api::{
-    AlbumResumeEntry, DeviceId, DeviceInfo, EpochMs, SavedQueue, SessionDocument, Setting, Snooze,
+    AlbumResumeEntry, DeviceId, DeviceInfo, EpochMs, SavedQueue, SessionDocument, Setting,
     StashEntry, TrackRef, TransportLease,
 };
 use crate::connect::wire::{
@@ -77,7 +77,6 @@ pub fn new_replica(document: SessionDocument, now: EpochMs) -> ReplicaState {
         saved_queues: vec![],
         settings: vec![],
         stash: vec![],
-        snoozes: vec![],
         album_resumes: vec![],
         devices: vec![],
         transport_lease: TransportLease::default(),
@@ -98,7 +97,6 @@ pub trait ReplicaExt {
     fn merge_saved_queues(&mut self, theirs: &[SavedQueue], now: EpochMs) -> bool;
     fn merge_settings(&mut self, theirs: &[Setting], now: EpochMs) -> bool;
     fn merge_stash(&mut self, theirs: &[StashEntry], now: EpochMs) -> bool;
-    fn merge_snoozes(&mut self, theirs: &[Snooze], now: EpochMs) -> bool;
     fn merge_album_resumes(&mut self, theirs: &[AlbumResumeEntry], now: EpochMs) -> bool;
     fn claim_scrobble(
         &mut self,
@@ -173,17 +171,6 @@ impl ReplicaExt for ReplicaState {
         let changed = merged != self.stash;
         if changed {
             self.stash = merged;
-            self.updated_at = now;
-        }
-        changed
-    }
-
-    fn merge_snoozes(&mut self, theirs: &[Snooze], now: EpochMs) -> bool {
-        let (mut merged, _) = crate::snooze::merge(&self.snoozes, theirs);
-        crate::snooze::prune(&mut merged, now);
-        let changed = merged != self.snoozes;
-        if changed {
-            self.snoozes = merged;
             self.updated_at = now;
         }
         changed

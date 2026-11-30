@@ -1,4 +1,4 @@
-// Where a context menu's submenu (Add to playlist, Share, Snooze) goes: beside the menu, level with
+// Where a context menu's submenu (Add to playlist, Share) goes: beside the menu, level with
 // the row it opens from, on the right when there's room and else on the left, and never past the
 // window's top or bottom. The side it lands on picks the way its entrance slides.
 

@@ -466,13 +466,9 @@ html[data-resizing] body { pointer-events: none; }
 /* The keyboard cursor shows only while the table has keyboard focus (not after a click on a row). */
 .table:has(:focus-visible) .tr.focused { box-shadow: inset 0 0 0 2px var(--accent-ring); }
 .tr.playing .td.title { color: var(--accent-text); font-weight: 500; }
-.tr.snoozed { opacity: 0.45; }
 /* Offline and not on this device: muted text (still AA, the row stays usable) and faded artwork. */
 .tr.offline-unavailable .td, .qrow.offline-unavailable .t1 { color: var(--fg-muted); }
 .tr.offline-unavailable .art, .qrow.offline-unavailable .art { opacity: 0.4; }
-.snoozed-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.snoozed-row { position: relative; left: auto; right: auto; width: 100%; display: flex; gap: 12px; align-items: center; text-align: start; background: transparent; border: 0; color: inherit; }
-.snoozed-row .grow { display: flex; flex-direction: column; min-width: 0; }
 .tr .td { padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tr .td.num, .table-head .th.num { text-align: right; justify-content: flex-end; font-variant-numeric: tabular-nums; color: var(--fg-muted); }
 .tr .td.title { color: var(--fg); }
@@ -627,7 +623,6 @@ html[data-resizing] body { pointer-events: none; }
 .pane-body { flex: 1; min-height: 0; overflow: auto; }
 .queue-section { padding: 6px 10px 2px; color: var(--fg-faint); font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; position: sticky; top: 0; background: var(--bg-sunken); z-index: 1; }
 .qrow { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px; border-radius: 3px; margin: 0 4px; position: relative; overflow: visible; content-visibility: auto; contain-intrinsic-size: auto 40px; }
-.qrow.snoozed { opacity: 0.45; }
 .qrow:hover { background: var(--bg-hover); }
 .qrow.selected { background: var(--selection); }
 .qrow.current { background: var(--accent-soft); }
@@ -799,9 +794,6 @@ button.qrow { width: 100%; }
 /* Supporting text under the title, the same in every dialog. */
 .dialog-body { margin: 0; font-size: var(--fs-md); color: var(--fg-muted); line-height: 1.45; }
 .dialog-status { margin: 0; font-size: var(--fs-sm); }
-/* A field with its message: the message sits with its input, not a dialog gap below it. */
-.dialog-field { display: flex; flex-direction: column; gap: 6px; }
-.dialog-field-error { font-size: var(--fs-sm); color: var(--danger); }
 
 .toasts { position: fixed; bottom: calc(var(--player-h) + 12px); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 48px); display: flex; flex-direction: column; gap: 8px; z-index: 80; align-items: center; pointer-events: none; }
 .toasts > * { pointer-events: auto; }

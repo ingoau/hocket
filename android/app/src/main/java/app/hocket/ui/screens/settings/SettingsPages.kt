@@ -159,7 +159,6 @@ private fun menuSectionTitle(s: MenuSection) = when (s) {
     MenuSection.GoTo -> R.string.settings_menu_section_go_to
     MenuSection.Keep -> R.string.settings_menu_section_keep
     MenuSection.About -> R.string.settings_menu_section_about
-    MenuSection.Tune -> R.string.settings_menu_section_tune
     MenuSection.Danger -> R.string.settings_menu_section_danger
 }
 

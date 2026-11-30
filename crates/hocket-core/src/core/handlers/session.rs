@@ -146,7 +146,6 @@ impl Actor {
             self.engine_input(Input::PeerDiscovered(a));
         }
         self.load_stash();
-        self.load_snoozes();
         self.load_album_resumes();
         // Restore the resume point: the last known item and position, dormant
         // (never auto-resume on start).
@@ -581,7 +580,6 @@ impl Actor {
             }
             Output::SettingsMerged(list) => self.on_settings_merged(list),
             Output::StashMerged(list) => self.on_stash_merged(list),
-            Output::SnoozesMerged(list) => self.on_snoozes_merged(list),
             Output::AlbumResumeMerged(list) => self.on_album_resume_merged(list),
             Output::UndoEntryReceived {
                 entry,
@@ -802,7 +800,7 @@ impl Actor {
         // document's bookkeeping is done (below), so it is persisted and
         // announced even when that op does not apply.
         let resolve_tracks = resolve
-            .map(|context| self.resolve_queued_context_tracks(&context.source, &context.kind))
+            .map(|context| self.resolve_context_tracks(&context.source, &context.kind))
             .filter(|tracks| !tracks.is_empty());
         self.cancel_stale_autoplay(&document);
         if needs_autoplay && owns && resolve_tracks.is_none() {
@@ -949,7 +947,6 @@ impl Actor {
             .unwrap_or_default();
         exclude.extend(doc.upcoming.iter().map(|i| i.track.clone()));
         exclude.extend(recent_ids);
-        exclude.extend(self.snoozed_ids());
         // Picks come from the seed's account: only its ids can collide.
         let exclude: Vec<TrackId> = exclude
             .into_iter()
@@ -1099,15 +1096,6 @@ impl Actor {
             }
             return;
         }
-        let snoozed = self.snoozed_ids();
-        let picks: Vec<_> = picks
-            .into_iter()
-            .filter(|p| {
-                !snoozed
-                    .iter()
-                    .any(|t| t.id == p.track.id && t.source == p.track.server_id)
-            })
-            .collect();
         if picks.is_empty() {
             if !advance {
                 // Fetched ahead: the end of the queue asks again, and says so.
@@ -1169,10 +1157,6 @@ impl Actor {
             args.context.tracks =
                 self.resolve_context_tracks(&args.context.source, &args.context.kind);
         }
-        let (tracks, start) =
-            self.filter_snoozed_context(&args.context.tracks, &args.context.kind, args.start_index);
-        args.context.tracks = tracks;
-        args.start_index = start;
         if args.context.label.is_empty() {
             args.context.label = self.context_label(&args.context.source, &args.context.kind);
         }
@@ -1192,7 +1176,7 @@ impl Actor {
             return;
         };
         let tracks = if saved::needs_resolution(&sq) {
-            let t = self.resolve_queued_context_tracks(&sq.context.source, &sq.context.kind);
+            let t = self.resolve_context_tracks(&sq.context.source, &sq.context.kind);
             if t.is_empty() {
                 None
             } else {
@@ -1259,8 +1243,7 @@ impl Actor {
                     // Stored without its entries: the context's tracks are the list.
                     let mut tracks = sq.context.tracks.clone();
                     if tracks.is_empty() {
-                        tracks = self
-                            .resolve_queued_context_tracks(&sq.context.source, &sq.context.kind);
+                        tracks = self.resolve_context_tracks(&sq.context.source, &sq.context.kind);
                     }
                     tracks
                 } else {
@@ -1341,7 +1324,6 @@ impl Actor {
                 self.clear_offline_skips();
             }
             UndoAction::Cas(mutations) => self.run_cas(&result.entry_id, &label, mutations, redo),
-            UndoAction::Snoozes(states) => self.apply_snooze_states(states),
             UndoAction::Nothing => {}
         }
         self.selection = result.target;
@@ -1753,7 +1735,6 @@ impl Actor {
                 }
             },
             volume_unknown: self.volume_control().0.is_none(),
-            snoozed_tracks: self.snoozed_ids().into_iter().map(|t| t.id).collect(),
             stash_entries: crate::stash::live(&self.stash)
                 .into_iter()
                 .map(|e| (e.track.clone(), e.entry_id.clone()))

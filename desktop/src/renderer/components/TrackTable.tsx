@@ -216,8 +216,6 @@ export function TrackTable(props: TrackTableProps) {
   const selection = useApp((s) => (s.selectionScope === scope ? s.selection : EMPTY_SELECTION));
   const setSelection = useApp((s) => s.setSelection);
   const serverId = useApp((s) => s.account?.id ?? "");
-  const snoozedIds = useApp((s) => s.snoozes.map((x) => x.trackRef.id).join("\n"));
-  const snoozed = useMemo(() => new Set(snoozedIds ? snoozedIds.split("\n") : []), [snoozedIds]);
   // Offline, what isn't on this device is skipped when this device plays it: dimmed, still selectable.
   const offline = useOfflineDimming();
   const [focusIdx, setFocusIdx] = useState(0);
@@ -294,7 +292,7 @@ export function TrackTable(props: TrackTableProps) {
   /** The actions a row's swipe right and left run (right is start-to-end in left-to-right text). */
   const swipeActions = (tr: Track | undefined): { right: RowSwipeAction | null; left: RowSwipeAction | null } => {
     if (!tr) return { right: null, left: null };
-    const facts = { loved: !!tr.loved, downloaded: tr.offline === "downloaded", snoozed: snoozed.has(tr.id), queueSection };
+    const facts = { loved: !!tr.loved, downloaded: tr.offline === "downloaded", queueSection };
     const rtl = isRtl();
     return { right: rowSwipeAction(rtl ? swipeEnd : swipeStart, facts), left: rowSwipeAction(rtl ? swipeStart : swipeEnd, facts) };
   };
@@ -502,7 +500,6 @@ export function TrackTable(props: TrackTableProps) {
             const selected = tr ? isSelected(selection, tr.id) : false;
             const focused = vi.index === focusIdx;
             const playing = !!tr && tr.id === playingTrackId;
-            const faded = !!tr && snoozed.has(tr.id);
             const away = !!tr && unavailableOffline(offline, tr.offline);
             const swiped = !!tr && swipe.key?.i === vi.index && swipe.key.id === tr.id && (swipe.stage === "tracking" || swipe.settling);
             const tracking = swiped && swipe.stage === "tracking";
@@ -516,7 +513,7 @@ export function TrackTable(props: TrackTableProps) {
               {disc !== undefined ? <div className="disc-head" aria-hidden="true" style={{ height: head, transform: `translateY(${vi.start - rowOffset}px)` }} data-testid="disc-head"><Icon name="album" size={18} />{t("album.disc", { disc })}</div> : null}
               {reveal && swipe.side !== 0 ? <SwipeReveal action={reveal} side={swipe.side} armed={swipe.armed !== 0} style={{ top: 0, left: "var(--table-inset)", right: "var(--table-inset)", height: vi.size - head, transform: `translateY(${top}px)` }} /> : null}
               <div
-                className={`tr ${selected ? "selected" : ""} ${focused ? "focused" : ""} ${playing ? "playing" : ""} ${faded ? "snoozed" : ""}${away ? " offline-unavailable" : ""}${swiped ? " swiping" : ""}${flash && flash.i === vi.index && flash.id === tr?.id ? " swipe-flash" : ""}${dropGap === vi.index ? " drop-before" : ""}${dropGap === vi.index + 1 && vi.index === total - 1 ? " drop-after" : ""}`}
+                className={`tr ${selected ? "selected" : ""} ${focused ? "focused" : ""} ${playing ? "playing" : ""}${away ? " offline-unavailable" : ""}${swiped ? " swiping" : ""}${flash && flash.i === vi.index && flash.id === tr?.id ? " swipe-flash" : ""}${dropGap === vi.index ? " drop-before" : ""}${dropGap === vi.index + 1 && vi.index === total - 1 ? " drop-after" : ""}`}
                 role="row"
                 aria-selected={selected}
                 aria-rowindex={vi.index + 2}
