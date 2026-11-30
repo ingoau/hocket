@@ -80,11 +80,7 @@ impl Actor {
             | Command::StashRestore { .. }) => self.stash_command(c),
             Command::StashQueueGroup => self.stash_queue_group(),
             Command::ResumeAlbum { album_id } => self.resume_album(album_id),
-            Command::ClearAlbumResume { album_id } => self.clear_album_resume(&album_id, true),
-
-            c @ (Command::Snooze { .. }
-            | Command::SnoozeUntil { .. }
-            | Command::Unsnooze { .. }) => self.snooze_command(c),
+            Command::ClearAlbumResume { album_id } => self.clear_album_resume(&album_id),
 
             // -- queue --
             Command::PlayContext { args } => self.play_context(args),
@@ -248,6 +244,7 @@ impl Actor {
                 );
             }
             Command::FetchLyrics { track_id } => self.fetch_lyrics(track_id, true),
+            Command::ClearLyricsCache => self.clear_lyrics_cache(),
 
             // -- settings --
             Command::SetSetting { key, value } => self.set_setting_json(&key, &value),

@@ -133,8 +133,6 @@ class FakeCore(
     private var savedQueueCap = 10
     /** The song stash (#150): entry id → track id, in order; no sync on one fake device. */
     private val stash = mutableListOf<Pair<String, TrackId>>()
-    /** Album id to the resume point the album page queries. Tests seed this. */
-    val albumResumes = mutableMapOf<String, app.hocket.core.api.AlbumResumePoint>()
     private val stashRemoved = mutableMapOf<String, Pair<Int, TrackId>>()
     private var warnThreshold: Double? = 4.0 * 1024 * 1024 * 1024
     private val playHistory = ArrayList<PlayHistoryEntry>()
@@ -471,18 +469,85 @@ class FakeCore(
         emit(Event.NowPlayingChanged(EventNowPlayingChangedInner(current?.let(::entry))))
         emit(Event.SessionChanged(EventSessionChangedInner(sessionDocument())))
         emitMedia()
+        // A queue change can move, start or end the playing album's place.
+        emitAlbumResumes()
     }
 
     private fun emitTransport() {
         emit(Event.TransportChanged(EventTransportChangedInner(transport())))
         emitMedia()
+        // Paused, the playing album's place is where it would resume.
+        if (!stamp.isPlaying) emitAlbumResumes()
     }
 
     private fun emitMedia() = emit(Event.MediaSession(EventMediaSessionInner(mediaSessionState())))
     private fun emitUndo() = emit(Event.UndoChanged(EventUndoChangedInner(undoState())))
     private fun emitJobs() = emit(Event.JobsChanged(EventJobsChangedInner(jobs.toList())))
     private fun emitProblems() = emit(Event.ProblemsChanged(EventProblemsChangedInner(problems.toList())))
-    private fun emitSaved() = emit(Event.SavedQueuesChanged(EventSavedQueuesChangedInner(shownSaved())))
+    private fun emitSaved() {
+        emit(Event.SavedQueuesChanged(EventSavedQueuesChangedInner(shownSaved())))
+        emitAlbumResumes()
+    }
+    private fun emitAlbumResumes() = emit(Event.AlbumResumesChanged(EventAlbumResumesChangedInner(albumResumePoints())))
+
+    /**
+     * Where an album was left, read from its queue as the core's `album_resume::point` does: none when
+     * it isn't an album, autoplay took over, or the album's last track to come is (nearly) over.
+     */
+    private fun resumePoint(ctx: QueueContext?, history: List<QueueItem>, cur: QueueItem?, upcoming: List<QueueItem>, trackCount: Int, positionMs: Long, updatedAt: Double): AlbumResumePoint? {
+        val albumId = (ctx?.kind as? ContextKind.Album)?.data?.id ?: return null
+        if (cur == null || cur.source is QueueSource.Autoplay) return null
+        val src = cur.source
+        val index = if (src is QueueSource.Context) src.data.index.toInt()
+        else history.asReversed().firstNotNullOfOrNull { (it.source as? QueueSource.Context)?.data?.index?.toInt() } ?: 0
+        val duration = library.track(cur.track.id)?.durationMs?.toLong() ?: 0L
+        val more = upcoming.any { it.source is QueueSource.Context }
+        val kept = history.isNotEmpty() || upcoming.isNotEmpty()
+        val last = !more && (kept || index + 1 >= trackCount)
+        if (src is QueueSource.Context) {
+            if (last && duration > 0 && positionMs + 5_000 >= duration) return null
+        } else if (last && history.any { it.source is QueueSource.Context }) {
+            // Songs added after the album's last track: the album itself is done.
+            return null
+        }
+        return AlbumResumePoint(ctx.source, albumId, cur.track.id, index.toUInt(), positionMs.toUInt(), duration.toUInt(), updatedAt)
+    }
+    private fun savedPoint(q: SavedQueue) = resumePoint(q.context, q.history, q.current, q.upcoming, q.trackCount.toInt(), q.positionMs.toLong(), q.lastInteractedAt)
+    private fun livePoint() = resumePoint(context, history, current, upcoming, contextTracks.size, positionNow(), now())
+    private fun playingAlbum(): String? = (context?.kind as? ContextKind.Album)?.data?.id
+    private fun resumesEnabled() = settings[SettingKeys.PLAYBACK_RESUME_ALBUMS]?.value?.trim() != "false"
+    /** The shown saved queue an album resumes from: its most recently left one with something to resume. */
+    private fun resumeQueue(albumId: String): SavedQueue? =
+        shownSaved().filter { (it.context.kind as? ContextKind.Album)?.data?.id == albumId && savedPoint(it) != null }.maxByOrNull { it.lastInteractedAt }
+    private fun albumResumePoint(albumId: String): AlbumResumePoint? = when {
+        !resumesEnabled() -> null
+        playingAlbum() == albumId -> livePoint()
+        else -> resumeQueue(albumId)?.let(::savedPoint)
+    }
+    /** Every album the shown saved queues (and the playing album) can resume, most recently left first. */
+    private fun albumResumePoints(): List<AlbumResumePoint> {
+        if (!resumesEnabled()) return emptyList()
+        val out = LinkedHashMap<String, AlbumResumePoint>()
+        for (q in shownSaved()) {
+            val p = savedPoint(q) ?: continue
+            if ((out[p.albumId]?.updatedAt ?: Double.NEGATIVE_INFINITY) < p.updatedAt) out[p.albumId] = p
+        }
+        // The playing album is read from the playing queue, even when it has nothing left to resume.
+        playingAlbum()?.let { out.remove(it) }
+        livePoint()?.let { out[it.albumId] = it }
+        return out.values.sortedByDescending { it.updatedAt }
+    }
+
+    /** Tests: a saved queue of [albumId] left on its track [index], [positionMs] in, at [at]. */
+    fun saveAlbumQueue(albumId: String, index: Int, positionMs: UInt, at: Double = now()) {
+        val tracks = library.albumTracks(albumId).map { it.id }
+        val items = tracks.mapIndexed { i, id -> QueueItem(newKey(), ref(id), QueueSource.Context(QueueSourceContextInner(i.toUInt())), false, ordinal = i.toUInt()) }
+        val ctx = Commands.albumContext(serverId, albumId, library.album(albumId)?.name ?: "").copy(tracks = emptyList())
+        savedQueues.removeAll { it.context.kind == ctx.kind }
+        savedQueues.add(0, SavedQueue(newId("sq"), ctx, ctx.label, items.take(index), items[index], items.drop(index + 1), false, RepeatMode.Off,
+            positionMs, false, at, at, at, tracks.size.toUInt(), library.album(albumId)?.coverArt))
+        emitSaved()
+    }
     /** As the core: pinned queues and the [savedQueueCap] most recent unpinned ones (the document keeps up to [SAVED_KEPT]). */
     private fun shownSaved(): List<SavedQueue> {
         val recent = savedQueues.filter { !it.pinned }.sortedByDescending { it.lastInteractedAt }.take(savedQueueCap.coerceAtLeast(0)).toSet()
@@ -516,43 +581,6 @@ class FakeCore(
     private fun emitLibrary(ids: List<String>, table: String = "tracks") = emit(Event.LibraryChanged(EventLibraryChangedInner(serverId, listOf(table), ids)))
     private fun stashItems(): List<StashItem> = stash.mapNotNull { (id, t) -> library.track(t)?.let { StashItem(id, 0.0, it) } }
     private fun emitStash() = emit(Event.StashChanged(EventStashChangedInner(stashItems())))
-    private val snoozes = linkedMapOf<String, Double?>()
-    private fun snoozeItems(): List<SnoozeItem> = snoozes.mapNotNull { (id, until) -> library.track(id)?.let { SnoozeItem(ref(id), until, it) } }
-    private fun emitSnoozes() = emit(Event.SnoozesChanged(EventSnoozesChangedInner(snoozeItems())))
-    private fun untilFor(duration: SnoozeFor): Double? {
-        val day = 86_400_000.0
-        val now = now()
-        return when (duration) {
-            SnoozeFor.Day -> now + day
-            SnoozeFor.ThreeDays -> now + 3 * day
-            SnoozeFor.Week -> now + 7 * day
-            SnoozeFor.Month -> now + 30 * day
-            SnoozeFor.Indefinite -> null
-        }
-    }
-    private fun applySnooze(ids: List<String>, until: Double?, unsnooze: Boolean) {
-        val before = snoozes.toMap()
-        var changed = false
-        for (id in ids.distinct()) {
-            if (library.track(id) == null) continue
-            if (unsnooze) {
-                if (snoozes.remove(id) != null || id in before) changed = id in before
-            } else if (id !in snoozes || snoozes[id] != until) {
-                snoozes[id] = until
-                changed = true
-            }
-        }
-        if (!changed) return
-        emitSnoozes()
-        val message = if (unsnooze) "Unsnoozed" else if (until == null) "Snoozed indefinitely" else "Snoozed"
-        pushUndo(message) {
-            for (id in ids) {
-                if (id in before) snoozes[id] = before[id] else snoozes.remove(id)
-            }
-            emitSnoozes()
-        }
-        toast(message, "Undo", Command.Undo)
-    }
     private fun stashAdd(trackIds: List<TrackId>) {
         val fresh = trackIds.distinct().filter { t -> stash.none { it.second == t } && library.track(t) != null }
         fresh.forEach { stash.add(newId("stash") to it) }
@@ -584,17 +612,6 @@ class FakeCore(
         if (undoStack.size > 50) undoStack.removeAt(0)
         redoStack.clear()
         emitUndo()
-    }
-
-    private fun filterSnoozed(kind: ContextKind, tracks: List<TrackId>, start: Int?): Pair<List<TrackId>, Int?> {
-        val leaves = kind is ContextKind.Playlist || kind is ContextKind.Artist || kind is ContextKind.Genre || kind is ContextKind.Filter || kind is ContextKind.Autoplay
-        if (!leaves || tracks.isEmpty() || snoozes.isEmpty()) return tracks to start
-        val keep = start?.takeIf { it in tracks.indices }
-        val filtered = tracks.filterIndexed { i, id -> i == keep || id !in snoozes }
-        if (filtered.isEmpty()) return tracks to start
-        // Count what stays ahead of the picked song, as the core does: an earlier copy of it isn't it.
-        val next = keep?.let { k -> tracks.take(k).count { it !in snoozes } }
-        return filtered to next
     }
 
     /** Playing something new replaces the whole list (group and history included). */
@@ -837,7 +854,7 @@ class FakeCore(
                 }
                 emit(Event.SavedQueuesChanged(EventSavedQueuesChangedInner(shownSaved())))
                 // As the real core does with every snapshot (actor.rs).
-                emit(Event.AlbumResumesChanged(EventAlbumResumesChangedInner(albumResumes.values.sortedBy { it.albumId })))
+                emitAlbumResumes()
                 emit(Event.PinsChanged(EventPinsChangedInner(shownPins())))
                 emit(Event.StorageChanged(EventStorageChangedInner(storage)))
                 emit(Event.FiltersChanged(EventFiltersChangedInner(filters.toList())))
@@ -888,24 +905,25 @@ class FakeCore(
             Command.PreviewStop -> previewStop(true)
 
             is Command.ResumeAlbum -> {
-                val p = albumResumes[c.data.album_id]
-                if (p == null) handle(Commands.playContext(Commands.albumContext(serverId, c.data.album_id, library.album(c.data.album_id)?.name ?: "")))
-                else {
-                    handle(Commands.playContext(Commands.albumContext(serverId, c.data.album_id, library.album(c.data.album_id)?.name ?: ""), startIndex = p.trackIndex.toInt()))
-                    handle(Command.SeekTo(CommandSeekToInner(p.positionMs)))
+                val id = c.data.album_id
+                val q = resumeQueue(id)?.takeIf { resumesEnabled() }
+                when {
+                    playingAlbum() == id -> handle(Command.Play)
+                    q != null -> restoreSaved(q.id)
+                    else -> handle(Commands.playContext(Commands.albumContext(serverId, id, library.album(id)?.name ?: "")))
                 }
             }
             is Command.ClearAlbumResume -> {
-                albumResumes.remove(c.data.album_id)
-                emit(Event.AlbumResumesChanged(EventAlbumResumesChangedInner(albumResumes.values.sortedBy { it.albumId })))
+                // Start over: the album's saved queues go, and with them its place.
+                savedQueues.removeAll { (it.context.kind as? ContextKind.Album)?.data?.id == c.data.album_id }
+                emitSaved(); emitQueue()
             }
             is Command.PlayContext -> {
                 val a = c.data.args
                 val before = captureSession()
                 if (a.saveOutgoing != false) saveOutgoingQueue()
                 val resolved = resolveContext(a.context)
-                val (tracks, start) = filterSnoozed(a.context.kind, resolved, a.startIndex?.toInt())
-                setContext(a.context, tracks, start ?: 0, a.shuffle)
+                setContext(a.context, resolved, a.startIndex?.toInt() ?: 0, a.shuffle)
                 startPlayback(handedOverAt(a.startPositionMs?.toLong() ?: 0), true)
                 pushUndo("Play ${a.context.label}") { restoreSession(before) }
                 emitQueue(); emitTransport()
@@ -1013,11 +1031,6 @@ class FakeCore(
                 back.forEach { (id, at) -> if (stash.none { it.second == at.second }) stash.add(at.first.coerceIn(0, stash.size), id to at.second) }
                 if (back.isNotEmpty()) emitStash()
             }
-            is Command.Snooze -> applySnooze(c.data.tracks.map { it.id }, untilFor(c.data.duration), false)
-            is Command.SnoozeUntil ->
-                if (c.data.until <= now()) toast("Pick a time in the future to snooze until")
-                else applySnooze(c.data.tracks.map { it.id }, c.data.until, false)
-            is Command.Unsnooze -> applySnooze(c.data.tracks.map { it.id }, null, true)
 
             Command.Undo -> undo()
             Command.Redo -> redo()
@@ -1103,6 +1116,12 @@ class FakeCore(
             }
             is Command.SetExternalLyricsEnabled -> { externalLyrics = c.data.enabled; setSetting(SettingKeys.LYRICS_EXTERNAL_ENABLED, c.data.enabled.toString()) }
             is Command.FetchLyrics -> emit(Event.LyricsChanged(EventLyricsChangedInner(c.data.track_id, lyricsFor(c.data.track_id))))
+            // The fake caches nothing (its lyrics are the library's): like the core, it announces the
+            // clear and fetches the playing track's again.
+            Command.ClearLyricsCache -> {
+                emit(Event.LyricsCacheCleared)
+                current?.trackId?.let { emit(Event.LyricsChanged(EventLyricsChangedInner(it, lyricsFor(it)))) }
+            }
 
             is Command.SetSetting -> setSetting(c.data.key, c.data.value)
             is Command.ResetSetting -> settings[c.data.key]?.let { setSetting(c.data.key, defaults[c.data.key] ?: it.value) }
@@ -1691,6 +1710,7 @@ class FakeCore(
         if (key == SettingKeys.NETWORK_OFFLINE_MODE) applyNetwork()
         if (key == SettingKeys.DOWNLOADS_WIFI_ONLY) applyHolds()
         if (key == SettingKeys.QUEUE_SAVED_CAP) value.toIntOrNull()?.let { savedQueueCap = it }
+        if (key == SettingKeys.QUEUE_SAVED_CAP || key == SettingKeys.PLAYBACK_RESUME_ALBUMS) emitAlbumResumes()
         // Open item menus refresh, as the core's do.
         if (key == SettingKeys.MENU_OVERRIDES) emit(Event.ActionsChanged(EventActionsChangedInner("contextMenu")))
         if (key == SettingKeys.QUEUE_SECTION) {
@@ -1949,11 +1969,7 @@ class FakeCore(
         val base: List<ActionDescriptor> = pins + when (target) {
             is ActionTarget.Tracks -> {
                 val ids = target.data.tracks.map { it.id }
-                val snoozed = ids.any { it in snoozes }
-                val fresh = ids.any { it !in snoozes }
                 library + listOf(
-                    d(ActionIds.SNOOZE, "Snooze", "bedtime", "queue", enabled = fresh),
-                    d(ActionIds.UNSNOOZE, "Unsnooze", "bedtime", "queue", enabled = snoozed),
                     d(ActionIds.REMOVE_FROM_STASH, "Remove from stash", "remove", "queue", enabled = stash.any { it.second in ids }),
                     d(ActionIds.GO_TO_ALBUM, "Go to album", "album", "navigation", undoable = false),
                     d(ActionIds.GO_TO_ARTIST, "Go to artist", "artist", "navigation", undoable = false),
@@ -1964,7 +1980,6 @@ class FakeCore(
             is ActionTarget.Playlists -> library + listOf(d(ActionIds.DELETE_PLAYLIST, "Delete playlist", "delete_forever", "library", undoable = false, destructive = true))
             is ActionTarget.QueueItems -> listOf(d(ActionIds.REMOVE_FROM_QUEUE, "Remove from queue", "remove_from_queue", "queue"), d(ActionIds.PLAY_NEXT, "Play next", "playlist_play", "queue"),
                 *addToQueue.toTypedArray(), d(ActionIds.PLAY_LATER, "Play later", "playlist_add", "queue"),
-                d(ActionIds.SNOOZE, "Snooze", "bedtime", "queue"), d(ActionIds.UNSNOOZE, "Unsnooze", "bedtime", "queue"),
                 d(ActionIds.PREVIEW, "Preview", "headphones", "playback", undoable = false, enabled = target.data.keys.size == 1),
                 d(ActionIds.ADD_TO_PLAYLIST, "Add to playlist", "playlist_add", "library", undoable = false), d(ActionIds.LOVE, "Love", "favorite", "library"), d(ActionIds.UNLOVE, "Unlove", "heart_minus", "library"),
                 *(5 downTo 0).map { d(ActionIds.rate(it), if (it == 0) "Clear rating" else "Rate $it", if (it == 0) "star_outline" else "star", "library") }.toTypedArray(),
@@ -2042,8 +2057,7 @@ class FakeCore(
         is Query.QueueRange -> QueryResult.Queue(queueView(q.data.start.toInt(), q.data.count.toInt().coerceAtMost(2 * QUEUE_VIEW_SIDE + 1)))
         Query.SavedQueues -> QueryResult.SavedQueues(shownSaved())
         Query.Stash -> QueryResult.StashItems(stashItems())
-        Query.Snoozes -> QueryResult.SnoozeItems(snoozeItems())
-        is Query.AlbumResume -> QueryResult.AlbumResumeState(albumResumes[q.data.id])
+        is Query.AlbumResume -> QueryResult.AlbumResumeState(albumResumePoint(q.data.id))
         is Query.Lyrics -> QueryResult.LyricsResult(lyricsFor(q.data.track_id))
         is Query.Related -> {
             val seed = library.track(q.data.track_id)

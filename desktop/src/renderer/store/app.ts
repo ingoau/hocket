@@ -19,7 +19,7 @@ import { SK } from "@shared/settings-keys";
 import type { MenuFacts } from "../lib/menu-model";
 import { LEAVE_OFFLINE_MODE_GRACE_MS, leavingOfflineMode, offlineReason, ownsPlayback, type OfflineReason } from "../lib/offline";
 
-export type ViewName = "home" | "library" | "albums" | "artists" | "playlists" | "songs" | "genres" | "downloads" | "filters" | "stats" | "settings" | "developer" | "album" | "artist" | "playlist" | "genre" | "filter" | "search" | "snoozed";
+export type ViewName = "home" | "library" | "albums" | "artists" | "playlists" | "songs" | "genres" | "downloads" | "filters" | "stats" | "settings" | "developer" | "album" | "artist" | "playlist" | "genre" | "filter" | "search";
 
 export interface Route {
   view: ViewName;
@@ -82,8 +82,6 @@ export type DialogState =
   | { kind: "prompt"; title: string; label: string; initial?: string; confirmLabel?: string; onConfirm: (value: string) => void }
   | { kind: "confirm"; title: string; message: string; confirmLabel?: string; destructive?: boolean; onConfirm: () => void }
   | { kind: "sleepTimer" }
-  /** Snooze songs until a chosen date and time (the Snooze submenu's Custom row). */
-  | { kind: "snoozeUntil"; tracks: TrackRef[] }
   | { kind: "connect" }
   | { kind: "trackInfo"; track: TrackRef }
   /** Name a new playlist (it goes to the account). */
@@ -460,9 +458,14 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
   const b = bridge();
   // The core emits LyricsChanged on every NowPlayingChanged; the snapshot on
   // (re)attach carries no lyrics, so ask once for whatever is already playing.
+  // Pushed lyrics (a LyricsChanged, or a LyricsCacheCleared that made what we hold stale) win over
+  // an answer that was already on its way.
+  let lyricsPushes = 0;
   const requestLyrics = (trackId: string | undefined) => {
     if (!trackId || kind === "mini") return;
+    const asked = lyricsPushes;
     void b.query({ type: "lyrics", data: { track_id: trackId } }).then((r) => {
+      if (asked !== lyricsPushes) return;
       if (r.type === "lyricsResult" && r.data) useApp.getState().applyEvent({ type: "lyricsChanged", data: { track_id: trackId, lyrics: r.data } });
     }).catch(() => undefined);
   };
@@ -471,14 +474,12 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
     void b.query({ type: "stash" }).then((r) => {
       if (r.type === "stashItems") useApp.getState().applyEvent({ type: "stashChanged", data: { items: r.data } });
     }).catch(() => undefined);
-    void b.query({ type: "snoozes" }).then((r) => {
-      if (r.type === "snoozeItems") useApp.getState().applyEvent({ type: "snoozesChanged", data: { items: r.data } });
-    }).catch(() => undefined);
   }
   // A report upload already running (resumed as the core started) has sent its events by now: ask.
   let reportEventSeen = false;
   const offEvent = b.onEvent((e) => {
     if (e.type === "reportUploadChanged") reportEventSeen = true;
+    if (e.type === "lyricsChanged" || e.type === "lyricsCacheCleared") lyricsPushes++;
     if (e.type === "networkChanged" || e.type === "accountChanged") forgetArtwork();
     const wasOfflineMode = offlineModeOn(useApp.getState());
     useApp.getState().applyEvent(e);

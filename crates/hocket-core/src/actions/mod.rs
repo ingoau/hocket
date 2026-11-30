@@ -146,8 +146,6 @@ pub struct StateView {
     pub library_pins: Vec<LibraryPin>,
     /// The stash as listed: each song and the entry listing it.
     pub stash_entries: Vec<(TrackRef, String)>,
-    /// Track ids snoozed right now.
-    pub snoozed_tracks: Vec<TrackId>,
     /// The Queue section setting (`queue.section`): "Add to queue" and the
     /// "Next in queue" group are offered.
     pub queue_section: bool,
@@ -274,7 +272,8 @@ fn customisation_version() -> u32 {
 const NEW_DEFAULT_CHORDS_V3: &[&str] = &["stash", "openStash"];
 
 /// The customisation version this build writes. 2: the Library holds the places the sidebar used to
-/// list, and things can be pinned to it; 3: the stash; 4: snooze (see [`migrate_order`]).
+/// list, and things can be pinned to it; 3: the stash; 4: snooze, now gone (see
+/// [`migrate_order`]).
 const CUSTOMISATION_VERSION: u32 = 4;
 
 /// Transport rows of the media-session editor. Custom buttons (shuffle, repeat,
@@ -942,7 +941,6 @@ fn play_commands(
         _ => {
             if let Some(context) = context_of(target, &server, resolver) {
                 // No start index: this is the whole context, not a song the listener picked.
-                // A snoozed first song stays out, including when shuffle would otherwise anchor it.
                 return vec![Command::PlayContext {
                     args: PlayContextArgs {
                         context,

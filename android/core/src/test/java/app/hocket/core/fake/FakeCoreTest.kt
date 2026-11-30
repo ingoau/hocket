@@ -512,11 +512,11 @@ class FakeCoreTest {
         val core = core()
         val songs = Commands.tracks(listOf(TrackRef("fake-server", "t1"), TrackRef("fake-server", "t2")))
         // As stored (SetMenuItem drops an entry equal to the default).
-        core.dispatchAndWait(Commands.setSetting(SettingKeys.MENU_OVERRIDES, """{"snooze":"more"}"""))
+        core.dispatchAndWait(Commands.setSetting(SettingKeys.MENU_OVERRIDES, """{"addToPlaylist":"more"}"""))
         val items = (core.query(Queries.menu(songs, appItems = listOf(MenuItemIds.SHARE))) as QueryResult.Menu).data.items
             .filter { it.section != MenuSection.Play && it.section != MenuSection.Rate && it.section != MenuSection.Danger }
-        assertEquals(listOf("addToPlaylist", "stash", "download", "share"), items.filter { !it.folded }.map { it.id })
-        assertEquals(listOf("snooze"), items.filter { it.folded }.map { it.id })
+        assertEquals(listOf("stash", "download", "share"), items.filter { !it.folded }.map { it.id })
+        assertEquals(listOf("addToPlaylist"), items.filter { it.folded }.map { it.id })
     }
 
     private fun <T> kotlinx.coroutines.test.TestScope.async(block: suspend () -> T): kotlinx.coroutines.Deferred<T> =

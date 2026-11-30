@@ -37,7 +37,7 @@ test("spotlight", async () => {
       const servers = (await page.evaluate(() => window.hocket.query({ type: "account" }))) as { data: AccountInfo };
       const serverId = servers.data.id;
       // Leave an album part-way (its resume point), then play another one.
-      const play = (albumId: string) => page.evaluate(({ serverId, albumId }) => window.hocket.dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "album", data: { id: albumId } }, label: "Album", sort: "default", tracks: [] }, startIndex: 0, shuffle: false, saveOutgoing: false } } }), { serverId, albumId });
+      const play = (albumId: string) => page.evaluate(({ serverId, albumId }) => window.hocket.dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "album", data: { id: albumId } }, label: "Album", sort: "default", tracks: [] }, startIndex: 0, shuffle: false, saveOutgoing: true } } }), { serverId, albumId });
       await play("al-1");
       await page.evaluate(() => window.hocket.dispatch({ type: "next" }));
       await page.evaluate(() => window.hocket.dispatch({ type: "seekTo", data: { position_ms: 75000 } }));

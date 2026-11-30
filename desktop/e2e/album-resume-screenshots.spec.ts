@@ -45,7 +45,7 @@ test("album resume", async () => {
     await expect(page.getByTestId("album-play")).toContainText("Resume");
     // Leave the album playing something else, so the page offers Resume and the ring
     // (while this album is what is playing, the button stays Play).
-    await page.evaluate(({ serverId }) => window.hocket.dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "album", data: { id: "al-2" } }, label: "Other", sort: "default", tracks: [] }, startIndex: 0, shuffle: false, saveOutgoing: false } } }), { serverId });
+    await page.evaluate(({ serverId }) => window.hocket.dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "album", data: { id: "al-2" } }, label: "Other", sort: "default", tracks: [] }, startIndex: 0, shuffle: false, saveOutgoing: true } } }), { serverId });
     await expect(page.getByTestId("album-play")).toContainText("Resume");
     await page.getByTestId("track-row").nth(1).scrollIntoViewIfNeeded();
     await settle(page);

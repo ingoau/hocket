@@ -415,8 +415,6 @@ pub const SWIPE_QUEUE_ACTIONS: &[&str] = &[
     "love",
     "addToPlaylist",
     "download",
-    "snooze",
-    "unsnooze",
     "preview",
 ];
 
@@ -498,8 +496,6 @@ pub const SWIPE_LIST_ACTIONS: &[&str] = &[
     "addToPlaylist",
     "download",
     "stash",
-    "snooze",
-    "unsnooze",
     "preview",
 ];
 
@@ -514,8 +510,6 @@ pub const SWIPE_STASH_ACTIONS: &[&str] = &[
     "love",
     "addToPlaylist",
     "download",
-    "snooze",
-    "unsnooze",
     "preview",
 ];
 

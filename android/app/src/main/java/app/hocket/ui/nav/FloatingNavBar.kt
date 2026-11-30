@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -249,7 +248,7 @@ private fun FloatingNavItem(item: NavItem, selected: Boolean, colours: NavBarCol
         // The press dips the icon and label, never the capsule: its height stays put and only its
         // width springs.
         Row(Modifier.graphicsLayer { val s = press.value; scaleX = s; scaleY = s }, verticalAlignment = Alignment.CenterVertically) {
-            Icon(item.icon(selected), null, tint = content, modifier = Modifier.size(24.dp).graphicsLayer { val s = iconPop.value; scaleX = s; scaleY = s })
+            NavItemIcon(item, selected, tint = content, modifier = Modifier.size(24.dp).graphicsLayer { val s = iconPop.value; scaleX = s; scaleY = s })
             if (selected || showLabel) {
                 Row(
                     Modifier

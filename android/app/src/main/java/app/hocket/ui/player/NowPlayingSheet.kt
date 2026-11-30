@@ -575,6 +575,8 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         val scrimShown by remember(state) { derivedStateOf { state.coverProgress > 0f } }
         val scrimTappable by remember(state) { derivedStateOf { state.coverProgress > 0.5f } }
         val settledOpen by remember(state) { derivedStateOf { state.progress > 0.9f } }
+        // Any of the player showing: the line being sung stays as it is swiped away (fading with the page).
+        val sheetOpen by remember(state) { derivedStateOf { state.progress > 0f } }
         // Battery saver: the open player runs the display at 60 Hz (the sheet's own drag and
         // settle run at the screen's full rate; the cap comes once it is open).
         RefreshRateCap(active = settledOpen && state.isExpanded)
@@ -901,7 +903,7 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                                 artworkHidden = { flying },
                                 artworkScale = { artScale.value },
                                 lyricsVisible = expanded && settledOpen && mode == PlayerMode.Lyrics,
-                                lyricLineVisible = expanded && settledOpen && mode == PlayerMode.Artwork,
+                                lyricLineVisible = sheetOpen && mode == PlayerMode.Artwork,
                                 onPreviewToggle = { seed -> if (!dynamicColour) seedState.seed = if (seedState.seed == null) seed else null },
                                 coverArt = coverArt,
                                 immersive = artworkLayout,

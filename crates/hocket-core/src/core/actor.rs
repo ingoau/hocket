@@ -244,17 +244,6 @@ pub(crate) struct Actor {
     pub last_saved_queues: Vec<SavedQueue>,
     /// The signed-in account's song stash, tombstones included (`crate::stash`).
     pub stash: Vec<crate::api::StashEntry>,
-    /// The signed-in account's snoozes, tombstones included (`crate::snooze`).
-    pub snoozes: Vec<crate::api::Snooze>,
-    /// Where albums were left off, tombstones included (`crate::album_resume`).
-    pub album_resumes: Vec<crate::api::AlbumResumeEntry>,
-    /// Track and position the next local load should land on (album resume).
-    pub pending_resume_at: Option<(TrackRef, Ms)>,
-    /// An album resume write failed: the next one rewrites the whole set, so a lost row
-    /// heals as the old whole-list save did.
-    pub album_resume_resave: bool,
-    /// When the oldest offered album resume point expires (re-announced from the tick).
-    pub album_resume_expires_at: Option<crate::api::EpochMs>,
     /// The last `TransportChanged`, `MediaSession` and `DevicesChanged`
     /// sent: one that would only repeat it is not sent (see
     /// [`Actor::emit_transport_state`]).
@@ -317,6 +306,9 @@ pub(crate) struct Actor {
     /// Lyrics fetches that failed on the network, until when (ms) they are
     /// not tried again.
     pub lyrics_failed: HashMap<(ServerId, TrackId), f64>,
+    /// The last lyrics fetch generation handed out when the lyrics cache was
+    /// cleared: answers of fetches up to it are dropped.
+    pub lyrics_cleared_at: Option<u64>,
     /// The server search still running: its sequence number (its
     /// `ServerSearch` carries it; callers may reuse a request id), request
     /// id, query and task.
@@ -606,11 +598,6 @@ impl Actor {
             last_doc: None,
             last_saved_queues: vec![],
             stash: vec![],
-            snoozes: vec![],
-            album_resumes: vec![],
-            pending_resume_at: None,
-            album_resume_resave: false,
-            album_resume_expires_at: None,
             emitted_transport: None,
             emitted_media_session: None,
             emitted_devices: None,
@@ -646,6 +633,7 @@ impl Actor {
             lyrics_inflight: HashMap::new(),
             lyrics_generation: 0,
             lyrics_failed: HashMap::new(),
+            lyrics_cleared_at: None,
             server_search: None,
             server_search_seq: 0,
             media_art_pending: None,
@@ -833,8 +821,23 @@ impl Actor {
                 lyrics,
                 announce,
                 failed,
+                refresh,
+                same,
+                forced,
                 generation,
-            } => self.on_lyrics_fetched(server_id, track_id, lyrics, announce, failed, generation),
+            } => self.on_lyrics_fetched(
+                server_id,
+                track_id,
+                lyrics,
+                super::handlers::library::LyricsOutcome {
+                    announce,
+                    failed,
+                    refresh,
+                    same,
+                    forced,
+                },
+                generation,
+            ),
             Internal::ExternalInfoRefreshed { server_id, id } => {
                 self.on_external_info_refreshed(server_id, id)
             }
@@ -1152,7 +1155,6 @@ impl Actor {
                 .unwrap_or_default(),
         });
         self.emit_stash();
-        self.emit_snoozes();
         self.emit_album_resumes();
         self.emit(Event::UndoChanged {
             state: snapshot.undo.clone(),
@@ -1270,24 +1272,12 @@ impl Actor {
         if self.playback.playing && now - self.position_saved_at >= POSITION_HEARTBEAT_MS {
             self.save_position();
         }
-        if self.playback.playing {
-            self.capture_album_resume(false);
-        }
-        self.album_resume_tick(now);
         // Outbox retry.
         if now - self.last_outbox_retry >= OUTBOX_RETRY_MS {
             self.last_outbox_retry = now;
             if self.outbox.pending_count().unwrap_or(0) > 0 {
                 self.schedule_flush();
             }
-        }
-        // A snooze whose end has passed drops out of the lists as soon as the clock passes it.
-        if self
-            .snoozes
-            .iter()
-            .any(|e| !e.removed && e.until.is_some_and(|u| u <= now))
-        {
-            self.prune_snoozes();
         }
         // Library sync timer (checked once a minute).
         if now - self.last_sync_check >= 60_000.0 {
@@ -1322,7 +1312,6 @@ impl Actor {
         // ...and downloaded files too: they go back to wanted and are fetched again.
         self.reconcile_downloads();
         self.downloads.save_traffic();
-        self.prune_snoozes();
     }
 
     /// Pinned files missing from disk: mark them wanted again, queue their

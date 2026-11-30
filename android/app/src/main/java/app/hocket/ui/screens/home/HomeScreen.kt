@@ -166,9 +166,10 @@ fun HomeScreen(nav: NavHostController) {
     val resumePoints = client.albumResumes.collectAsStateWithLifecycle().value
     // Spotlight's Resume slide: resume points can arrive after Home does; that's worth a reload,
     // any later change isn't (playback saves and clears them as songs change). A latch: once seen,
-    // it stays seen for this visit.
-    var resumesSeen by remember { mutableStateOf(resumePoints.isNotEmpty()) }
-    LaunchedEffect(resumePoints.isNotEmpty()) { if (resumePoints.isNotEmpty()) resumesSeen = true }
+    // it stays seen for this visit. The playing album's own point never makes a slide.
+    val offerable = resumePoints.any { it.albumId != playing?.albumId }
+    var resumesSeen by remember { mutableStateOf(offerable) }
+    LaunchedEffect(offerable) { if (offerable) resumesSeen = true }
     // The core's shelves (Continue listening and the account's) are sections too.
     var shelves by rememberCachedState<List<HomeShelf>?>(listOf("home.shelves", serverId)) { null }
     LaunchedEffect(serverId, libraryGen, nowPlayingId) {

@@ -212,7 +212,7 @@ const ICONS: Record<string, string> = { addToQueue: "queue", play: "play", playS
  * The actions menu for a row, in groups (drawn with separators between). For a library row, from
  * the context menu's rows: Open (albums, artists, playlists) and the play strip first, then the
  * rest in the menu's order, a group per section of it, the destructive last. The rating row
- * is left out (its digits are typing here), and so are the menu's nested Share and Snooze menus and
+ * is left out (its digits are typing here), and so are the menu's nested Share menu and
  * Open in Genius. A command has one action, Run.
  */
 export function paletteActions(entry: PaletteEntry, rows: readonly MenuRow[], registry: readonly ActionDescriptor[], platform: "macOs" | "linux" | "windows" = "linux"): PaletteAction[][] {
@@ -245,8 +245,8 @@ export function paletteActions(entry: PaletteEntry, rows: readonly MenuRow[], re
         push(r.runId, byId.get(r.runId)?.label || r.label, r.enabled, r.runId === "unpin");
         break;
       case "submenu":
-        // Add to playlist opens the playlist picker; Share and Snooze are the context menu's own
-        // nested menus, so they stay there.
+        // Add to playlist opens the playlist picker; Share is the context menu's own
+        // nested menu, so it stays there.
         if (r.id === "addToPlaylist") push(r.id, t("palette.addToPlaylist"), r.enabled);
         // Several artists: the menu lets you pick; here it goes to the first, as the shortcut does.
         if (r.id === "goToArtist") push(r.id, r.label, r.enabled);

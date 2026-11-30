@@ -6,7 +6,6 @@ import type { ActionTarget, Album, Artist, Playlist, Track } from "@core/api";
 import { expectResult } from "@shared/core-handle";
 import { t } from "@shared/strings";
 import { bridge } from "../core/bridge";
-import { useApp } from "../store/app";
 import { resolveTrackRefs, type ActionContext } from "../store/actions";
 import { fmtDuration } from "./format";
 import type { MenuFacts } from "./menu-model";
@@ -45,19 +44,11 @@ async function factsFor(target: ActionTarget): Promise<MenuFacts | undefined> {
       const refs = await resolveTrackRefs(target);
       const ids = refs.map((r) => r.id);
       if (!ids.length) return undefined;
-      // Counted before the detail lookups, so a large or partly unresolved selection still gets
-      // Unsnooze rather than Snooze for songs already snoozed.
-      const snoozes = useApp.getState().snoozes;
-      const mine = ids.map((id) => snoozes.find((s) => s.trackRef.id === id)).filter((s) => !!s);
-      const snoozeFacts = {
-        snoozed: mine.length,
-        snoozeUntil: ids.length === 1 ? (mine[0] ? (mine[0].until ?? null) : undefined) : undefined,
-      };
-      if (ids.length > MAX_DETAIL) return { kind: "song", count: ids.length, trackIds: ids, trackRefs: refs, ...snoozeFacts };
+      if (ids.length > MAX_DETAIL) return { kind: "song", count: ids.length, trackIds: ids, trackRefs: refs };
       const found = expectResult(await b.query({ type: "tracksByIds", data: { tracks: refs } }), "trackList");
       const byId = new Map(found.map((x) => [x.id, x]));
       const tracks = ids.map((id) => byId.get(id)).filter((x): x is Track => !!x);
-      if (tracks.length !== ids.length) return { kind: "song", count: ids.length, trackIds: ids, trackRefs: refs, ...snoozeFacts };
+      if (tracks.length !== ids.length) return { kind: "song", count: ids.length, trackIds: ids, trackRefs: refs };
       const first = tracks[0] as Track;
       const header = tracks.length === 1
         ? { covers: [first.coverArt], title: first.title, subtitle: joined([first.artist, first.album]) }
@@ -75,7 +66,6 @@ async function factsFor(target: ActionTarget): Promise<MenuFacts | undefined> {
         header,
         trackIds: ids,
         trackRefs: refs,
-        ...snoozeFacts,
         // Go to artist picks among them, as the player's artist line does (ArtistChooser).
         artists: tracks.length === 1 ? trackArtists(first).flatMap((a) => (a.id ? [{ id: a.id, name: a.name }] : [])) : undefined,
       };

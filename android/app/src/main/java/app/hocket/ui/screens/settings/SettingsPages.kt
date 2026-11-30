@@ -42,8 +42,6 @@ import app.hocket.core.SwipeOptions
 import app.hocket.ui.LocalCoreClient
 import app.hocket.ui.components.SwipeSurface
 import app.hocket.ui.nav.BottomBarEditor
-import app.hocket.ui.nav.icon
-import app.hocket.ui.nav.label
 import app.hocket.ui.nav.navItems
 
 /*
@@ -75,7 +73,7 @@ fun SettingsPageScreen(nav: NavHostController, page: String) {
 private fun BottomBarPage(nav: NavHostController) {
     SubScreen(nav, stringResource(R.string.settings_bottom_bar)) {
         val items = navItems()
-        BottomBarPreview(items.map { it.icon(false) to it.label() }, Modifier.padding(horizontal = 16.dp, vertical = 12.dp).testTag("customise.bottomBar.preview"))
+        BottomBarPreview(items, Modifier.padding(horizontal = 16.dp, vertical = 12.dp).testTag("customise.bottomBar.preview"))
         BottomBarEditor(Modifier.testTag("customise.bottomBar.editor"))
     }
 }
@@ -159,7 +157,6 @@ private fun menuSectionTitle(s: MenuSection) = when (s) {
     MenuSection.GoTo -> R.string.settings_menu_section_go_to
     MenuSection.Keep -> R.string.settings_menu_section_keep
     MenuSection.About -> R.string.settings_menu_section_about
-    MenuSection.Tune -> R.string.settings_menu_section_tune
     MenuSection.Danger -> R.string.settings_menu_section_danger
 }
 

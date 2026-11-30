@@ -2,13 +2,24 @@ package app.hocket.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
+import android.graphics.Bitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.core.Commands
 import app.hocket.core.SettingKeys
+import app.hocket.core.api.LyricLine
+import app.hocket.core.api.Lyrics
+import app.hocket.core.api.LyricsSource
 import app.hocket.core.api.LyricsTier
 import app.hocket.core.api.TrackRef
 import app.hocket.ui.lyrics.PlayerLyricLineShown
@@ -21,6 +32,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
 
 /**
  * The line being sung in the full player (`lyrics.playerLine`): off by default (no line); on, it
@@ -97,5 +109,63 @@ class PlayerLyricLineTest {
         frames()
         assertFalse("off again", exists("player.lyricLine"))
         assertEquals("the artwork back", art, bounds("player.artwork"))
+    }
+
+    /**
+     * A line much too wide for one line comes up in pieces, one line each, without moving anything
+     * (saved as PNGs for a look with HOCKET_SCREENSHOT_DIR set). It stays as the player is swiped
+     * down, and a tap on it opens the lyrics.
+     */
+    @Test
+    fun aLongLineComesUpInPiecesStaysAsThePlayerIsSwipedAndOpensTheLyrics() {
+        val core = TestCore(now = { clock })
+        val lyrics = core.fake.library.lyricsByTrack
+        val track = lyrics.entries.first { it.value?.tier == LyricsTier.Line }.key
+        val long = "I've been waiting here all night long, for you to call me back again tonight, my love"
+        lyrics[track] = Lyrics(track, LyricsTier.Line, "en", null, null, emptyList(),
+            listOf(LyricLine(8_000u, null, long, emptyList(), null, false, null), LyricLine(20_000u, null, "Short and sweet", emptyList(), null, false, null)), LyricsSource.Server, 0)
+        compose.setThemedContent(core) { AppRoot(core.client) }
+        core.start()
+        compose.waitUntil(5_000) { core.client.started.value }
+        core.client.dispatch(Commands.playTracks(listOf(TrackRef(core.fake.library.serverId, track)), 0, "Lyrics"))
+        compose.waitUntil(5_000) { core.client.nowPlaying.value?.track?.id == track }
+        compose.onNodeWithTag("miniPlayer.info").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("player.playPause") }
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        fun frames(n: Int = 60) = repeat(n) { compose.mainClock.advanceTimeByFrame() }
+        core.client.dispatch(Commands.setSetting(SettingKeys.LYRICS_PLAYER_LINE, "true"))
+        frames()
+        val controls = listOf("player.title", "player.artwork", "player.elapsed", "player.playPause")
+        val before = controls.associateWith { bounds(it) }
+        val dir = (System.getProperty("hocket.screenshotDir") ?: System.getenv("HOCKET_SCREENSHOT_DIR"))?.takeIf { it.isNotBlank() }?.let(::File)
+        for ((i, at) in listOf(9_000L, 17_000L).withIndex()) {
+            clock += at - if (i == 0) 0L else 9_000L
+            frames()
+            assertTrue("a line shows at $at", shown())
+            for (t in controls) assertEquals("$t moved", before[t], bounds(t))
+            dir?.let { d ->
+                d.mkdirs()
+                val bitmap = compose.onAllNodes(isRoot())[0].captureToImage().asAndroidBitmap()
+                File(d, "player-long-line-$i.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+        }
+
+        // Swiped part way down (and held): the player moves, the line stays.
+        val title = bounds("player.title")
+        compose.onNodeWithTag("player.title").performTouchInput { down(center); repeat(10) { moveBy(Offset(0f, 30f)) } }
+        frames()
+        assertTrue("the player moved", bounds("player.title").top > title.top)
+        assertTrue("the line stays as the player is swiped", shown())
+        compose.onNodeWithTag("player.title").performTouchInput { repeat(10) { moveBy(Offset(0f, -30f)) }; up() }
+        frames(120)
+        assertEquals("back open", title, bounds("player.title"))
+        assertTrue(shown())
+
+        // A tap on the line (just above the title) opens the lyrics.
+        val y = title.top - 28f * compose.density.density
+        compose.onRoot().performTouchInput { click(Offset(title.center.x, y)) }
+        frames(120)
+        assertTrue("the lyrics open", exists("lyrics.page"))
     }
 }

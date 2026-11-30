@@ -15,7 +15,6 @@ import app.hocket.core.api.CommandAddToQueueInner
 import app.hocket.core.api.CommandPlayLaterInner
 import app.hocket.core.api.CommandPlayNextInner
 import app.hocket.core.api.CommandRestoreSavedQueueInner
-import app.hocket.core.api.CommandSnoozeInner
 import app.hocket.core.api.CommandStashAddInner
 import app.hocket.core.api.DeviceInfo
 import app.hocket.core.api.Event
@@ -39,7 +38,6 @@ import app.hocket.core.api.RepeatMode
 import app.hocket.core.api.ResumeOffer
 import app.hocket.core.api.SearchResults
 import app.hocket.core.api.Snapshot
-import app.hocket.core.api.SnoozeFor
 import app.hocket.core.api.SortOrder
 import app.hocket.core.api.TrackRef
 import app.hocket.core.api.TrackSummary
@@ -120,14 +118,8 @@ class PebbleBridge(
         private const val CAST_WAIT_MS = 2_000L
         /** How long Play on keeps an active Cast scan up after the watch asked for the list. */
         private const val CAST_SCAN_MS = 15_000L
-        /** Snooze rows, as the phone's song menu offers them. */
-        internal val SNOOZE = listOf(
-            "day" to SnoozeFor.Day, "threeDays" to SnoozeFor.ThreeDays, "week" to SnoozeFor.Week,
-            "month" to SnoozeFor.Month, "indefinite" to SnoozeFor.Indefinite,
-        )
         /** The core's built-in "Available offline" rule (the app's `availableOfflineFilter`). */
         private val AVAILABLE_OFFLINE = FilterNode.All(listOf(FilterNode.Rule(FilterRule(FilterField.AvailableOffline, FilterOp.IsTrue, FilterValue.Bool(true)))))
-        private val SNOOZE_LABEL = mapOf("day" to "1 day", "threeDays" to "3 days", "week" to "1 week", "month" to "1 month", "indefinite" to "Indefinitely")
     }
 
     private val senderLazy = lazy { DefaultPebbleSender(context) }
@@ -477,7 +469,6 @@ class PebbleBridge(
             "queue" -> queueEntry(item)?.let { dispatch(Commands.jumpToQueueItem(it.item.key)) }
             "devices" -> playOn(item)
             "queues" -> savedQueueId(item)?.let { dispatch(Command.RestoreSavedQueue(CommandRestoreSavedQueueInner(it))) }
-            "snooze" -> snooze(item)
             // Each list names its item's source: an album, playlist or artist is played from its own `serverId`.
             "album" -> album(id)?.let { a -> playIn(Commands.albumContext(a.serverId, a.id, a.name), item) }
             "playlist" -> playlist(id)?.let { p -> playIn(Commands.playlistContext(p.serverId, p.id, p.name), item) }
@@ -548,15 +539,6 @@ class PebbleBridge(
         return refs
     }
 
-    /** Snooze the playing song for one of [SNOOZE]'s spans, as the phone's song menu does. */
-    private suspend fun snooze(item: String) {
-        val m = session?.metadata
-        val ref = m?.trackId?.let { TrackRef(m.source.orEmpty(), it) } ?: return notice("Nothing playing")
-        val span = SNOOZE.firstOrNull { "snooze:${it.first}" == item } ?: return
-        dispatch(Command.Snooze(CommandSnoozeInner(listOf(ref), span.second)))
-        notice(if (span.second == SnoozeFor.Indefinite) "Snoozed" else "Snoozed for ${SNOOZE_LABEL[span.first]}")
-    }
-
     /**
      * Play on a Connect device (a handoff), a Cast receiver, or back on this phone, as the phone's
      * device sheet does: a receiver picked while another device plays pulls playback here once the
@@ -581,10 +563,6 @@ class PebbleBridge(
     private suspend fun savedQueueId(item: String): String? {
         val queues = (query(app.hocket.core.api.Query.SavedQueues) as? QueryResult.SavedQueues)?.data.orEmpty()
         return queues.firstOrNull { PebbleProtocol.fitRowId("sq:", it.id) == item }?.id
-    }
-
-    private suspend fun notice(text: String) {
-        send(mapOf(Key.TYPE to u8(Type.NOTICE), Key.NOTICE to str(text)))
     }
 
     // -- lists ---------------------------------------------------------------------------------------
@@ -619,7 +597,6 @@ class PebbleBridge(
             "queue" -> queuePage(offset)
             "lyrics" -> whole(lyricsRows())
             "devices" -> whole(deviceRows())
-            "snooze" -> whole(SNOOZE.map { (key, _) -> Row("snooze:$key", SNOOZE_LABEL.getValue(key)) })
             "library" -> whole(librarySections().map { section ->
                 if (section == "search") Row("search", "Search", flags = RowFlag.SEARCH) else Row(section, sectionTitle(section), flags = RowFlag.BROWSABLE)
             })

@@ -27,9 +27,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::api::{
-    AlbumResumeEntry, ConnectionState, ConnectionTier, DeviceId, DeviceInfo, DeviceVolume, EpochMs,
-    LibraryItemState, Ms, PositionStamp, QueueKey, SavedQueue, SessionDocument, Setting, Snooze,
-    StashEntry, TrackRef, TransportLease, TransportState, UndoEntry,
+    ConnectionState, ConnectionTier, DeviceId, DeviceInfo, DeviceVolume, EpochMs, LibraryItemState,
+    Ms, PositionStamp, QueueKey, SavedQueue, SessionDocument, Setting, StashEntry, TrackRef,
+    TransportLease, TransportState, UndoEntry,
 };
 use crate::connect::auth::{self, Psk, Role};
 use crate::connect::channel::{self, Channel, End, Ephemeral};
@@ -395,10 +395,6 @@ pub enum Input {
     SettingChanged(Setting),
     /// The local stash, whole (tombstones included).
     StashChanged(Vec<StashEntry>),
-    /// The local snoozes, whole (tombstones included).
-    SnoozesChanged(Vec<Snooze>),
-    /// The local album-resume map, whole (tombstones included).
-    AlbumResumeChanged(Vec<AlbumResumeEntry>),
     UndoEntryCreated {
         entry: UndoEntry,
         before_revision: u32,
@@ -580,10 +576,6 @@ pub enum Output {
     SettingsMerged(Vec<Setting>),
     /// The stash after merging a remote copy (whole).
     StashMerged(Vec<StashEntry>),
-    /// Snoozes after merging a remote copy (whole).
-    SnoozesMerged(Vec<Snooze>),
-    /// Album resume points after merging a remote copy (whole).
-    AlbumResumeMerged(Vec<AlbumResumeEntry>),
     UndoEntryReceived {
         entry: UndoEntry,
         before_revision: u32,
@@ -831,8 +823,9 @@ pub struct Engine {
     detached: bool,
     held_remote_epoch: Option<u32>,
     stamp: Option<CurrentStamp>,
-    /// Position a remote `PlayContext` asked to start at. The actor takes it
-    /// when that op's document lands; the document itself does not store it.
+    /// Position a remote `PlayContext` or `RestoreSavedQueue` starts at. The
+    /// actor takes it when that op's document lands; the document itself does
+    /// not store it.
     resume_load_ms: Option<Ms>,
     /// Switched rooms while playing here: the room only has whatever stamp
     /// it kept from before, so re-send ours once it grants the lease. Holds
@@ -879,8 +872,6 @@ pub struct Engine {
     saved_queues: Vec<SavedQueue>,
     settings: Vec<Setting>,
     stash: Vec<StashEntry>,
-    snoozes: Vec<Snooze>,
-    album_resumes: Vec<AlbumResumeEntry>,
 
     lan_peers: Vec<PeerAdvert>,
     /// LAN peers that failed the mutual proof (or refused us), with the
@@ -1029,8 +1020,6 @@ impl Engine {
             saved_queues: vec![],
             settings: vec![],
             stash: vec![],
-            snoozes: vec![],
-            album_resumes: vec![],
             lan_peers: vec![],
             lan_blocklist: BTreeMap::new(),
             upstream_channel: None,
@@ -1281,14 +1270,6 @@ impl Engine {
 
     pub fn stash(&self) -> &[StashEntry] {
         &self.stash
-    }
-
-    pub fn snoozes(&self) -> &[Snooze] {
-        &self.snoozes
-    }
-
-    pub fn album_resumes(&self) -> &[AlbumResumeEntry] {
-        &self.album_resumes
     }
 
     pub fn now_local_ms(&self) -> EpochMs {
@@ -1609,20 +1590,6 @@ impl Engine {
                 self.stash = merged;
                 let entries = self.stash.clone();
                 self.upstream_send(Msg::StashSync { entries });
-            }
-            Input::SnoozesChanged(list) => {
-                let (mut merged, _) = crate::snooze::merge(&list, &self.snoozes);
-                crate::snooze::prune(&mut merged, self.clock.now_ms());
-                self.snoozes = merged;
-                let entries = self.snoozes.clone();
-                self.upstream_send(Msg::SnoozeSync { entries });
-            }
-            Input::AlbumResumeChanged(list) => {
-                let (mut merged, _) = crate::album_resume::merge(&list, &self.album_resumes);
-                crate::album_resume::prune(&mut merged, self.clock.now_ms());
-                self.album_resumes = merged;
-                let entries = self.album_resumes.clone();
-                self.upstream_send(Msg::AlbumResumeSync { entries });
             }
             Input::UndoEntryCreated {
                 entry,
@@ -3425,22 +3392,6 @@ impl Engine {
                     self.out.push(Output::StashMerged(merged));
                 }
             }
-            Msg::SnoozeSync { entries } => {
-                let (mut merged, _) = crate::snooze::merge(&self.snoozes, &entries);
-                crate::snooze::prune(&mut merged, self.clock.now_ms());
-                if merged != self.snoozes {
-                    self.snoozes = merged.clone();
-                    self.out.push(Output::SnoozesMerged(merged));
-                }
-            }
-            Msg::AlbumResumeSync { entries } => {
-                let (mut merged, _) = crate::album_resume::merge(&self.album_resumes, &entries);
-                crate::album_resume::prune(&mut merged, self.clock.now_ms());
-                if merged != self.album_resumes {
-                    self.album_resumes = merged.clone();
-                    self.out.push(Output::AlbumResumeMerged(merged));
-                }
-            }
             Msg::UndoEntryShared {
                 entry,
                 before_revision,
@@ -3817,19 +3768,6 @@ impl Engine {
                 self.stash = merged.clone();
                 self.out.push(Output::StashMerged(merged));
             }
-            let (mut merged, _) = crate::snooze::merge(&self.snoozes, &rep.snoozes);
-            crate::snooze::prune(&mut merged, self.clock.now_ms());
-            if merged != self.snoozes {
-                self.snoozes = merged.clone();
-                self.out.push(Output::SnoozesMerged(merged));
-            }
-            let (mut merged, _) =
-                crate::album_resume::merge(&self.album_resumes, &rep.album_resumes);
-            crate::album_resume::prune(&mut merged, self.clock.now_ms());
-            if merged != self.album_resumes {
-                self.album_resumes = merged.clone();
-                self.out.push(Output::AlbumResumeMerged(merged));
-            }
             if remote {
                 let (theirs_plus_ours, ours_has_more) =
                     merge_saved_queues(&rep.saved_queues, &self.saved_queues);
@@ -3848,24 +3786,11 @@ impl Engine {
                     let entries = self.stash.clone();
                     self.upstream_send(Msg::StashSync { entries });
                 }
-                let (_, ours_has_more) = crate::snooze::merge(&rep.snoozes, &self.snoozes);
-                if ours_has_more {
-                    let entries = self.snoozes.clone();
-                    self.upstream_send(Msg::SnoozeSync { entries });
-                }
-                let (_, ours_has_more) =
-                    crate::album_resume::merge(&rep.album_resumes, &self.album_resumes);
-                if ours_has_more {
-                    let entries = self.album_resumes.clone();
-                    self.upstream_send(Msg::AlbumResumeSync { entries });
-                }
             }
         } else if remote
             && (!self.saved_queues.is_empty()
                 || !self.settings.is_empty()
-                || !self.stash.is_empty()
-                || !self.snoozes.is_empty()
-                || !self.album_resumes.is_empty())
+                || !self.stash.is_empty())
         {
             let q = self.saved_queues.clone();
             self.upstream_send(Msg::SavedQueuesSync { queues: q });
@@ -3874,14 +3799,6 @@ impl Engine {
             if !self.stash.is_empty() {
                 let entries = self.stash.clone();
                 self.upstream_send(Msg::StashSync { entries });
-            }
-            if !self.snoozes.is_empty() {
-                let entries = self.snoozes.clone();
-                self.upstream_send(Msg::SnoozeSync { entries });
-            }
-            if !self.album_resumes.is_empty() {
-                let entries = self.album_resumes.clone();
-                self.upstream_send(Msg::AlbumResumeSync { entries });
             }
         }
         if self.held.is_some() {
@@ -4244,16 +4161,23 @@ impl Engine {
         }
         let at = if at > 0.0 { at } else { self.now_session_ms() };
         let ctx = op_context(&op_id, at, position_ms);
+        // A restored queue starts where it was saved; the entry is read before the op
+        // replaces the set.
+        let load_at = match &op {
+            SessionOp::PlayContext { args } => args.start_position_ms,
+            SessionOp::RestoreSavedQueue { id, .. } => self
+                .confirmed
+                .saved_queues
+                .iter()
+                .find(|q| q.id == *id)
+                .map(|q| q.position_ms),
+            _ => None,
+        };
         match apply_op(self.reducer.as_ref(), &self.confirmed, &op, &ctx, revision) {
             Ok(next) => {
                 self.confirmed = next;
                 self.doc = self.confirmed.clone();
-                self.resume_load_ms = match &op {
-                    SessionOp::PlayContext { args } => {
-                        args.start_position_ms.filter(|position| *position > 0)
-                    }
-                    _ => None,
-                };
+                self.resume_load_ms = load_at.filter(|position| *position > 0);
                 let d = self.doc.clone();
                 self.out.push(Output::DocumentChanged {
                     document: d,

@@ -163,12 +163,15 @@ fun LyricsPage(visible: Boolean, modifier: Modifier = Modifier, embedded: Boolea
         if (current.loaded && lyrics == null) {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 EmptyState(stringResource(R.string.empty_lyrics_title), stringResource(R.string.empty_lyrics_body))
+                // Asks the sources again (the server may have lyrics now); the core toasts a failure.
+                TextButton(onClick = { client.dispatch(Commands.fetchLyrics(trackId)) }, modifier = Modifier.testTag("lyrics.refetch")) { Text(stringResource(R.string.lyrics_refetch)) }
                 val external = settings[SettingKeys.LYRICS_EXTERNAL_ENABLED]?.value?.trim() == "true"
-                // Off: a link to the setting (outside the main shell, where there's nowhere to go, a hint).
+                // External sources off: a link to the setting (outside the main shell, where there's nowhere to go, a hint).
                 val openSetting = app.hocket.ui.LocalDetailNavigator.current?.openSetting
-                if (external) TextButton(onClick = { client.dispatch(Commands.fetchLyrics(trackId)) }) { Text(stringResource(R.string.lyrics_fetch)) }
-                else if (openSetting != null) TextButton(onClick = { openSetting(app.hocket.ui.nav.Route.SettingsLyrics, "lyrics.external") }, modifier = Modifier.testTag("lyrics.externalSetting")) { Text(stringResource(R.string.empty_lyrics_external_link)) }
-                else Text(stringResource(R.string.empty_lyrics_external_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!external) {
+                    if (openSetting != null) TextButton(onClick = { openSetting(app.hocket.ui.nav.Route.SettingsLyrics, "lyrics.external") }, modifier = Modifier.testTag("lyrics.externalSetting")) { Text(stringResource(R.string.empty_lyrics_external_link)) }
+                    else Text(stringResource(R.string.empty_lyrics_external_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             return@Box
         }
@@ -278,7 +281,8 @@ internal class PlayheadSmoother {
 }
 
 /**
- * The current track's lyrics: the core's live copy once it has one, else fetched once per track.
+ * The current track's lyrics: the core's live copy once it has one, else fetched once per track
+ * (and again after the core forgets its cached lyrics, so a stale copy never shows).
  * [CurrentLyrics.loaded] tells "none" (loaded, null) from "still asking" (not loaded).
  */
 @Composable
@@ -286,10 +290,11 @@ internal fun rememberCurrentLyrics(): CurrentLyrics {
     val client = LocalCoreClient.current
     val entry by client.nowPlaying.collectAsStateWithLifecycle()
     val lyricsMap by client.lyrics.collectAsStateWithLifecycle()
+    val generation by client.lyricsGeneration.collectAsStateWithLifecycle()
     val trackId = entry?.track?.id
     var fetched by remember { mutableStateOf<Lyrics?>(null) }
     var fetchedFor by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(trackId) {
+    LaunchedEffect(trackId, generation) {
         fetched = null; fetchedFor = null
         if (trackId != null) { fetched = (client.query(Queries.lyrics(trackId)) as? QueryResult.LyricsResult)?.data; fetchedFor = trackId }
     }

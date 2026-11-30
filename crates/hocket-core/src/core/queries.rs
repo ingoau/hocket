@@ -317,7 +317,6 @@ impl Actor {
             }
             Query::SavedQueues => QueryResult::SavedQueues(self.visible_saved_queues()),
             Query::Stash => QueryResult::StashItems(self.stash_items()),
-            Query::Snoozes => QueryResult::SnoozeItems(self.snooze_items()),
             Query::AlbumResume { id } => {
                 QueryResult::AlbumResumeState(self.album_resume_point(&id))
             }
@@ -325,6 +324,8 @@ impl Actor {
                 let cached = self.cached_lyrics(&track_id);
                 if cached.is_none() {
                     self.fetch_lyrics(track_id, false);
+                } else {
+                    self.refresh_lyrics(track_id);
                 }
                 QueryResult::LyricsResult(cached)
             }

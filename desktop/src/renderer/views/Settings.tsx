@@ -597,6 +597,7 @@ function Storage() {
         </Select>
       </Row>
       <Row anchor="clearCache" title={t("downloads.clearCache")} settingKey="storage"><button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "clearStreamCache" })} data-testid="clear-cache">{t("downloads.clearCache")}</button></Row>
+      <Row anchor="clearLyricsCache" title={t("settings.clearLyricsCache")} desc={t("settings.clearLyricsCacheDesc")} settingKey="storage"><button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "clearLyricsCache" })} data-testid="clear-lyrics-cache">{t("settings.clearLyricsCache")}</button></Row>
       <BatterySaverRows />
     </>
   );
@@ -846,7 +847,7 @@ function SwipeChoice({ anchor, settingKey, fallback, choices, title, testId }: {
 const MENU_ITEM_ICONS: Record<string, string> = {
   rating: "star", love: "heart", addToPlaylist: "playlistAdd", stash: "stash", pinToLibrary: "pin", addToLibrary: "library",
   restoreSavedQueue: "restore", pinSavedQueue: "pin", saveQueueAsPlaylist: "playlistAdd", goToAlbum: "album", goToArtist: "artist",
-  download: "download", share: "share", info: "info", genius: "external", lyricsTiming: "lyrics", snooze: "sleep",
+  download: "download", share: "share", info: "info", genius: "external", lyricsTiming: "lyrics",
   removeFromQueue: "remove", removeFromPlaylist: "remove", deleteSavedQueue: "trash", deletePlaylist: "trash",
 };
 

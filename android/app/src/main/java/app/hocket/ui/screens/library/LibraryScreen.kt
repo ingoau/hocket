@@ -504,7 +504,14 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList) {
     }
     // A bottom-bar place of its own is top level; opened from the Library, it has a way back.
     val barItems = app.hocket.ui.nav.LocalShellNavigator.current?.items.orEmpty()
-    val fromLibrary = barItems.none { it.name == list.name }
+    val own = when (list) {
+        LibraryList.Albums -> NavItem.Albums
+        LibraryList.Artists -> NavItem.Artists
+        LibraryList.Playlists -> NavItem.Playlists
+        LibraryList.Songs -> NavItem.Songs
+        LibraryList.Genres -> NavItem.Genres
+    }
+    val fromLibrary = own !in barItems
     // Songs play where they are tapped: that list has nothing to show beside it.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val twoPane = list != LibraryList.Songs && maxWidth >= TwoPaneMinWidth

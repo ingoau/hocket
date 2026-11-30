@@ -13,6 +13,10 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -29,7 +33,10 @@ import app.hocket.ui.a11y.A11yChecks
 import app.hocket.ui.a11y.performCustomAction
 import app.hocket.ui.nav.AppRoot
 import app.hocket.ui.nav.LocalNavBarPrefs
+import app.hocket.ui.nav.BarToggle
 import app.hocket.ui.nav.NavItem
+import app.hocket.ui.nav.toggledBar
+import app.hocket.ui.screens.library.PinKind
 import app.hocket.core.SettingKeys
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -86,6 +93,25 @@ class NavBarCustomisationTest {
         return core
     }
 
+    /** A bar item's label, as the floating bar (the phone default at this width) gives it. */
+    private fun description(tag: String): String? =
+        compose.onAllNodesWithTag(tag).fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()
+
+    private fun text(tag: String): String? =
+        compose.onAllNodesWithTag(tag, useUnmergedTree = false).fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)?.joinToString { it.text }
+
+    /** The detail page's title. */
+    private fun title(): String? = compose.onAllNodesWithTag("detail.title", useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()
+        ?.config?.getOrNull(SemanticsProperties.Text)?.joinToString { it.text }
+
+    /** The album page's menu, its More open, down to the bottom-bar row. */
+    private fun openAlbumMenuBarRow() {
+        click("detail.more")
+        await("itemMenu.header")
+        if (!exists("itemMenu.bottomBar")) click("itemMenu.more")
+        await("itemMenu.bottomBar")
+    }
+
     /** The editor sheet, from the account sheet's "Customise bottom bar" (holding the bar does not open it). */
     private fun openEditor() {
         click("account.button")
@@ -103,16 +129,195 @@ class NavBarCustomisationTest {
     }
 
     @Test
-    fun oldListsMigrate() {
-        assertEquals(listOf(NavItem.Home, NavItem.Library, NavItem.Stats), NavItem.fromIds(listOf("home", "settings", "library", "stats")))
-        assertEquals("fewer than two left: the default", NavItem.DEFAULT, NavItem.fromIds(listOf("settings", "home")))
+    fun storedListsAreBounded() {
+        assertEquals(listOf(NavItem.Home, NavItem.Library, NavItem.Stats), NavItem.fromIds(listOf("home", "nonsense", "library", "stats")))
+        assertEquals("fewer than two left: the default", NavItem.DEFAULT, NavItem.fromIds(listOf("nonsense", "home")))
         assertEquals(NavItem.DEFAULT, NavItem.fromIds(emptyList()))
-        assertEquals(NavItem.DEFAULT, NavItem.fromIds(listOf("nonsense", "settings")))
+        assertEquals(NavItem.DEFAULT, NavItem.fromIds(listOf("nonsense", "track:t1")))
         assertEquals("duplicates collapse", listOf(NavItem.Home, NavItem.Search), NavItem.fromIds(listOf("home", "home", "search")))
         assertEquals("capped at five", 5, NavItem.fromIds(listOf("home", "search", "library", "albums", "songs", "genres")).size)
-        // And in the app: an old stored order with Settings in it.
-        start(InMemoryNavBarPrefs(listOf("downloads", "settings", "home", "filters")))
+        // And in the app: a stored order with an id this build doesn't know.
+        start(InMemoryNavBarPrefs(listOf("downloads", "nonsense", "home", "filters")))
         compose.waitUntil(5_000) { bar() == listOf("downloads", "home", "filters") }
+    }
+
+    @Test
+    fun pinsAndTheNewPlacesAreStoredAsIds() {
+        assertEquals(
+            listOf(NavItem.Devices, NavItem.Settings, NavItem.Pinned(PinKind.Album, "al3"), NavItem.Pinned(PinKind.Genre, "Drum & Bass: Live")),
+            NavItem.fromIds(listOf("devices", "settings", "album:al3", "genre:Drum & Bass: Live")),
+        )
+        assertEquals("album:al3", NavItem.Pinned(PinKind.Album, "al3").id)
+        assertEquals("filter:f1", NavItem.Pinned(PinKind.Filter, "f1").id)
+        // A song has no page; an empty id or a bare kind is nothing; the same pin twice is once.
+        assertEquals(
+            listOf(NavItem.Home, NavItem.Pinned(PinKind.Playlist, "pl1"), NavItem.Search),
+            NavItem.fromIds(listOf("home", "track:t1", "playlist:pl1", "album:", "playlist", "playlist:pl1", "search")),
+        )
+        // None of the defaults changed.
+        assertEquals(listOf(NavItem.Home, NavItem.Search, NavItem.Library), NavItem.DEFAULT)
+    }
+
+    @Test
+    fun togglingAnItemKeepsTheBarBetweenTwoAndFive() {
+        val pin = NavItem.Pinned(PinKind.Artist, "ar1")
+        assertEquals(BarToggle.Saved(listOf(NavItem.Home, NavItem.Search, pin)), toggledBar(listOf(NavItem.Home, NavItem.Search), pin))
+        assertEquals(BarToggle.Saved(listOf(NavItem.Home, NavItem.Search)), toggledBar(listOf(NavItem.Home, pin, NavItem.Search), pin))
+        assertEquals(BarToggle.Minimum, toggledBar(listOf(NavItem.Home, pin), pin))
+        assertEquals(BarToggle.Full, toggledBar(listOf(NavItem.Home, NavItem.Search, NavItem.Library, NavItem.Albums, NavItem.Songs), pin))
+    }
+
+    @Test
+    fun aPinnedAlbumOpensItsOwnPageAndIsSelected() {
+        val core = start(InMemoryNavBarPrefs(listOf("home", "album:al3", "album:al1")))
+        compose.waitUntil(5_000) { bar() == listOf("home", "album:al3", "album:al1") }
+        val lib = core.fake.library
+        val (third, first) = lib.album("al3")!!.name to lib.album("al1")!!.name
+        // Its label is the album's name.
+        compose.waitUntil(5_000) { description("navBar.album:al3") == third }
+        click("navBar.album:al3")
+        compose.waitUntil(5_000) { title() == third }
+        assertEquals(listOf("album:al3"), selected())
+        // Another pinned album opens its own page, not the first one's.
+        click("navBar.album:al1")
+        compose.waitUntil(5_000) { title() == first }
+        assertEquals(listOf("album:al1"), selected())
+        click("navBar.home")
+        compose.waitUntil(5_000) { selected() == listOf("home") }
+        click("navBar.album:al3")
+        compose.waitUntil(5_000) { title() == third }
+        assertEquals(listOf("album:al3"), selected())
+    }
+
+    @Test
+    fun settingsAndDevicesCanBeInTheBar() {
+        start(InMemoryNavBarPrefs(listOf("home", "settings", "devices")))
+        compose.waitUntil(5_000) { bar() == listOf("home", "settings", "devices") }
+        click("navBar.settings")
+        await("settings.categories")
+        assertEquals(listOf("settings"), selected())
+        click("settings.category.audio")
+        await("settings.screen")
+        assertEquals(listOf("settings"), selected())
+        click("navBar.home")
+        compose.waitUntil(5_000) { !exists("settings.screen") && selected() == listOf("home") }
+        // The account sheet's Settings switches to the bar's Settings; More places leaves both out.
+        click("account.button")
+        await("account.sheet")
+        assertFalse(exists("account.place.settings") || exists("account.place.devices"))
+        click("account.settings")
+        await("settings.categories")
+        assertEquals(listOf("settings"), selected())
+        // Devices opens the devices sheet over the place showing.
+        click("navBar.devices")
+        await("handoff.sheet")
+        assertEquals(listOf("settings"), selected())
+    }
+
+    @Test
+    fun anAlbumsMenuAddsItToTheBarAndTakesItOut() {
+        start()
+        compose.waitUntil(5_000) { bar() == listOf("home", "search", "library") }
+        click("navBar.library")
+        compose.waitUntil(5_000) { exists("library.album") }
+        click("library.album")
+        openAlbumMenuBarRow()
+        assertTrue(text("itemMenu.bottomBar").orEmpty().contains("Add to bottom bar"))
+        click("itemMenu.bottomBar")
+        compose.waitUntil(5_000) { bar().size == 4 }
+        val pinned = bar().last()
+        assertTrue(pinned, pinned.startsWith("album:"))
+        assertEquals(listOf("home", "search", "library"), bar().dropLast(1))
+        // Opened from the Library, the album's page keeps the Library selected.
+        assertEquals(listOf("library"), selected())
+        openAlbumMenuBarRow()
+        assertTrue(text("itemMenu.bottomBar").orEmpty().contains("Remove from bottom bar"))
+        click("itemMenu.bottomBar")
+        compose.waitUntil(5_000) { bar() == listOf("home", "search", "library") }
+    }
+
+    @Test
+    fun aFullBarSaysSoInsteadOfAddingFromTheMenu() {
+        start(InMemoryNavBarPrefs(listOf("home", "search", "library", "albums", "songs")))
+        compose.waitUntil(5_000) { bar().size == 5 }
+        click("navBar.library")
+        compose.waitUntil(5_000) { exists("library.album") }
+        click("library.album")
+        openAlbumMenuBarRow()
+        click("itemMenu.bottomBar")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("at most 5", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf("home", "search", "library", "albums", "songs"), bar())
+    }
+
+    @Test
+    fun theEditorOffersTheLibrarysPins() {
+        val core = start()
+        core.client.dispatch(app.hocket.core.Commands.setSetting(SettingKeys.LIBRARY_PINS, """[{"kind":"genre","id":"Jazz","tap":"open"},{"kind":"track","id":"t1","tap":"play"}]"""))
+        compose.waitUntil(5_000) { bar().size == 3 }
+        openEditor()
+        click("bottomBar.add")
+        await("bottomBar.addItem.genre:Jazz")
+        assertFalse("a song has no page to open", exists("bottomBar.addItem.track:t1"))
+        click("bottomBar.addItem.genre:Jazz")
+        compose.waitUntil(5_000) { bar() == listOf("home", "search", "library", "genre:Jazz") }
+    }
+
+    @Test
+    fun aPinnedGenreOpensItsPage() {
+        start(InMemoryNavBarPrefs(listOf("home", "genre:Jazz")))
+        compose.waitUntil(5_000) { bar() == listOf("home", "genre:Jazz") }
+        assertEquals("Jazz", description("navBar.genre:Jazz"))
+        click("navBar.genre:Jazz")
+        compose.waitUntil(5_000) { title() == "Jazz" }
+        assertEquals(listOf("genre:Jazz"), selected())
+    }
+
+    @Test
+    fun reselectingAPinFromADeeperPageGoesBackToIt() {
+        val core = TestCore(startPlaying = false)
+        val lib = core.fake.library
+        // An album whose artist has others, so its page links to another album.
+        val album = lib.albums.first { a -> a.artistId != null && lib.albums.count { it.artistId == a.artistId } > 1 }
+        start(InMemoryNavBarPrefs(listOf("home", "album:${album.id}")))
+        compose.waitUntil(5_000) { bar() == listOf("home", "album:${album.id}") }
+        click("navBar.album:${album.id}")
+        compose.waitUntil(5_000) { title() == album.name }
+        // The artist's other albums, at the foot of the page.
+        compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasTestTag("detail.release"))
+        click("detail.release")
+        compose.waitUntil(5_000) { title() != null && title() != album.name }
+        assertEquals(listOf("album:${album.id}"), selected())
+        click("navBar.album:${album.id}")
+        compose.waitUntil(5_000) { title() == album.name }
+        assertEquals(listOf("album:${album.id}"), selected())
+    }
+
+    @Test
+    fun aPlacesStackComesBackAfterVisitingAPin() {
+        val core = start(InMemoryNavBarPrefs(listOf("home", "library", "album:al3")))
+        compose.waitUntil(5_000) { bar() == listOf("home", "library", "album:al3") }
+        click("navBar.library")
+        compose.waitUntil(5_000) { exists("library.album") }
+        click("library.album")
+        compose.waitUntil(5_000) { title() != null }
+        val opened = title()
+        click("navBar.album:al3")
+        compose.waitUntil(5_000) { title() == core.fake.library.album("al3")!!.name }
+        click("navBar.library")
+        compose.waitUntil(5_000) { title() == opened }
+        assertEquals(listOf("library"), selected())
+    }
+
+    @Test
+    fun theMenuWontLeaveTheBarShort() {
+        start(InMemoryNavBarPrefs(listOf("home", "album:al3")))
+        compose.waitUntil(5_000) { bar() == listOf("home", "album:al3") }
+        click("navBar.album:al3")
+        openAlbumMenuBarRow()
+        assertTrue(text("itemMenu.bottomBar").orEmpty().contains("Remove from bottom bar"))
+        click("itemMenu.bottomBar")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("at least 2", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf("home", "album:al3"), bar())
     }
 
     @Test
@@ -284,7 +489,7 @@ class NavBarCustomisationTest {
         click("account.button")
         await("account.sheet")
         // Every place not in the bar is reachable from here.
-        for (item in NavItem.entries.filter { it !in NavItem.DEFAULT && it != NavItem.Stats }) assertTrue(item.id, exists("account.place.${item.id}"))
+        for (item in NavItem.PLACES.filter { it !in NavItem.DEFAULT && it != NavItem.Stats && it != NavItem.Settings && it != NavItem.Devices }) assertTrue(item.id, exists("account.place.${item.id}"))
         assertFalse(exists("account.place.home"))
         A11yChecks.assertAccessible(compose, "account sheet")
         click("account.settings")

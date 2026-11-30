@@ -743,6 +743,7 @@ class FullPlayerLayoutTest {
         tap("player.more")
         compose.waitUntil(5_000) { exists("songMenu.header") }
         assertFalse(exists("player.lyricsTiming"))
+        assertFalse("refetching only while the lyrics show", exists("player.lyricsRefetch"))
         compose.onNodeWithTag("songMenu.header").performTouchInput { swipe(start = center, end = center + Offset(0f, 1200f), durationMillis = 100) }
         compose.waitUntil(5_000) { !exists("songMenu.header") }
         val trackId = core.client.nowPlaying.value!!.track.id
@@ -759,6 +760,8 @@ class FullPlayerLayoutTest {
             tap("songMenu.more")
             repeat(60) { compose.mainClock.advanceTimeByFrame() }
             assertTrue(exists("player.lyricsTiming"))
+            // "Refetch lyrics" sits under More too.
+            assertTrue(exists("player.lyricsRefetch"))
             tap("player.lyricsTiming")
             repeat(90) { compose.mainClock.advanceTimeByFrame() }
             assertTrue(exists("lyrics.timing"))

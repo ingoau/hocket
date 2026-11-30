@@ -589,6 +589,8 @@ private fun MainShell(snackbar: SnackbarHostState) {
             val currentItems by rememberUpdatedState(items)
             val go: (NavItem) -> Unit = remember(nav) {
                 go@{ item ->
+                    // Devices opens its sheet over whatever shows, the side panel's page included.
+                    if (item == NavItem.Devices) { devicesOpen = true; return@go }
                     // A place in the bar hands the main screen back from the panel's lyrics or queue.
                     sheet.panelPage = null
                     if (item.route() == null) { openQueues(); return@go }
@@ -649,7 +651,9 @@ private fun MainShell(snackbar: SnackbarHostState) {
                 if (wasPanel && !shellLayout.panel && sheet.isExpanded && !sheet.fullScreen) sheet.collapse()
                 wasPanel = shellLayout.panel
             }
-            CompositionLocalProvider(LocalShellNavigator provides shell, LocalTabReselected provides reselected, LocalBottomBarInset provides bottomInset) {
+            // The bar's pins, looked up once for the bar, the rail, the editor and the preview.
+            val barPins = rememberBarPins(remember(items) { items.filterIsInstance<NavItem.Pinned>() })
+            CompositionLocalProvider(LocalShellNavigator provides shell, LocalTabReselected provides reselected, LocalBottomBarInset provides bottomInset, LocalBarPins provides barPins) {
             // As the full player rises, the page behind it recedes: it shrinks a little into rounded
             // corners over black, as a card pushed back under the sheet (read in the draw phase, so
             // dragging the sheet never recomposes the page).
@@ -706,8 +710,8 @@ private fun MainShell(snackbar: SnackbarHostState) {
                                 WideNavigationRailItem(
                                     selected = isSelected,
                                     onClick = { tap(item) },
-                                    icon = { Icon(item.icon(isSelected), null) },
-                                    label = { Text(item.label()) },
+                                    icon = { NavItemIcon(item, isSelected) },
+                                    label = { Text(item.label(), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                                     railExpanded = railState.targetValue == WideNavigationRailValue.Expanded,
                                     modifier = Modifier.testTag("navRail." + item.id),
                                 )
@@ -867,7 +871,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
                         items.forEach { item ->
                             val isSelected = item == selected
                             ShortNavigationBarItem(
-                                selected = isSelected, onClick = { tap(item) }, icon = { Icon(item.icon(isSelected), null) }, label = { Text(item.barLabel(), maxLines = 1) },
+                                selected = isSelected, onClick = { tap(item) }, icon = { NavItemIcon(item, isSelected) }, label = { Text(item.barLabel(), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                                 modifier = Modifier.testTag("navBar." + item.id),
                             )
                         }
@@ -926,7 +930,8 @@ private fun MainShell(snackbar: SnackbarHostState) {
             if (accountOpen) {
                 AccountSheet(
                     barItems = items,
-                    onSettings = { accountOpen = false; nav.navigate(Route.Settings) { launchSingleTop = true } },
+                    // Settings in the bar: the account sheet's row switches to it, as the bar would.
+                    onSettings = { accountOpen = false; if (NavItem.Settings in items) go(NavItem.Settings) else nav.navigate(Route.Settings) { launchSingleTop = true } },
                     onStats = { accountOpen = false; go(NavItem.Stats) },
                     onDevices = { accountOpen = false; devicesOpen = true },
                     onPlace = { accountOpen = false; go(it) },
@@ -1029,7 +1034,6 @@ private fun AppNavHost(nav: NavHostController, transitions: ShellTransitionInfo,
         screen<Route.Artists>(transitions) { app.hocket.ui.screens.library.LibraryListScreen(nav, app.hocket.ui.screens.library.LibraryList.Artists) }
         screen<Route.Playlists>(transitions) { app.hocket.ui.screens.library.LibraryListScreen(nav, app.hocket.ui.screens.library.LibraryList.Playlists) }
         screen<Route.Songs>(transitions) { app.hocket.ui.screens.library.LibraryListScreen(nav, app.hocket.ui.screens.library.LibraryList.Songs) }
-        screen<Route.Snoozed>(transitions) { app.hocket.ui.screens.library.SnoozedScreen(nav) }
         screen<Route.Genres>(transitions) { app.hocket.ui.screens.library.LibraryListScreen(nav, app.hocket.ui.screens.library.LibraryList.Genres) }
         screen<Route.AvailableOffline>(transitions) { app.hocket.ui.screens.library.AvailableOfflineScreen(nav) }
         screen<Route.Filters>(transitions) { FiltersScreen(nav) }

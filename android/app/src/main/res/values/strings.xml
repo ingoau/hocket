@@ -487,7 +487,7 @@
     <string name="lyrics_offset_earlier_a11y">Show lyrics 0.1 seconds earlier</string>
     <string name="lyrics_offset_reset_a11y">Reset lyrics timing</string>
     <string name="lyrics_offset_later_a11y">Show lyrics 0.1 seconds later</string>
-    <string name="lyrics_fetch">Look up lyrics</string>
+    <string name="lyrics_refetch">Refetch lyrics</string>
     <string name="lyrics_instrumental">Instrumental</string>
     <string name="lyrics_share">Share lyrics</string>
     <string name="lyrics_share_close">Close</string>
@@ -522,6 +522,9 @@
     <string name="downloads_clear_cache">Clear stream cache</string>
     <string name="downloads_clear_cache_confirm">Clear the stream cache (%1$s)? Songs you haven\'t downloaded will stream from the server again, and won\'t play offline until they do.</string>
     <string name="downloads_clear_cache_action">Clear</string>
+    <string name="settings_clear_lyrics_cache">Clear lyrics cache</string>
+    <string name="settings_clear_lyrics_cache_body">Lyrics are fetched again when needed, including for downloads.</string>
+    <string name="settings_clear_lyrics_cache_confirm">Clear the lyrics cache? Lyrics are fetched again when needed, including for downloaded songs, and won\'t show offline until they are.</string>
     <string name="downloads_threshold">Warn above</string>
     <string name="downloads_threshold_none">No limit</string>
     <string name="downloads_remove_confirm">Remove “%1$s” from this device? The files are deleted.</string>
@@ -715,6 +718,7 @@
     <string name="settings_search_kw_transcoding">transcode format bitrate quality opus mp3 aac kbps data mobile wifi</string>
     <string name="settings_search_kw_storage">disk space storage size offline downloads</string>
     <string name="settings_search_kw_cache">cache stream disk space offline</string>
+    <string name="settings_search_kw_lyrics_cache">refresh wrong outdated stale</string>
     <string name="settings_search_kw_data">mobile data cellular metered bandwidth wifi hotspot tethering data saver</string>
     <string name="settings_search_kw_lyrics">lyrics lrclib online privacy timing offset translation</string>
     <string name="settings_search_kw_floating_nav_bar">navigation bar tabs bottom pill floating compact standard</string>
@@ -796,7 +800,7 @@
     <string name="settings_saved_cap_zero">Only pinned</string>
     <string name="settings_autoplay">Autoplay when the queue ends</string>
     <string name="settings_resume_albums">Resume albums</string>
-    <string name="settings_resume_albums_body">Offer to continue an album you started from the album and didn\'t finish, at the track and moment you left it. Off, Play always starts at the beginning. Turning it back on brings back albums left in the last 30 days.</string>
+    <string name="settings_resume_albums_body">Offer to continue an album you didn\'t finish where you left it, from its saved queue. Off, Play always starts at the beginning. Deleting the album\'s saved queue forgets its place.</string>
     <string name="settings_section_library">Library</string>
     <string name="settings_sync_now">Sync library now</string>
     <string name="settings_full_sync">Full reconcile</string>
@@ -862,7 +866,6 @@
     <string name="settings_menu_section_go_to">Go to</string>
     <string name="settings_menu_section_keep">Keep and share</string>
     <string name="settings_menu_section_about">About</string>
-    <string name="settings_menu_section_tune">Tune</string>
     <string name="settings_menu_section_danger">Remove and delete</string>
     <string name="settings_menu_tier_shown">Shown</string>
     <string name="settings_menu_tier_more">Under More</string>
@@ -1160,22 +1163,6 @@
     <string name="action_label_rate5">Rate 5 stars</string>
     <string name="action_label_download">Download</string>
     <string name="action_label_stash">Stash</string>
-    <string name="action_label_snooze">Snooze</string>
-    <string name="action_label_unsnooze">Unsnooze</string>
-    <string name="action_snooze">Snooze</string>
-    <string name="action_unsnooze">Unsnooze</string>
-    <string name="snooze_day">1 day</string>
-    <string name="snooze_three_days">3 days</string>
-    <string name="snooze_week">1 week</string>
-    <string name="snooze_month">1 month</string>
-    <string name="snooze_indefinite">Indefinitely</string>
-    <string name="snooze_custom">Custom…</string>
-    <string name="snooze_custom_title">Snooze until</string>
-    <string name="snooze_custom_next">Next</string>
-    <string name="snooze_until">Until %1$s</string>
-    <string name="snooze_until_never">Until you unsnooze it</string>
-    <string name="snooze_title">Snoozed</string>
-    <string name="snooze_empty">Nothing snoozed. Snooze a song from its menu to leave it out of shuffle, playlists and autoplay for a while.</string>
     <string name="action_label_clear_stash">Clear stash</string>
     <string name="action_label_remove_from_stash">Remove from stash</string>
     <string name="action_label_unpin">Remove download</string>
@@ -1201,10 +1188,15 @@
     <string name="nav_songs">Songs</string>
     <string name="nav_genres">Genres</string>
     <string name="nav_recent_queues">Recent queues</string>
+    <string name="nav_devices">Devices</string>
+    <string name="nav_settings">Settings</string>
     <!-- The bar item's label: "Recent queues" does not fit five across. -->
     <string name="nav_recent_queues_short">Queues</string>
     <string name="settings_bottom_bar">Bottom bar</string>
-    <string name="bottom_bar_hint">Two to five places, in this order. Settings is always behind the account button at the top.</string>
+    <string name="bottom_bar_hint">Two to five items, in this order. To add an album, artist or playlist, choose Add to bottom bar under More in its menu. Genres and filters pinned in your Library are under Add item.</string>
+    <string name="bottom_bar_from_library">Pinned in your Library</string>
+    <string name="bottom_bar_add_item">Add to bottom bar</string>
+    <string name="bottom_bar_remove_item">Remove from bottom bar</string>
     <string name="bottom_bar_add">Add item</string>
     <string name="bottom_bar_reset">Reset to default</string>
     <string name="bottom_bar_remove">Remove %1$s</string>
@@ -1304,7 +1296,6 @@
     <string name="pebble_item_search">Search</string>
     <string name="pebble_item_lyrics">Lyrics</string>
     <string name="pebble_item_queues">Queues</string>
-    <string name="pebble_item_snooze">Snooze</string>
     <string name="pebble_item_offline">Available offline</string>
     <!-- Home sections (home.sections) -->
     <string name="home_title">Home</string>

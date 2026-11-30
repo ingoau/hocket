@@ -337,7 +337,6 @@ fn surfaces_filter_and_order() {
                 | "pinToLibrary"
                 | "unpinFromLibrary"
                 | "preview"
-                | "unsnooze"
         )));
 
     let queue_menu = r.actions_for(
@@ -483,7 +482,7 @@ fn handlers_map_to_commands() {
                 assert_eq!(args.shuffle, shuffle, "{action}");
                 assert_eq!(
                     args.start_index, None,
-                    "{action} starts at the top, so a snoozed first song stays out"
+                    "{action} starts at the top, not at a song the listener picked"
                 );
             }
             other => panic!("{action}: {other:?}"),

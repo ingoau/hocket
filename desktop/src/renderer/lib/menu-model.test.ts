@@ -15,7 +15,6 @@ describe("context menu layout", () => {
       "goToAlbum", "goToArtist", "sep",
       "download:false", ">share", "sep",
       "ui.info", "genius", "sep",
-      ">snooze", "sep",
       "removeFromPlaylist",
     ]);
   });
@@ -83,12 +82,6 @@ describe("context menu layout", () => {
     const rows = buildMenu(songLayout(), [], { ...song, artists: [{ id: "a", name: "A" }, { id: "b", name: "B" }] });
     expect(shape(rows)).toContain(">goToArtist");
     expect(shape(buildMenu(songLayout(), [], { ...song, artists: [{ id: "a", name: "A" }] }))).toContain("goToArtist");
-  });
-
-  it("offers Unsnooze for a snoozed song instead of the duration submenu", () => {
-    const rows = shape(buildMenu(songLayout(), [], { ...song, snoozed: 1, snoozeUntil: null }));
-    expect(rows).toContain("unsnooze");
-    expect(rows).not.toContain(">snooze");
   });
 
   it("puts the renderer's items first, a heading and its radios as one choice", () => {

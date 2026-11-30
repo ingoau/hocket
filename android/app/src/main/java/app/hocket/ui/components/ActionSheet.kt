@@ -101,9 +101,10 @@ fun ActionSheet(
     val resources = LocalResources.current
     val navigator = LocalDetailNavigator.current
     val dot = stringResource(R.string.dot_separator)
+    val menuExtras = extras + listOfNotNull(rememberBottomBarExtra(target))
     val loaded by produceState<Triple<MenuSubject, Album?, CoreMenu>?>(initialValue = null, target) {
         val (subject, album) = menuSubject(client, target, title, subtitle, resources, dot, client.pins.value)
-        suspend fun menu() = client.itemMenu(target, subject.kind, subject.count, screen, hasInfo = album != null, extras = extras)
+        suspend fun menu() = client.itemMenu(target, subject.kind, subject.count, screen, hasInfo = album != null, extras = menuExtras)
         value = Triple(subject, album, menu())
         // The user's menu customisation changed: the open menu follows.
         client.actionsChanged.collectLatest { value = Triple(subject, album, menu()) }
@@ -117,7 +118,7 @@ fun ActionSheet(
         MenuSheet(
             subject, target, menu,
             onDismiss = { sheetOpen = false; if (info == null) onDismiss() },
-            extras = extras,
+            extras = menuExtras,
             onGoToAlbum = onGoToAlbum,
             onGoToArtist = onGoToArtist ?: navigator?.let { n -> { id -> n.openArtist(id) } },
             onInfo = album?.let { a -> { info = a } },
@@ -131,6 +132,42 @@ fun ActionSheet(
                 onOpenArtist = navigator?.let { n -> { id -> info = null; onDismiss(); n.openArtist(id) } })
         }
     }
+}
+
+/**
+ * "Add to bottom bar" / "Remove from bottom bar" for one album, artist or playlist, under More: the
+ * phone's bar ([app.hocket.ui.nav.NavItem.Pinned]). Only in the app's shell (which provides the
+ * bar's store). A full bar (or one that would be left too short) says so instead.
+ */
+@Composable
+private fun rememberBottomBarExtra(target: ActionTarget): SongMenuExtra? {
+    if (app.hocket.ui.nav.LocalShellNavigator.current == null) return null
+    val prefs = app.hocket.ui.nav.LocalNavBarPrefs.current ?: return null
+    val item = when (target) {
+        is ActionTarget.Albums -> target.data.ids.singleOrNull()?.let { app.hocket.ui.nav.NavItem.Pinned(app.hocket.ui.screens.library.PinKind.Album, it) }
+        is ActionTarget.Artists -> target.data.ids.singleOrNull()?.let { app.hocket.ui.nav.NavItem.Pinned(app.hocket.ui.screens.library.PinKind.Artist, it) }
+        is ActionTarget.Playlists -> target.data.ids.singleOrNull()?.let { app.hocket.ui.nav.NavItem.Pinned(app.hocket.ui.screens.library.PinKind.Playlist, it) }
+        else -> null
+    } ?: return null
+    val bar = app.hocket.ui.nav.navItems(prefs)
+    val save = app.hocket.ui.nav.rememberBarSaver(prefs)
+    val snackbar = LocalAppSnackbar.current
+    val full = stringResource(R.string.bottom_bar_full)
+    val minimum = stringResource(R.string.bottom_bar_minimum)
+    val inBar = item in bar
+    return SongMenuExtra(
+        label = stringResource(if (inBar) R.string.bottom_bar_remove_item else R.string.bottom_bar_add_item),
+        icon = if (inBar) HocketIcons.Filled.RemoveCircleOutline else HocketIcons.Filled.AddCircle,
+        onClick = {
+            when (val result = app.hocket.ui.nav.toggledBar(bar, item)) {
+                is app.hocket.ui.nav.BarToggle.Saved -> save(result.bar)
+                app.hocket.ui.nav.BarToggle.Full -> snackbar?.showOnce(full)
+                app.hocket.ui.nav.BarToggle.Minimum -> snackbar?.showOnce(minimum)
+            }
+        },
+        testTag = "itemMenu.bottomBar",
+        underMore = true,
+    )
 }
 
 /** "1 h 12 min" / "42 min", outside composition. */

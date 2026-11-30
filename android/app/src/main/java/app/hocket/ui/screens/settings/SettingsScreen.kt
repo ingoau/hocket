@@ -160,7 +160,8 @@ private fun SettingsList(nav: NavHostController, selected: SettingsCategory?, on
         topBar = {
             app.hocket.ui.components.ContentWidthTopBar { insets -> LargeFlexibleTopAppBar(windowInsets = insets,
                 title = { Text(stringResource(R.string.settings_title), style = brandTitleStyle(), modifier = Modifier.semantics { heading() }) },
-                navigationIcon = { if (nav.previousBackStackEntry != null) androidx.compose.material3.IconButton(onClick = { nav.popBackStack() }) { Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
+                // As a bar item, Settings is top level: no way back from it, as for the bar's other places.
+                navigationIcon = { if (nav.previousBackStackEntry != null && app.hocket.ui.nav.LocalShellNavigator.current?.items.orEmpty().none { it == app.hocket.ui.nav.NavItem.Settings }) androidx.compose.material3.IconButton(onClick = { nav.popBackStack() }) { Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
                 scrollBehavior = scroll,
             ) }
         },
