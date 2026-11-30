@@ -1,6 +1,6 @@
 // Setup: the entire first screen, nothing else. "Where's your music?" offers a
-// card per source: one Navidrome server, YouTube Music (signed in with Google,
-// or without an account), or pairing with another device. The install keeps that
+// card per source: one Navidrome server, or YouTube Music (signed in with Google,
+// or without an account). The install keeps that
 // one source until Settings → Accounts logs out. The Navidrome card's form takes
 // the server's address, then username and password. Once the source answers, the
 // card turns into what was found (the Navidrome version, who is signed in where,
@@ -11,7 +11,6 @@ import { t } from "@shared/strings";
 import { useApp } from "../store/app";
 import { bridge } from "../core/bridge";
 import { normaliseServerUrl } from "../lib/server-url";
-import { parseDeepLink } from "@shared/deep-link";
 import { CredentialWarning } from "../components/CredentialWarning";
 import { Icon } from "../components/Icon";
 import { BrandMark } from "../components/BrandMark";
@@ -22,7 +21,7 @@ import { BareTitleBar } from "../components/TopBar";
 let summaryOpen = false;
 // When Connect was pressed: the summary's sync is the first library sync queued after it.
 let openedAt = 0;
-type Choice = "navidrome" | "device" | "ytm";
+type Choice = "navidrome" | "ytm";
 // "Use a different server" was pressed: the summary stays up until the account is gone (so the
 // app behind it never shows for an account being logged out of), then gives way to the cards.
 let leaving = false;
@@ -61,25 +60,10 @@ export function Setup() {
   );
 }
 
-/**
- * "Where's your music?": a card per kind of source. The Navidrome card is the
- * sign-in form itself; the other device's card pairs with it (a pairing link
- * from its Add a device). Once paired, the form asks for the password of the
- * account the other device named (unless credential sync brought it).
- */
+/** "Where's your music?": a card per kind of source. The Navidrome card is the sign-in form itself. */
 function Sources() {
   const [choice, setChoice] = useState<Choice>("navidrome");
-  const finished = useApp((s) => s.pairing.finished);
-  const pendingPair = useApp((s) => s.pendingPair);
-  useEffect(() => {
-    if (pendingPair) setChoice("device");
-  }, [pendingPair]);
-  const waiting = finished?.[0];
-  const body = choice === "ytm"
-    ? <YtmCard />
-    : choice === "device" && finished === undefined
-      ? <PairForm />
-      : <ConnectForm initial={waiting && { url: waiting.url, username: waiting.username }} />;
+  const body = choice === "ytm" ? <YtmCard /> : <ConnectForm />;
   return (
     <div className="setup-sources" data-testid="setup-sources">
       <h1 className="setup-heading">{t("setup.sources.title")}</h1>
@@ -94,12 +78,6 @@ function Sources() {
         <button type="button" className="setup-source" onClick={() => setChoice("ytm")} data-testid="setup-source-ytm">
           <Icon name="cloud" size={24} />
           <span className="setup-source-text"><span className="setup-source-title">{t("setup.sources.ytm")}</span><span className="setup-hint">{t("setup.sources.ytmHint")}</span></span>
-        </button>
-      ) : null}
-      {choice !== "device" ? (
-        <button type="button" className="setup-source" onClick={() => setChoice("device")} aria-pressed={false} data-testid="setup-source-device">
-          <Icon name="devices" size={24} />
-          <span className="setup-source-text"><span className="setup-source-title">{t("setup.sources.device")}</span><span className="setup-hint">{t("setup.sources.deviceHint")}</span></span>
         </button>
       ) : null}
     </div>
@@ -145,44 +123,9 @@ function YtmCard() {
   );
 }
 
-/** Paste (or open) another device's pairing link; the core does the exchange. */
-function PairForm() {
-  const [link, setLink] = useState("");
-  const [busy, setBusy] = useState(false);
-  const error = useApp((s) => s.pairing.error);
-  const failures = useApp((s) => s.pairing.failures);
-  const pendingPair = useApp((s) => s.pendingPair);
-  const join = (value: string) => {
-    const at = value.search(/hocket:\/\/pair\?/i);
-    const parsed = at >= 0 ? parseDeepLink(value.slice(at).trim()) : undefined;
-    if (parsed?.kind !== "pair") return;
-    setBusy(true);
-    bridge().dispatch({ type: "pairWithInvite", data: { link: value.slice(at).trim() } });
-  };
-  useEffect(() => {
-    if (!pendingPair) return;
-    useApp.getState().setPendingPair(undefined);
-    setLink(pendingPair);
-    join(pendingPair);
-  }, [pendingPair]);
-  // Each failure ends the attempt, even one with the same message as the last.
-  useEffect(() => {
-    if (failures) setBusy(false);
-  }, [failures]);
-  return (
-    <form className="setup-card" onSubmit={(e) => { e.preventDefault(); join(link); }} aria-labelledby="setup-title" aria-describedby="setup-subtitle" data-testid="setup-pair">
-      <h2 id="setup-title" className="setup-title">{t("setup.device.title")}</h2>
-      <p className="setup-subtitle" id="setup-subtitle">{t("setup.device.subtitle")}</p>
-      <label className="setup-field">{t("setup.device.link")}<input className="input" placeholder="hocket://pair?d=…" value={link} onChange={(e) => setLink(e.target.value)} autoFocus data-testid="setup-pair-link" /></label>
-      {error && !busy ? <div className="error" role="alert" data-testid="setup-error"><Icon name="warn" size={18} filled />{error}</div> : null}
-      <button type="submit" className="btn connect primary" disabled={busy || !/hocket:\/\/pair\?/i.test(link)} data-testid="setup-pair-join">{busy ? <Icon name="spinner" size={20} className="spin" /> : null}{busy ? t("setup.device.joining") : t("setup.device.join")}</button>
-    </form>
-  );
-}
-
-function ConnectForm({ initial }: { initial?: { url: string; username: string } }) {
-  const [url, setUrl] = useState(initial?.url ?? "");
-  const [username, setUsername] = useState(initial?.username ?? "");
+function ConnectForm() {
+  const [url, setUrl] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -213,22 +156,13 @@ function ConnectForm({ initial }: { initial?: { url: string; username: string } 
     e.preventDefault();
     connect(url, username, password);
   };
-  const onUrl = (value: string) => {
-    // A pasted pairing link, rather than an address: pair with that device instead.
-    const at = value.search(/hocket:\/\/pair\?/i);
-    if (at >= 0 && parseDeepLink(value.slice(at).trim())?.kind === "pair") {
-      useApp.getState().setPendingPair(value.slice(at).trim());
-      return;
-    }
-    setUrl(value);
-  };
   const ready = !!url.trim() && !!username.trim() && !!password;
   return (
     <form className="setup-card" onSubmit={submit} aria-labelledby="setup-title" aria-describedby="setup-subtitle">
       <h2 id="setup-title" className="setup-title">{t("setup.sources.navidrome")}</h2>
-      <p className="setup-subtitle" id="setup-subtitle">{initial ? t("setup.device.password", { user: initial.username, host: initial.url.replace(/^https?:\/\//, "") }) : t("setup.subtitle")}</p>
+      <p className="setup-subtitle" id="setup-subtitle">{t("setup.subtitle")}</p>
       <CredentialWarning />
-      <label className="setup-field">{t("setup.url")}<input className="input" type="url" aria-required="true" aria-invalid={error === t("setup.errorUrl") || undefined} aria-describedby={[error ? "setup-error" : "", "setup-url-hint", cleartext ? "setup-cleartext" : ""].filter(Boolean).join(" ")} placeholder={t("setup.urlPlaceholder")} value={url} onChange={(e) => onUrl(e.target.value)} autoFocus data-testid="setup-url" /><span className="setup-hint" id="setup-url-hint">{t("setup.urlHint")}</span></label>
+      <label className="setup-field">{t("setup.url")}<input className="input" type="url" aria-required="true" aria-invalid={error === t("setup.errorUrl") || undefined} aria-describedby={[error ? "setup-error" : "", "setup-url-hint", cleartext ? "setup-cleartext" : ""].filter(Boolean).join(" ")} placeholder={t("setup.urlPlaceholder")} value={url} onChange={(e) => setUrl(e.target.value)} autoFocus data-testid="setup-url" /><span className="setup-hint" id="setup-url-hint">{t("setup.urlHint")}</span></label>
       {cleartext ? <div className="setup-cleartext" id="setup-cleartext" data-testid="setup-cleartext"><Icon name="warn" size={18} />{t("setup.cleartext")}</div> : null}
       <div className="setup-pair">
         <label className="setup-field">{t("setup.username")}<input className="input" aria-required="true" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" data-testid="setup-username" /></label>

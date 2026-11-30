@@ -13,7 +13,6 @@ import { Slider } from "./controls";
 import { useVolumeControl } from "../lib/volume";
 import { SongInfo } from "./SongInfo";
 import { ReportDialog } from "./ReportDialog";
-import { PairDeviceDialog, RemoveDeviceDialog } from "./PairDeviceDialog";
 import { trapTab, useReturnFocus } from "../lib/focus";
 import { usePresence } from "../lib/presence";
 
@@ -59,8 +58,6 @@ export function Dialogs() {
         {dialog.kind === "trackInfo" ? <SongInfo track={dialog.track} /> : null}
         {dialog.kind === "albumInfo" ? <AlbumInfo albumId={dialog.albumId} /> : null}
         {dialog.kind === "report" ? <ReportDialog allDevices={dialog.allDevices} /> : null}
-        {dialog.kind === "pairDevice" ? <PairDeviceDialog /> : null}
-        {dialog.kind === "removeDevice" ? <RemoveDeviceDialog deviceId={dialog.deviceId} name={dialog.name} self={dialog.self} /> : null}
       </div>
     </div>
   );

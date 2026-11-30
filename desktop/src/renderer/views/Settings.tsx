@@ -32,7 +32,7 @@ import { logOutMessage } from "../lib/log-out";
 import { reconcileChoices, reconcileLabel, syncIntervalChoices, syncIntervalLabel } from "../lib/sync-interval";
 import { SettingsSearch, useSettingsJump } from "../components/SettingsSearch";
 import { SETTINGS_SECTIONS, type SettingsSection } from "../lib/settings-index";
-import { IdentitySettings } from "../components/IdentitySettings";
+import { parseCoordinatorJoinLink } from "@shared/deep-link";
 import { CROSSFADE_MAX, CROSSFADE_MIN, DEFAULT_TRANSITIONS, isTransitionMode, withCrossfade, withMode } from "../lib/transitions";
 
 const SECTIONS = SETTINGS_SECTIONS;
@@ -95,7 +95,6 @@ export function Settings({ section }: { section?: string }) {
 function AccountCard() {
   const server = useApp((s) => s.account);
   const navigate = useApp((s) => s.navigate);
-  const openDialog = useApp((s) => s.openDialog);
   const syncJob = useApp((s) => s.jobs.find((j) => j.kind === "librarySync" && (j.state === "running" || j.state === "queued")));
   // A sync held for the network says what it waits for instead of spinning.
   const held = syncJob && isWaiting(syncJob) ? syncJob : undefined;
@@ -119,7 +118,6 @@ function AccountCard() {
       <div className="settings-account-links">
         <button type="button" className="btn settings-account-link" onClick={() => navigate({ view: "stats" })} data-testid="settings-account-stats"><Icon name="stats" size={18} />{t("settings.account.stats")}</button>
         <button type="button" className="btn settings-account-link" onClick={() => navigate({ view: "settings", param: "connect" }, true)} data-testid="settings-account-devices"><Icon name="devices" size={18} />{t("settings.account.devices")}</button>
-        <button type="button" className="btn settings-account-link" onClick={() => openDialog({ kind: "pairDevice" })} data-testid="settings-account-setup-device"><Icon name="qr" size={18} />{t("settings.account.setUpDevice")}</button>
       </div>
     </div>
   );
@@ -481,9 +479,81 @@ function Connect() {
     <>
       <Row anchor="deviceName" title={t("settings.deviceName")} settingKey="device.name"><span className="muted">{meta?.deviceName}</span></Row>
       <Toggle anchor="lanDiscovery" settingKey={SK.connectLanDiscovery} title={t("settings.lanDiscovery")} desc={lanPeers} />
-      <IdentitySettings />
+      <CoordinatorSettings />
       <h2 className="section-title">{t("connect.title")}</h2>
       {devices.map((d) => <div key={d.id} className="setting-row"><div className="label"><div className="title">{d.name}{d.isSelf ? <span className="badge">{t("connect.thisDevice")}</span> : null}{d.playing ? <span className="badge ok">{t("connect.playing")}</span> : null}</div><div className="desc">{d.platform} · {d.appVersion} · {fmtRelative(d.lastSeen)}</div></div><div className="control" /></div>)}
+    </>
+  );
+}
+
+/**
+ * Settings → Connect → Coordinator: its address (typed, or from a join link), whether this device
+ * holds a join key for it, and the connection to it. A pasted join link (`hocket://coordinator?…`,
+ * what `hocket-coordinator pair` prints) sets both; the core keeps the key.
+ */
+function CoordinatorSettings() {
+  const connection = useApp((s) => s.connection);
+  const current = connection.coordinatorUrl ?? "";
+  const [url, setUrl] = useState(current);
+  const [link, setLink] = useState("");
+  const [linkError, setLinkError] = useState(false);
+  // The core's address wins whenever it changes (a join link, another window, a reset).
+  useEffect(() => setUrl(current), [current]);
+  const connected = connection.tier === "coordinator" && connection.connected;
+  const dirty = url.trim() !== current;
+  const saveUrl = () => {
+    const next = url.trim();
+    bridge().dispatch({ type: "setCoordinatorUrl", data: { url: next || undefined } });
+    if (!next) bridge().dispatch({ type: "disconnectCoordinator" });
+  };
+  const forget = () => {
+    setUrl("");
+    bridge().dispatch({ type: "setCoordinatorUrl", data: { url: undefined } });
+    bridge().dispatch({ type: "disconnectCoordinator" });
+  };
+  const paste = () => {
+    const parsed = parseCoordinatorJoinLink(link);
+    if (!parsed) return setLinkError(true);
+    setLinkError(false);
+    setLink("");
+    bridge().dispatch({ type: "setCoordinatorJoin", data: { url: parsed.url, join_key: parsed.key } });
+  };
+  return (
+    <>
+      {/* The settings search's "coordinator" entry lands here (`setting-coordinator`), on the address. */}
+      <h2 className="section-title">{t("coordinator.title")}</h2>
+      <div className="setting-row stacked coordinator-join" id="setting-coordinator" data-testid="coordinator-section">
+        <div className="label">
+          <div className="title">{t("coordinator.url")}</div>
+          <div className="desc" data-testid="coordinator-status">{!current ? t("coordinator.none") : connected ? t("coordinator.connected", { peers: t("connect.peers", { count: connection.peerCount }), ms: connection.roundTripMs ?? "?" }) : t("coordinator.disconnected")}</div>
+          {current && connection.error ? <div className="desc error" role="alert">{connection.error}</div> : null}
+        </div>
+        <form className="control" onSubmit={(e) => { e.preventDefault(); saveUrl(); }}>
+          <input className="input coordinator-url" placeholder="wss://coordinator.example.org/ws" aria-label={t("coordinator.url")} value={url} onChange={(e) => setUrl(e.target.value)} data-testid="coordinator-url" />
+          <button type="submit" className="btn sm" disabled={!dirty} data-testid="coordinator-url-save">{t("coordinator.save")}</button>
+          {current
+            ? connected
+              ? <button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "disconnectCoordinator" })} data-testid="coordinator-disconnect">{t("coordinator.disconnect")}</button>
+              : <button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "connectCoordinator" })} data-testid="coordinator-reconnect">{t("coordinator.reconnect")}</button>
+            : null}
+          {current ? <button type="button" className="btn sm" onClick={forget} data-testid="coordinator-forget">{t("coordinator.forget")}</button> : null}
+        </form>
+      </div>
+      {current ? (
+        <div className="setting-row" id="setting-coordinatorJoinKey" data-testid="coordinator-join-key">
+          <div className="label"><div className="desc" data-testid="coordinator-join-key-status">{connection.joinKey ? t("coordinator.joinKeySet") : t("coordinator.joinKeyNone")}</div></div>
+          <div className="control">
+            {connection.joinKey ? <button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "setCoordinatorJoin", data: { url: current, join_key: undefined } })} data-testid="coordinator-forget-key">{t("coordinator.forgetKey")}</button> : null}
+          </div>
+        </div>
+      ) : null}
+      <div className="setting-row stacked coordinator-join" id="setting-coordinatorJoinLink">
+        <div className="label"><div className="title">{t("coordinator.link")}</div>{linkError ? <div className="desc error" role="alert" id="coordinator-link-error" data-testid="coordinator-link-error">{t("coordinator.linkInvalid")}</div> : null}</div>
+        <form className="control" onSubmit={(e) => { e.preventDefault(); paste(); }}>
+          <input className="input coordinator-url" placeholder="hocket://coordinator?url=…&key=…" aria-label={t("coordinator.link")} aria-invalid={linkError || undefined} aria-describedby={linkError ? "coordinator-link-error" : undefined} value={link} onChange={(e) => { setLink(e.target.value); setLinkError(false); }} data-testid="coordinator-link" />
+          <button type="submit" className="btn sm" disabled={!link.trim()} data-testid="coordinator-link-paste">{t("coordinator.pasteLink")}</button>
+        </form>
+      </div>
     </>
   );
 }

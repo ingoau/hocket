@@ -2,7 +2,7 @@
 // sidebar / content / right panel / player bar layout.
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import type { Command } from "@core/api";
-import { parseDeepLink } from "@shared/deep-link";
+import { parseDeepLink, type CoordinatorJoinLink } from "@shared/deep-link";
 import { t } from "@shared/strings";
 import { showToast } from "./lib/ui-toast";
 import { SIDEBAR_RAIL, useApp, useOfflineReason } from "./store/app";
@@ -68,22 +68,15 @@ export function App() {
   useWindowChrome(fullscreen);
   useGlobalKeyboard(true);
   useDeepLinks();
-  useIdentityToasts();
   useQueueDropReveal();
-  // A pairing link that arrived before the accounts loaded (a cold start from the link): once this
-  // device turns out to be set up, it asks before leaving its own devices for theirs.
-  const pendingPair = useApp((s) => s.pendingPair);
+  // A coordinator join link that arrived before sign-in (a cold start from the link): asked about
+  // once this device is set up and the dialogs show.
+  const pendingJoin = useApp((s) => s.pendingCoordinatorJoin);
   useEffect(() => {
-    if (!ready || !hasServer || setupSummary || !pendingPair) return;
-    useApp.getState().setPendingPair(undefined);
-    useApp.getState().openDialog({
-      kind: "confirm",
-      title: t("pairDevice.joinTitle"),
-      message: t("pairDevice.joinBody"),
-      confirmLabel: t("pairDevice.joinConfirm"),
-      onConfirm: () => bridge().dispatch({ type: "pairWithInvite", data: { link: pendingPair } }),
-    });
-  }, [ready, hasServer, setupSummary, pendingPair]);
+    if (!ready || !hasServer || setupSummary || !pendingJoin) return;
+    useApp.getState().setPendingCoordinatorJoin(undefined);
+    confirmCoordinatorJoin(pendingJoin);
+  }, [ready, hasServer, setupSummary, pendingJoin]);
 
   if (!ready) return <div className="setup-shell"><BareTitleBar /><div className="setup" role="main"><div className="muted" role="status">{t("app.loading")}</div></div></div>;
   if (!hasServer || setupSummary) return <Setup />;
@@ -230,19 +223,18 @@ async function confirmDeepLinkTrack(id: string): Promise<void> {
   }
 }
 
-/** Toasts for pairing and the coordinator, as their answers arrive. */
-function useIdentityToasts() {
-  const paired = useApp((s) => s.pairing.paired);
-  const finished = useApp((s) => s.pairing.finished);
-  const joined = useApp((s) => s.coordinator.joined);
-  const failures = useApp((s) => s.pairing.failures);
-  useEffect(() => { if (paired) showToast(t("pairDevice.paired", { name: paired.name })); }, [paired]);
-  useEffect(() => { if (finished) showToast(t("pairDevice.joined")); }, [finished]);
-  useEffect(() => { if (joined) showToast(joined.owner ? t("identity.claimed") : t("identity.joinedCoordinator")); }, [joined]);
-  useEffect(() => {
-    const error = useApp.getState().pairing.error;
-    if (failures && error && useApp.getState().dialog?.kind !== "pairDevice") showToast(t("pairDevice.failed", { message: error }));
-  }, [failures]);
+/** A join link opened from outside: never switches coordinator without asking. */
+function confirmCoordinatorJoin(link: CoordinatorJoinLink) {
+  useApp.getState().openDialog({
+    kind: "confirm",
+    title: t("coordinator.joinTitle"),
+    message: t("coordinator.joinBody", { url: link.url }),
+    confirmLabel: t("coordinator.joinConfirm"),
+    onConfirm: () => {
+      bridge().dispatch({ type: "setCoordinatorJoin", data: { url: link.url, join_key: link.key } });
+      showToast(t("coordinator.joinSaved"));
+    },
+  });
 }
 
 function useDeepLinks() {
@@ -253,28 +245,9 @@ function useDeepLinks() {
       // Main already validated and canonicalised the link.
       const link = parseDeepLink(url);
       if (!link || link.kind === "open") return;
-      if (link.kind === "pair") {
-        // Another device's pairing invite: the setup screen joins with it; a set-up device asks first
-        // (it leaves its own devices and queue for theirs).
-        if (!useApp.getState().account) return useApp.getState().setPendingPair(url);
-        useApp.getState().openDialog({
-          kind: "confirm",
-          title: t("pairDevice.joinTitle"),
-          message: t("pairDevice.joinBody"),
-          confirmLabel: t("pairDevice.joinConfirm"),
-          onConfirm: () => bridge().dispatch({ type: "pairWithInvite", data: { link: url } }),
-        });
-        return;
-      }
-      if (link.kind === "claim") {
-        // A coordinator's claim code: never claimed without asking.
-        useApp.getState().openDialog({
-          kind: "confirm",
-          title: t("identity.claim"),
-          message: `${link.url} · ${link.code}`,
-          confirmLabel: t("identity.claim"),
-          onConfirm: () => bridge().dispatch({ type: "claimCoordinator", data: { url: link.url, code: link.code } }),
-        });
+      if (link.kind === "coordinator") {
+        if (!useApp.getState().account) return useApp.getState().setPendingCoordinatorJoin(link);
+        confirmCoordinatorJoin(link);
         return;
       }
       if (link.kind === "track") {

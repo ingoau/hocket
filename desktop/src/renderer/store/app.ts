@@ -5,6 +5,7 @@ import { useMemo } from "react";
 import { create } from "zustand";
 import type { ActionTarget, Command, Event, MenuItem as LayoutItem, MenuScreen, Query, Setting, TrackRef } from "@core/api";
 import type { AppMeta, AppPrefs, CredentialStorage, WindowState } from "@shared/bridge-types";
+import type { CoordinatorJoinLink } from "@shared/deep-link";
 import { expectResult, snapshotOf, type ResultData } from "@shared/core-handle";
 import { bridge } from "../core/bridge";
 import { forgetArtwork } from "../components/Artwork";
@@ -89,10 +90,7 @@ export type DialogState =
   | { kind: "newPlaylist"; tracks: TrackRef[]; initial?: string }
   | { kind: "albumInfo"; albumId: string }
   /** Save to Coordinator; `allDevices` as the diagnostics page's bundle options. */
-  | { kind: "report"; allDevices: boolean }
-  | { kind: "pairDevice" }
-  /** Remove a device from this identity (with the password-change prompt). */
-  | { kind: "removeDevice"; deviceId: string; name: string; self: boolean };
+  | { kind: "report"; allDevices: boolean };
 
 /** The Add to playlist picker opened on its own (a "+" button, the shortcut), beside what opened it. */
 export interface PlaylistPickerState {
@@ -118,8 +116,8 @@ export interface UiState {
   contextMenu: ContextMenuState | undefined;
   playlistPicker: PlaylistPickerState | undefined;
   dialog: DialogState | undefined;
-  /** A pairing link (hocket://pair) opened from outside, for the setup screen to join with. */
-  pendingPair: string | undefined;
+  /** A coordinator join link opened before sign-in, asked about once the app shows. */
+  pendingCoordinatorJoin: CoordinatorJoinLink | undefined;
   selection: Selection;
   /** View id the selection belongs to; a route change clears it. */
   selectionScope: string;
@@ -174,7 +172,7 @@ export interface AppStore extends CoreState, UiState {
   closePlaylistPicker(): void;
   openDialog(dialog: DialogState): void;
   closeDialog(): void;
-  setPendingPair(link: string | undefined): void;
+  setPendingCoordinatorJoin(link: CoordinatorJoinLink | undefined): void;
   setSelection(selection: Selection, scope: string, kind?: SelectionKind, refs?: TrackRef[]): void;
   clearSelection(): void;
   setSearchQuery(q: string): void;
@@ -229,7 +227,7 @@ export const useApp = create<AppStore>((set, get) => ({
   contextMenu: undefined,
   playlistPicker: undefined,
   dialog: undefined,
-  pendingPair: undefined,
+  pendingCoordinatorJoin: undefined,
   selection: EMPTY_SELECTION,
   selectionScope: "",
   selectionKind: undefined,
@@ -317,8 +315,8 @@ export const useApp = create<AppStore>((set, get) => ({
   closeDialog() {
     set({ dialog: undefined });
   },
-  setPendingPair(pendingPair) {
-    set({ pendingPair });
+  setPendingCoordinatorJoin(pendingCoordinatorJoin) {
+    set({ pendingCoordinatorJoin });
   },
   setSelection(selection, scope, kind, refs) {
     set({ selection, selectionScope: scope, selectionKind: kind, selectionRefs: refs });
@@ -565,7 +563,7 @@ export function useOfflineReason(): OfflineReason | undefined {
 
 /** This device's id, as the transport lease names it. */
 export function selfDeviceId(s: CoreState): string | undefined {
-  return s.identity.deviceId || s.devices.find((d) => d.isSelf)?.id;
+  return s.devices.find((d) => d.isSelf)?.id;
 }
 
 /**

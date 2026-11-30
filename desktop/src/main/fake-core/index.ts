@@ -11,7 +11,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
-  TrackRef, IdentityInfo, CoordinatorInviteInfo, HomeShelf,
+  TrackRef, HomeShelf,
   ActionTarget, Album, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
 } from "@core/api";
 import type { CoreHandle } from "@shared/core-handle";
@@ -147,9 +147,6 @@ export class FakeCore implements CoreHandle {
   private lib: FakeLibrary | undefined;
   /** The one account this install is signed in to. */
   private account: AccountInfo | undefined;
-  private identity!: IdentityInfo;
-  private coordinatorInvites: CoordinatorInviteInfo[] = [];
-  private coordinatorYtm: string | undefined;
   private session: SessionState = { list: [], ptr: 0, shuffle: false, repeat: "off", autoplay: true, revision: 1 };
   private transport: TransportState = { lease: { owner: undefined, epoch: 0, expiresAt: 0 }, position: { positionMs: 0, takenAt: Date.now(), rate: 1, isPlaying: false }, buffering: false, playedMs: 0, volume: 0.8, muted: false, volumeDevice: undefined };
   /** Each device's own volume (Connect: the control drives the device playing). */
@@ -167,7 +164,7 @@ export class FakeCore implements CoreHandle {
   private jobs: Job[] = [];
   private problems: Problem[] = [];
   private devices: DeviceInfo[] = [];
-  private connection: ConnectionState = { tier: "local", connected: false, coordinatorUrl: undefined, clockOffsetMs: 0, roundTripMs: undefined, peerCount: 0, error: undefined };
+  private connection: ConnectionState = { tier: "local", connected: false, coordinatorUrl: undefined, joinKey: false, clockOffsetMs: 0, roundTripMs: undefined, peerCount: 0, error: undefined };
   private settings = new Map<string, Setting>();
   /** Each seeded setting's default (JSON), for setupSettings. */
   private settingDefaults = new Map<string, string>();
@@ -217,7 +214,6 @@ export class FakeCore implements CoreHandle {
 
   constructor(config: CoreConfig, opts: FakeOptions = {}) {
     this.config = config;
-    this.identity = this.freshIdentity();
     this.opts = { timeScale: opts.timeScale ?? 1, seed: opts.seed ?? 7, trackCount: opts.trackCount ?? 3200 };
     this.audio = {
       replayGain: "auto",
@@ -743,8 +739,16 @@ export class FakeCore implements CoreHandle {
         this.emit({ type: "outputDevicesChanged", data: { devices: this.outputDevices } });
         return;
       case "setCoordinatorUrl":
+        // As the core: a different address forgets the join key (it belonged to the old coordinator).
+        if (cmd.data.url !== this.connection.coordinatorUrl) this.connection.joinKey = false;
         this.connection.coordinatorUrl = cmd.data.url;
         this.setSettingValue("connect.coordinatorUrl", JSON.stringify(cmd.data.url ?? null));
+        this.emit({ type: "connectionChanged", data: { state: this.connection } });
+        return;
+      case "setCoordinatorJoin":
+        // A join link: this coordinator and its key; no key keeps the address and forgets the key.
+        this.connection = { ...this.connection, coordinatorUrl: cmd.data.url, joinKey: !!cmd.data.join_key };
+        this.setSettingValue("connect.coordinatorUrl", JSON.stringify(cmd.data.url));
         this.emit({ type: "connectionChanged", data: { state: this.connection } });
         return;
       case "connectCoordinator":
@@ -890,65 +894,7 @@ export class FakeCore implements CoreHandle {
         return;
       case "storeAnalysisRecord":
         return;
-      case "createPairingInvite":
-        this.emit({ type: "pairingInvite", data: { link: "hocket://pair?d=ZmFrZS1wYWlyaW5nLWludml0ZQ", expires_at: Date.now() + 600_000 } });
-        return;
-      case "pairWithInvite":
-        // e2e: an invite whose payload is "expired-fake-invite" fails, the same way every time.
-        if (/[?&]d=expired-fake-invite\b/.test(cmd.data.link)) this.emit({ type: "pairingFailed", data: { message: "This pairing link has expired." } });
-        else this.emit({ type: "pairingFinished", data: { accounts: [] } });
-        return;
-      case "removeDevice": {
-        const self = cmd.data.device_id === this.config.deviceId;
-        this.identity = self
-          ? this.freshIdentity()
-          : { ...this.identity, devices: this.identity.devices.filter((d) => d.id !== cmd.data.device_id) };
-        this.emit({ type: "identityChanged", data: { identity: this.identity } });
-        return;
-      }
-      case "resetIdentity":
-        this.identity = this.freshIdentity();
-        this.emit({ type: "identityChanged", data: { identity: this.identity } });
-        return;
-      case "setCredentialSync":
-        this.identity = { ...this.identity, credentialSync: cmd.data.on };
-        this.emit({ type: "identityChanged", data: { identity: this.identity } });
-        return;
-      case "claimCoordinator":
-      case "redeemCoordinatorInvite": {
-        const owner = cmd.type === "claimCoordinator";
-        const url = cmd.data.url || "wss://coordinator.example/ws";
-        this.identity = { ...this.identity, coordinator: { url, owner, holdsKey: this.identity.credentialSync } };
-        this.emit({ type: "identityChanged", data: { identity: this.identity } });
-        // As the core does: the pinned coordinator becomes the one to connect to, and it connects.
-        this.connection = { ...this.connection, coordinatorUrl: url, tier: "coordinator", connected: true, roundTripMs: 48, peerCount: this.devices.length - 1, error: undefined };
-        this.setSettingValue("connect.coordinatorUrl", JSON.stringify(url));
-        this.emit({ type: "connectionChanged", data: { state: this.connection } });
-        this.emit({ type: "coordinatorJoined", data: { url, owner } });
-        return;
-      }
-      case "createCoordinatorInvite": {
-        const code = `FAKE-${String(this.coordinatorInvites.length + 1).padStart(4, "0")}`;
-        this.coordinatorInvites.push({ code, createdAt: Date.now(), expiresAt: Date.now() + 7 * 86_400_000, redeemed: false });
-        this.emit({ type: "coordinatorInvites", data: { invites: this.coordinatorInvites, created: code } });
-        return;
-      }
-      case "revokeCoordinatorInvite":
-        this.coordinatorInvites = this.coordinatorInvites.filter((i) => i.code !== cmd.data.code);
-        this.emit({ type: "coordinatorInvites", data: { invites: this.coordinatorInvites, created: undefined } });
-        return;
-      case "listCoordinatorInvites":
-        this.emit({ type: "coordinatorInvites", data: { invites: this.coordinatorInvites, created: undefined } });
-        return;
       case "ytmJsAnswer":
-        return;
-      // A coordinator with YouTube Music analysis on: the sign-in is taken as given.
-      case "signCoordinatorInToYoutubeMusic":
-        this.coordinatorYtm = cmd.data.cookies ? "Test User" : undefined;
-        this.emit({ type: "coordinatorYtmStatus", data: { enabled: true, signed_in: !!this.coordinatorYtm, account: this.coordinatorYtm, error: undefined } });
-        return;
-      case "coordinatorYtmStatus":
-        this.emit({ type: "coordinatorYtmStatus", data: { enabled: true, signed_in: !!this.coordinatorYtm, account: this.coordinatorYtm, error: undefined } });
         return;
       default: {
         const never: never = cmd;
@@ -1100,20 +1046,8 @@ export class FakeCore implements CoreHandle {
     this.emit({ type: "started", data: { snapshot: s } });
   }
 
-  private freshIdentity(): IdentityInfo {
-    return {
-      id: "fake-identity",
-      deviceId: this.config.deviceId,
-      devices: [{ id: this.config.deviceId, name: this.config.deviceName, isSelf: true, lastSynced: Date.now() }],
-      removed: false,
-      credentialSync: false,
-      coordinator: undefined,
-    };
-  }
-
   private snapshot(): Snapshot {
     return {
-      identity: this.identity,
       account: this.account,
       session: this.sessionDocument(),
       queue: this.queueView(),
@@ -3351,8 +3285,6 @@ export class FakeCore implements CoreHandle {
         return { type: "snoozeItems", data: this.snoozeItems() };
       case "albumResume":
         return { type: "albumResumeState", data: this.albumResumes.find((x) => x.albumId === q.data.id) };
-      case "identity":
-        return { type: "identity", data: this.identity };
       case "ytmJsHostScript":
         // The fake never sends ytmJsRequest.
         return { type: "text", data: "" };

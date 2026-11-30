@@ -94,10 +94,9 @@
 .page-settings .setting-row[data-testid="server-row"] .label .title { font-size: var(--fs-lg); font-weight: 700; }
 .page-settings .setting-row[data-testid="server-row"] .label .title .muted { font-size: var(--fs-md); font-weight: 400; }
 .page-settings .setting-row[data-testid="server-row"] .control { flex-wrap: wrap; }
-/* Joining a coordinator: the address takes the room the code and buttons leave, and wraps. */
+/* The coordinator's address and join link: the field takes the room the buttons leave, and wraps. */
 .page-settings .coordinator-join .control { flex-wrap: wrap; }
 .page-settings .coordinator-join .coordinator-url { flex: 1 1 220px; min-width: 0; }
-.page-settings .coordinator-join .coordinator-code { flex: 0 1 120px; min-width: 0; }
 
 /* Storage: cache usage as an M3 linear progress (rounded segments with gaps and a stop dot). */
 .page-settings .cache-usage { gap: 10px; }

@@ -1,31 +1,28 @@
 // `hocket://` deep links, parsed once in main before anything is forwarded to
-// a renderer. Only the four documented hosts plus `open`, `pair` and `claim`
+// a renderer. Only the four documented hosts plus `open` and `coordinator`
 // are accepted; the id is a single path segment. Anything else is dropped.
 //
-// `pair` is another device's pairing invite (Settings → Devices → Add a
-// device): `hocket://pair?d=<base64url JSON>`, which the core reads (the
-// identity, the inviter's key, a one-time secret, where to reach it, and
-// the account configs without passwords). `claim` is what
-// `hocket-coordinator pair --url` prints as a QR code:
-// `hocket://claim?url=<coordinator>&code=<code>`. Both are kept whole; the
-// core checks them. Android reads the same forms.
+// `coordinator` is a coordinator's join link, what `hocket-coordinator pair
+// --url` prints as text and a QR code:
+// `hocket://coordinator?url=<urlencoded ws(s) URL>&key=<64 hex chars>`.
+// Settings → Coordinator → Paste join link reads the same form. Android
+// reads it too.
 import { DEEP_LINK_SCHEME } from "./constants";
 
-export type PairLink = { kind: "pair"; data: string };
-export type ClaimLink = { kind: "claim"; url: string; code: string };
+export type CoordinatorJoinLink = { kind: "coordinator"; url: string; key: string };
 
-export type DeepLink = { kind: "album" | "artist" | "playlist" | "track"; id: string } | { kind: "open" } | PairLink | ClaimLink;
+export type DeepLink = { kind: "album" | "artist" | "playlist" | "track"; id: string } | { kind: "open" } | CoordinatorJoinLink;
 
 const ID_RE = /^[A-Za-z0-9._~-]{1,256}$/;
-/** A pairing invite's payload: unpadded base64url. */
-const PACKED_RE = /^[A-Za-z0-9_-]{16,6000}$/;
-const CODE_RE = /^[A-Za-z0-9 -]{4,32}$/;
+/** A join key: 32 bytes as hex. */
+const JOIN_KEY_RE = /^[0-9a-f]{64}$/i;
+const WS_URL_RE = /^wss?:\/\/[^\s/?#]+[^\s]*$/i;
 
 export function parseDeepLink(url: string): DeepLink | undefined {
   if (typeof url !== "string" || url.length > 8192) return undefined;
   let u: URL;
   try {
-    u = new URL(url);
+    u = new URL(url.trim());
   } catch {
     return undefined;
   }
@@ -33,27 +30,29 @@ export function parseDeepLink(url: string): DeepLink | undefined {
   const kind = u.hostname.toLowerCase();
   const id = u.pathname.replace(/^\/+/, "");
   if (kind === "open") return id ? undefined : { kind: "open" };
-  if (kind === "pair") {
-    const data = query(u.search).get("d");
-    return !id && data && PACKED_RE.test(data) ? { kind: "pair", data } : undefined;
-  }
-  if (kind === "claim") {
+  if (kind === "coordinator") {
+    if (id) return undefined;
     const q = query(u.search);
     const target = q.get("url")?.trim() ?? "";
-    const code = q.get("code")?.trim() ?? "";
-    if (id || !CODE_RE.test(code) || (target && !/^wss?:\/\/[^\s]+$/i.test(target))) return undefined;
-    return { kind: "claim", url: target, code };
+    const key = q.get("key")?.trim() ?? "";
+    if (!WS_URL_RE.test(target) || !JOIN_KEY_RE.test(key)) return undefined;
+    return { kind: "coordinator", url: target, key };
   }
   if (kind !== "album" && kind !== "artist" && kind !== "playlist" && kind !== "track") return undefined;
   if (!ID_RE.test(id)) return undefined;
   return { kind, id };
 }
 
+/** A pasted or scanned join link, or undefined when it isn't one. */
+export function parseCoordinatorJoinLink(text: string): CoordinatorJoinLink | undefined {
+  const link = parseDeepLink(text);
+  return link?.kind === "coordinator" ? link : undefined;
+}
+
 /** Canonical form of a parsed link, the only string main forwards. */
 export function formatDeepLink(link: DeepLink): string {
   if (link.kind === "open") return `${DEEP_LINK_SCHEME}://open`;
-  if (link.kind === "pair") return `${DEEP_LINK_SCHEME}://pair?d=${link.data}`;
-  if (link.kind === "claim") return `${DEEP_LINK_SCHEME}://claim?url=${encodeURIComponent(link.url)}&code=${encodeURIComponent(link.code)}`;
+  if (link.kind === "coordinator") return `${DEEP_LINK_SCHEME}://coordinator?url=${encodeURIComponent(link.url)}&key=${link.key}`;
   return `${DEEP_LINK_SCHEME}://${link.kind}/${link.id}`;
 }
 

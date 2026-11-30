@@ -3,7 +3,6 @@ import type { Event, Snapshot } from "@core/api";
 import { SAVER_OFF, applySnapshot, dismissToast, initialCoreState, reduce, saverEngaged, saverHas, settingValue } from "./reducer";
 
 const snapshot: Snapshot = {
-  identity: { id: "i", deviceId: "me", devices: [], removed: false, credentialSync: false, coordinator: undefined },
   account: undefined,
   session: undefined,
   queue: { contextLabel: "Album", entries: [], windowStart: 0, total: 0, historyCount: 0, currentIndex: undefined, groupCount: 0, totalUpcoming: 0, current: undefined, shuffle: true, repeat: "all", autoplay: true },
@@ -34,17 +33,6 @@ describe("reducer", () => {
     expect(saverHas(s.batterySaver, "simpleLyrics")).toBe(false);
     expect(settingValue(s, "appearance.theme", "system")).toBe("dark");
     expect(settingValue(s, "missing", 42)).toBe(42);
-  });
-
-  it("counts every pairing failure, the same message twice included, across new invites", () => {
-    const fail = (s: typeof initialCoreState) => reduce(s, { type: "pairingFailed", data: { message: "invite expired" } });
-    const s1 = fail(initialCoreState);
-    const s2 = fail(s1);
-    expect(s2.pairing.error).toBe("invite expired");
-    expect([s1.pairing.failures, s2.pairing.failures]).toEqual([1, 2]);
-    const s3 = reduce(s2, { type: "pairingInvite", data: { link: "hocket://pair?d=x", expires_at: 1 } });
-    expect(s3.pairing.error).toBeUndefined();
-    expect(fail(s3).pairing.failures).toBe(3);
   });
 
   it("does not mirror mediaSession into view state (OS session is main-process only)", () => {

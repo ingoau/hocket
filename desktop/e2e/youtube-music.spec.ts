@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { completeSetup, expect, launchFake, test } from "./fixtures";
+import { expect, launchFake, test } from "./fixtures";
 
 test.describe("YouTube Music setup", () => {
   test("continue without an account adds anonymous YouTube Music", async ({ hocket }) => {
@@ -40,26 +40,6 @@ test.describe("YouTube Music setup", () => {
       ({ app, page } = await launchFake(userData, env));
       await expect(page.getByTestId("app")).toBeVisible({ timeout: 15_000 });
       await expect.poll(() => account(page), { timeout: 15_000 }).toMatchObject({ data: { kind: "youtubeMusic", username: "Test User" } });
-      await app.close();
-    } finally {
-      rmSync(userData, { recursive: true, force: true });
-    }
-  });
-
-  test("the coordinator's own sign-in shows it is signed in, with no error", async () => {
-    const userData = mkdtempSync(join(tmpdir(), "hocket-e2e-"));
-    try {
-      const { app, page } = await launchFake(userData, { HOCKET_FAKE_YTM_SIGNIN: "1" });
-      await completeSetup(page);
-      await page.getByTestId("nav-settings").click();
-      await page.getByTestId("settings-nav-connect").click();
-      await page.getByTestId("identity-coordinator-url").fill("wss://coordinator.example/ws");
-      await page.getByTestId("identity-coordinator-code").fill("ABCD-EFGH");
-      await page.getByTestId("identity-claim").click();
-      await expect(page.getByTestId("identity-coord-ytm")).toContainText("without an account");
-      await page.getByTestId("identity-coord-ytm-sign-in").click();
-      await expect(page.getByTestId("identity-coord-ytm")).toContainText("Signed in as Test User");
-      await expect(page.getByTestId("identity-coord-ytm-error")).toHaveCount(0);
       await app.close();
     } finally {
       rmSync(userData, { recursive: true, force: true });
