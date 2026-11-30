@@ -185,7 +185,8 @@ fun AccountSheetContent(
         SheetRow(HocketIcons.Filled.Settings, stringResource(R.string.account_settings), "account.settings", onSettings)
         SheetRow(HocketIcons.Filled.BarChart, stringResource(R.string.account_stats), "account.stats", onStats)
         SheetRow(HocketIcons.Filled.Devices, stringResource(R.string.account_devices), "account.devices", onDevices)
-        val others = NavItem.entries.filter { it !in barItems && it != NavItem.Stats }
+        // (Settings, Stats and Devices have their own rows above.)
+        val others = NavItem.PLACES.filter { it !in barItems && it != NavItem.Stats && it != NavItem.Settings && it != NavItem.Devices }
         if (others.isNotEmpty()) {
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
             Text(stringResource(R.string.account_more_places), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
