@@ -1205,10 +1205,15 @@
     <string name="nav_songs">Songs</string>
     <string name="nav_genres">Genres</string>
     <string name="nav_recent_queues">Recent queues</string>
+    <string name="nav_devices">Devices</string>
+    <string name="nav_settings">Settings</string>
     <!-- The bar item's label: "Recent queues" does not fit five across. -->
     <string name="nav_recent_queues_short">Queues</string>
     <string name="settings_bottom_bar">Bottom bar</string>
-    <string name="bottom_bar_hint">Two to five places, in this order. Settings is always behind the account button at the top.</string>
+    <string name="bottom_bar_hint">Two to five items, in this order. To add an album, artist or playlist, choose Add to bottom bar under More in its menu. Genres and filters pinned in your Library are under Add item.</string>
+    <string name="bottom_bar_from_library">Pinned in your Library</string>
+    <string name="bottom_bar_add_item">Add to bottom bar</string>
+    <string name="bottom_bar_remove_item">Remove from bottom bar</string>
     <string name="bottom_bar_add">Add item</string>
     <string name="bottom_bar_reset">Reset to default</string>
     <string name="bottom_bar_remove">Remove %1$s</string>
