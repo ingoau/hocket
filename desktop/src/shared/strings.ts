@@ -1149,7 +1149,7 @@ const STRINGS = {
   "settings.queueSection": "Queue section",
   "settings.queueSectionDesc": "Adds \"Add to queue\", which puts songs in a \"Next in queue\" section after the current song. Turn this off to have just Play next and Play later.",
   "settings.resumeAlbums": "Resume albums",
-  "settings.resumeAlbumsDesc": "Offer to continue an album you started from the album and didn't finish, at the track and moment you left it. Off, Play always starts at the beginning. Turning it back on brings back albums left in the last 30 days.",
+  "settings.resumeAlbumsDesc": "Offer to continue an album you didn't finish where you left it, from its saved queue. Off, Play always starts at the beginning. Deleting the album's saved queue forgets its place.",
   "settings.ratingBridge": "Mark as loved when rated at least",
   "settings.ratingBridgeOff": "Never",
   "settings.ratingBridgeStars": "{n} stars and up",

@@ -1,14 +1,13 @@
-//! Album resume: recorded only for an album started from the album, past the first track and
-//! before it finishes, then offered on another device.
+//! Album resume reads the album's saved queue: leaving an album part way offers Resume, which
+//! restores that queue as it was; deleting the queue (or Start over) forgets it.
 
 #![cfg(feature = "sim")]
 
 use hocket_core::api::*;
-use hocket_core::core::io::memory::MemoryNet;
 use hocket_core::core::test_support::{seeded_server, TestCore};
-use hocket_core::sim::SimTime;
 
-fn album(server_id: &str, id: &str, shuffle: bool) -> PlayContextArgs {
+/// Albums of four three-minute tracks: al0 is t0..t3, al1 is t4..t7.
+fn album(server_id: &str, id: &str, start: u32) -> PlayContextArgs {
     PlayContextArgs {
         context: QueueContext {
             source: server_id.into(),
@@ -17,9 +16,9 @@ fn album(server_id: &str, id: &str, shuffle: bool) -> PlayContextArgs {
             sort: SortOrder::Default,
             tracks: vec![],
         },
-        start_index: Some(0),
-        shuffle,
-        save_outgoing: false,
+        start_index: Some(start),
+        shuffle: false,
+        save_outgoing: true,
         start_position_ms: None,
     }
 }
@@ -48,33 +47,94 @@ async fn point(t: &TestCore, album_id: &str) -> Option<AlbumResumePoint> {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pausing_past_the_first_track_is_resumable() {
-    let t = synced("resume").await;
-    let sid = t.server_id.clone();
-    t.run(Command::PlayContext {
-        args: album(&sid, "al0", false),
-    })
-    .await;
-    t.run_for(1_000.0).await;
-    t.run(Command::Pause).await;
-    assert!(
-        point(&t, "al0").await.is_none(),
-        "the first track is not a resume point"
-    );
+async fn saved(t: &TestCore) -> Vec<SavedQueue> {
+    match t.query(Query::SavedQueues).await {
+        QueryResult::SavedQueues(q) => q,
+        other => panic!("{other:?}"),
+    }
+}
 
-    t.run(Command::Play).await;
-    t.run(Command::Next).await;
-    t.run_for(500.0).await;
+async fn saved_album(t: &TestCore, album_id: &str) -> Option<SavedQueue> {
+    saved(t)
+        .await
+        .into_iter()
+        .find(|q| matches!(&q.context.kind, ContextKind::Album { id } if id == album_id))
+}
+
+async fn play(t: &TestCore, args: PlayContextArgs) {
+    t.run(Command::PlayContext { args }).await;
+    t.run_for(300.0).await;
+}
+
+/// Play al0 from its second track, 45 s in, paused; then leave it for al1.
+async fn leave_al0_part_way(t: &TestCore) {
+    let sid = t.server_id.clone();
+    play(t, album(&sid, "al0", 1)).await;
     t.run(Command::SeekTo {
         position_ms: 45_000,
     })
     .await;
     t.run(Command::Pause).await;
-    let p = point(&t, "al0").await.expect("track 2 is resumable");
-    assert_eq!(p.track_id, "t1");
-    assert_eq!(p.track_index, 1);
+    play(t, album(&sid, "al1", 0)).await;
+}
+
+fn upcoming_ids(q: &QueueView) -> Vec<String> {
+    let at = q.current_index.expect("a current entry") as usize;
+    q.entries[at + 1..]
+        .iter()
+        .map(|e| e.track.id.clone())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_playing_album_offers_its_live_place() {
+    let t = synced("live").await;
+    let sid = t.server_id.clone();
+    play(&t, album(&sid, "al0", 2)).await;
+    t.run(Command::SeekTo {
+        position_ms: 30_000,
+    })
+    .await;
+    t.run(Command::Pause).await;
+    let p = point(&t, "al0").await.expect("the paused album resumes");
+    assert_eq!((p.track_id.as_str(), p.track_index), ("t2", 2));
+    assert_eq!(p.position_ms, 30_000);
+    assert!(saved_album(&t, "al0").await.is_none(), "nothing saved yet");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_left_album_resumes_its_saved_queue_with_its_edits() {
+    let t = synced("restore").await;
+    let sid = t.server_id.clone();
+    play(&t, album(&sid, "al0", 1)).await;
+    // Take t3 out of what's left: the edit is part of where the album was left.
+    let q = t.queue().await;
+    let t3 = q
+        .entries
+        .iter()
+        .find(|e| e.track.id == "t3")
+        .expect("t3 queued")
+        .item
+        .key
+        .clone();
+    t.run(Command::RemoveQueueItems { keys: vec![t3] }).await;
+    t.run(Command::SeekTo {
+        position_ms: 45_000,
+    })
+    .await;
+    t.run(Command::Pause).await;
+    play(&t, album(&sid, "al1", 0)).await;
+
+    let p = point(&t, "al0").await.expect("al0 was left part way");
+    assert_eq!((p.track_id.as_str(), p.track_index), ("t1", 1));
     assert_eq!(p.position_ms, 45_000);
+    assert!(
+        t.events.all().iter().any(|e| matches!(
+            e,
+            Event::AlbumResumesChanged { points } if points.iter().any(|p| p.album_id == "al0")
+        )),
+        "leaving the album announces it"
+    );
 
     t.run(Command::ResumeAlbum {
         album_id: "al0".into(),
@@ -82,318 +142,118 @@ async fn pausing_past_the_first_track_is_resumable() {
     .await;
     t.run_for(300.0).await;
     assert_eq!(t.current_track_id().await.as_deref(), Some("t1"));
-    let at = t.snapshot().await.transport.position.position_ms;
+    let at = t.transport().await.position.position_ms;
     assert!((40_000..50_000).contains(&at), "resumes near 45s, got {at}");
+    assert_eq!(upcoming_ids(&t.queue().await), vec!["t2".to_string()]);
+}
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_over_and_deleting_the_queue_forget_the_album() {
+    let t = synced("forget").await;
+    leave_al0_part_way(&t).await;
+    assert!(point(&t, "al0").await.is_some());
     t.run(Command::ClearAlbumResume {
         album_id: "al0".into(),
     })
     .await;
+    assert!(point(&t, "al0").await.is_none(), "start over forgets it");
+    assert!(saved_album(&t, "al0").await.is_none(), "its queue is gone");
+
+    leave_al0_part_way(&t).await;
+    let q = saved_album(&t, "al0").await.expect("saved again");
+    t.run(Command::DeleteSavedQueue { id: q.id }).await;
     assert!(
         point(&t, "al0").await.is_none(),
-        "start over forgets the point"
+        "deleting the queue forgets the album"
+    );
+
+    // With nothing to resume, Resume plays the album from the top.
+    t.run(Command::ResumeAlbum {
+        album_id: "al0".into(),
+    })
+    .await;
+    t.run_for(300.0).await;
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t0"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_album_offers_nothing() {
+    let t = synced("finished").await;
+    let sid = t.server_id.clone();
+    play(&t, album(&sid, "al0", 3)).await;
+    t.run(Command::SetAutoplay { enabled: false }).await;
+    t.run(Command::SeekTo {
+        position_ms: 178_500,
+    })
+    .await;
+    t.run_for(4_000.0).await;
+    assert!(point(&t, "al0").await.is_none(), "the album played out");
+    play(&t, album(&sid, "al1", 0)).await;
+    assert!(
+        saved_album(&t, "al0").await.is_some(),
+        "the queue is still saved"
+    );
+    assert!(
+        point(&t, "al0").await.is_none(),
+        "but a finished album isn't resumed"
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shuffle_playlists_and_the_switch_do_not_offer_resume() {
-    let t = synced("skip").await;
-    let sid = t.server_id.clone();
-    t.run(Command::PlayContext {
-        args: album(&sid, "al0", true),
+async fn only_shown_queues_resume_and_the_switch_hides_them() {
+    let t = synced("shown").await;
+    leave_al0_part_way(&t).await;
+    assert!(point(&t, "al0").await.is_some());
+
+    t.run(Command::SetSetting {
+        key: "queue.savedCap".into(),
+        value: "0".into(),
     })
     .await;
-    t.run_for(400.0).await;
-    t.run(Command::Next).await;
-    t.run(Command::Pause).await;
     assert!(
         point(&t, "al0").await.is_none(),
-        "a shuffled album is not resumed"
+        "a queue the list doesn't show can't hold the album's place"
     );
-
-    t.run(Command::PlayContext {
-        args: PlayContextArgs {
-            context: QueueContext {
-                source: sid.clone(),
-                kind: ContextKind::Playlist { id: "p0".into() },
-                label: String::new(),
-                sort: SortOrder::Default,
-                tracks: vec!["t0".into(), "t1".into(), "t2".into()],
-            },
-            start_index: Some(1),
-            shuffle: false,
-            save_outgoing: false,
-            start_position_ms: None,
-        },
+    let q = saved_album(&t, "al0").await;
+    assert!(q.is_none(), "hidden from the list too");
+    t.run(Command::SetSetting {
+        key: "queue.savedCap".into(),
+        value: "10".into(),
     })
     .await;
-    t.run_for(400.0).await;
-    t.run(Command::Pause).await;
-    assert!(point(&t, "al0").await.is_none());
+    let q = saved_album(&t, "al0").await.expect("shown again");
+    t.run(Command::SetSetting {
+        key: "queue.savedCap".into(),
+        value: "0".into(),
+    })
+    .await;
+    t.run(Command::PinSavedQueue {
+        id: q.id,
+        pinned: true,
+    })
+    .await;
+    assert!(point(&t, "al0").await.is_some(), "a pinned queue is shown");
 
     t.run(Command::SetSetting {
         key: "playback.resumeAlbums".into(),
         value: "false".into(),
     })
     .await;
-    t.run(Command::PlayContext {
-        args: album(&sid, "al0", false),
-    })
-    .await;
-    t.run(Command::Next).await;
-    t.run(Command::SeekTo {
-        position_ms: 20_000,
-    })
-    .await;
-    t.run(Command::Pause).await;
-    assert!(
-        point(&t, "al0").await.is_none(),
-        "the setting turns resume off"
-    );
+    assert!(point(&t, "al0").await.is_none(), "the switch hides it");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn finishing_the_album_clears_the_point() {
-    let t = synced("done").await;
+async fn the_playing_album_hides_its_older_saved_copy() {
+    let t = synced("shadow").await;
     let sid = t.server_id.clone();
-    t.run(Command::SetAutoplay { enabled: false }).await;
-    t.run(Command::PlayContext {
-        args: PlayContextArgs {
-            start_index: Some(3),
-            ..album(&sid, "al0", false)
-        },
-    })
-    .await;
-    t.run_for(400.0).await;
-    // The last track is past the first, so it is a point until it ends.
+    leave_al0_part_way(&t).await;
+    // Back to al0 from the top: its saved copy (t1, 45 s) stays until al0 is left again, but the
+    // playing queue is what counts.
+    play(&t, album(&sid, "al0", 0)).await;
     t.run(Command::Pause).await;
-    assert!(point(&t, "al0").await.is_some());
-    t.run(Command::Play).await;
-    t.run(Command::Next).await;
-    t.run_for(400.0).await;
-    assert!(point(&t, "al0").await.is_none(), "the album finished");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn playing_something_else_after_the_album_ended_does_not_revive_it() {
-    let t = synced("ended").await;
-    let sid = t.server_id.clone();
-    t.run(Command::SetAutoplay { enabled: false }).await;
-    t.run(Command::PlayContext {
-        args: PlayContextArgs {
-            start_index: Some(3),
-            save_outgoing: true,
-            ..album(&sid, "al0", false)
-        },
-    })
-    .await;
-    t.run_for(400.0).await;
-    t.run(Command::SeekTo {
-        position_ms: 170_000,
-    })
-    .await;
-    t.run(Command::Pause).await;
-    assert!(
-        point(&t, "al0").await.is_some(),
-        "before the last five seconds"
-    );
-    t.run(Command::SeekTo {
-        position_ms: 176_000,
-    })
-    .await;
-    assert!(
-        point(&t, "al0").await.is_none(),
-        "the last five seconds count as finished"
-    );
-    t.run(Command::Play).await;
-    t.run_for(10_000.0).await;
-    assert!(point(&t, "al0").await.is_none(), "the album ended");
-
-    // The queue stays on the ended track; leaving it must not save its end as a point.
-    t.run(Command::PlayContext {
-        args: PlayContextArgs {
-            context: QueueContext {
-                source: sid.clone(),
-                kind: ContextKind::Playlist { id: "p0".into() },
-                label: String::new(),
-                sort: SortOrder::Default,
-                tracks: vec!["t4".into(), "t5".into()],
-            },
-            start_index: Some(0),
-            shuffle: false,
-            save_outgoing: true,
-            start_position_ms: None,
-        },
-    })
-    .await;
-    t.run_for(3_000.0).await;
-    assert!(
-        point(&t, "al0").await.is_none(),
-        "switching away kept it finished"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stop_keeps_the_position_it_paused_on() {
-    let t = synced("stop").await;
-    let sid = t.server_id.clone();
-    t.run(Command::PlayContext {
-        args: album(&sid, "al0", false),
-    })
-    .await;
-    t.run(Command::Next).await;
-    t.run(Command::SeekTo {
-        position_ms: 45_000,
-    })
-    .await;
-    t.run(Command::Stop).await;
-    let p = point(&t, "al0").await.expect("stop keeps the point");
-    assert_eq!(p.track_id, "t1");
-    assert_eq!(p.position_ms, 45_000);
-    assert_eq!(t.snapshot().await.transport.position.position_ms, 0);
-
-    // Stop released the track, so Resume must load the saved point, not play the rewind.
-    t.run(Command::ResumeAlbum {
-        album_id: "al0".into(),
-    })
-    .await;
-    t.run_for(300.0).await;
-    assert_eq!(t.current_track_id().await.as_deref(), Some("t1"));
-    let at = t.snapshot().await.transport.position.position_ms;
-    assert!(
-        (40_000..50_000).contains(&at),
-        "resume after stop is near 45s, got {at}"
-    );
-    let p = point(&t, "al0")
-        .await
-        .expect("the point survives the resume");
-    assert_eq!(p.position_ms, 45_000);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_point_saved_on_one_device_resumes_on_the_other() {
-    let server = seeded_server(8, 180.0);
-    let net = MemoryNet::new();
-    let clock = SimTime::new(1_700_000_000_000.0);
-    let a = TestCore::start_on("a", server.clone(), Some(net.clone()), 1, clock.clone()).await;
-    let b = TestCore::start_on("b", server, Some(net), 2, clock).await;
-    TestCore::run_all_for(&[&a, &b], 8_000.0).await;
-
-    let sid = a.server_id.clone();
-    a.run(Command::PlayContext {
-        args: album(&sid, "al0", false),
-    })
-    .await;
-    a.run(Command::Next).await;
-    TestCore::run_all_for(&[&a, &b], 500.0).await;
-    a.run(Command::SeekTo {
-        position_ms: 45_000,
-    })
-    .await;
-    a.run(Command::Pause).await;
-    TestCore::run_all_for(&[&a, &b], 2_000.0).await;
-
-    let p = point(&b, "al0").await.expect("b learned the point");
-    assert_eq!(p.track_id, "t1");
-    assert_eq!(p.position_ms, 45_000);
-
-    // A still holds playback (paused). B resumes: A must not start the track over.
-    b.run(Command::ResumeAlbum {
-        album_id: "al0".into(),
-    })
-    .await;
-    TestCore::run_all_for(&[&a, &b], 1_000.0).await;
-    assert_eq!(a.current_track_id().await.as_deref(), Some("t1"));
-    let at = a.snapshot().await.transport.position.position_ms;
-    assert!(
-        (40_000..55_000).contains(&at),
-        "the device that holds playback resumes near 45s, got {at}"
-    );
-
-    // A has moved on, and still holds playback. B resumes the album A left.
-    a.run(Command::PlayContext {
-        args: album(&sid, "al1", false),
-    })
-    .await;
-    TestCore::run_all_for(&[&a, &b], 1_000.0).await;
-    b.run(Command::ResumeAlbum {
-        album_id: "al0".into(),
-    })
-    .await;
-    TestCore::run_all_for(&[&a, &b], 1_000.0).await;
-    assert_eq!(a.current_track_id().await.as_deref(), Some("t1"));
-    let at = a.snapshot().await.transport.position.position_ms;
-    assert!(
-        (40_000..55_000).contains(&at),
-        "resuming from the other device seeks the one that plays, got {at}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_album_from_the_other_device_saves_where_the_player_was() {
-    let server = seeded_server(8, 180.0);
-    let net = MemoryNet::new();
-    let clock = SimTime::new(1_700_000_000_000.0);
-    let a = TestCore::start_on("a", server.clone(), Some(net.clone()), 1, clock.clone()).await;
-    let b = TestCore::start_on("b", server, Some(net), 2, clock).await;
-    TestCore::run_all_for(&[&a, &b], 8_000.0).await;
-
-    let sid = a.server_id.clone();
-    a.run(Command::PlayContext {
-        args: album(&sid, "al0", false),
-    })
-    .await;
-    a.run(Command::Next).await;
-    TestCore::run_all_for(&[&a, &b], 500.0).await;
-    a.run(Command::SeekTo {
-        position_ms: 45_000,
-    })
-    .await;
-    // A keeps playing: its samples past 45s stay on A.
-    TestCore::run_all_for(&[&a, &b], 20_000.0).await;
-    let p = point(&b, "al0").await.expect("b learned the seek");
-    assert!(
-        p.position_ms < 50_000,
-        "samples do not travel, got {}",
-        p.position_ms
-    );
-
-    // B starts another album while A plays. A records where al0 really was.
-    b.run(Command::PlayContext {
-        args: album(&sid, "al1", false),
-    })
-    .await;
-    TestCore::run_all_for(&[&a, &b], 2_000.0).await;
-    assert_ne!(
-        a.current_track_id().await.as_deref(),
-        Some("t1"),
-        "a plays al1"
-    );
-    let p = point(&b, "al0").await.expect("al0 is still resumable");
-    assert_eq!(p.track_id, "t1");
-    assert!(
-        p.position_ms >= 60_000,
-        "the player's position travels, got {}",
-        p.position_ms
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expired_point_is_withdrawn_while_running() {
-    let t = synced("expire").await;
-    let sid = t.server_id.clone();
-    t.run(Command::PlayContext {
-        args: album(&sid, "al0", false),
-    })
-    .await;
-    t.run(Command::Next).await;
-    t.run(Command::Pause).await;
-    assert!(point(&t, "al0").await.is_some());
-
-    t.events.clear();
-    t.clock.advance(30.0 * 24.0 * 3600.0 * 1000.0);
-    t.run_for(500.0).await;
-    let last = t
+    let p = point(&t, "al0").await.expect("the paused album resumes");
+    assert_eq!(p.track_id, "t0");
+    let points = t
         .events
         .all()
         .into_iter()
@@ -402,44 +262,11 @@ async fn an_expired_point_is_withdrawn_while_running() {
             Event::AlbumResumesChanged { points } => Some(points),
             _ => None,
         })
-        .expect("expiry is announced");
-    assert!(last.is_empty(), "{last:?}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn points_survive_a_restart_one_row_per_album() {
-    let t = synced("restart").await;
-    let sid = t.server_id.clone();
-    for al in ["al0", "al1"] {
-        t.run(Command::PlayContext {
-            args: album(&sid, al, false),
-        })
-        .await;
-        t.run_for(500.0).await;
-        t.run(Command::Next).await;
-        t.run_for(500.0).await;
-        t.run(Command::SeekTo {
-            position_ms: 45_000,
-        })
-        .await;
-        t.run(Command::Pause).await;
-        // Samples while it plays rewrite the album's row, not the set.
-        t.run(Command::Play).await;
-        t.run_for(12_000.0).await;
-        t.run(Command::Pause).await;
-    }
-    let before = (point(&t, "al0").await, point(&t, "al1").await);
-    assert!(before.0.is_some() && before.1.is_some(), "{before:?}");
-    t.core.shutdown().await;
-    let db = t.open_db();
-    let rows: i64 = db
-        .with_conn(|c| Ok(c.query_row("SELECT count(*) FROM album_resumes", [], |r| r.get(0))?))
-        .unwrap();
-    assert_eq!(rows, 2);
-    drop(db);
-    let TestCore {
-        clock, server, dir, ..
-    } = t;
-    let t = TestCore::start_in("restart", server, None, 1, clock, dir).await;
-    assert_eq!((point(&t, "al0").await, point(&t, "al1").await), before);
+        .expect("announced");
+    let al0: Vec<&str> = points
+        .iter()
+        .filter(|p| p.album_id == "al0")
+        .map(|p| p.track_id.as_str())
+        .collect();
+    assert_eq!(al0, vec!["t0"]);
 }

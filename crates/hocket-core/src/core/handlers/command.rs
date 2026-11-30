@@ -80,7 +80,7 @@ impl Actor {
             | Command::StashRestore { .. }) => self.stash_command(c),
             Command::StashQueueGroup => self.stash_queue_group(),
             Command::ResumeAlbum { album_id } => self.resume_album(album_id),
-            Command::ClearAlbumResume { album_id } => self.clear_album_resume(&album_id, true),
+            Command::ClearAlbumResume { album_id } => self.clear_album_resume(&album_id),
 
             c @ (Command::Snooze { .. }
             | Command::SnoozeUntil { .. }

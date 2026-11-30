@@ -225,13 +225,6 @@ fn fixture() -> Fixture {
         &json!([{"trackId": "x9", "until": null, "updatedAt": 5.0}]),
         5.0,
     );
-    state(
-        &c,
-        &format!("album-resume:{}", scope_a()),
-        &json!([{"albumId": "al0", "trackId": "t2", "trackIndex": 2, "positionMs": 1000,
-                 "durationMs": 180000, "updatedAt": 5.0}]),
-        5.0,
-    );
 
     // Downloads: album al0 pinned, two tracks on disk; a cached stream.
     c.execute(
@@ -442,7 +435,7 @@ fn a_v10_database_is_restored_once() {
 
     // Scope-keyed state waits for the identity, then lands once.
     assert!(db.saved_state_get_raw(PENDING_KEY).unwrap().is_some());
-    assert!(finish(&db, "ident", &WallClock) >= 5);
+    assert!(finish(&db, "ident", &WallClock) >= 4);
     assert_eq!(finish(&db, "ident", &WallClock), 0, "only once");
     let doc =
         crate::session::load(&db.saved_state_get_raw("session:ident").unwrap().unwrap()).unwrap();
@@ -459,8 +452,6 @@ fn a_v10_database_is_restored_once() {
     assert_eq!(stash[0].track, TrackRef::new(a(), "t2"));
     let snoozes: Vec<Snooze> = db.saved_state_get("snooze:ident").unwrap().unwrap();
     assert_eq!(snoozes[0].track, TrackRef::new(b(), "x9"));
-    let resumes: Vec<AlbumResumeEntry> = db.album_resumes_get("ident").unwrap();
-    assert_eq!(resumes[0].source, a());
     drop(downloads);
     drop(db);
 
