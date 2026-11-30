@@ -215,6 +215,12 @@ pub(crate) struct Actor {
     pub account: Option<AccountState>,
     /// An account signed in to but not yet verified by a probe.
     pub pending_account: Option<super::PendingAccount>,
+    /// The Google sign-in whose session check is in flight (its attempt
+    /// number); a logout or a newer sign-in drops it, and the check's
+    /// answer with it.
+    pub pending_ytm_sign_in: Option<u64>,
+    /// The last Google sign-in attempt's number.
+    pub ytm_sign_in_attempts: u64,
     /// Live home shelves by account, with when they were fetched.
     pub live_home: LiveHome,
     pub live_home_fetching: Arc<Mutex<std::collections::HashSet<String>>>,
@@ -584,6 +590,8 @@ impl Actor {
             lyrics_http: deps.lyrics_http,
             account: None,
             pending_account: None,
+            pending_ytm_sign_in: None,
+            ytm_sign_in_attempts: 0,
             ytm_js_pending: HashMap::new(),
             ytm_http: deps.ytm_http.clone(),
             live_home: Arc::default(),
@@ -748,10 +756,11 @@ impl Actor {
             Internal::SyncProgress(p) => self.on_sync_progress(p),
             Internal::Probed { account_id, result } => self.on_probed(account_id, result),
             Internal::YtmProbed {
+                attempt,
                 cookies,
                 js_host,
                 result,
-            } => self.on_ytm_probed(cookies, js_host, result),
+            } => self.on_ytm_probed(attempt, cookies, js_host, result),
             Internal::YtmJs { request, reply } => self.on_ytm_js(request, reply),
             Internal::RemoteStreamResolved {
                 source,
@@ -881,7 +890,11 @@ impl Actor {
                 reply,
             } => self.on_catalogue_fallback(id, want, fallback, reply),
             Internal::LocalSavedApplied(done) => self.on_local_saved_applied(done),
-            Internal::PinsReconciled { source, done } => self.on_pins_reconciled(source, done),
+            Internal::PinsReconciled {
+                source,
+                epoch,
+                done,
+            } => self.on_pins_reconciled(source, epoch, done),
             Internal::TaskDone => {
                 self.in_flight = self.in_flight.saturating_sub(1);
             }
@@ -1053,6 +1066,11 @@ impl Actor {
         self.last_engine_tick = self.now();
         self.maybe_start_sync_on_launch();
         self.schedule_flush();
+        // The local saved list on the mirror before any sign-in: an
+        // anonymous account has no sync to do it.
+        if !self.local_saved_sources().is_empty() {
+            self.apply_local_saved();
+        }
     }
 
     fn shutdown(&mut self) {

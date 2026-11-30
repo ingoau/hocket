@@ -95,6 +95,12 @@ impl Actor {
                     Some(crate::ytm::ANON)
                 };
                 if !self.may_sign_in(AccountKind::YoutubeMusic, id) {
+                    if id.is_none() {
+                        // Setup waits for a Google sign-in's answer.
+                        self.emit(Event::YtmSignInFailed {
+                            message: "You're signed in to another account. Log out first.".into(),
+                        });
+                    }
                     return;
                 }
                 self.add_youtube_music(cookies, js_host)
@@ -270,12 +276,21 @@ impl Actor {
 
     /// The session belongs to the account: when it changed (signed in,
     /// anonymous YouTube Music moving to a Google account), close the old
-    /// session and open the new one's.
+    /// session and open the new one's. Anonymous YouTube Music's session
+    /// (the queue, position, stash, snoozes, album resume points) moves to
+    /// the Google account's: playback carries on.
     pub(crate) fn rescope_session(&mut self) {
-        let want = Some(self.session_scope());
+        let want = self.session_scope();
         let open = self.scope.clone().filter(|_| self.engine.is_some());
-        if open.is_some() && open != want {
+        if let Some(open) = open.filter(|o| *o != want) {
             self.close_session(true);
+            // `account_scope` of the anonymous account.
+            if open == "ytm|anon" && want.starts_with("ytm|") {
+                let now = self.now();
+                if let Err(e) = self.db.move_session_state(&open, &want, now) {
+                    self.log("warn", format!("moving the session to the account: {e}"));
+                }
+            }
         }
         if self.engine.is_none() && self.started {
             self.open_session();
@@ -293,7 +308,8 @@ impl Actor {
         let provider: Arc<dyn Provider> = Arc::new(NavidromeProvider::new(api.clone()));
         let tx = self.tx.clone();
         let sync = LibrarySync::new(
-            self.db.clone(),
+            // Its writes stop at a logout (`Db::account_scoped`).
+            self.db.account_scoped(),
             api.clone(),
             self.clock.clone(),
             Arc::new(move |p: SyncProgress| {
@@ -381,6 +397,11 @@ impl Actor {
             if !self.playback.loaded && self.playback.want_playing {
                 self.ensure_current_loaded();
             }
+            // An account without a library sync of its own (anonymous
+            // YouTube Music) lists its saved songs from the local list.
+            if !self.local_saved_sources().is_empty() {
+                self.apply_local_saved();
+            }
         }
     }
 
@@ -407,6 +428,10 @@ impl Actor {
     /// stay. The session closes and opens again, empty.
     pub(crate) fn sign_out(&mut self) {
         self.pending_account = None;
+        self.pending_ytm_sign_in = None;
+        // Work still running off the loop (a sync, artwork fetches, a pin
+        // reconcile, the local saved list) writes nothing from here on.
+        self.db.bump_account_epoch();
         // Nothing of the account's keeps working: its jobs (syncs,
         // downloads, the outbox flush) stop and go, with their problems.
         if let Err(e) = self.jobs.forget_all() {
@@ -426,6 +451,7 @@ impl Actor {
             self.error(ErrorKind::Storage, "log out", Some(e.to_string()));
         }
         self.forget_account_memory();
+        self.forget_account_settings();
         if self.started {
             self.open_session();
         }
@@ -447,6 +473,10 @@ impl Actor {
 
     /// What the actor remembers of the account's data, gone with it.
     fn forget_account_memory(&mut self) {
+        // Lyrics fetches in flight would cache the account's lyrics.
+        for (_, (_, _, task)) in self.lyrics_inflight.drain() {
+            task.abort();
+        }
         self.undo.clear();
         self.live_home = Default::default();
         self.sync_progress = None;
@@ -1014,7 +1044,9 @@ impl Actor {
             return;
         }
         self.pin_reconciles.insert(source.to_string(), false);
-        let downloads = self.downloads.clone();
+        // Its writes stop at a logout; so does what it planned.
+        let epoch = self.db.account_epoch();
+        let downloads = self.downloads.in_account_epoch(epoch);
         let tx = self.tx.clone();
         let source = source.to_string();
         self.spawn(async move {
@@ -1028,6 +1060,7 @@ impl Actor {
             .unwrap_or_else(|e| Err(e.to_string()));
             let _ = tx.send(ActorMsg::Internal(Internal::PinsReconciled {
                 source,
+                epoch,
                 done,
             }));
         });
@@ -1037,12 +1070,19 @@ impl Actor {
     pub(crate) fn on_pins_reconciled(
         &mut self,
         source: String,
+        epoch: u64,
         done: Result<(Vec<crate::jobs::JobSpec>, bool), String>,
     ) {
         let again = self.pin_reconciles.remove(&source).unwrap_or(false);
-        // Logged out while it ran off the loop: its pins and jobs are gone,
-        // and nothing it planned may be fetched.
-        if self.account_source().as_deref() != Some(source.as_str()) {
+        let current = self.account_source().as_deref() == Some(source.as_str());
+        // Logged out while it ran off the loop (the next account may have
+        // the same source: YouTube Music's is always `ytm`): its pins and
+        // jobs are gone, and nothing it planned may be fetched. One the
+        // next account asked for meanwhile still runs.
+        if epoch != self.db.account_epoch() || !current {
+            if again && current {
+                self.reconcile_synced_pins(&source);
+            }
             return;
         }
         match done {

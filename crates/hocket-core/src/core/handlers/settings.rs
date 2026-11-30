@@ -35,6 +35,24 @@ impl Actor {
         }
     }
 
+    /// Logout: synced settings that name the account's albums, playlists,
+    /// filters or shelves lose those ids, stamped as never set
+    /// ([`crate::settings::Settings::forget_account_ids`]): the next
+    /// account's room has its own, and these would be broadcast into it.
+    pub(crate) fn forget_account_settings(&mut self) {
+        let changed = self.settings.forget_account_ids();
+        if changed.is_empty() {
+            return;
+        }
+        self.save_settings();
+        for key in changed {
+            if let Some(setting) = self.settings.setting(key) {
+                self.emit(Event::SettingChanged { setting });
+            }
+            self.apply_setting_side_effects(key);
+        }
+    }
+
     fn after_setting_changed(&mut self, setting: Setting, local: bool) {
         self.save_settings();
         self.emit(Event::SettingChanged {

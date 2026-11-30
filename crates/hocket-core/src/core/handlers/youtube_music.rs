@@ -78,13 +78,13 @@ impl Actor {
         let Some(http) = self.ytm_http() else { return };
         let parsed = cookies.as_ref().and_then(|c| Cookies::parse(c.expose()));
         if cookies.is_some() && parsed.is_none() {
-            self.toast(
+            self.ytm_sign_in_failed(
                 "That Google sign-in didn't include a YouTube session. Try signing in again.",
-                None,
             );
             return;
         }
         let Some(parsed) = parsed else {
+            self.pending_ytm_sign_in = None;
             let it = Arc::new(InnerTube::new(http, self.clock.clone(), None));
             self.install_youtube_music(
                 ANON.into(),
@@ -96,7 +96,12 @@ impl Actor {
             );
             return;
         };
-        // Check the session first: the account id is its channel id.
+        // Check the session first: the account id is its channel id. The
+        // answer counts only while this attempt is pending (a logout or a
+        // newer sign-in drops it).
+        self.ytm_sign_in_attempts += 1;
+        let attempt = self.ytm_sign_in_attempts;
+        self.pending_ytm_sign_in = Some(attempt);
         let it = Arc::new(InnerTube::new(http, self.clock.clone(), Some(parsed)));
         let tx = self.tx.clone();
         self.spawn(async move {
@@ -114,6 +119,7 @@ impl Actor {
             .await
             .map_err(|e| (e.kind(), e.to_string()));
             let _ = tx.send(ActorMsg::Internal(Internal::YtmProbed {
+                attempt,
                 cookies,
                 js_host,
                 result,
@@ -123,15 +129,24 @@ impl Actor {
 
     pub(crate) fn on_ytm_probed(
         &mut self,
+        attempt: u64,
         cookies: Option<Secret>,
         js_host: bool,
         result: Result<(String, String, bool), (ErrorKind, String)>,
     ) {
+        // Logged out (or signed in again) while the check ran.
+        if self.pending_ytm_sign_in != Some(attempt) {
+            return;
+        }
+        self.pending_ytm_sign_in = None;
         let parsed = cookies.as_ref().and_then(|c| Cookies::parse(c.expose()));
         match result {
             Ok((channel, name, premium)) => {
                 // Another Google account than the one signed in to.
                 if !self.may_sign_in(AccountKind::YoutubeMusic, Some(&channel)) {
+                    self.emit(Event::YtmSignInFailed {
+                        message: "You're signed in to another account. Log out first.".into(),
+                    });
                     return;
                 }
                 let Some(http) = self.ytm_http() else { return };
@@ -150,7 +165,17 @@ impl Actor {
                     .map(|a| a.info.id.clone())
                     .collect();
                 self.log("warn", format!("YouTube Music sign-in refused: {detail}"));
+                if known.is_empty() {
+                    // A new sign-in: setup is waiting for it.
+                    self.ytm_sign_in_failed(
+                        "Google didn't accept that sign-in. Try signing in again.",
+                    );
+                    return;
+                }
                 self.toast("Your YouTube Music sign-in expired. Sign in again.", None);
+                self.emit(Event::YtmSignInFailed {
+                    message: "Your YouTube Music sign-in expired. Sign in again.".into(),
+                });
                 for account_id in known {
                     self.emit(Event::YtmSignInExpired { account_id });
                 }
@@ -163,8 +188,20 @@ impl Actor {
                     detail: Some(detail),
                     account_id: None,
                 });
+                self.emit(Event::YtmSignInFailed {
+                    message: "Couldn't reach YouTube Music. Try again.".into(),
+                });
             }
         }
+    }
+
+    /// A Google sign-in didn't go through: say so, and tell the platform
+    /// (its setup waits for the sign-in).
+    pub(crate) fn ytm_sign_in_failed(&mut self, message: &str) {
+        self.toast(message, None);
+        self.emit(Event::YtmSignInFailed {
+            message: message.to_string(),
+        });
     }
 
     fn install_youtube_music(
@@ -211,7 +248,7 @@ impl Actor {
         let sync = signed_in.then(|| {
             let tx = self.tx.clone();
             LibrarySync::for_provider(
-                self.db.clone(),
+                self.db.account_scoped(),
                 provider.clone() as Arc<dyn Provider>,
                 self.clock.clone(),
                 Arc::new(move |p: SyncProgress| {

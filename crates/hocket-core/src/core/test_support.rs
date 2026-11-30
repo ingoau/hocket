@@ -437,6 +437,27 @@ impl TestCore {
         Self::start_in(name, server, None, 1, clock, dir).await
     }
 
+    /// [`TestCore::restart`] the way a platform starts: the persisted
+    /// account, and no server API until a `Command::SignIn` brings it.
+    pub async fn restart_unattached(self, name: &str) -> TestCore {
+        self.core.shutdown().await;
+        let TestCore {
+            clock, server, dir, ..
+        } = self;
+        Self::start_in_with(
+            name,
+            server,
+            None,
+            1,
+            clock,
+            dir,
+            false,
+            "https://music.example/",
+            "secret",
+        )
+        .await
+    }
+
     /// Dispatch and wait for the actor to go quiet.
     pub async fn run(&self, cmd: Command) {
         self.dispatch(cmd);

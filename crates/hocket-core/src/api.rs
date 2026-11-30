@@ -4197,6 +4197,13 @@ pub enum Event {
     YtmSignInExpired {
         account_id: AccountId,
     },
+    /// A Google sign-in to YouTube Music didn't go through: Google refused
+    /// the cookies or they held no YouTube session, YouTube Music couldn't
+    /// be reached, or another account is signed in. Setup stops waiting and
+    /// shows `message`. Whatever was signed in before stays as it was.
+    YtmSignInFailed {
+        message: String,
+    },
     SyncProgress {
         progress: SyncProgress,
     },

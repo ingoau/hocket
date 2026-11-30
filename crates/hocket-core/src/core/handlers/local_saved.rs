@@ -2,9 +2,20 @@
 //! accounts that can't keep them (anonymous YouTube Music), kept in this
 //! device's database and never synced.
 
-use crate::api::{AccountKind, Event, RatingTarget, TrackRef};
+use crate::api::{AccountInfo, AccountKind, Event, RatingTarget, TrackRef};
 use crate::core::actor::Actor;
 use crate::core::{ActorMsg, Internal};
+
+/// Whether the account keeps its stars and adds itself (Navidrome, YouTube
+/// Music signed in to Google) rather than in the local saved list
+/// (anonymous YouTube Music). Decided from the saved account, so it holds
+/// before the platform signs it in again at launch.
+pub(crate) fn keeps_own_saves(info: &AccountInfo) -> bool {
+    match info.kind {
+        AccountKind::Navidrome => true,
+        AccountKind::YoutubeMusic => info.id != crate::ytm::ANON,
+    }
+}
 
 impl Actor {
     /// Sources whose stars and adds stay in the local saved list: the
@@ -13,11 +24,7 @@ impl Actor {
     pub(crate) fn local_saved_sources(&self) -> std::collections::HashSet<String> {
         self.account
             .iter()
-            .filter(|a| {
-                a.provider.is_some()
-                    && !a.info.features.library_edit
-                    && a.info.kind != AccountKind::Navidrome
-            })
+            .filter(|a| !keeps_own_saves(&a.info))
             .map(|a| a.info.source.clone())
             .collect()
     }
@@ -96,16 +103,19 @@ impl Actor {
         );
     }
 
-    /// Put the whole local saved list back on the mirror, off the loop
-    /// (after a sign-in or a mirror change): rows an account's purge or
-    /// sync dropped come back from their snapshots.
+    /// Put the whole local saved list back on the mirror, off the loop (at
+    /// launch, after a sign-in or a mirror change): rows an account's purge
+    /// or sync dropped, or that were never listed (an anonymous account's
+    /// list carried over by migration 19, with no sync to follow), come
+    /// back from their snapshots. A logout meanwhile drops its writes.
     pub(crate) fn apply_local_saved(&mut self) {
         let sources = self.local_saved_sources();
-        let db = self.db.clone();
+        let db = self.db.account_scoped();
         let tx = self.tx.clone();
         self.spawn(async move {
-            let done = tokio::task::spawn_blocking(move || {
-                db.apply_local_saved(&sources).map_err(|e| e.to_string())
+            let done = tokio::task::spawn_blocking(move || match db.apply_local_saved(&sources) {
+                Err(crate::db::DbError::AccountChanged) => Ok(0),
+                done => done.map_err(|e| e.to_string()),
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));

@@ -581,7 +581,9 @@ impl Actor {
             let Some(account) = self.account_for(&track.source) else {
                 continue;
             };
-            if account.provider.is_none() || account.info.features.star {
+            // From the saved account: before the platform signs it in at
+            // launch, an anonymous account's stars still stay local.
+            if crate::core::handlers::local_saved::keeps_own_saves(&account.info) {
                 let target = RatingTarget::Track {
                     id: track.id,
                     source: track.source,

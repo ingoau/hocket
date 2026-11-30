@@ -317,6 +317,47 @@ impl Settings {
         out
     }
 
+    /// Logout: what synced settings hold of the account goes, so it is
+    /// never broadcast into the next account's room. `library.pins` (its
+    /// albums, artists and playlists) goes back to the default;
+    /// `autoplay.settings` loses its saved filter and `home.sections` its
+    /// provider shelves (`shelf:<accountId>/…`). A value changed this way is
+    /// stamped as never set (time 0), so the next room's own wins. Returns
+    /// the keys changed.
+    pub fn forget_account_ids(&mut self) -> Vec<&'static str> {
+        let mut changed = vec![];
+        if self.entries.remove(keys::LIBRARY_PINS).is_some() {
+            changed.push(keys::LIBRARY_PINS);
+        }
+        if let Some(e) = self.entries.get_mut(keys::AUTOPLAY_SETTINGS) {
+            if let Some(filter) = e
+                .value
+                .as_object_mut()
+                .and_then(|o| o.get_mut("filterId"))
+                .filter(|f| !f.is_null())
+            {
+                *filter = Value::Null;
+                e.updated_at = 0.0;
+                changed.push(keys::AUTOPLAY_SETTINGS);
+            }
+        }
+        if let Some(e) = self.entries.get_mut(keys::HOME_SECTIONS) {
+            if let Some(sections) = e.value.as_array_mut() {
+                let before = sections.len();
+                sections.retain(|s| {
+                    !s.get("id").and_then(Value::as_str).is_some_and(|id| {
+                        id.starts_with("shelf:") && !id.starts_with("shelf:hocket/")
+                    })
+                });
+                if sections.len() != before {
+                    e.updated_at = 0.0;
+                    changed.push(keys::HOME_SECTIONS);
+                }
+            }
+        }
+        changed
+    }
+
     /// Whether the master sync toggle is on.
     pub fn sync_enabled(&self) -> bool {
         self.get_bool(keys::SYNC_ENABLED)

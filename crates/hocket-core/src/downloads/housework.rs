@@ -98,7 +98,7 @@ impl Downloads {
                     let Some(inner) = weak.upgrade() else {
                         break;
                     };
-                    let dl = Downloads { inner };
+                    let dl = Downloads::from_inner(inner);
                     dl.run_chore(chore);
                     dl.inner.housework.done();
                 }
@@ -221,7 +221,7 @@ impl Downloads {
             // does not hold this file. Checked and removed under the
             // writer, so no pin takes the file in between.
             let path_str = path.to_string_lossy();
-            let removed = self.inner.db.with_conn(|c| {
+            let removed = self.db.with_conn(|c| {
                 let held = c
                     .query_row(
                         "SELECT 1 FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND (state = 'downloading' OR refresh = 2 OR path = ?3) LIMIT 1",

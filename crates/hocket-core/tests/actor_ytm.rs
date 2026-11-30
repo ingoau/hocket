@@ -432,15 +432,18 @@ async fn an_expired_sign_in_asks_to_sign_in_again() {
         inner.answer(r)
     });
     let t = TestCore::start_with_ytm("a", navidrome(), Arc::new(http)).await;
-    // A persisted signed-in account (as after a restart).
+    // A new sign-in Google refuses: setup hears that it failed.
     add_ytm(&t, Some("SAPISID=abc")).await;
     t.wait_until(10_000.0, |t| {
         t.events
             .all()
             .iter()
-            .any(|e| matches!(e, Event::Toast { toast } if toast.message.contains("Sign in again")))
+            .any(|e| matches!(e, Event::YtmSignInFailed { message } if message.contains("didn't accept")))
     })
     .await;
+    assert!(t.events.all().iter().any(
+        |e| matches!(e, Event::Toast { toast } if toast.message.contains("signing in again"))
+    ));
     assert!(accounts(&t)
         .await
         .iter()
@@ -520,4 +523,160 @@ async fn youtube_music_signed_in_retries_its_failed_downloads() {
     // Signed in (installed reachable, no probe to answer): fetched again.
     add_ytm(&t, None).await;
     assert_eq!(download_jobs(&t).await, before + 1);
+}
+
+/// The InnerTube transport with its account-menu check (a Google sign-in's
+/// session check) held until the test releases it.
+struct HeldMenu {
+    inner: FakeYtmHttp,
+    gate: Arc<tokio::sync::Semaphore>,
+    answered: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl hocket_core::ytm::http::YtmHttp for HeldMenu {
+    fn send(
+        &self,
+        req: hocket_core::ytm::http::HttpRequest,
+    ) -> futures::future::BoxFuture<'static, Result<HttpResponse, String>> {
+        if endpoint(&req) != "account/account_menu" {
+            return self.inner.send(req);
+        }
+        let (gate, inner, answered) =
+            (self.gate.clone(), self.inner.clone(), self.answered.clone());
+        Box::pin(async move {
+            let _permit = gate.acquire().await;
+            let out = inner.send(req).await;
+            answered.store(true, std::sync::atomic::Ordering::SeqCst);
+            out
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_logout_during_the_google_sign_in_check_stays_logged_out() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let http = HeldMenu {
+        inner: ytm(),
+        gate: gate.clone(),
+        answered: answered.clone(),
+    };
+    let t = TestCore::start_with_ytm("held", navidrome(), Arc::new(http)).await;
+    // Dispatched, not run: settling would wait for the held check.
+    t.dispatch(Command::SignIn {
+        setup: AccountSetup::YoutubeMusic {
+            cookies: Some(Secret("SAPISID=abc; SID=x".into())),
+            js_host: false,
+        },
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(accounts(&t).await.is_empty(), "still checking the session");
+    t.dispatch(Command::SignOut);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // The check answers after the logout: it signs nothing in.
+    gate.add_permits(1);
+    for _ in 0..200 {
+        if answered.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(answered.load(std::sync::atomic::Ordering::SeqCst));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    t.run_for(1_000.0).await;
+    assert!(accounts(&t).await.is_empty());
+    let rows: i64 = t
+        .open_db()
+        .with_conn(|c| Ok(c.query_row("SELECT count(*) FROM accounts", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(rows, 0, "no account saved");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anonymous_saved_songs_list_without_a_sync() {
+    let t = TestCore::start_with_ytm("saved", navidrome(), Arc::new(ytm())).await;
+    add_ytm(&t, None).await;
+    // What migration 19 carries over from the Hocket library: rows in the
+    // local saved list, none of them on the mirror yet.
+    let snapshot = Track {
+        id: "saved1".into(),
+        server_id: "ytm".into(),
+        title: "Saved Song".into(),
+        ..Default::default()
+    };
+    t.open_db()
+        .with_conn(|c| {
+            c.execute(
+                "INSERT INTO local_saved(server_id, id, starred, added, snapshot, updated_at) VALUES ('ytm', 'saved1', 1, 0, ?1, 1)",
+                [serde_json::to_string(&snapshot).unwrap()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    // Restarted, with no sign-in replayed yet and no sync to come.
+    let t = t.restart_unattached("saved").await;
+    t.run_for(1_000.0).await;
+    let loved = |t: &TestCore, id: &str| -> Option<bool> {
+        t.open_db()
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT loved FROM tracks WHERE server_id = 'ytm' AND id = ?1",
+                    [id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .ok())
+            })
+            .unwrap()
+    };
+    assert_eq!(loved(&t, "saved1"), Some(true), "listed from its snapshot");
+    // A star before the platform signs the account in again stays local
+    // too: nothing waits in the outbox for YouTube Music.
+    t.run(Command::SetLoved {
+        targets: vec![RatingTarget::Track {
+            id: "saved1".into(),
+            source: "ytm".into(),
+        }],
+        loved: false,
+    })
+    .await;
+    t.run_for(1_000.0).await;
+    assert!(t.open_db().local_saved().unwrap().is_empty());
+    let outbox: i64 = t
+        .open_db()
+        .with_conn(|c| Ok(c.query_row("SELECT count(*) FROM outbox", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(outbox, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signing_in_from_anonymous_keeps_the_queue() {
+    let t = TestCore::start_with_ytm("carry", navidrome(), Arc::new(ytm())).await;
+    add_ytm(&t, None).await;
+    t.run(Command::AddToQueue {
+        tracks: vec![TrackRef::new("ytm", "4D7u5KF7SP8")],
+        keys: vec![],
+    })
+    .await;
+    assert_eq!(t.queue().await.total, 1);
+    add_ytm(&t, Some("SAPISID=abc; SID=x")).await;
+    t.wait_until(10_000.0, |t| {
+        t.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, Event::AccountChanged { account: Some(a) } if a.id == "UCme"))
+    })
+    .await;
+    t.run_for(1_000.0).await;
+    let queue = t.queue().await;
+    assert_eq!(queue.total, 1, "the queue came along");
+    assert_eq!(queue.entries[0].item.track.id, "4D7u5KF7SP8");
+    let db = t.open_db();
+    assert!(db
+        .saved_state_get_raw("session:ytm|anon")
+        .unwrap()
+        .is_none());
+    assert!(db
+        .saved_state_get_raw("session:ytm|UCme")
+        .unwrap()
+        .is_some());
 }

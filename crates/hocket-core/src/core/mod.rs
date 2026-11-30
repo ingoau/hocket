@@ -106,6 +106,8 @@ pub enum Internal {
     /// (auth / network / server) and a message.
     /// A YouTube Music sign-in was checked: `(channel id, name, premium)`.
     YtmProbed {
+        /// Which sign-in it answers (`Actor::pending_ytm_sign_in`).
+        attempt: u64,
         cookies: Option<crate::api::Secret>,
         js_host: bool,
         result: Result<(String, String, bool), (ErrorKind, String)>,
@@ -284,6 +286,8 @@ pub enum Internal {
     /// the fetch jobs to submit and whether any pin changed.
     PinsReconciled {
         source: String,
+        /// The account epoch it started in ([`crate::db::Db::account_epoch`]).
+        epoch: u64,
         done: Result<(Vec<crate::jobs::JobSpec>, bool), String>,
     },
     /// A spawned short task finished (bookkeeping for `settle`).

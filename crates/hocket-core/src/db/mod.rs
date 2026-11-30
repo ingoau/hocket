@@ -89,7 +89,9 @@ pub const MIGRATIONS: &[(u32, &str, &str)] = &[
 pub const SCHEMA_VERSION: u32 = 20;
 
 /// `saved_state` keys a logout keeps: this device's own state, not the
-/// account's ([`Db::wipe_account_data`]).
+/// account's ([`Db::wipe_account_data`]). The version-10 restore's parked
+/// state and its retry are the account's: they go, and the restore is
+/// recorded as done so it never brings the old account back.
 pub const DEVICE_STATE_KEYS: &[&str] = &[
     "settings",
     "volumeSlider",
@@ -98,9 +100,7 @@ pub const DEVICE_STATE_KEYS: &[&str] = &[
     "storage:traffic",
     "renderer_formats",
     crate::core::handlers::connect_auth::JOIN_KEY_STATE,
-    crate::db::restore_v10::PENDING_KEY,
     crate::db::restore_v10::DONE_KEY,
-    crate::db::restore_v10::RETRY_KEY,
 ];
 
 /// Tables that are a cache of the server and may be dropped and re-synced.
@@ -155,6 +155,10 @@ pub enum DbError {
     },
     #[error("database schema version {found} is newer than this build supports ({supported})")]
     TooNew { found: u32, supported: u32 },
+    /// A handle pinned to an account ([`Db::account_scoped`]) after a
+    /// logout: nothing it would write belongs to the account now here.
+    #[error("the account changed")]
+    AccountChanged,
     #[error("{0}")]
     Other(String),
 }
@@ -203,6 +207,10 @@ struct Inner {
     /// Bumped on every row change to `cache_entries` (see
     /// [`Db::cache_generation`]).
     cache_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// Bumped by a logout, under the writer's lock ([`Db::account_epoch`]).
+    account_epoch: std::sync::atomic::AtomicU64,
+    /// Where `open` keeps the copies taken before a migration.
+    backup_dir: Option<PathBuf>,
 }
 
 /// Handle to the database. Cheap to clone. Writes are serialised through one
@@ -214,6 +222,9 @@ pub struct Db {
     inner: Arc<Inner>,
     /// This handle's statements go to a read connection.
     read: bool,
+    /// The account epoch this handle belongs to ([`Db::account_scoped`]):
+    /// once a logout moves past it, its statements fail.
+    epoch: Option<u64>,
 }
 
 impl std::fmt::Debug for Db {
@@ -267,7 +278,9 @@ impl Db {
                 }
             }
         }
-        Ok(Self::wrap(conn, readers, Some(path.to_path_buf()), report))
+        let mut db = Self::wrap(conn, readers, Some(path.to_path_buf()), report);
+        Arc::get_mut(&mut db.inner).expect("just made").backup_dir = Some(backup_dir.to_path_buf());
+        Ok(db)
     }
 
     /// An in-memory database (tests).
@@ -310,8 +323,11 @@ impl Db {
                 open_report,
                 tracks_generation,
                 cache_generation,
+                account_epoch: std::sync::atomic::AtomicU64::new(0),
+                backup_dir: None,
             }),
             read: false,
+            epoch: None,
         }
     }
 
@@ -324,6 +340,54 @@ impl Db {
         Db {
             inner: self.inner.clone(),
             read: true,
+            epoch: self.epoch,
+        }
+    }
+
+    /// Which account's data the database holds: bumped by every logout
+    /// ([`Db::bump_account_epoch`] before its files go, and
+    /// [`Db::wipe_account_data`]). Work that runs off the actor's loop
+    /// takes it when it starts and writes nothing once it moved on.
+    pub fn account_epoch(&self) -> u64 {
+        self.inner
+            .account_epoch
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A handle for work on the account signed in now (a sync, an artwork
+    /// fetch, a reconcile off the loop): after the next logout, its
+    /// [`with_conn`](Self::with_conn) and [`with_tx`](Self::with_tx) fail
+    /// with [`DbError::AccountChanged`]. The writer checks under its lock,
+    /// which a logout's bump takes too: a write lands before the logout
+    /// (and goes with the wipe) or not at all.
+    pub fn account_scoped(&self) -> Db {
+        self.in_account_epoch(self.account_epoch())
+    }
+
+    /// [`account_scoped`](Self::account_scoped) at an epoch taken earlier.
+    pub fn in_account_epoch(&self, epoch: u64) -> Db {
+        Db {
+            inner: self.inner.clone(),
+            read: self.read,
+            epoch: Some(epoch),
+        }
+    }
+
+    /// A logout begins: every [`account_scoped`](Self::account_scoped)
+    /// handle stops writing from here on.
+    pub fn bump_account_epoch(&self) {
+        let _writer = self.inner.conn.lock();
+        self.inner
+            .account_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The connection, locked, unless this handle's account is gone.
+    fn conn_checked(&self) -> DbResult<MutexGuard<'_, Connection>> {
+        let conn = self.conn();
+        match self.epoch {
+            Some(e) if e != self.account_epoch() => Err(DbError::AccountChanged),
+            _ => Ok(conn),
         }
     }
 
@@ -375,13 +439,13 @@ impl Db {
 
     /// Run a closure against the connection. Serialised.
     pub fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> DbResult<T>) -> DbResult<T> {
-        let conn = self.conn();
+        let conn = self.conn_checked()?;
         f(&conn)
     }
 
     /// Run a closure inside a transaction; commits on `Ok`, rolls back on `Err`.
     pub fn with_tx<T>(&self, f: impl FnOnce(&Transaction) -> DbResult<T>) -> DbResult<T> {
-        let mut conn = self.conn();
+        let mut conn = self.conn_checked()?;
         let tx = conn.transaction()?;
         let out = f(&tx)?;
         tx.commit()?;
@@ -464,6 +528,51 @@ impl Db {
     /// Move a scope's album resume records to another scope (a device's
     /// state moving from its old identity to its account). Records the new
     /// scope has already win.
+    /// Anonymous YouTube Music signed in to Google: the session's state
+    /// (the queue document, its position, the stash, snoozes, plays
+    /// awaiting a scrobble verdict and album resume points) moves from
+    /// scope `from` to `to`, in one transaction, replacing what `to` held.
+    /// What belongs to `from`'s room (its sync base, its play-log marks)
+    /// is dropped: `to` is another room.
+    pub fn move_session_state(&self, from: &str, to: &str, now: f64) -> DbResult<()> {
+        const MOVED: &[&str] = &["session", "position", "stash", "snooze", "pendingScrobbles"];
+        const DROPPED: &[&str] = &["connect", "playLogMarks"];
+        self.with_tx(|tx| {
+            for prefix in MOVED {
+                let old = format!("{prefix}:{from}");
+                let json: Option<String> = tx
+                    .query_row("SELECT json FROM saved_state WHERE key = ?1", [&old], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                let Some(mut json) = json else { continue };
+                if *prefix == "session" {
+                    // The document names its scope.
+                    let mut v: serde_json::Value = serde_json::from_str(&json)?;
+                    v["scope"] = serde_json::Value::String(to.to_string());
+                    json = v.to_string();
+                }
+                tx.execute(
+                    "INSERT OR REPLACE INTO saved_state(key, json, updated_at) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![format!("{prefix}:{to}"), json, now],
+                )?;
+                tx.execute("DELETE FROM saved_state WHERE key = ?1", [&old])?;
+            }
+            for prefix in DROPPED {
+                tx.execute(
+                    "DELETE FROM saved_state WHERE key = ?1",
+                    [format!("{prefix}:{from}")],
+                )?;
+            }
+            tx.execute("DELETE FROM album_resumes WHERE scope = ?1", [to])?;
+            tx.execute(
+                "UPDATE album_resumes SET scope = ?2 WHERE scope = ?1",
+                [from, to],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn rescope_album_resumes(&self, from: &str, to: &str) -> DbResult<()> {
         self.with_conn(|c| {
             c.execute(
@@ -541,8 +650,17 @@ impl Db {
     /// ([`DEVICE_STATE_KEYS`]). Dropping tables is quick however large the
     /// library was; it is one transaction, so a crash leaves the old data
     /// whole. Other connections see the new tables on their next statement.
+    ///
+    /// Nothing of the account stays behind: the account epoch moves on
+    /// (see [`Db::account_scoped`]), the version-10 restore is recorded as
+    /// done (its retry and parked state went with the rest), the file is
+    /// vacuumed (dropped pages still hold the old rows) and the copies
+    /// taken before migrations are deleted.
     pub fn wipe_account_data(&self) -> DbResult<()> {
         let conn = self.inner.conn.lock();
+        self.inner
+            .account_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // Not inside a transaction (it would be a no-op there).
         conn.execute_batch("PRAGMA foreign_keys = OFF")?;
         let result = (|| -> DbResult<()> {
@@ -583,6 +701,10 @@ impl Db {
                         rusqlite::params![key, json, at],
                     )?;
                 }
+                conn.execute(
+                    "INSERT OR IGNORE INTO saved_state(key, json, updated_at) VALUES (?1, '{}', ?2)",
+                    rusqlite::params![restore_v10::DONE_KEY, now_ms()],
+                )?;
                 Ok(())
             })();
             match out {
@@ -594,6 +716,16 @@ impl Db {
             }
         })();
         conn.execute_batch("PRAGMA foreign_keys = ON")?;
+        if result.is_ok() {
+            // The file is small now: rewriting it is quick, and the WAL
+            // (which held the old pages too) starts over.
+            if let Err(error) = conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);") {
+                tracing::warn!(%error, "vacuum after logout");
+            }
+            if let Some(dir) = &self.inner.backup_dir {
+                remove_backups(dir);
+            }
+        }
         // No row hook fires for a dropped table.
         self.inner
             .tracks_generation
@@ -883,6 +1015,21 @@ fn recreate_once(
     }
 }
 
+/// Delete the copies `migrate` took into `dir` (`*.bak`).
+fn remove_backups(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "bak") {
+            if let Err(error) = std::fs::remove_file(&path) {
+                tracing::warn!(%error, ?path, "deleting a database backup after logout");
+            }
+        }
+    }
+}
+
 fn drop_all_tables(conn: &Connection) -> DbResult<()> {
     let names: Vec<(String, String)> = {
         let mut st = conn.prepare(
@@ -925,6 +1072,101 @@ mod tests {
         )
         .unwrap();
         (dir, db)
+    }
+
+    #[test]
+    fn a_logout_leaves_no_way_back_to_the_account() {
+        let (dir, db) = file_db();
+        let backups = dir.path().join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        let bak = backups.join("hocket.sqlite.v10.1.bak");
+        std::fs::write(&bak, b"old account").unwrap();
+        for key in [restore_v10::RETRY_KEY, restore_v10::PENDING_KEY, "volume"] {
+            db.saved_state_set_raw(key, "\"x\"", &WallClock).unwrap();
+        }
+        let scoped = db.account_scoped();
+        let scoped_reader = scoped.reader();
+        scoped.saved_state_set_raw("k", "1", &WallClock).unwrap();
+        db.wipe_account_data().unwrap();
+        assert!(!bak.exists(), "the backups go");
+        assert!(db
+            .saved_state_get_raw(restore_v10::RETRY_KEY)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .saved_state_get_raw(restore_v10::PENDING_KEY)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .saved_state_get_raw(restore_v10::DONE_KEY)
+            .unwrap()
+            .is_some());
+        assert!(db.saved_state_get_raw("volume").unwrap().is_some());
+        // Work begun for the old account writes (and reads) nothing now.
+        assert!(matches!(
+            scoped.saved_state_set_raw("k", "2", &WallClock),
+            Err(DbError::AccountChanged)
+        ));
+        assert!(matches!(
+            scoped_reader.saved_state_get_raw("volume"),
+            Err(DbError::AccountChanged)
+        ));
+        assert!(db.saved_state_get_raw("k").unwrap().is_none());
+        db.account_scoped()
+            .saved_state_set_raw("k", "3", &WallClock)
+            .unwrap();
+        // Reopened, nothing is restored.
+        drop((db, scoped, scoped_reader));
+        let db = Db::open(&dir.path().join("hocket.sqlite"), &backups).unwrap();
+        assert!(db.open_report().restore.is_none());
+    }
+
+    #[test]
+    fn session_state_moves_to_the_google_account() {
+        let db = Db::open_in_memory().unwrap();
+        let doc = serde_json::json!({ "scope": "ytm|anon", "items": [] }).to_string();
+        db.saved_state_set_raw("session:ytm|anon", &doc, &WallClock)
+            .unwrap();
+        for key in ["stash:ytm|anon", "position:ytm|anon", "connect:ytm|anon"] {
+            db.saved_state_set_raw(key, "{}", &WallClock).unwrap();
+        }
+        db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO album_resumes(scope, album_id, json) VALUES ('ytm|anon', 'a1', '{}')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        db.move_session_state("ytm|anon", "ytm|UCme", 1.0).unwrap();
+        let moved: serde_json::Value =
+            serde_json::from_str(&db.saved_state_get_raw("session:ytm|UCme").unwrap().unwrap())
+                .unwrap();
+        assert_eq!(moved["scope"], "ytm|UCme");
+        assert!(db.saved_state_get_raw("stash:ytm|UCme").unwrap().is_some());
+        assert!(db
+            .saved_state_get_raw("position:ytm|UCme")
+            .unwrap()
+            .is_some());
+        assert!(db
+            .saved_state_keys("")
+            .unwrap()
+            .iter()
+            .all(|k| !k.ends_with("ytm|anon")));
+        assert!(
+            db.saved_state_get_raw("connect:ytm|UCme")
+                .unwrap()
+                .is_none(),
+            "the old room's sync base stays behind"
+        );
+        let scopes: Vec<String> = db
+            .with_conn(|c| {
+                let mut st = c.prepare("SELECT scope FROM album_resumes")?;
+                let rows = st.query_map([], |r| r.get(0))?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .unwrap();
+        assert_eq!(scopes, vec!["ytm|UCme".to_string()]);
     }
 
     #[test]

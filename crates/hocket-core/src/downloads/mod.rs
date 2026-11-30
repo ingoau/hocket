@@ -430,9 +430,27 @@ impl CacheUse {
 #[derive(Clone)]
 pub struct Downloads {
     inner: Arc<Inner>,
+    /// `inner.db`, or pinned to an account epoch
+    /// ([`Downloads::in_account_epoch`]).
+    db: Db,
 }
 
 impl Downloads {
+    fn from_inner(inner: Arc<Inner>) -> Self {
+        let db = inner.db.clone();
+        Downloads { inner, db }
+    }
+
+    /// A handle for work off the actor's loop (a pin reconcile): once a
+    /// logout moves the account epoch past `epoch`, its database writes
+    /// fail ([`Db::account_scoped`]).
+    pub fn in_account_epoch(&self, epoch: u64) -> Downloads {
+        Downloads {
+            inner: self.inner.clone(),
+            db: self.inner.db.in_account_epoch(epoch),
+        }
+    }
+
     pub fn new(
         db: Db,
         clock: Arc<dyn Clock>,
@@ -456,31 +474,29 @@ impl Downloads {
         }
         let (gain_tx, gain_rx) = mpsc::channel();
         let (housework, housework_rx) = housework::Housework::new();
-        Downloads {
-            inner: Arc::new(Inner {
-                db,
-                clock,
-                storage,
-                data_dir: data_dir.to_path_buf(),
-                cache_dir: cache_dir.to_path_buf(),
-                platform,
-                cache_budget: RwLock::new(DEFAULT_CACHE_BUDGET),
-                cache_budget_auto: RwLock::new(true),
-                warn_threshold: RwLock::new(None),
-                policy: RwLock::new(TranscodingPolicy::default()),
-                provider_gain: RwLock::new(HashMap::new()),
-                network: RwLock::new(None),
-                prefetch_on_mobile_data: RwLock::new(false),
-                cache_use: parking_lot::Mutex::new(CacheUse::default()),
-                traffic: Traffic::default(),
-                traffic_saved: parking_lot::Mutex::new(None),
-                gain_scanner: RwLock::new(Arc::new(NativeGainScanner)),
-                gain_tx,
-                gain_queued: parking_lot::Mutex::new(HashSet::new()),
-                housework,
-                cache_total: parking_lot::Mutex::new(None),
-            }),
-        }
+        Downloads::from_inner(Arc::new(Inner {
+            db,
+            clock,
+            storage,
+            data_dir: data_dir.to_path_buf(),
+            cache_dir: cache_dir.to_path_buf(),
+            platform,
+            cache_budget: RwLock::new(DEFAULT_CACHE_BUDGET),
+            cache_budget_auto: RwLock::new(true),
+            warn_threshold: RwLock::new(None),
+            policy: RwLock::new(TranscodingPolicy::default()),
+            provider_gain: RwLock::new(HashMap::new()),
+            network: RwLock::new(None),
+            prefetch_on_mobile_data: RwLock::new(false),
+            cache_use: parking_lot::Mutex::new(CacheUse::default()),
+            traffic: Traffic::default(),
+            traffic_saved: parking_lot::Mutex::new(None),
+            gain_scanner: RwLock::new(Arc::new(NativeGainScanner)),
+            gain_tx,
+            gain_queued: parking_lot::Mutex::new(HashSet::new()),
+            housework,
+            cache_total: parking_lot::Mutex::new(None),
+        }))
         .spawn_gain_worker(gain_rx)
         .spawn_housework(housework_rx)
         .sweep_stream_cache()
@@ -512,7 +528,7 @@ impl Downloads {
                         .gain_queued
                         .lock()
                         .remove(&(server_id.clone(), track_id.clone()));
-                    Downloads { inner }.run_gain_scan(&server_id, &track_id);
+                    Downloads::from_inner(inner).run_gain_scan(&server_id, &track_id);
                 }
             })
         {
@@ -584,7 +600,7 @@ impl Downloads {
         if pin_path.is_some() {
             let _ = self.set_gain(server_id, track_id, Some(gain_db), Some(peak));
         } else {
-            let _ = self.inner.db.with_conn(|c| {
+            let _ = self.db.with_conn(|c| {
                 c.execute(
                     "UPDATE cache_entries SET gain_db = ?3, peak = ?4 WHERE server_id = ?1 AND track_id = ?2 AND path = ?5 AND complete = 1",
                     params![server_id, track_id, gain_db, peak, file.to_string_lossy().as_ref()],
@@ -681,7 +697,7 @@ impl Downloads {
 
     /// The file names `server_id`'s pin rows name.
     fn download_file_names(&self, server_id: &str) -> DbResult<HashSet<String>> {
-        let paths: Vec<String> = self.inner.db.with_conn(|c| {
+        let paths: Vec<String> = self.db.with_conn(|c| {
             let mut st = c.prepare_cached(
                 "SELECT path FROM pin_tracks WHERE server_id = ?1 AND path IS NOT NULL",
             )?;
@@ -711,7 +727,7 @@ impl Downloads {
     /// without a stored gain go back in; the worker's own skip checks make
     /// the extra entries cheap (server-tagged tracks are dropped there).
     fn schedule_catchup_scans(&self) {
-        let Ok(candidates) = self.inner.db.with_conn(|c| {
+        let Ok(candidates) = self.db.with_conn(|c| {
             let mut st = c.prepare_cached(
                 "SELECT server_id, track_id FROM pin_tracks WHERE state = 'done' AND gain_db IS NULL
                  UNION
@@ -729,7 +745,7 @@ impl Downloads {
     }
 
     pub fn db(&self) -> &Db {
-        &self.inner.db
+        &self.db
     }
 
     pub fn downloads_dir(&self, server_id: &str) -> PathBuf {
@@ -881,8 +897,7 @@ impl Downloads {
         if let PinTarget::Album { id } = target {
             // A catalogue album seen only in a list (search, an artist's
             // page) has no songs yet: a pin of it would download nothing.
-            if self.inner.db.album(id)?.is_none() && self.member_ids(server_id, target)?.is_empty()
-            {
+            if self.db.album(id)?.is_none() && self.member_ids(server_id, target)?.is_empty() {
                 return Err(DownloadError::UnknownAlbumTracks(label));
             }
         }
@@ -893,7 +908,7 @@ impl Downloads {
             None
         };
         let now = self.now();
-        self.inner.db.with_tx(|tx| {
+        self.db.with_tx(|tx| {
             tx.execute(
                 "INSERT INTO pins(server_id, target_kind, target_id, label, cover_art, created_at, transcoded, profile) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(server_id, target_kind, target_id) DO UPDATE SET label = excluded.label, cover_art = excluded.cover_art",
@@ -911,7 +926,7 @@ impl Downloads {
     pub fn unpin(&self, server_id: &str, target: &PinTarget) -> Result<usize, DownloadError> {
         let kind = kind_name(target);
         let id = target_id(target);
-        let orphans: Vec<(String, Option<String>)> = self.inner.db.with_tx(|tx| {
+        let orphans: Vec<(String, Option<String>)> = self.db.with_tx(|tx| {
             tx.execute("DELETE FROM pins WHERE server_id = ?1 AND target_kind = ?2 AND target_id = ?3", params![server_id, kind, id])?;
             // Another pin that merely *wants* one of these tracks inherits the
             // finished file instead of re-downloading it later (L3).
@@ -940,7 +955,7 @@ impl Downloads {
         // failed. The jobs' pending items are grouped once per (pin, track)
         // and joined to the rows, then the rows grouped per pin: a single
         // pass over each, whatever the number of pins or pending items.
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             let mut st = c.prepare_cached(
                 "WITH jt AS (
                      SELECT json_extract(j.payload, '$.target.type') AS kind, json_extract(j.payload, '$.target.data.id') AS tid, ji.item AS item,
@@ -992,7 +1007,7 @@ impl Downloads {
 
     /// The stored pin's `transcoded`, when `target` is pinned.
     fn pin_transcoded(&self, server_id: &str, target: &PinTarget) -> DbResult<Option<bool>> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT transcoded FROM pins WHERE server_id = ?1 AND target_kind = ?2 AND target_id = ?3",
                 params![server_id, kind_name(target), target_id(target)],
@@ -1004,7 +1019,7 @@ impl Downloads {
     }
 
     pub fn is_pinned(&self, server_id: &str, target: &PinTarget) -> DbResult<bool> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             let n: i64 = c.query_row(
                 "SELECT count(*) FROM pins WHERE server_id = ?1 AND target_kind = ?2 AND target_id = ?3",
                 params![server_id, kind_name(target), target_id(target)],
@@ -1022,7 +1037,7 @@ impl Downloads {
         server_id: &str,
         target: &PinTarget,
     ) -> Result<(String, Option<String>), DownloadError> {
-        let db = &self.inner.db;
+        let db = &self.db;
         Ok(match target {
             PinTarget::Track { id } => {
                 let t = match db.track_ref(&api::TrackRef::new(server_id, id.as_str()))? {
@@ -1067,7 +1082,7 @@ impl Downloads {
         Ok(match target {
             PinTarget::Track { id } => vec![id.clone()],
             PinTarget::Album { id } => {
-                let mirror = album_member_ids(&self.inner.db, server_id, Some(id))?
+                let mirror = album_member_ids(&self.db, server_id, Some(id))?
                     .remove(id)
                     .unwrap_or_default();
                 if mirror.is_empty() {
@@ -1078,7 +1093,7 @@ impl Downloads {
                     mirror
                 }
             }
-            PinTarget::Playlist { id } => self.inner.db.playlist_track_ids_on(id, server_id)?,
+            PinTarget::Playlist { id } => self.db.playlist_track_ids_on(id, server_id)?,
         })
     }
 
@@ -1089,7 +1104,7 @@ impl Downloads {
         let members = self.member_ids(server_id, target)?;
         let kind = kind_name(target);
         let id = target_id(target);
-        self.inner.db.with_tx(|tx| {
+        self.db.with_tx(|tx| {
             // Only for a pin that still exists (unpinned meanwhile, from
             // another thread: no rows that nothing owns).
             let mut st = tx.prepare_cached(
@@ -1130,7 +1145,7 @@ impl Downloads {
         transcode: bool,
         rows: &str,
     ) -> Result<Option<JobSpec>, DownloadError> {
-        let missing: Vec<(String, bool)> = self.inner.db.with_conn(|c| {
+        let missing: Vec<(String, bool)> = self.db.with_conn(|c| {
             let mut st = c.prepare_cached(&format!(
                 "SELECT track_id, state = 'done' FROM pin_tracks WHERE server_id = ?1 AND target_kind = ?2 AND target_id = ?3 AND {rows}
                  AND track_id NOT IN (
@@ -1176,7 +1191,7 @@ impl Downloads {
     pub fn replan_wanted(&self, server_id: &str) -> Result<Vec<JobSpec>, DownloadError> {
         let mut out = vec![];
         for pin in self.pins(server_id)? {
-            let unplanned: i64 = self.inner.db.with_conn(|c| {
+            let unplanned: i64 = self.db.with_conn(|c| {
                 Ok(c.query_row(
                     "SELECT count(*) FROM pin_tracks WHERE server_id = ?1 AND target_kind = ?2 AND target_id = ?3 AND state = 'wanted'
                      AND track_id NOT IN (
@@ -1220,7 +1235,7 @@ impl Downloads {
     /// "a retry can't fix it" marks start over, so the core's own retries
     /// try them again too.
     pub fn reset_failures(&self, server_id: &str, target: &PinTarget) -> DbResult<()> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             c.execute(
                 "UPDATE pin_tracks SET failures = 0, permanent = 0
                  WHERE server_id = ?1 AND (failures > 0 OR permanent != 0) AND track_id IN (
@@ -1243,7 +1258,7 @@ impl Downloads {
 
     /// Unfinished download jobs fetching for this pin.
     pub fn unfinished_jobs(&self, server_id: &str, target: &PinTarget) -> DbResult<Vec<String>> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             let mut st = c.prepare_cached(
                 "SELECT id FROM jobs WHERE kind = 'download' AND state IN ('queued','running','paused')
                  AND json_extract(payload, '$.serverId') = ?1
@@ -1271,16 +1286,16 @@ impl Downloads {
         // A playlist deleted (or unshared) on the server leaves the mirror,
         // and with it all its members. That is not "every song was removed":
         // keep the pin and its files, so what was downloaded stays playable.
-        if self.inner.db.playlist(playlist_id)?.is_none() {
+        if self.db.playlist(playlist_id)?.is_none() {
             return Ok(None);
         }
         let members = self.member_ids(server_id, &target)?;
-        let tracked: Vec<(String, Option<String>)> = self.inner.db.with_conn(|c| {
+        let tracked: Vec<(String, Option<String>)> = self.db.with_conn(|c| {
             let mut st = c.prepare_cached("SELECT track_id, path FROM pin_tracks WHERE server_id = ?1 AND target_kind = 'playlist' AND target_id = ?2")?;
             let rows = st.query_map(params![server_id, playlist_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })?;
-        let transcoded: bool = self.inner.db.with_conn(|c| {
+        let transcoded: bool = self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT transcoded FROM pins WHERE server_id = ?1 AND target_kind = 'playlist' AND target_id = ?2",
                 params![server_id, playlist_id],
@@ -1297,7 +1312,7 @@ impl Downloads {
             .collect();
         // One transaction for every song the playlist lost: the rows go, and
         // a file no other pin has finished is removed (off this thread).
-        let unneeded: Vec<(String, PathBuf)> = self.inner.db.with_tx(|tx| {
+        let unneeded: Vec<(String, PathBuf)> = self.db.with_tx(|tx| {
             let mut delete = tx.prepare_cached(
                 "DELETE FROM pin_tracks WHERE server_id = ?1 AND target_kind = 'playlist' AND target_id = ?2 AND track_id = ?3",
             )?;
@@ -1384,7 +1399,7 @@ impl Downloads {
     /// missing at once, nothing is dropped. Nothing either when the account's
     /// mirror is empty (being rebuilt, or the server's library missing).
     fn drop_vanished_tracks(&self, server_id: &str) -> Result<bool, DownloadError> {
-        let reader = self.inner.db.reader();
+        let reader = self.db.reader();
         let (have, total, gone): (i64, i64, Vec<String>) = reader.with_conn(|c| {
             let have = c.query_row(
                 "SELECT count(*) FROM tracks WHERE server_id = ?1",
@@ -1428,7 +1443,7 @@ impl Downloads {
         // the files go on the housework thread (which leaves any a pin
         // holds again by then).
         let (dropped, files): (Vec<String>, Vec<(String, PathBuf)>) =
-            self.inner.db.with_tx(|tx| {
+            self.db.with_tx(|tx| {
                 let missing: HashSet<&str> = vanished.iter().map(String::as_str).collect();
                 let counted: Vec<String> = {
                     let mut st = tx.prepare_cached(
@@ -1521,7 +1536,7 @@ impl Downloads {
         &self,
         server_id: &str,
     ) -> Result<HashMap<(String, String), Vec<String>>, DownloadError> {
-        let rows: Vec<(String, String, String)> = self.inner.db.with_tx(|tx| {
+        let rows: Vec<(String, String, String)> = self.db.with_tx(|tx| {
             tx.execute(
                 &format!(
                     "UPDATE pin_tracks AS pt SET source_tag = ({PIN_TAG_SQL}) FROM tracks t
@@ -1567,7 +1582,7 @@ impl Downloads {
         &self,
         server_id: &str,
     ) -> Result<(HashMap<String, Vec<String>>, bool), DownloadError> {
-        let reader = self.inner.db.reader();
+        let reader = self.db.reader();
         // (album, the mirror has it) per album pin, the pins' rows, and the
         // albums' songs: three reads, whatever the number of pins.
         type Rows = (
@@ -1641,7 +1656,7 @@ impl Downloads {
         if !dropped.is_empty() {
             // One transaction for every song the albums lost; a file no
             // other pin row uses goes on the housework thread.
-            let unneeded: Vec<(String, PathBuf)> = self.inner.db.with_tx(|tx| {
+            let unneeded: Vec<(String, PathBuf)> = self.db.with_tx(|tx| {
                 let mut delete = tx.prepare_cached(
                     "DELETE FROM pin_tracks WHERE server_id = ?1 AND target_kind = 'album' AND target_id = ?2 AND track_id = ?3",
                 )?;
@@ -1664,7 +1679,7 @@ impl Downloads {
             self.remove_files_later(server_id, unneeded);
         }
         if !added.is_empty() {
-            self.inner.db.with_tx(|tx| {
+            self.db.with_tx(|tx| {
                 let mut st = tx.prepare_cached(
                     "INSERT OR IGNORE INTO pin_tracks(server_id, target_kind, target_id, track_id, state)
                      SELECT ?1, 'album', ?2, ?3, 'wanted' WHERE EXISTS (SELECT 1 FROM pins WHERE server_id = ?1 AND target_kind = 'album' AND target_id = ?2)",
@@ -1692,7 +1707,7 @@ impl Downloads {
         gain_db: Option<f64>,
         peak: Option<f64>,
     ) -> DbResult<bool> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             Ok(c.execute(
                 "UPDATE pin_tracks SET gain_db = ?3, peak = ?4 WHERE server_id = ?1 AND track_id = ?2",
                 params![server_id, track_id, gain_db, peak],
@@ -1709,7 +1724,7 @@ impl Downloads {
         server_id: &str,
         track_id: &str,
     ) -> DbResult<Option<(f64, Option<f64>)>> {
-        let pin = self.inner.db.with_conn(|c| {
+        let pin = self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT gain_db, peak FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND gain_db IS NOT NULL LIMIT 1",
                 params![server_id, track_id],
@@ -1720,7 +1735,7 @@ impl Downloads {
         if pin.is_some() {
             return Ok(pin);
         }
-        let scanned = self.inner.db.with_conn(|c| {
+        let scanned = self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT gain_db, peak FROM cache_entries WHERE server_id = ?1 AND track_id = ?2 AND complete = 1 AND gain_db IS NOT NULL ORDER BY (profile = '') DESC, last_used_at DESC LIMIT 1",
                 params![server_id, track_id],
@@ -1755,7 +1770,7 @@ impl Downloads {
 
     /// The track's [`PIN_TAG_SQL`] tag, when the mirror has it with a size.
     fn pin_tag(&self, server_id: &str, track_id: &str) -> DbResult<Option<String>> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             Ok(c.query_row(
                 &format!("SELECT {PIN_TAG_SQL} FROM tracks t WHERE t.server_id = ?1 AND t.id = ?2 AND t.size_bytes IS NOT NULL"),
                 params![server_id, track_id],
@@ -1767,7 +1782,7 @@ impl Downloads {
 
     /// Path of a completed download for the track, if the file exists.
     pub fn downloaded_path(&self, server_id: &str, track_id: &str) -> DbResult<Option<PathBuf>> {
-        let p: Option<String> = self.inner.db.with_conn(|c| {
+        let p: Option<String> = self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT path FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND state = 'done' AND path IS NOT NULL LIMIT 1",
                 params![server_id, track_id],
@@ -1785,7 +1800,7 @@ impl Downloads {
     /// jobs for the pins that lost files. Run at startup and from hourly
     /// housekeeping.
     pub fn reconcile_downloads(&self) -> Result<(Vec<TrackKey>, Vec<JobSpec>), DownloadError> {
-        let done: Vec<(String, String, Option<String>, f64)> = self.inner.db.with_conn(|c| {
+        let done: Vec<(String, String, Option<String>, f64)> = self.db.with_conn(|c| {
             let mut st = c.prepare_cached(
                 "SELECT DISTINCT server_id, track_id, path, bytes FROM pin_tracks WHERE state = 'done'",
             )?;
@@ -1808,7 +1823,7 @@ impl Downloads {
         if lost.is_empty() {
             return Ok((vec![], vec![]));
         }
-        let (targets, lost) = self.inner.db.with_tx(|tx| {
+        let (targets, lost) = self.db.with_tx(|tx| {
             let mut targets: Vec<(String, String, String, bool)> = vec![];
             let mut reset = vec![];
             for (sid, tid, path) in lost {
@@ -1900,7 +1915,7 @@ impl Downloads {
                 none = code(OfflineState::None),
             );
             let args = std::iter::once(server_id).chain(chunk.iter().map(|id| id.as_ref()));
-            self.inner.db.with_conn(|c| {
+            self.db.with_conn(|c| {
                 c.prepare_cached(&sql)?
                     .execute(rusqlite::params_from_iter(args))?;
                 Ok(())
@@ -2041,7 +2056,7 @@ impl Downloads {
                     ),
                 };
                 let dest_str = dest.to_string_lossy();
-                let (kept, replaced) = self.inner.db.with_tx(|tx| {
+                let (kept, replaced) = self.db.with_tx(|tx| {
                     // A copy fetched again (the server's file changed) may
                     // have had another suffix: that file is nobody's now.
                     let replaced: Vec<String> = {
@@ -2222,7 +2237,7 @@ impl Downloads {
         error: &DownloadError,
         marked: i64,
     ) -> DbResult<()> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             c.execute(
                 "UPDATE pin_tracks SET refresh = 1, failures = failures + ?4, permanent = ?3
                  WHERE server_id = ?1 AND track_id = ?2 AND state = 'done' AND refresh = ?5",
@@ -2245,7 +2260,7 @@ impl Downloads {
         error: &DownloadError,
         rows: &str,
     ) -> DbResult<()> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             c.execute(
                 &format!(
                     "UPDATE pin_tracks SET state = 'failed', error = ?3, failures = failures + ?5, permanent = ?4 WHERE server_id = ?1 AND track_id = ?2 {rows}"
@@ -2346,7 +2361,7 @@ impl Downloads {
                 }
             }
             if moved {
-                self.inner.db.with_conn(|c| {
+                self.db.with_conn(|c| {
                     c.execute(
                         "DELETE FROM cache_entries WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3 AND path = ?4",
                         params![row.server_id, row.track_id, row.profile, row.path.to_string_lossy().as_ref()],
@@ -2381,7 +2396,7 @@ impl Downloads {
     /// was claimable (another fetch holds it, it is done, or it is no
     /// longer pinned).
     fn claim(&self, server_id: &str, track_id: &str) -> DbResult<Claim> {
-        self.inner.db.with_tx(|tx| {
+        self.db.with_tx(|tx| {
             if tx.execute(
                 "UPDATE pin_tracks SET state = 'downloading', error = NULL WHERE server_id = ?1 AND track_id = ?2 AND state IN ('wanted','failed')",
                 params![server_id, track_id],
@@ -2418,7 +2433,7 @@ impl Downloads {
     /// Give a claimed track back (the fetch stopped): another job may want
     /// it. A refresh's rows stay `done`, marked for the refresh.
     fn unclaim(&self, server_id: &str, track_id: &str) -> DbResult<()> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             c.execute(
                 "UPDATE pin_tracks SET state = 'wanted' WHERE server_id = ?1 AND track_id = ?2 AND state = 'downloading'",
                 params![server_id, track_id],
@@ -2522,7 +2537,7 @@ impl Downloads {
     /// The track's effective state across its pin rows (`downloading` wins
     /// over `done` over the rest) with the stored byte count.
     fn track_state(&self, server_id: &str, track_id: &str) -> DbResult<Option<(String, f64)>> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT CASE WHEN refresh = 2 THEN 'downloading' ELSE state END AS s, bytes FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2
                  ORDER BY CASE s WHEN 'downloading' THEN 0 WHEN 'done' THEN 1 ELSE 2 END LIMIT 1",
@@ -2607,7 +2622,7 @@ impl Downloads {
         let key = profile_key(profile);
         let new_path = path.to_string_lossy().into_owned();
         let tag = self.source_tag(server_id, track_id)?;
-        let old: Option<String> = self.inner.db.with_tx(|tx| {
+        let old: Option<String> = self.db.with_tx(|tx| {
             let old: Option<String> = tx
                 .query_row(
                     "SELECT path FROM cache_entries WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3",
@@ -2683,7 +2698,7 @@ impl Downloads {
     /// bumps [`Db::cache_generation`]; a merge adds its own difference, see
     /// [`note_cache_delta`](Self::note_cache_delta)).
     pub fn cache_bytes(&self) -> DbResult<f64> {
-        let db = &self.inner.db;
+        let db = &self.db;
         if let Some((gen, total)) = *self.inner.cache_total.lock() {
             if gen == db.cache_generation() {
                 return Ok(total);
@@ -2732,7 +2747,7 @@ impl Downloads {
     /// [`clear_stream_cache`](Self::clear_stream_cache), for one account's
     /// entries only (`Some`).
     fn clear_stream_cache_of(&self, server_id: Option<&str>) -> DbResult<usize> {
-        let entries: Vec<(String, String, String, String)> = self.inner.db.with_conn(|c| {
+        let entries: Vec<(String, String, String, String)> = self.db.with_conn(|c| {
             let mut st = c.prepare_cached(
                 "SELECT server_id, track_id, profile, path FROM cache_entries WHERE ?1 IS NULL OR server_id = ?1",
             )?;
@@ -2766,7 +2781,7 @@ impl Downloads {
                     continue;
                 }
             }
-            self.inner.db.with_conn(|c| {
+            self.db.with_conn(|c| {
                 c.execute(
                     "DELETE FROM cache_entries WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3",
                     params![sid, tid, prof],
@@ -2847,7 +2862,7 @@ impl Downloads {
             if let Err(e) = remove_if_exists(&d.path.to_string_lossy()) {
                 tracing::warn!(error = %e, "removing released cache file");
             }
-            let r = self.inner.db.with_conn(|c| {
+            let r = self.db.with_conn(|c| {
                 c.execute(
                     "DELETE FROM cache_entries WHERE server_id = ?1 AND track_id = ?2 AND profile = ?3 AND path = ?4",
                     params![d.server_id, d.track_id, d.profile, d.path.to_string_lossy().as_ref()],
@@ -2942,7 +2957,7 @@ impl Downloads {
         let summary = crate::subsonic::convert::summary_of(track);
         let gain_db = self.gain(sid, &track.id)?.unwrap_or(0.0);
         if let Some(p) = self.downloaded_path(sid, &track.id)? {
-            let ct = self.inner.db.with_conn(|c| {
+            let ct = self.db.with_conn(|c| {
                 Ok(c.query_row("SELECT content_type FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND state = 'done' LIMIT 1", params![sid, track.id], |r| r.get::<_, Option<String>>(0)).optional()?.flatten())
             })?;
             return Ok(MediaSource {
@@ -3128,7 +3143,7 @@ impl Downloads {
     // -- storage ------------------------------------------------------------
 
     pub fn downloads_bytes(&self) -> DbResult<f64> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT COALESCE(SUM(b), 0) FROM (SELECT MAX(bytes) AS b FROM pin_tracks WHERE state = 'done' GROUP BY server_id, track_id)",
                 [],

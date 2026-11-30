@@ -229,6 +229,9 @@ impl Caches {
         *image_bytes = None;
         *self.inner.kept_bytes.lock() = None;
         self.inner.image_missing.lock().clear();
+        // A fetch still running writes nothing (the account epoch moved
+        // on); asked again, a cover is fetched anew.
+        self.inner.image_inflight.lock().clear();
     }
 
     /// At start: image folders of accounts other than `keep` go.
@@ -324,9 +327,11 @@ impl Caches {
                     inflight.retain(|_, w| w.upgrade().is_some());
                     let caches = self.clone();
                     let k = key.clone();
+                    // Its row and file are the account's signed in now.
+                    let epoch = self.inner.db.account_epoch();
                     let f = async move {
                         let out = caches
-                            .fetch_artwork(provider.as_ref(), &k.1, k.2)
+                            .fetch_artwork(provider.as_ref(), &k.1, k.2, epoch)
                             .await
                             .map_err(Arc::new);
                         caches.inner.image_inflight.lock().remove(&k);
@@ -344,11 +349,15 @@ impl Caches {
         fetch.await.map_err(CacheError::Shared)
     }
 
+    /// Fetch one cover into the cache, for the account of `epoch`
+    /// ([`crate::db::Db::account_epoch`]): logged out meanwhile, the file
+    /// goes again and nothing is recorded.
     async fn fetch_artwork(
         &self,
         provider: &dyn Provider,
         image_id: &str,
         size: u32,
+        epoch: u64,
     ) -> Result<Option<PathBuf>, CacheError> {
         let server_id = provider.source();
         // Another fetch may have landed between the caller's look and now.
@@ -363,21 +372,31 @@ impl Caches {
         let out = match provider.download_image_to_file(url, &dest).await {
             Ok(o) => o,
             Err(SubsonicError::NotFound(_)) => {
-                self.inner.image_missing.lock().insert(missing);
+                if self.inner.db.account_epoch() == epoch {
+                    self.inner.image_missing.lock().insert(missing);
+                }
                 return Ok(None);
             }
             Err(e) => return Err(e.into()),
         };
         let now = self.now();
         let mut image_bytes = self.inner.image_bytes.lock();
-        self.inner.db.with_conn(|c| {
+        let recorded = self.inner.db.in_account_epoch(epoch).with_conn(|c| {
             c.execute(
                 "INSERT INTO image_cache(server_id, image_id, size, path, bytes, content_type, fetched_at, last_used_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
                  ON CONFLICT(server_id, image_id, size) DO UPDATE SET path = excluded.path, bytes = excluded.bytes, content_type = excluded.content_type, fetched_at = excluded.fetched_at, last_used_at = excluded.last_used_at",
                 params![server_id, image_id, size, dest.to_string_lossy().as_ref(), out.bytes as f64, out.content_type, now],
             )?;
             Ok(())
-        })?;
+        });
+        if let Err(crate::db::DbError::AccountChanged) = recorded {
+            // Logged out while it downloaded: the logout removed the
+            // images before this file landed, or removes it now.
+            drop(image_bytes);
+            let _ = std::fs::remove_file(&dest);
+            return Ok(None);
+        }
+        recorded?;
         // A row replaced counts twice: high, which is safe.
         if let Some(total) = image_bytes.as_mut() {
             *total += out.bytes as f64;
