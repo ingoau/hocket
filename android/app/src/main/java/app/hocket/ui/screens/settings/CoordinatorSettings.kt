@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -26,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -186,18 +188,36 @@ fun applyJoinLink(client: CoreClient, link: JoinLink) { client.dispatch(link.com
 
 /**
  * A join link opened from outside the app (the system camera, a shared link; [AppLinks.coordinator]):
- * applied once, then "Coordinator set" in [host] (or the sheet's that redirects snackbars).
+ * never switches coordinator without asking. "Use this coordinator?" names its address; Use applies
+ * it, then "Coordinator set" in [host] (or the sheet's that redirects snackbars). Cancel drops it.
  */
 @Composable
 fun CoordinatorLinkCollector(host: SnackbarHostState) {
     val client = LocalCoreClient.current
     val setText = stringResource(R.string.coordinator_join_set)
-    LaunchedEffect(client) {
-        AppLinks.coordinator.collect { link ->
-            if (link == null) return@collect
-            AppLinks.consumeCoordinator(link)
-            applyJoinLink(client, link)
-            (SnackbarRedirect.host ?: host).showSnackbar(setText)
-        }
+    val pending by AppLinks.coordinator.collectAsStateWithLifecycle()
+    // Set once the user answers, so the snackbar shows after the dialog closes.
+    var applied by remember { mutableStateOf<JoinLink?>(null) }
+    LaunchedEffect(applied) {
+        if (applied == null) return@LaunchedEffect
+        (SnackbarRedirect.host ?: host).showSnackbar(setText)
+        applied = null
     }
+    val link = pending ?: return
+    AlertDialog(
+        onDismissRequest = { AppLinks.consumeCoordinator(link) },
+        title = { Text(stringResource(R.string.coordinator_join_confirm_title)) },
+        text = { Text(stringResource(R.string.coordinator_join_confirm_body, link.url)) },
+        confirmButton = {
+            TextButton(onClick = {
+                AppLinks.consumeCoordinator(link)
+                applyJoinLink(client, link)
+                applied = link
+            }, modifier = Modifier.testTag("coordinator.joinConfirm")) { Text(stringResource(R.string.coordinator_join_confirm)) }
+        },
+        dismissButton = {
+            TextButton(onClick = { AppLinks.consumeCoordinator(link) }, modifier = Modifier.testTag("coordinator.joinCancel")) { Text(stringResource(android.R.string.cancel)) }
+        },
+        modifier = Modifier.testTag("coordinator.joinDialog"),
+    )
 }

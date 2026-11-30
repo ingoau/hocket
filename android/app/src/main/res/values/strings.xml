@@ -1236,6 +1236,9 @@
     <string name="coordinator_join_paste">Paste join link</string>
     <string name="coordinator_join_use">Use</string>
     <string name="coordinator_join_set">Coordinator set</string>
+    <string name="coordinator_join_confirm_title">Use this coordinator?</string>
+    <string name="coordinator_join_confirm_body">This device syncs through %1$s, with the join key from the link.</string>
+    <string name="coordinator_join_confirm">Use coordinator</string>
     <string name="coordinator_join_invalid">That isn\'t a Hocket join link. hocket-coordinator pair --url prints one, as a link and a QR code.</string>
     <string name="coordinator_scan_failed">The code scanner isn\'t available right now. Paste the join link instead.</string>
     <!-- Settings → Pebble watch (the Hocket watchapp, docs/pebble.md). -->

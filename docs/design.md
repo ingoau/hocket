@@ -204,7 +204,7 @@ The volume control always controls the speaker that's playing.
 
 > Figure: Any client can perform the coordinator role, so the hosted server is a headless build of code that already ships in the desktop app. mDNS covers the LAN; the remote case is a coordinator address, typed or set by a join link, with the last-known address tried first.
 
-The coordinator is a device setting, not part of the account: Settings → Connect → Coordinator holds its address (`SetCoordinatorUrl`) and its join key. A join link, `hocket://coordinator?url=…&key=…`, sets both (`SetCoordinatorJoin`); it can be pasted, opened from outside the app, or on the phone scanned as a QR code. The desktop asks before it applies a link opened from outside (a cold start from one asks once the app shows); Android applies it at once and says "Coordinator set". A different address forgets the key. Logout keeps both.
+The coordinator is a device setting, not part of the account: Settings → Connect → Coordinator holds its address (`SetCoordinatorUrl`) and its join key. A join link, `hocket://coordinator?url=…&key=…`, sets both (`SetCoordinatorJoin`); it can be pasted, opened from outside the app, or on the phone scanned as a QR code. Both apps ask "Use this coordinator?" before they apply a link opened from outside, naming its address (on the desktop a cold start from one asks once the app shows); links pasted or scanned in Settings apply at once. A different address forgets the key. Logout keeps both.
 
 
 ### Rooms and admission

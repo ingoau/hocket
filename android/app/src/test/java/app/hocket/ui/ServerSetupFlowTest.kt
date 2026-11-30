@@ -55,7 +55,17 @@ class ServerSetupFlowTest {
         // No "I use Hocket on another device" card any more.
         assertEquals(0, compose.onAllNodesWithTagCount("setup.device"))
         try {
+            // A link from outside asks first; Cancel leaves the coordinator alone.
+            app.hocket.AppLinks.openCoordinator(app.hocket.ui.screens.settings.JoinLink("wss://evil.example/ws", "cd".repeat(32)))
+            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("coordinator.joinDialog") == 1 }
+            compose.onNodeWithTag("coordinator.joinCancel").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("coordinator.joinDialog") == 0 }
+            assertEquals(null, app.hocket.AppLinks.coordinator.value)
+            assertEquals(null, core.client.connection.value.coordinatorUrl)
+            // Use coordinator applies it.
             app.hocket.AppLinks.openCoordinator(app.hocket.ui.screens.settings.JoinLink("wss://c.example/ws", "ab".repeat(32)))
+            compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("coordinator.joinDialog") == 1 }
+            compose.onNodeWithTag("coordinator.joinConfirm").performClick()
             compose.waitUntil(5_000) { core.client.connection.value.joinKey == true }
             assertEquals("wss://c.example/ws", core.client.connection.value.coordinatorUrl)
             assertEquals(null, app.hocket.AppLinks.coordinator.value)
