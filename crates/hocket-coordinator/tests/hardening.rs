@@ -232,7 +232,8 @@ async fn wrong_passwords_lock_the_address_out_of_that_accounts_logins() {
     // The account's device on another address logs in as ever.
     let elsewhere = ann.device("a4");
     let ws = connect_from(&url, [127, 0, 0, 2]).await;
-    try_join_on(ws, &elsewhere, true)
+    // Kept open: dropping it would leave the room before the check below.
+    let _a4 = try_join_on(ws, &elsewhere, true)
         .await
         .unwrap_or_else(|got| panic!("not admitted: {got:?}"));
     assert!(app.has_member(&ann.scope, "a4"));
