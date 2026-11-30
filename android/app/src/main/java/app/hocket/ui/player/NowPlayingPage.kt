@@ -203,7 +203,7 @@ internal fun FullPlayer(
     artworkScale: () -> Float,
     lyricsVisible: Boolean,
     onPreviewToggle: (Color) -> Unit,
-    /** The player is open and settled in artwork mode: the line being sung (`lyrics.playerLine`) ticks. */
+    /** The player shows (even part way, as it is swiped) in artwork mode: the line being sung (`lyrics.playerLine`) ticks. */
     lyricLineVisible: Boolean = false,
     immersive: ArtworkLayout? = null,
     carousel: SkipCarousel = remember { SkipCarousel() },
@@ -363,7 +363,7 @@ internal fun FullPlayer(
                 area = { ModeArea(mode, hero, lyricsVisible, queueModifier = if (folding) Modifier.nestedScroll(collapse.connection) else Modifier, queueDrawer = wide) },
                 title = { Box(pickHidden) { PlayerTitle(mode, hero, showRating, carousel, neighbours, thumbInRow = !artAbove, onInfo = { info = true }, onAddTo = { addTo = true }, shown = shown) } },
                 seek = { Box(pickHidden) { PlayerSeek(position, fold, shown) } },
-                above = { if (lyricLine) Box(pickHidden) { AboveTitleLine(lyricLineVisible, modeFraction) } },
+                above = { if (lyricLine) Box(pickHidden) { AboveTitleLine(lyricLineVisible, modeFraction, onOpen = { onMode(PlayerMode.Lyrics) }) } },
                 // Its room whenever the setting is on, with lyrics or not, so the artwork stays put from song to song.
                 aboveRoom = if (lyricLine) with(density) { LYRIC_LINE_ROOM.toDp() } else 0.dp,
                 transport = {
@@ -922,11 +922,13 @@ private fun PlayerSeek(position: () -> Long, fold: () -> Float = { 0f }, shown: 
 /**
  * The line being sung (`lyrics.playerLine`), centred just above the title in the band the layout
  * keeps for it; zero high, so nothing moves as lines come and go. Gone as the mode leaves the artwork.
+ * Tapping it opens the lyrics ([onOpen]).
  */
 @Composable
-private fun AboveTitleLine(visible: Boolean, modeFraction: () -> Float) {
+private fun AboveTitleLine(visible: Boolean, modeFraction: () -> Float, onOpen: () -> Unit) {
     PlayerLyricLine(
         visible = visible,
+        onClick = onOpen,
         textStyle = TextStyle(fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center),
         color = LocalContentColor.current,
         // A little into the title row's top margin: midway between a card's bottom edge and the title.
