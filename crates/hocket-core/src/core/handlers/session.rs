@@ -490,6 +490,7 @@ impl Actor {
             } => self.on_lease_changed(owns, detached, lease),
             Output::ConnectionChanged(state) => self.emit(Event::ConnectionChanged { state }),
             Output::DevicesChanged(devices) => self.emit_devices(devices),
+            Output::LoginRejected { message } => self.on_coordinator_login_rejected(message),
             Output::PickerChanged { open, targets } => {
                 self.picker_open = open;
                 self.picker_targets = targets.clone();
@@ -983,7 +984,8 @@ impl Actor {
         let source = crate::core::handlers::library::DbAutoplaySource {
             api,
             provider,
-            db: self.db.clone(),
+            // Logged out meanwhile: what it fetches writes nothing.
+            db: self.db.account_scoped(),
             server_id: seed_source,
             now: self.now(),
             filters: self.filters(),

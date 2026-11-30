@@ -34,9 +34,14 @@
 //!   but its own proof and challenge. It has
 //!   [`hocket_core::connect::room::UNADMITTED_TIMEOUT_MS`] to get there, and
 //!   one client address may have at most [`UNADMITTED_PER_ADDRESS`] sockets
-//!   waiting in a room. Wrong passwords lock an account's logins (never its
-//!   join key holders) out for a growing while
-//!   ([`admission::PingLimiter`]).
+//!   waiting in a room. Wrong passwords lock one address's logins of an
+//!   account (never its join key holders, nor its devices elsewhere) out
+//!   for a growing while, at most 15 minutes ([`admission::PingLimiter`]).
+//! - A client address is the socket's peer address. No forwarded header
+//!   (`X-Forwarded-For`, `Forwarded`) is trusted, so behind a reverse proxy
+//!   (traefik, say) every client is the proxy: the per-address limits are
+//!   then limits on everyone together, and wrong passwords lock an account
+//!   out wherever it logs in from.
 //! - A room is written to disk only once it has admitted a member; refused
 //!   sockets leave nothing behind, and a socket that never named a scope
 //!   never opens a room.
@@ -167,7 +172,11 @@ pub struct Args {
     pub data_dir: Option<PathBuf>,
     /// Admit Navidrome logins of this server (`https://music.example`): a
     /// device without the join key sends its Subsonic token and salt, and
-    /// the coordinator checks them with one `ping` to this server.
+    /// the coordinator checks them with one `ping` to this server. Five
+    /// wrong passwords from one client address in 10 minutes lock that
+    /// address's logins of the account out for 1 minute, doubling up to 15.
+    /// Behind a reverse proxy every client has the proxy's address (no
+    /// forwarded header is trusted), so the lockout covers all of them.
     #[arg(long, value_name = "URL")]
     pub navidrome_url: Option<String>,
     /// The coordinator's owner: an account whose devices get this
@@ -183,10 +192,12 @@ pub struct Args {
     /// Max concurrent WebSocket connections.
     #[arg(long, default_value_t = 4096)]
     pub max_connections: usize,
-    /// Max concurrent WebSocket connections per client address.
+    /// Max concurrent WebSocket connections per client address (the
+    /// socket's peer: behind a reverse proxy, the proxy, for everyone).
     #[arg(long, default_value_t = 32)]
     pub per_ip_connections: usize,
-    /// New WebSocket connections per minute per client address.
+    /// New WebSocket connections per minute per client address (the
+    /// socket's peer: behind a reverse proxy, the proxy, for everyone).
     #[arg(long, default_value_t = 60)]
     pub per_ip_rate: u32,
     /// Never keep reports (the owner's devices may save them with a
@@ -587,35 +598,56 @@ impl App {
 
     /// Check a joiner's credential for the room `scope`: it must be a login
     /// of `--navidrome-url` for this room ([`admission::NavidromeTarget::admits`]),
-    /// the account must not be locked out for wrong passwords
-    /// ([`admission::PingLimiter`]), and that server must accept it. The
-    /// credential is dropped after this one request. `Err`: the refusal the
-    /// device is shown.
-    async fn verify(&self, scope: &str, credential: Credential) -> Result<(), String> {
+    /// the account must not be locked out for wrong passwords from this
+    /// address `ip` ([`admission::PingLimiter`]), and that server must
+    /// accept it. The credential is dropped after this one request. `Err`:
+    /// the refusal the device is sent; [`RefuseReason::LoginRejected`] only
+    /// when the server said the password is wrong.
+    async fn verify(
+        &self,
+        scope: &str,
+        credential: Credential,
+        ip: IpAddr,
+    ) -> Result<(), (RefuseReason, String)> {
+        let unauthorised = |why: String| (RefuseReason::Unauthorised, why);
         let Some(target) = &self.navidrome else {
-            return Err("this coordinator doesn't check logins: scan its join link".into());
+            return Err(unauthorised(
+                "this coordinator doesn't check logins: scan its join link".into(),
+            ));
         };
         if let Err(why) = target.admits(scope, &credential.username) {
             warn!(scope, "login refused: {why}");
-            return Err(why);
+            return Err(unauthorised(why));
         }
         // One count per account, whatever spelling of the URL the scope uses.
         let account = target.scope_for(&credential.username);
-        if let Err(ms) = self.ping_limiter.lock().begin(&account, self.now_ms()) {
-            warn!(scope, "login refused: too many wrong passwords");
-            return Err(format!(
+        if let Err(ms) = self.ping_limiter.lock().begin(&account, ip, self.now_ms()) {
+            warn!(scope, %ip, "login refused: too many wrong passwords");
+            return Err(unauthorised(format!(
                 "too many wrong passwords for this account; try again in {} min",
                 ms.div_ceil(60_000)
-            ));
+            )));
         }
         self.verifications.fetch_add(1, Ordering::Relaxed);
-        let ok = admission::ping(&self.http, target, &credential).await;
-        self.ping_limiter.lock().finish(&account, ok, self.now_ms());
-        if ok {
-            Ok(())
-        } else {
-            info!(scope, "login rejected by the server");
-            Err("the server didn't accept this login".into())
+        let outcome = admission::ping(&self.http, target, &credential).await;
+        self.ping_limiter
+            .lock()
+            .finish(&account, ip, outcome, self.now_ms());
+        match outcome {
+            admission::PingOutcome::Accepted => Ok(()),
+            admission::PingOutcome::Rejected => {
+                info!(scope, "login rejected by the server");
+                Err((
+                    RefuseReason::LoginRejected,
+                    "the server didn't accept this username and password".into(),
+                ))
+            }
+            admission::PingOutcome::Unavailable => {
+                info!(scope, "login not checked: no answer from the server");
+                Err(unauthorised(
+                    "couldn't check this login with the server; trying again later".into(),
+                ))
+            }
         }
     }
 
@@ -1393,7 +1425,7 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>, ip: IpAddr) {
         }
         let to_verify = app.drive(&current_scope, RoomInput::Message(peer.clone(), msg));
         for (p, device_id, credential) in to_verify {
-            let verdict = app.verify(&current_scope, credential).await;
+            let verdict = app.verify(&current_scope, credential, ip).await;
             if verdict.is_ok() {
                 info!(scope = %current_scope, peer = %p, "login verified");
             }

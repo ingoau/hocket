@@ -33,6 +33,7 @@ import { loadAmll } from "./lib/amll";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ReportUploadBar } from "./components/ReportUploadBar";
 import { LoginBanner } from "./components/SignInAgain";
+import { whenJoinApplied } from "./store/join-applied";
 import { PageSwipe } from "./components/PageSwipe";
 import { useHeadphoneWatch } from "./lib/headphone-watch";
 
@@ -245,20 +246,6 @@ function confirmCoordinatorJoin(link: CoordinatorJoinLink) {
 
 /** How long a join link's confirmation waits for the core's ConnectionChanged before it gives up. */
 const JOIN_APPLY_WAIT_MS = 10_000;
-
-/**
- * Calls `applied` once, when a ConnectionChanged after now names `url` (as the core trims it) with a
- * join key. Returns the unsubscribe.
- */
-function whenJoinApplied(url: string, applied: () => void): () => void {
-  const want = url.trim();
-  const off = useApp.subscribe((s, prev) => {
-    if (s.connection === prev.connection || s.connection.coordinatorUrl !== want || !s.connection.joinKey) return;
-    off();
-    applied();
-  });
-  return off;
-}
 
 function useDeepLinks() {
   const navigate = useApp((s) => s.navigate);

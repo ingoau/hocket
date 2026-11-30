@@ -117,7 +117,8 @@ impl Actor {
             // Else dropped: the query fails, as the fetch did.
             return;
         }
-        let db = self.db.clone();
+        // Logged out while it runs: the answer writes nothing back.
+        let db = self.db.account_scoped();
         let clock = self.clock.clone();
         let fetch = self.net_fetches.join(&fetch_key, move || {
             async move { Self::fetch_catalogue(provider, db, clock, id, want, count).await }.boxed()

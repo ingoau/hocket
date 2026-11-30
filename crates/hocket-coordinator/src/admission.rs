@@ -12,18 +12,24 @@
 //!   is the operator's, never the client's) and admits the device to the
 //!   room of that login (`scope_key(navidrome-url, username)`). The
 //!   credential is used for that one request and dropped. Wrong passwords
-//!   are limited per account ([`PingLimiter`]): after
-//!   [`PING_FAILURES_ALLOWED`] in [`PING_FAILURE_WINDOW_MS`], logins of that
-//!   account are refused without a `ping` for a while that doubles each
-//!   time. Join key holders are never affected.
+//!   are limited per account and client address ([`PingLimiter`]): after
+//!   [`PING_FAILURES_ALLOWED`] in [`PING_FAILURE_WINDOW_MS`] from one
+//!   address, that address's logins of that account are refused without a
+//!   `ping` for a while that doubles each time, up to
+//!   [`PING_LOCKOUT_MAX_MS`]. The account's devices elsewhere, and join key
+//!   holders, are never affected. The address is the socket's peer: behind a
+//!   reverse proxy every client is the proxy's address (no forwarded header
+//!   is trusted), so there the limit is per account again.
 //!
 //! `--diagnostics-user` names accounts (a Navidrome username, or
 //! `ytm:<channelId>`) whose devices get this process's whole log in
 //! developer diagnostics.
 
-use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
+
+use hashlink::LinkedHashMap;
 
 use tracing::debug;
 
@@ -38,17 +44,23 @@ pub const VERIFY_BODY_CAP: usize = 64 * 1024;
 pub const JOIN_KEY_FILE: &str = "join-key";
 /// The longest scope a socket may name.
 pub const SCOPE_MAX: usize = 512;
-/// Failed `ping`s per account allowed within [`PING_FAILURE_WINDOW_MS`]
-/// before its logins are refused for a while.
+/// Wrong passwords per account and address allowed within
+/// [`PING_FAILURE_WINDOW_MS`] before that address's logins of the account
+/// are refused for a while.
 pub const PING_FAILURES_ALLOWED: usize = 5;
-/// The window failed `ping`s are counted over.
+/// The window wrong passwords are counted over.
 pub const PING_FAILURE_WINDOW_MS: u64 = 10 * 60_000;
-/// The first lockout; each one after it (until a quiet day) doubles.
-pub const PING_LOCKOUT_MS: u64 = 5 * 60_000;
+/// The first lockout; each one after it (until a quiet
+/// [`PING_QUIET_MS`]) doubles.
+pub const PING_LOCKOUT_MS: u64 = 60_000;
 /// The longest lockout.
-pub const PING_LOCKOUT_MAX_MS: u64 = 24 * 60 * 60_000;
-/// Accounts tracked at most; quiet ones are forgotten first.
-const PING_LIMITER_CAP: usize = 4096;
+pub const PING_LOCKOUT_MAX_MS: u64 = 15 * 60_000;
+/// Without a wrong password for this long, an account and address start
+/// over (and may be forgotten).
+pub const PING_QUIET_MS: u64 = 60 * 60_000;
+/// Accounts and addresses tracked at most; the one whose last wrong
+/// password is oldest goes first.
+pub const PING_LIMITER_CAP: usize = 4096;
 
 /// The join key in `dir`, made (owner-only) on first use.
 pub fn load_or_create_join_key(dir: &Path) -> anyhow::Result<JoinKey> {
@@ -139,72 +151,71 @@ pub fn split_scope(scope: &str) -> (&str, &str) {
     scope.rsplit_once('|').unwrap_or(("", scope))
 }
 
-/// Online password guessing through the coordinator: failed `ping`s are
-/// counted per room scope (one account), and an account with too many is
-/// locked out of login admission for a growing while. Checks in flight
-/// count as failures until they come back, so a burst of parallel sockets
-/// can't get past the limit. Times are epoch milliseconds.
+/// Online password guessing through the coordinator: wrong passwords (the
+/// server said so, [`PingOutcome::Rejected`]) are counted per room scope
+/// (one account) and client address, and an address with too many is
+/// locked out of that account's login admission for a growing while (at
+/// most [`PING_LOCKOUT_MAX_MS`]). Only answers count: checks in flight
+/// don't, so the account's own devices reconnecting together are never
+/// refused for it (a burst of guesses is bounded by the per-address
+/// connection limits instead). Logins that went through don't clear the
+/// count, so they hand a guesser on the same address no fresh allowance.
+///
+/// Only accounts and addresses with a recent wrong password are kept, at
+/// most [`PING_LIMITER_CAP`], in the order of their last one: the oldest
+/// goes first (O(1), no scan). Filling it with new names takes thousands of
+/// refused sockets, far more than the per-address rate allows within a
+/// lockout. Times are epoch milliseconds.
 #[derive(Debug, Default)]
 pub struct PingLimiter {
-    accounts: HashMap<String, PingFailures>,
+    entries: LinkedHashMap<(String, IpAddr), PingFailures>,
 }
 
 #[derive(Debug, Default)]
 struct PingFailures {
-    /// When the recent failures happened (within the window).
+    /// When the recent wrong passwords came (within the window).
     recent: Vec<u64>,
-    in_flight: usize,
-    /// Lockouts so far; forgotten after a quiet day.
+    /// Lockouts so far; forgotten after a quiet [`PING_QUIET_MS`].
     lockouts: u32,
     locked_until: u64,
     last_failure: u64,
 }
 
-impl PingFailures {
-    fn quiet(&self, now: u64) -> bool {
-        self.in_flight == 0
-            && now >= self.locked_until
-            && now.saturating_sub(self.last_failure) >= PING_LOCKOUT_MAX_MS
-    }
+/// What the server made of a login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PingOutcome {
+    Accepted,
+    /// Wrong username or password (Subsonic error 40).
+    Rejected,
+    /// No usable answer (unreachable, timed out, another error): says
+    /// nothing about the password, so it isn't counted.
+    Unavailable,
 }
 
 impl PingLimiter {
-    /// May a login of `scope` be checked now? `Err`: how long it stays
-    /// locked out (ms). On `Ok` the check counts as in flight until
-    /// [`PingLimiter::finish`].
-    pub fn begin(&mut self, scope: &str, now: u64) -> Result<(), u64> {
-        if self.accounts.len() >= PING_LIMITER_CAP && !self.accounts.contains_key(scope) {
-            self.accounts.retain(|_, f| !f.quiet(now));
+    /// May a login of `scope` from `ip` be checked now? `Err`: how long it
+    /// stays locked out (ms).
+    pub fn begin(&self, scope: &str, ip: IpAddr, now: u64) -> Result<(), u64> {
+        match self.entries.get(&(scope.to_string(), ip)) {
+            Some(f) if now < f.locked_until => Err(f.locked_until - now),
+            _ => Ok(()),
         }
-        let f = self.accounts.entry(scope.to_string()).or_default();
-        f.recent
-            .retain(|t| now.saturating_sub(*t) < PING_FAILURE_WINDOW_MS);
-        if now < f.locked_until {
-            return Err(f.locked_until - now);
-        }
-        if f.recent.len() + f.in_flight >= PING_FAILURES_ALLOWED {
-            // Too many already out: the next one would break the limit.
-            return Err(1_000);
-        }
-        f.in_flight += 1;
-        Ok(())
     }
 
     /// A check [`PingLimiter::begin`] allowed came back.
-    pub fn finish(&mut self, scope: &str, ok: bool, now: u64) {
-        let Some(f) = self.accounts.get_mut(scope) else {
-            return;
-        };
-        f.in_flight = f.in_flight.saturating_sub(1);
-        if ok {
-            // Doesn't clear the count: the account's own devices log in
-            // all the time, and each would hand a guesser a fresh allowance.
+    pub fn finish(&mut self, scope: &str, ip: IpAddr, outcome: PingOutcome, now: u64) {
+        if outcome != PingOutcome::Rejected {
             return;
         }
-        if now.saturating_sub(f.last_failure) >= PING_LOCKOUT_MAX_MS {
+        let key = (scope.to_string(), ip);
+        // Taken out and put back: the most recent failure goes last.
+        let mut f = self.entries.remove(&key).unwrap_or_default();
+        if now.saturating_sub(f.last_failure) >= PING_QUIET_MS {
             f.lockouts = 0;
         }
         f.last_failure = now;
+        f.recent
+            .retain(|t| now.saturating_sub(*t) < PING_FAILURE_WINDOW_MS);
         f.recent.push(now);
         if f.recent.len() >= PING_FAILURES_ALLOWED {
             let lockout = PING_LOCKOUT_MS
@@ -214,6 +225,25 @@ impl PingLimiter {
             f.locked_until = now + lockout;
             f.recent.clear();
         }
+        // Quiet ones at the front go; then the oldest, while it's full.
+        while self.entries.front().is_some_and(|(_, old)| {
+            now >= old.locked_until && now.saturating_sub(old.last_failure) >= PING_QUIET_MS
+        }) {
+            self.entries.pop_front();
+        }
+        while self.entries.len() >= PING_LIMITER_CAP {
+            self.entries.pop_front();
+        }
+        self.entries.insert(key, f);
+    }
+
+    /// Accounts and addresses tracked (tests).
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 }
 
@@ -352,7 +382,7 @@ pub async fn ping(
     client: &reqwest::Client,
     target: &NavidromeTarget,
     credential: &Credential,
-) -> bool {
+) -> PingOutcome {
     let params =
         credential.ping_params(&format!("hocket-coordinator/{}", env!("CARGO_PKG_VERSION")));
     let host = target.ping.host_str().unwrap_or("?").to_string();
@@ -361,17 +391,15 @@ pub async fn ping(
             let status = resp.status();
             match read_capped(resp, VERIFY_BODY_CAP).await {
                 Ok(body) => {
-                    let ok = serde_json::from_slice::<serde_json::Value>(&body)
-                        .map(|v| v["subsonic-response"]["status"].as_str() == Some("ok"))
-                        .unwrap_or(false);
-                    if !ok {
-                        debug!(%host, %status, "ping rejected");
+                    let outcome = ping_outcome(&body);
+                    if outcome != PingOutcome::Accepted {
+                        debug!(%host, %status, ?outcome, "ping not accepted");
                     }
-                    ok
+                    outcome
                 }
                 Err(e) => {
                     debug!(%host, error = %e, "ping response unusable");
-                    false
+                    PingOutcome::Unavailable
                 }
             }
         }
@@ -379,8 +407,22 @@ pub async fn ping(
             // Never the URL: reqwest's Display would print the query, and
             // the query is the credential.
             debug!(%host, error = %e.without_url(), "ping failed");
-            false
+            PingOutcome::Unavailable
         }
+    }
+}
+
+/// A `ping` answer: `ok`, or Subsonic error 40 (wrong username or
+/// password); anything else says nothing about the password.
+pub fn ping_outcome(body: &[u8]) -> PingOutcome {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return PingOutcome::Unavailable;
+    };
+    let r = &v["subsonic-response"];
+    match r["status"].as_str() {
+        Some("ok") => PingOutcome::Accepted,
+        Some("failed") if r["error"]["code"].as_u64() == Some(40) => PingOutcome::Rejected,
+        _ => PingOutcome::Unavailable,
     }
 }
 
@@ -466,47 +508,144 @@ mod tests {
         ));
     }
 
+    fn ip(n: u8) -> IpAddr {
+        IpAddr::from([192, 0, 2, n])
+    }
+
+    fn fail(l: &mut PingLimiter, s: &str, from: IpAddr, now: u64) {
+        l.begin(s, from, now).unwrap();
+        l.finish(s, from, PingOutcome::Rejected, now);
+    }
+
     #[test]
-    fn wrong_passwords_lock_an_account_out_for_a_growing_while() {
+    fn wrong_passwords_lock_one_address_out_for_a_growing_while() {
         let mut l = PingLimiter::default();
         let s = "https://m|ann";
         let mut now = 1_000_000;
         for _ in 0..PING_FAILURES_ALLOWED {
-            l.begin(s, now).unwrap();
-            l.finish(s, false, now);
+            fail(&mut l, s, ip(1), now);
             now += 1_000;
         }
-        // locked out, even with the right password; other accounts aren't
-        assert!(l.begin(s, now).is_err());
-        l.begin("https://m|bob", now).unwrap();
+        // locked out from there, even with the right password...
+        assert!(l.begin(s, ip(1), now).is_err());
+        // ...but the account's devices elsewhere, and other accounts, aren't
+        l.begin(s, ip(2), now).unwrap();
+        l.begin("https://m|bob", ip(1), now).unwrap();
         now += PING_LOCKOUT_MS;
         for _ in 0..PING_FAILURES_ALLOWED {
-            l.begin(s, now).unwrap();
-            l.finish(s, false, now);
+            fail(&mut l, s, ip(1), now);
         }
-        // the second lockout is twice as long
-        assert_eq!(l.begin(s, now), Err(2 * PING_LOCKOUT_MS));
-        now += 2 * PING_LOCKOUT_MS;
-        // a success doesn't count, nor clear the count; checks in flight
-        // count against it
-        l.begin(s, now).unwrap();
-        l.finish(s, false, now);
-        l.begin(s, now).unwrap();
-        l.finish(s, true, now);
-        for _ in 0..PING_FAILURES_ALLOWED - 1 {
-            l.begin(s, now).unwrap();
+        // the second lockout is twice as long...
+        assert_eq!(l.begin(s, ip(1), now), Err(2 * PING_LOCKOUT_MS));
+        // ...and none is ever longer than the cap
+        for _ in 0..10 {
+            now += PING_LOCKOUT_MAX_MS;
+            for _ in 0..PING_FAILURES_ALLOWED {
+                fail(&mut l, s, ip(1), now);
+            }
         }
-        assert!(l.begin(s, now).is_err());
+        assert_eq!(l.begin(s, ip(1), now), Err(PING_LOCKOUT_MAX_MS));
+        // a quiet while starts over
+        now += PING_QUIET_MS;
+        for _ in 0..PING_FAILURES_ALLOWED {
+            fail(&mut l, s, ip(1), now);
+        }
+        assert_eq!(l.begin(s, ip(1), now), Err(PING_LOCKOUT_MS));
         // failures age out of the window
         let mut l = PingLimiter::default();
         for i in 0..PING_FAILURES_ALLOWED as u64 - 1 {
-            l.begin(s, i).unwrap();
-            l.finish(s, false, i);
+            fail(&mut l, s, ip(1), i);
         }
         let later = PING_FAILURE_WINDOW_MS + 10;
-        l.begin(s, later).unwrap();
-        l.finish(s, false, later);
-        assert!(l.begin(s, later).is_ok());
+        fail(&mut l, s, ip(1), later);
+        assert!(l.begin(s, ip(1), later).is_ok());
+    }
+
+    #[test]
+    fn only_wrong_passwords_count_never_checks_in_flight() {
+        let mut l = PingLimiter::default();
+        let s = "https://m|ann";
+        let now = 1_000_000;
+        // Many of the account's devices reconnecting at once: all checked.
+        for _ in 0..4 * PING_FAILURES_ALLOWED {
+            l.begin(s, ip(1), now).unwrap();
+        }
+        // Their answers: accepted, or no answer from the server. Neither
+        // counts.
+        for _ in 0..2 * PING_FAILURES_ALLOWED {
+            l.finish(s, ip(1), PingOutcome::Accepted, now);
+            l.finish(s, ip(1), PingOutcome::Unavailable, now);
+        }
+        assert!(l.is_empty());
+        l.begin(s, ip(1), now).unwrap();
+        // A success doesn't clear the count of wrong ones either.
+        for _ in 0..PING_FAILURES_ALLOWED - 1 {
+            fail(&mut l, s, ip(1), now);
+        }
+        l.finish(s, ip(1), PingOutcome::Accepted, now);
+        fail(&mut l, s, ip(1), now);
+        assert!(l.begin(s, ip(1), now).is_err());
+    }
+
+    #[test]
+    fn the_limiter_keeps_a_bounded_number_oldest_failure_first() {
+        let mut l = PingLimiter::default();
+        let now = 1_000_000;
+        let target = "https://m|ann";
+        for _ in 0..PING_FAILURES_ALLOWED {
+            fail(&mut l, target, ip(1), now);
+        }
+        assert!(l.begin(target, ip(1), now).is_err());
+        // A flood of new names, each one wrong password: the map stays at
+        // the cap, and the oldest goes first.
+        for i in 0..PING_LIMITER_CAP - 1 {
+            fail(&mut l, &format!("https://m|u{i}"), ip(2), now + 1);
+        }
+        assert_eq!(l.len(), PING_LIMITER_CAP);
+        assert!(l.begin(target, ip(1), now + 1).is_err(), "still kept");
+        // A failure again (one checked before the lockout) moves it to the
+        // back...
+        l.finish(target, ip(1), PingOutcome::Rejected, now + 2);
+        for i in 0..PING_LIMITER_CAP - 1 {
+            fail(&mut l, &format!("https://m|v{i}"), ip(2), now + 3);
+        }
+        assert_eq!(l.len(), PING_LIMITER_CAP);
+        assert!(
+            l.begin(target, ip(1), now + 3).is_err(),
+            "recently failed: kept"
+        );
+        // ...and once it is the oldest, the next new one evicts it.
+        fail(&mut l, "https://m|w", ip(2), now + 4);
+        assert_eq!(l.len(), PING_LIMITER_CAP);
+        assert!(l.begin(target, ip(1), now + 4).is_ok());
+        // Quiet ones go once anything fails again.
+        let later = now + PING_QUIET_MS + 10;
+        fail(&mut l, "https://m|late", ip(3), later);
+        assert_eq!(l.len(), 1);
+    }
+
+    #[test]
+    fn only_error_40_is_a_wrong_password() {
+        let body = |v: serde_json::Value| serde_json::to_vec(&v).unwrap();
+        assert_eq!(
+            ping_outcome(&body(
+                serde_json::json!({"subsonic-response": {"status": "ok"}})
+            )),
+            PingOutcome::Accepted
+        );
+        assert_eq!(
+            ping_outcome(&body(serde_json::json!({"subsonic-response": {
+                "status": "failed", "error": {"code": 40, "message": "Wrong username or password"}
+            }}))),
+            PingOutcome::Rejected
+        );
+        assert_eq!(
+            ping_outcome(&body(serde_json::json!({"subsonic-response": {
+                "status": "failed", "error": {"code": 0, "message": "busy"}
+            }}))),
+            PingOutcome::Unavailable
+        );
+        assert_eq!(ping_outcome(b"<html>502</html>"), PingOutcome::Unavailable);
     }
 
     #[test]

@@ -2073,7 +2073,8 @@ impl Actor {
                     self.server_search_seq += 1;
                     let seq = self.server_search_seq;
                     let tx = self.tx.clone();
-                    let db = self.db.clone();
+                    // Logged out meanwhile: its results write nothing.
+                    let db = self.db.account_scoped();
                     let now = self.now();
                     let pending = (request_id.clone(), query.clone());
                     let task = self.spawn_abortable(async move {

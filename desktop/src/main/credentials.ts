@@ -2,8 +2,9 @@
 // auth needs it), so the platform stores an OS-encrypted blob and replays
 // SignIn on every start, for the one account the core says it is signed in to.
 // A SignIn's password is only stored once the core accepted it (see
-// `accountChanged`): a mistyped password, or a sign-in the core refused
-// ("log out first"), never reaches disk. See design.md "Server baseline → Auth".
+// `accountChanged`, and `ytmSignedIn` for YouTube Music's cookies): a
+// mistyped password, or a sign-in the core refused ("log out first"), never
+// reaches disk. See design.md "Server baseline → Auth".
 //
 // "OS-encrypted" has to mean it: on Linux, Electron's safeStorage reports
 // encryption as available even when it fell back to the `basic_text` backend
@@ -162,25 +163,41 @@ export class ServerCredentialStore {
   }
 
   /**
-   * The core reported its account (AccountChanged). A pending sign-in for it
-   * that the core has accepted is stored now: Navidrome once the account is
-   * reachable (the core checked the password), YouTube Music once the account
-   * is the one the sign-in names (Google, or anonymous). Then every other
-   * stored login is pruned, as `retainOnly`. True when a pending sign-in was
-   * accepted.
+   * The core reported its account (AccountChanged). A pending Navidrome
+   * sign-in for it is stored once the account is reachable (the core checked
+   * the password). YouTube Music's cookies wait for `ytmSignedIn`: an account
+   * update says nothing about them (signing in to the same Google account
+   * again changes nothing in it). Then every other stored login is pruned, as
+   * `retainOnly`. True when a pending sign-in was accepted.
    */
   accountChanged(account: AccountFacts | null | undefined): boolean {
     if (!account) return false;
     const key = ServerCredentialStore.keyFor(account);
     const p = this.pending.get(key);
     let accepted = false;
-    if (p && (p.kind === "ytm" ? account.kind === "youtubeMusic" && (p.password !== "") === (account.id !== YTM_ANON) : account.reachable)) {
+    if (p && p.kind !== "ytm" && account.reachable) {
       this.pending.delete(key);
       void this.remember(p.url, p.username, p.password, p.name, p.kind);
       accepted = true;
     }
     this.retainOnly(account);
     return accepted;
+  }
+
+  /**
+   * The core checked the YouTube Music sign-in it was sent and is signed in
+   * to `accountId` with it (YtmSignedIn, the answer tied to that sign-in). The
+   * pending cookies are stored when they are the ones for it: a Google
+   * sign-in for a channel, or none for anonymous use. True when stored.
+   */
+  ytmSignedIn(accountId: string): boolean {
+    const p = this.pending.get(YTM_KEY);
+    if (!p) return false;
+    this.pending.delete(YTM_KEY);
+    if ((p.password !== "") !== (accountId !== YTM_ANON)) return false;
+    void this.remember(p.url, p.username, p.password, p.name, p.kind);
+    this.retainOnly({ id: accountId, kind: "youtubeMusic" });
+    return true;
   }
 
   /**

@@ -66,6 +66,8 @@ export interface CoreState {
   lastError: { kind: string; message: string; detail?: string; at: number } | undefined;
   /** The last Google sign-in to YouTube Music that didn't go through (YtmSignInFailed): what to show where it waits. */
   ytmSignInFailed: { message: string; at: number } | undefined;
+  /** The last YouTube Music sign-in the core checked and took (YtmSignedIn): the answer tied to that sign-in. */
+  ytmSignedIn: { accountId: string; at: number } | undefined;
   /** Undo entry ids already announced with a toast (the core only emits UndoChanged for a fresh mutation). */
   announcedUndo: string[];
   /** Undo entry ids whose action replaced or cleared the queue: the only ones that get toasts. */
@@ -120,6 +122,7 @@ export const initialCoreState: CoreState = {
   lastServerSearch: undefined,
   lastError: undefined,
   ytmSignInFailed: undefined,
+  ytmSignedIn: undefined,
   exported: undefined,
   roomDiagnostics: undefined,
   reportUpload: undefined,
@@ -284,6 +287,8 @@ export function reduce(state: CoreState, e: Event): CoreState {
       return state;
     case "ytmSignInFailed":
       return { ...state, ytmSignInFailed: { message: e.data.message, at: Date.now() } };
+    case "ytmSignedIn":
+      return { ...state, ytmSignedIn: { accountId: e.data.account_id, at: Date.now() } };
     case "error":
       return { ...state, lastError: { kind: e.data.kind, message: e.data.message, detail: e.data.detail, at: Date.now() } };
     case "log":

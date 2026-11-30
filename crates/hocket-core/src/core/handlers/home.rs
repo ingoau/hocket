@@ -105,7 +105,9 @@ impl Actor {
                 let account = a.info.id.clone();
                 let cache = self.live_home.clone();
                 let fetching = self.live_home_fetching.clone();
-                let db = self.db.clone();
+                // Logged out while it runs: nothing of it is kept.
+                let epoch = self.db.account_epoch();
+                let db = self.db.in_account_epoch(epoch);
                 let tx = self.tx.clone();
                 self.rt.spawn(async move {
                     let got = p.home_shelves().await;
@@ -144,6 +146,9 @@ impl Actor {
                             playlists: s.playlists,
                             default_on: true,
                         });
+                    }
+                    if db.account_epoch() != epoch {
+                        return;
                     }
                     cache.lock().insert(account.clone(), (now, list));
                     let _ = tx.send(crate::core::ActorMsg::Internal(

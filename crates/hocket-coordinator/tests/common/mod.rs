@@ -145,7 +145,30 @@ pub fn login(server: &str, username: &str, password: &str, device_id: &str) -> M
 /// The handshake as `me`; `Ok` once welcomed, else what the coordinator
 /// said. A key holder checks the coordinator's proof.
 pub async fn try_join(url: &str, me: &Me, answers: bool) -> Result<Ws, Vec<Msg>> {
-    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    try_join_on(ws, me, answers).await
+}
+
+/// A socket to the coordinator at `url` (`ws://127.0.0.1:…`) from the
+/// loopback address `from` (any of 127.0.0.0/8): another client address.
+pub async fn connect_from(url: &str, from: [u8; 4]) -> Ws {
+    let host = url
+        .strip_prefix("ws://")
+        .and_then(|r| r.split('/').next())
+        .unwrap();
+    let addr: std::net::SocketAddr = host.parse().unwrap();
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(std::net::SocketAddr::from((from, 0))).unwrap();
+    let stream = socket.connect(addr).await.unwrap();
+    let (ws, _) =
+        tokio_tungstenite::client_async(url, tokio_tungstenite::MaybeTlsStream::Plain(stream))
+            .await
+            .unwrap();
+    ws
+}
+
+/// [`try_join`] on a socket already open.
+pub async fn try_join_on(mut ws: Ws, me: &Me, answers: bool) -> Result<Ws, Vec<Msg>> {
     let nonce = auth::new_nonce();
     ws.send(frame(Msg::Challenge {
         nonce: nonce.clone(),
@@ -267,8 +290,14 @@ pub async fn fake_navidrome(
                 let ok = q.get("u").map(String::as_str) == Some(username)
                     && q.get("t") == Some(&hocket_core::subsonic::auth::token(password, &salt))
                     && q.get("p").is_none();
-                let status = if ok { "ok" } else { "failed" };
-                axum::Json(serde_json::json!({ "subsonic-response": { "status": status } }))
+                axum::Json(if ok {
+                    serde_json::json!({ "subsonic-response": { "status": "ok" } })
+                } else {
+                    serde_json::json!({ "subsonic-response": {
+                        "status": "failed",
+                        "error": { "code": 40, "message": "Wrong username or password" }
+                    } })
+                })
             }
         }),
     );

@@ -1186,6 +1186,8 @@ export class FakeCore implements CoreHandle {
       this.account = ytmAccount(signedIn);
       this.persistState({ ytm: { signedIn } });
       this.emitAccount();
+      // Like the core: the answer tied to this sign-in, after its AccountChanged.
+      this.emit({ type: "ytmSignedIn", data: { account_id: this.account.id } });
     });
   }
 

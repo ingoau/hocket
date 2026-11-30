@@ -234,10 +234,9 @@ pub(crate) struct Actor {
     pub scope: Option<String>,
     /// The hosted coordinator's join key, with the address it is for.
     pub join_key: Option<crate::core::handlers::connect_auth::StoredJoinKey>,
-    /// The LAN key derived last: scope, SHA-256 of the password, key.
-    pub lan_psk_cache: Option<(String, [u8; 32], crate::connect::auth::Psk)>,
-    /// The LAN key being derived off the loop: scope, SHA-256 of the password.
-    pub lan_psk_pending: Option<(String, [u8; 32])>,
+    /// The Navidrome LAN key: the one derived for the account's scope and
+    /// password, and the derivation running off the loop.
+    pub lan_key: crate::core::handlers::connect_auth::LanKeyCache,
     pub queued_inputs: VecDeque<Input>,
     /// Effects the reducer reported for the local op being submitted.
     pub pending_effects: Option<Vec<crate::session::Effect>>,
@@ -601,8 +600,7 @@ impl Actor {
             engine: None,
             scope: None,
             join_key: None,
-            lan_psk_cache: None,
-            lan_psk_pending: None,
+            lan_key: Default::default(),
             queued_inputs: VecDeque::new(),
             pending_effects: None,
             last_doc: None,

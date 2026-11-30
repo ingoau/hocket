@@ -772,7 +772,8 @@ impl Actor {
         let source = DbAutoplaySource {
             api,
             provider,
-            db: self.db.clone(),
+            // Logged out meanwhile: what it fetches writes nothing.
+            db: self.db.account_scoped(),
             server_id: seed.source.clone(),
             now: self.now(),
             filters: self.filters(),
@@ -816,7 +817,8 @@ impl Actor {
                     && !self.server_unreachable(&sid)
                     && self.top_songs_refreshing.insert(id.clone())
                 {
-                    let caches = self.caches.clone();
+                    // Logged out meanwhile: the answer isn't kept.
+                    let caches = self.caches.account_scoped();
                     let tx = self.tx.clone();
                     let requested = cached.requested.max(count);
                     self.spawn(async move {
@@ -852,7 +854,8 @@ impl Actor {
             let _ = reply.send(QueryResult::TrackList(most_played(&self.db, &id, count)));
             return;
         };
-        let caches = self.caches.clone();
+        // Logged out meanwhile: the answer isn't kept.
+        let caches = self.caches.account_scoped();
         let artist_id = id.clone();
         let fetch = self.net_fetches.join(&fetch_key, move || {
             async move {
@@ -942,8 +945,9 @@ impl Actor {
             }
             return;
         };
-        let db = self.db.clone();
-        let caches = self.caches.clone();
+        // Logged out meanwhile: the answer isn't kept.
+        let db = self.db.account_scoped();
+        let caches = self.caches.account_scoped();
         let info_id = id.clone();
         let server_id = sid.clone();
         let fetch = self.net_fetches.join(&fetch_key, move || {

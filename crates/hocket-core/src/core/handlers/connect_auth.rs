@@ -22,6 +22,58 @@ pub const JOIN_KEY_STATE: &str = "connect.joinKey";
 /// coordinator over, then deleted.
 const OLD_IDENTITY_STATE: &str = "identity";
 
+/// The scope and SHA-256 of the password a LAN key is derived from.
+type LanKeyInputs = (String, [u8; 32]);
+
+/// The Navidrome LAN key ([`auth::derive_lan_key`]), derived off the loop
+/// once per scope and password: the key of the inputs it was last derived
+/// for, and the inputs of the derivation running. A result for inputs that
+/// are no longer the account's is dropped, so it never replaces the key of
+/// the current ones.
+#[derive(Default)]
+pub struct LanKeyCache {
+    key: Option<(LanKeyInputs, Psk)>,
+    pending: Option<LanKeyInputs>,
+}
+
+impl LanKeyCache {
+    /// The key for `inputs`, if it was derived.
+    fn get(&self, inputs: &LanKeyInputs) -> Option<Psk> {
+        self.key
+            .as_ref()
+            .filter(|(i, _)| i == inputs)
+            .map(|(_, k)| k.clone())
+    }
+
+    /// Whether to start deriving for `inputs` (it isn't running already);
+    /// it counts as running from now.
+    fn start(&mut self, inputs: &LanKeyInputs) -> bool {
+        if self.pending.as_ref() == Some(inputs) {
+            return false;
+        }
+        self.pending = Some(inputs.clone());
+        true
+    }
+
+    /// A derivation for `derived` came back while the account's inputs are
+    /// `current`: true when it is kept (they are the same).
+    fn finished(
+        &mut self,
+        derived: LanKeyInputs,
+        psk: Psk,
+        current: Option<&LanKeyInputs>,
+    ) -> bool {
+        if self.pending.as_ref() == Some(&derived) {
+            self.pending = None;
+        }
+        if current != Some(&derived) {
+            return false;
+        }
+        self.key = Some((derived, psk));
+        true
+    }
+}
+
 /// The join key and the coordinator address it was given for.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,20 +225,31 @@ impl Actor {
         }
     }
 
+    /// The scope and password hash the LAN key is derived from now: a
+    /// Navidrome account with its password, else `None`.
+    fn lan_key_inputs(&self) -> Option<(String, [u8; 32])> {
+        let account = self.account.as_ref()?;
+        if account.info.kind != AccountKind::Navidrome {
+            return None;
+        }
+        let password = account.password.as_ref()?;
+        Some((
+            account_scope(&account.info),
+            crate::connect::crypto::sha256(password.expose().as_bytes()),
+        ))
+    }
+
     /// [`auth::derive_lan_key`], once per scope and password. It takes a
     /// few hundred milliseconds, so it runs off the loop: until it is done
     /// this is `None` (no LAN room yet; the coordinator is unaffected), and
     /// [`Actor::on_lan_key_derived`] hands the engine the key.
     fn lan_psk_for(&mut self, scope: &str, password: &str) -> Option<Psk> {
         let pw = crate::connect::crypto::sha256(password.as_bytes());
-        if let Some((s, p, k)) = &self.lan_psk_cache {
-            if s == scope && *p == pw {
-                return Some(k.clone());
-            }
+        let inputs = (scope.to_string(), pw);
+        if let Some(k) = self.lan_key.get(&inputs) {
+            return Some(k);
         }
-        let wanted = (scope.to_string(), pw);
-        if self.lan_psk_pending.as_ref() != Some(&wanted) {
-            self.lan_psk_pending = Some(wanted);
+        if self.lan_key.start(&inputs) {
             let tx = self.tx.clone();
             let scope = scope.to_string();
             let password = password.to_string();
@@ -210,16 +273,50 @@ impl Actor {
         None
     }
 
-    /// `Internal::LanKeyDerived`: keep the key, and give it to the engine
-    /// if it is still the account's (the password may have changed since).
+    /// `Internal::LanKeyDerived`: kept, and given to the engine, only if it
+    /// is for the account's scope and password now (they may have changed
+    /// since, or the account gone).
     pub(crate) fn on_lan_key_derived(&mut self, scope: String, password_hash: [u8; 32], psk: Psk) {
-        if self.lan_psk_pending.as_ref() == Some(&(scope.clone(), password_hash)) {
-            self.lan_psk_pending = None;
+        let current = self.lan_key_inputs();
+        if !self
+            .lan_key
+            .finished((scope, password_hash), psk, current.as_ref())
+        {
+            return;
         }
-        self.lan_psk_cache = Some((scope, password_hash, psk));
         if self.engine.is_some() {
             let auth = self.connect_auth();
             self.engine_input(Input::SetAuth(auth));
+        }
+    }
+
+    /// The coordinator's Navidrome check said the account's password is
+    /// wrong ([`crate::connect::engine::Output::LoginRejected`]): told as a
+    /// wrong password is everywhere, so the platform drops the stored login
+    /// and asks to sign in again. The engine sends that login no more until
+    /// it changes or the server takes it again ([`Actor::login_accepted`]).
+    pub(crate) fn on_coordinator_login_rejected(&mut self, message: String) {
+        let Some(id) = self
+            .account
+            .as_ref()
+            .filter(|a| a.info.kind == AccountKind::Navidrome)
+            .map(|a| a.info.id.clone())
+        else {
+            return;
+        };
+        self.log("warn", format!("coordinator rejected the login: {message}"));
+        self.probe_failed(
+            &id,
+            ErrorKind::Auth,
+            format!("the coordinator's check: {message}"),
+        );
+    }
+
+    /// The server just accepted the account's password (a sign-in): a login
+    /// the coordinator rejected is tried again.
+    pub(crate) fn login_accepted(&mut self) {
+        if self.engine.is_some() {
+            self.engine_input(Input::RetryLogin);
         }
     }
 
@@ -325,6 +422,31 @@ mod tests {
             "wss://d.example/ws"
         ));
         assert!(!same_coordinator("wss://c.example/ws", "ws://c.example/ws"));
+    }
+
+    #[test]
+    fn a_late_lan_key_never_replaces_the_current_one() {
+        let a = ("https://m|ann".to_string(), [1u8; 32]);
+        let b = ("https://m|ann".to_string(), [2u8; 32]);
+        let mut c = LanKeyCache::default();
+        // Password A, then B before A's key is done: both derive.
+        assert!(c.start(&a));
+        assert!(!c.start(&a), "already running");
+        assert!(c.start(&b));
+        // B's key comes first and is kept.
+        assert!(c.finished(b.clone(), Psk::test("b"), Some(&b)));
+        assert_eq!(c.get(&b), Some(Psk::test("b")));
+        // A's comes late: dropped, B's stays.
+        assert!(!c.finished(a.clone(), Psk::test("a"), Some(&b)));
+        assert_eq!(c.get(&b), Some(Psk::test("b")));
+        assert_eq!(c.get(&a), None);
+        // Signed out meanwhile: nothing is kept either.
+        let mut c = LanKeyCache::default();
+        assert!(c.start(&a));
+        assert!(!c.finished(a.clone(), Psk::test("a"), None));
+        assert_eq!(c.get(&a), None);
+        // Asked again for A later, it derives again.
+        assert!(c.start(&a));
     }
 
     #[test]

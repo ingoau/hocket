@@ -12,7 +12,10 @@ use std::time::Duration;
 use futures::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
-use common::{exchange, fake_navidrome, frame, join, keyed, login, start, try_join, Login, Me};
+use common::{
+    connect_from, exchange, fake_navidrome, frame, join, keyed, login, start, try_join,
+    try_join_on, Login, Me,
+};
 use hocket_coordinator::{Args, MAX_FRAME_BYTES};
 use hocket_core::connect::auth::{self, JoinKey};
 use hocket_core::connect::wire::{Msg, RefuseReason};
@@ -24,6 +27,19 @@ fn replica_files(dir: &std::path::Path) -> usize {
         .map(|e| e.file_name().to_string_lossy().to_string())
         .filter(|n| n.ends_with(".json"))
         .count()
+}
+
+/// Refused as a wrong username or password (the client stops sending it).
+fn login_rejected(got: &[Msg]) -> bool {
+    got.iter().any(|m| {
+        matches!(
+            m,
+            Msg::Refuse {
+                reason: RefuseReason::LoginRejected,
+                ..
+            }
+        )
+    })
 }
 
 fn refused(got: &[Msg]) -> bool {
@@ -157,10 +173,10 @@ async fn a_navidrome_login_is_checked_with_one_ping_to_that_server() {
     let _ws = join(&url, &ann).await;
     assert!(app.has_member(&ann.scope, "a1"));
     assert_eq!(pings.load(Ordering::Relaxed), 1);
-    // A wrong password: refused.
+    // A wrong password: refused as one.
     let bad = login(&server, "ann", "guess", "a2");
     let got = try_join(&url, &bad, false).await.err().unwrap();
-    assert!(refused(&got), "{got:?}");
+    assert!(login_rejected(&got), "{got:?}");
     assert_eq!(pings.load(Ordering::Relaxed), 2);
     assert!(!app.has_member(&ann.scope, "a2"));
     // A good login for another room (bob's scope, ann's credential): refused
@@ -177,25 +193,29 @@ async fn a_navidrome_login_is_checked_with_one_ping_to_that_server() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn wrong_passwords_lock_the_account_out_of_login_admission() {
+async fn wrong_passwords_lock_the_address_out_of_that_accounts_logins() {
     let (server, pings) = fake_navidrome("ann", "secret").await;
     let mut args = Args::for_tests();
     args.navidrome_url = Some(server.clone());
     let (app, url, _stop) = start(args).await;
     for i in 0..hocket_coordinator::admission::PING_FAILURES_ALLOWED {
         let guess = login(&server, "ann", &format!("guess{i}"), "x");
-        assert!(refused(&try_join(&url, &guess, false).await.err().unwrap()));
+        assert!(login_rejected(
+            &try_join(&url, &guess, false).await.err().unwrap()
+        ));
     }
     let allowed = hocket_coordinator::admission::PING_FAILURES_ALLOWED as u64;
     assert_eq!(pings.load(Ordering::Relaxed), allowed);
-    // Now even the right password is refused, without a ping, whatever
-    // spelling of the server URL the scope uses.
+    // Now even the right password is refused from this address, without a
+    // ping, whatever spelling of the server URL the scope uses. Not as a
+    // wrong password: the device tries again later.
     let ann = login(&server, "ann", "secret", "a1");
     let got = try_join(&url, &ann, false).await.err().unwrap();
     assert!(
         got.iter().any(|m| matches!(m, Msg::Refuse { message, .. } if message.contains("too many wrong passwords"))),
         "{got:?}"
     );
+    assert!(!login_rejected(&got), "{got:?}");
     let mut respelled = ann.device("a2");
     respelled.scope = format!("{}|ann", server.replace("http://", "HTTP://"));
     assert!(refused(
@@ -204,9 +224,44 @@ async fn wrong_passwords_lock_the_account_out_of_login_admission() {
     assert_eq!(pings.load(Ordering::Relaxed), allowed);
     // Another account, and the join key, are unaffected.
     let bob = login(&server, "bob", "x", "b1");
-    assert!(refused(&try_join(&url, &bob, false).await.err().unwrap()));
+    assert!(login_rejected(
+        &try_join(&url, &bob, false).await.err().unwrap()
+    ));
     assert_eq!(pings.load(Ordering::Relaxed), allowed + 1);
     join(&url, &keyed(&app, &ann.scope, "a3")).await;
+    // The account's device on another address logs in as ever.
+    let elsewhere = ann.device("a4");
+    let ws = connect_from(&url, [127, 0, 0, 2]).await;
+    try_join_on(ws, &elsewhere, true)
+        .await
+        .unwrap_or_else(|got| panic!("not admitted: {got:?}"));
+    assert!(app.has_member(&ann.scope, "a4"));
+    assert_eq!(pings.load(Ordering::Relaxed), allowed + 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_devices_logging_in_at_once_are_all_checked() {
+    let (server, pings) = fake_navidrome("ann", "secret").await;
+    let mut args = Args::for_tests();
+    args.navidrome_url = Some(server.clone());
+    let (app, url, _stop) = start(args).await;
+    // More than the wrong passwords allowed, all in flight together from
+    // one address (within its unadmitted sockets): none is refused for the
+    // others still being checked.
+    let n = hocket_coordinator::admission::PING_FAILURES_ALLOWED + 2;
+    assert!(n <= hocket_coordinator::UNADMITTED_PER_ADDRESS);
+    let joins = (0..n).map(|i| {
+        let me = login(&server, "ann", "secret", &format!("d{i}"));
+        let url = url.clone();
+        async move { try_join(&url, &me, true).await }
+    });
+    let got = futures::future::join_all(joins).await;
+    assert!(got.iter().all(|r| r.is_ok()));
+    let ann = login(&server, "ann", "secret", "x");
+    for i in 0..n {
+        assert!(app.has_member(&ann.scope, &format!("d{i}")));
+    }
+    assert_eq!(pings.load(Ordering::Relaxed), n as u64);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -327,9 +382,13 @@ async fn a_login_is_refused_while_its_server_is_down() {
     args.navidrome_url = Some(server.clone());
     let (app, url, _stop) = start(args).await;
     let ann = login(&server, "ann", "secret", "a1");
-    let got = try_join(&url, &ann, false).await.err().unwrap();
-    assert!(refused(&got), "{got:?}");
-    assert_eq!(app.verification_count(), 1);
+    // Refused, but not as a wrong password (nothing is known of it), and
+    // not counted as one: tried again, it is checked again.
+    for i in 1..=hocket_coordinator::admission::PING_FAILURES_ALLOWED + 1 {
+        let got = try_join(&url, &ann, false).await.err().unwrap();
+        assert!(refused(&got) && !login_rejected(&got), "{got:?}");
+        assert_eq!(app.verification_count(), i as u64);
+    }
     // The join key still works with the server down.
     join(&url, &keyed(&app, &ann.scope, "a2")).await;
 }

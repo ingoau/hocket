@@ -7,7 +7,7 @@ import type { AccountInfo, Event } from "@core/api";
 import type { LoginProblem } from "@shared/bridge-types";
 import type { ServerCredentialStore } from "./credentials";
 
-type Store = Pick<ServerCredentialStore, "accountChanged" | "refused" | "loginFor">;
+type Store = Pick<ServerCredentialStore, "accountChanged" | "ytmSignedIn" | "refused" | "loginFor">;
 
 export interface LoginWatchOptions {
   /**
@@ -56,6 +56,11 @@ export class LoginWatch {
         if (this.account && id === this.account.id) this.set({ accountId: id, reason: "rejected" });
         return;
       }
+      case "ytmSignedIn":
+        // The core checked this YouTube Music sign-in: its cookies are stored, and the problem is over.
+        if (this.store.ytmSignedIn(event.data.account_id)) this.set(undefined);
+        this.check();
+        return;
       case "ytmSignInFailed":
         // A Google sign-in that didn't go through (refused cookies, another account): never stored.
         this.store.refused(undefined, this.account);

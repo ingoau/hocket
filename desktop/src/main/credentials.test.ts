@@ -48,9 +48,11 @@ describe("ServerCredentialStore", () => {
   it("keeps this device's YouTube Music sign-in under one key and replays it", async () => {
     const store = await open(dir);
     store.intercept(signInYtm("SAPISID=abc; SID=x"));
-    // Stored once the core names the Google account it signed in to.
+    // Stored once the core says it checked them and signed in to the Google account (YtmSignedIn),
+    // not on an account update.
     expect(store.accountChanged(anon)).toBe(false);
-    expect(store.accountChanged(ytm)).toBe(true);
+    expect(store.accountChanged(ytm)).toBe(false);
+    expect(store.ytmSignedIn("UCme")).toBe(true);
     await vi.waitFor(() => expect(existsSync(join(dir, "credentials.json"))).toBe(true));
     expect(onDisk(dir)[0]!.blob).toBe(b64("enc:SAPISID=abc; SID=x"));
     const again = await open(dir);
@@ -60,7 +62,31 @@ describe("ServerCredentialStore", () => {
     // Anonymous: replayed without cookies.
     again.intercept(signInYtm(undefined));
     again.accountChanged(anon);
+    expect(again.ytmSignedIn("ytm:anon")).toBe(true);
     await vi.waitFor(() => expect(again.replayFor(ytm)).toEqual([signInYtm(undefined)]));
+  });
+
+  it("signing in to the same Google account again stores the new cookies only once the core checked them", async () => {
+    const store = await open(dir);
+    await store.remember("https://music.youtube.com", "", "SID=old", undefined, "ytm");
+    store.replayFor(ytm);
+    store.intercept(signInYtm("SID=new"));
+    // Account updates while the check runs (or the Google window is open) store nothing.
+    expect(store.accountChanged(ytm)).toBe(false);
+    expect(store.accountChanged({ ...ytm, reachable: false })).toBe(false);
+    expect(store.replayFor(ytm)).toEqual([signInYtm("SID=old")]);
+    expect(store.ytmSignedIn("UCme")).toBe(true);
+    await vi.waitFor(() => expect(onDisk(dir)[0]!.blob).toBe(b64("enc:SID=new")));
+    expect(store.replayFor(ytm)).toEqual([signInYtm("SID=new")]);
+    // Refused (another account, cookies Google didn't take): dropped, the old ones stay.
+    store.intercept(signInYtm("SID=other"));
+    store.refused(undefined, ytm);
+    expect(store.ytmSignedIn("UCme")).toBe(false);
+    expect(store.replayFor(ytm)).toEqual([signInYtm("SID=new")]);
+    // Cookies the core signed in anonymously for instead (none of them counted): not stored.
+    store.intercept(signInYtm("SID=odd"));
+    expect(store.ytmSignedIn("ytm:anon")).toBe(false);
+    expect(store.replayFor(ytm)).toEqual([signInYtm("SID=new")]);
   });
 
   it("replays only the account the core reports and prunes the others it dropped", async () => {

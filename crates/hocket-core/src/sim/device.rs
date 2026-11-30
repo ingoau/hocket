@@ -591,6 +591,7 @@ impl SimDevice {
             }
             Output::ConnectionChanged(_)
             | Output::DevicesChanged(_)
+            | Output::LoginRejected { .. }
             | Output::TransportChanged { .. }
             | Output::SettingsMerged(_)
             | Output::UndoEntryReceived { .. }

@@ -94,6 +94,9 @@ impl Actor {
                 js_host,
                 None,
             );
+            self.emit(Event::YtmSignedIn {
+                account_id: ANON.into(),
+            });
             return;
         };
         // Check the session first: the account id is its channel id. The
@@ -154,7 +157,10 @@ impl Actor {
                 // Signed in from anonymous, the anonymous account goes. Its
                 // local saved list stays, and so do pins, the cache and
                 // queue items: they name the one `ytm` source.
-                self.install_youtube_music(channel, name, it, premium, js_host, cookies);
+                self.install_youtube_music(channel.clone(), name, it, premium, js_host, cookies);
+                self.emit(Event::YtmSignedIn {
+                    account_id: channel,
+                });
             }
             Err((ErrorKind::Auth, detail)) => {
                 // Expired cookies: the persisted account asks to sign in again.

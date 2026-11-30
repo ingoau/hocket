@@ -331,7 +331,7 @@ async function main(): Promise<void> {
       reportNetwork(net.isOnline(), true);
     }
     // A sign-in the core accepted is stored now, a refused one never; the rest of the stored logins go.
-    if (event.type === "accountChanged" || event.type === "error" || event.type === "ytmSignInExpired" || event.type === "ytmSignInFailed") void loginWatch.then((w) => w.onEvent(event));
+    if (event.type === "accountChanged" || event.type === "error" || event.type === "ytmSignInExpired" || event.type === "ytmSignInFailed" || event.type === "ytmSignedIn") void loginWatch.then((w) => w.onEvent(event));
     if (event.type === "settingChanged") applySettingsFromSnapshot([event.data.setting]);
   });
   let lastPlaying = false;

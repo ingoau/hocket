@@ -93,7 +93,10 @@ describe("LoginWatch", () => {
     w.onEvent(accountChanged(ytm));
     expect(w.current?.reason).toBe("rejected");
     store.intercept({ type: "signIn", data: { setup: { type: "youtubeMusic", data: { cookies: "SID=y", js_host: true } } } });
+    // Nor does one while the new sign-in is being checked: only the core's answer to it ends it.
     w.onEvent(accountChanged(ytm));
+    expect(w.current?.reason).toBe("rejected");
+    w.onEvent({ type: "ytmSignedIn", data: { account_id: ytm.id } });
     expect(w.current).toBeUndefined();
     w.onEvent({ type: "ytmSignInExpired", data: { account_id: ytm.id } });
     w.onEvent(accountChanged(undefined));

@@ -1612,6 +1612,8 @@ class FakeCore(
             caps, null, null, reachable = true)
         account = ytm
         emitAccount()
+        // Like the core: the answer tied to this sign-in, after its AccountChanged.
+        emit(Event.YtmSignedIn(EventYtmSignedInInner(ytm.id)))
     }
 
     private fun startSync(full: Boolean) {

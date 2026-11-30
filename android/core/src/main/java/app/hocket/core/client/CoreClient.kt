@@ -736,6 +736,8 @@ class CoreClient(
             // (and sends YtmSignInFailed when setup was waiting for it).
             is Event.YtmJsRequest, is Event.YtmSignInExpired -> Unit
             is Event.YtmSignInFailed -> _ytmSignInFailed.tryEmit(event.data.message)
+            // Setup here follows the account itself (AccountChanged).
+            is Event.YtmSignedIn -> Unit
         }
     }
 

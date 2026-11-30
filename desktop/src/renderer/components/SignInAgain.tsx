@@ -143,9 +143,12 @@ function YtmAgain({ anonymous, onDone }: { anonymous: boolean; onDone: () => voi
   const [opening, setOpening] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const outcome = useOutcome(sent);
-  // A Google sign-in that didn't go through (refused, another account) says so with its own event.
+  // Only the core's answer to this sign-in decides: YtmSignedIn once it checked these cookies and
+  // signed in with them, YtmSignInFailed when it didn't (refused, another account). An account
+  // update meanwhile (signing in to the same Google account again changes nothing in it) is not one.
   const failed = useApp((s) => (sent && s.ytmSignInFailed && s.ytmSignInFailed.at >= sent.at ? s.ytmSignInFailed.message : undefined));
-  const done = outcome.done && !failed;
+  const signedIn = useApp((s) => !!sent && !!s.ytmSignedIn && s.ytmSignedIn.at >= sent.at);
+  const done = signedIn && !failed;
   const error = failed ?? outcome.error;
   const busy = opening || (sent !== undefined && !done && !error);
   useEffect(() => {

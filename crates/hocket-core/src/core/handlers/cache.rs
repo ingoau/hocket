@@ -89,7 +89,8 @@ impl Actor {
         let Some(provider) = a.provider.clone() else {
             return;
         };
-        let caches = self.caches.clone();
+        // Logged out while they run: they write nothing more.
+        let caches = self.caches.account_scoped();
         self.spawn(async move {
             caches.keep_download_covers(provider.clone(), sizes).await;
             caches.keep_download_lyrics(provider).await;

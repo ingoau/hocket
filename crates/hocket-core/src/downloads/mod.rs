@@ -3596,7 +3596,12 @@ impl JobRunner for DownloadRunner {
     fn run(&self, ctx: JobContext) -> BoxFuture<'static, JobResult<()>> {
         let dl = self.downloads.clone();
         let provider = self.provider.clone();
-        let covers = self.covers.clone();
+        // Covers and lyrics are kept for the account this job runs for:
+        // a logout meanwhile stops their writes.
+        let covers = self
+            .covers
+            .as_ref()
+            .map(|(caches, sizes)| (caches.account_scoped(), *sizes));
         Box::pin(async move {
             let payload: DownloadJobPayload = serde_json::from_str(&ctx.payload)
                 .map_err(|e| JobError::Failed(format!("bad payload: {e}")))?;

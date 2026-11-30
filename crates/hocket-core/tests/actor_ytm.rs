@@ -680,3 +680,106 @@ async fn signing_in_from_anonymous_keeps_the_queue() {
         .unwrap()
         .is_some());
 }
+
+/// The InnerTube transport with one `browse` page (by its browse id) held
+/// until the test releases it.
+#[derive(Clone)]
+struct HeldBrowse {
+    inner: FakeYtmHttp,
+    browse_id: &'static str,
+    gate: Arc<tokio::sync::Semaphore>,
+    asked: Arc<std::sync::atomic::AtomicBool>,
+    answered: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl HeldBrowse {
+    fn new(browse_id: &'static str) -> HeldBrowse {
+        HeldBrowse {
+            inner: ytm(),
+            browse_id,
+            gate: Arc::new(tokio::sync::Semaphore::new(0)),
+            asked: Default::default(),
+            answered: Default::default(),
+        }
+    }
+
+    async fn wait(flag: &std::sync::atomic::AtomicBool) {
+        for _ in 0..500 {
+            if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("never happened");
+    }
+}
+
+impl hocket_core::ytm::http::YtmHttp for HeldBrowse {
+    fn send(
+        &self,
+        req: hocket_core::ytm::http::HttpRequest,
+    ) -> futures::future::BoxFuture<'static, Result<HttpResponse, String>> {
+        let held = endpoint(&req) == "browse"
+            && req
+                .body
+                .as_deref()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+                .is_some_and(|b| b["browseId"].as_str() == Some(self.browse_id));
+        if !held {
+            return self.inner.send(req);
+        }
+        let this = self.clone();
+        Box::pin(async move {
+            this.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _permit = this.gate.acquire().await;
+            let out = this.inner.send(req).await;
+            this.answered
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            out
+        })
+    }
+}
+
+fn catalogue_rows(t: &TestCore) -> i64 {
+    t.open_db()
+        .with_conn(|c| Ok(c.query_row("SELECT count(*) FROM catalogue", [], |r| r.get(0))?))
+        .unwrap()
+}
+
+/// A fetch the old account started answers after a logout: it writes
+/// nothing (an album page, and Home's shelves).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_catalogue_or_home_fetch_answered_after_a_logout_writes_nothing() {
+    for (browse_id, query) in [
+        (
+            "MPREb_K8qWMWVqXGi",
+            Query::Album {
+                id: "MPREb_K8qWMWVqXGi".into(),
+            },
+        ),
+        ("FEmusic_home", Query::HomeShelves),
+    ] {
+        let http = HeldBrowse::new(browse_id);
+        let t = TestCore::start_with_ytm(browse_id, navidrome(), Arc::new(http.clone())).await;
+        add_ytm(&t, None).await;
+        t.run_for(1_000.0).await;
+        assert_eq!(catalogue_rows(&t), 0, "{browse_id}: nothing kept yet");
+        let core = t.core.clone();
+        let asking = tokio::spawn(async move { core.query(query).await });
+        HeldBrowse::wait(&http.asked).await;
+        t.dispatch(Command::SignOut);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        t.run_for(500.0).await;
+        assert!(accounts(&t).await.is_empty());
+        http.gate.add_permits(1);
+        HeldBrowse::wait(&http.answered).await;
+        let _ = asking.await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        t.run_for(1_000.0).await;
+        assert_eq!(
+            catalogue_rows(&t),
+            0,
+            "{browse_id}: written after the logout"
+        );
+    }
+}

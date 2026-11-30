@@ -112,11 +112,11 @@ pub enum RoomInput {
     Message(PeerId, WireMessage),
     Disconnected(PeerId),
     /// The host's verdict on a [`RoomOutput::Verify`]: `Err` carries the
-    /// refusal the joiner is shown.
+    /// refusal the joiner is sent.
     Verified {
         peer: PeerId,
         device_id: DeviceId,
-        verdict: Result<(), String>,
+        verdict: Result<(), (RefuseReason, String)>,
     },
     Tick,
 }
@@ -1052,7 +1052,12 @@ impl Room {
     }
 
     /// The host checked a joiner's credential.
-    fn on_verified(&mut self, peer: &str, device_id: DeviceId, verdict: Result<(), String>) {
+    fn on_verified(
+        &mut self,
+        peer: &str,
+        device_id: DeviceId,
+        verdict: Result<(), (RefuseReason, String)>,
+    ) {
         let Some(u) = self
             .unknown
             .iter_mut()
@@ -1063,9 +1068,9 @@ impl Room {
         u.verifying = None;
         match verdict {
             Ok(()) => u.proven = Some(device_id),
-            Err(why) => {
-                tracing::info!(scope = %self.cfg.scope, peer, "credential rejected");
-                self.refuse(peer, RefuseReason::Unauthorised, &why);
+            Err((reason, why)) => {
+                tracing::info!(scope = %self.cfg.scope, peer, ?reason, "credential rejected");
+                self.refuse(peer, reason, &why);
             }
         }
     }
@@ -3163,9 +3168,15 @@ mod tests {
         let outs = r.handle(RoomInput::Verified {
             peer: "p3".into(),
             device_id: "c".into(),
-            verdict: Err("no".into()),
+            verdict: Err((RefuseReason::LoginRejected, "no".into())),
         });
-        assert!(matches!(sent(&outs, "p3")[0], Msg::Refuse { .. }));
+        assert!(matches!(
+            sent(&outs, "p3")[0],
+            Msg::Refuse {
+                reason: RefuseReason::LoginRejected,
+                ..
+            }
+        ));
         // admitted on the host's word
         challenge(&mut r, "p4");
         r.handle(RoomInput::Message("p4".into(), cred("d")));

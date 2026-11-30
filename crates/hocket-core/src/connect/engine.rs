@@ -280,7 +280,12 @@ pub enum Input {
     SetLanDiscovery(bool),
     /// The keys or the login changed (a join key set or forgotten, the
     /// password entered again): rooms that proved the old ones are left.
+    /// A login the coordinator rejected ([`Output::LoginRejected`]) stays
+    /// unused until it changes, or [`Input::RetryLogin`].
     SetAuth(ConnectAuth),
+    /// The account's server just accepted its password (signed in again):
+    /// a login the coordinator rejected is tried again.
+    RetryLogin,
     /// The `connect.allowInsecureCoordinator` setting changed.
     SetAllowInsecureCoordinator(bool),
     /// Battery saver `SlowSync`: ping and heartbeat every
@@ -516,6 +521,12 @@ pub enum Output {
         detached: bool,
     },
     ConnectionChanged(ConnectionState),
+    /// The coordinator's server said the login is wrong
+    /// ([`RefuseReason::LoginRejected`]): it isn't sent again until
+    /// [`Input::SetAuth`] brings another one, or [`Input::RetryLogin`].
+    LoginRejected {
+        message: String,
+    },
     DevicesChanged(Vec<DeviceInfo>),
     PickerChanged {
         open: bool,
@@ -804,6 +815,9 @@ pub struct Engine {
     last_error: Option<String>,
     coordinator_failures: u32,
     coordinator_retry_at: EpochMs,
+    /// The login the coordinator rejected, taken out of `cfg.auth` until a
+    /// [`Input::SetAuth`] brings another or [`Input::RetryLogin`].
+    rejected_login: Option<CoordinatorLogin>,
     /// Last `attempt_id` handed out with `Output::Connect`.
     connect_seq: u64,
 
@@ -984,6 +998,7 @@ impl Engine {
             last_reported_offset: None,
             last_error: None,
             coordinator_failures: 0,
+            rejected_login: None,
             coordinator_retry_at: 0.0,
             connect_seq: 0,
             lease: TransportLease::default(),
@@ -1435,6 +1450,7 @@ impl Engine {
                 self.reevaluate();
             }
             Input::SetAuth(auth) => self.on_set_auth(auth),
+            Input::RetryLogin => self.on_retry_login(),
             Input::SetAllowInsecureCoordinator(allow) => {
                 self.cfg.allow_insecure_coordinator = allow;
                 self.coordinator_failures = 0;
@@ -1907,7 +1923,10 @@ impl Engine {
                     let outs = self.room.handle(RoomInput::Verified {
                         peer,
                         device_id,
-                        verdict: Err("this room takes no logins".into()),
+                        verdict: Err((
+                            RefuseReason::Unauthorised,
+                            "this room takes no logins".into(),
+                        )),
                     });
                     self.process_room_outputs(outs);
                 }
@@ -2761,9 +2780,40 @@ impl Engine {
 
     // -- keys ---------------------------------------------------------------
 
+    /// [`Input::RetryLogin`]: the rejected login is used again.
+    fn on_retry_login(&mut self) {
+        let Some(login) = self.rejected_login.take() else {
+            return;
+        };
+        let auth = ConnectAuth {
+            login: Some(login),
+            ..self.cfg.auth.clone()
+        };
+        self.on_set_auth(auth);
+        self.reevaluate();
+    }
+
+    /// The coordinator's server rejected the login this device sent: it
+    /// goes out of use (the platform asks to sign in again).
+    fn on_login_rejected(&mut self, message: &str) {
+        let Some(login) = self.cfg.auth.login.take() else {
+            return;
+        };
+        self.rejected_login = Some(login);
+        self.out.push(Output::LoginRejected {
+            message: message.to_string(),
+        });
+    }
+
     /// New keys or login: rooms that proved the old ones are left (and the
     /// LAN room closes to everyone who proved the old key).
-    fn on_set_auth(&mut self, auth: ConnectAuth) {
+    fn on_set_auth(&mut self, mut auth: ConnectAuth) {
+        if auth.login.is_some() && auth.login == self.rejected_login {
+            // Still the login the coordinator rejected.
+            auth.login = None;
+        } else {
+            self.rejected_login = None;
+        }
         if auth == self.cfg.auth {
             return;
         }
@@ -3026,7 +3076,23 @@ impl Engine {
                     self.reject_lan_leader("it rejected our proof");
                     return;
                 }
-                let attempt_bump = if reason == RefuseReason::Unauthorised {
+                let on_coordinator = matches!(
+                    self.remote,
+                    Some(Remote {
+                        tier: ConnectionTier::Coordinator,
+                        ..
+                    })
+                );
+                if reason == RefuseReason::LoginRejected
+                    && on_coordinator
+                    && self.cfg.auth.coordinator_psk.is_none()
+                {
+                    self.on_login_rejected(&message);
+                }
+                let attempt_bump = if matches!(
+                    reason,
+                    RefuseReason::Unauthorised | RefuseReason::LoginRejected
+                ) {
                     4
                 } else {
                     0
@@ -10504,6 +10570,75 @@ mod tests {
         assert_eq!(c.token, crate::subsonic::auth::token("pw", &c.salt));
         assert!(matches!(w.get(1).map(|(_, m)| m), Some(Msg::Hello { .. })));
         assert!(!e.connection_state().join_key);
+    }
+
+    #[test]
+    fn a_login_the_coordinator_rejected_is_not_sent_again_until_it_changes() {
+        let (mut e, clock) = engine("a");
+        let only_login = |login: CoordinatorLogin| ConnectAuth {
+            lan_psk: None,
+            coordinator_psk: None,
+            login: Some(login),
+        };
+        e.cfg.auth = only_login(login());
+        answer_coordinator(&mut e, None);
+        let outs = e.handle(Input::WireIn {
+            peer: "up".into(),
+            msg: WireMessage::new(Msg::Refuse {
+                reason: RefuseReason::LoginRejected,
+                message: "wrong password".into(),
+            }),
+        });
+        assert!(
+            outs.iter().any(
+                |o| matches!(o, Output::LoginRejected { message } if message == "wrong password")
+            ),
+            "{outs:?}"
+        );
+        let dials = |outs: &[Output]| outs.iter().any(|o| matches!(o, Output::Connect { .. }));
+        // Not on a reconnect, later, or when the same login is set again.
+        let mut outs = e.handle(Input::ConnectCoordinator);
+        clock.0.fetch_add(10 * 60_000, Ordering::SeqCst);
+        outs.extend(e.handle(Input::Tick));
+        outs.extend(e.handle(Input::SetAuth(only_login(login()))));
+        outs.extend(e.handle(Input::Tick));
+        assert!(!dials(&outs), "{outs:?}");
+        // A new password is tried...
+        let other = CoordinatorLogin {
+            username: "ann".into(),
+            password: crate::api::Secret("new".into()),
+        };
+        let outs = e.handle(Input::SetAuth(only_login(other)));
+        assert!(dials(&outs), "{outs:?}");
+        // ...and so is the old one once signed in again.
+        let (mut e, _) = engine("a");
+        e.cfg.auth = only_login(login());
+        answer_coordinator(&mut e, None);
+        e.handle(Input::WireIn {
+            peer: "up".into(),
+            msg: WireMessage::new(Msg::Refuse {
+                reason: RefuseReason::LoginRejected,
+                message: "no".into(),
+            }),
+        });
+        let outs = e.handle(Input::RetryLogin);
+        assert!(dials(&outs), "{outs:?}");
+        // Other refusals (the server didn't answer, a lockout) keep the
+        // login, with the usual retry.
+        let (mut e, _) = engine("a");
+        e.cfg.auth = only_login(login());
+        answer_coordinator(&mut e, None);
+        let outs = e.handle(Input::WireIn {
+            peer: "up".into(),
+            msg: WireMessage::new(Msg::Refuse {
+                reason: RefuseReason::Unauthorised,
+                message: "couldn't check this login".into(),
+            }),
+        });
+        assert!(!outs
+            .iter()
+            .any(|o| matches!(o, Output::LoginRejected { .. })));
+        assert_eq!(e.cfg.auth.login, Some(login()));
     }
 
     #[test]

@@ -392,6 +392,16 @@ impl Outbox {
         Outbox { db, clock }
     }
 
+    /// The outbox for a flush of the account signed in now: after the next
+    /// logout it reads and writes nothing ([`Db::account_scoped`]), so a
+    /// write's answer never lands in the next account's mirror.
+    pub fn account_scoped(&self) -> Outbox {
+        Outbox {
+            db: self.db.account_scoped(),
+            clock: self.clock.clone(),
+        }
+    }
+
     pub fn db(&self) -> &Db {
         &self.db
     }
@@ -1586,7 +1596,7 @@ impl OutboxFlushRunner {
 
 impl JobRunner for OutboxFlushRunner {
     fn run(&self, ctx: JobContext) -> BoxFuture<'static, JobResult<()>> {
-        let outbox = self.outbox.clone();
+        let outbox = self.outbox.account_scoped();
         let provider = self.provider.clone();
         Box::pin(async move {
             let payload: FlushJobPayload = serde_json::from_str(&ctx.payload).unwrap_or_default();

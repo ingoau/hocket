@@ -160,7 +160,7 @@ async fn two_engines_hand_off_through_the_coordinator() {
     std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
     std::env::set_var("no_proxy", "127.0.0.1,localhost");
     let dir = tempfile::tempdir().unwrap();
-    let (server_url, _pings) = common::fake_navidrome("ann", "secret").await;
+    let (server_url, pings) = common::fake_navidrome("ann", "secret").await;
     let mut args = Args::for_tests();
     args.data_dir = Some(dir.path().to_path_buf());
     args.navidrome_url = Some(server_url.clone());
@@ -219,11 +219,33 @@ async fn two_engines_hand_off_through_the_coordinator() {
         }),
         ..phone.clone()
     };
-    let mut bad = Host::new("bad2", &scope, wrong, &ws_url);
+    let before = pings.load(std::sync::atomic::Ordering::Relaxed);
+    let mut bad = Host::new("bad2", &scope, wrong.clone(), &ws_url);
     bad.handle(Input::Tick).await;
     bad.run(1500).await;
     assert!(!bad.engine.is_connected());
     assert!(!app.has_member(&scope, "bad2"));
+    // Told it's a wrong password, it stops sending that login: not on a
+    // reconnect, nor when the same login is set again...
+    assert!(bad
+        .outputs
+        .iter()
+        .any(|o| matches!(o, Output::LoginRejected { .. })));
+    let pinged = |n: u64| pings.load(std::sync::atomic::Ordering::Relaxed) == before + n;
+    assert!(pinged(1));
+    bad.outputs.clear();
+    bad.handle(Input::SetAuth(wrong.clone())).await;
+    bad.handle(Input::ConnectCoordinator).await;
+    bad.run(1500).await;
+    assert!(pinged(1));
+    assert!(!bad
+        .outputs
+        .iter()
+        .any(|o| matches!(o, Output::Connect { .. })));
+    // ...until it is signed in again (or the login changes).
+    bad.handle(Input::RetryLogin).await;
+    bad.run(1500).await;
+    assert!(pinged(2));
 
     let mut a = Host::new("laptop", &scope, laptop, &ws_url);
     let mut b = Host::new("phone", &scope, phone, &ws_url);

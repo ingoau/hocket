@@ -428,6 +428,9 @@ pub enum RefuseReason {
     Full,
     ShuttingDown,
     Duplicate,
+    /// The account's server said the login (a Navidrome username and
+    /// password) is wrong: it isn't sent again until it changes.
+    LoginRejected,
 }
 
 #[typeshare]

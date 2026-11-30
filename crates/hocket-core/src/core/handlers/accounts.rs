@@ -353,7 +353,8 @@ impl Actor {
         state.info.reachable = reachable;
         state.provider = Some(provider);
         state.client = client;
-        if password.is_some() {
+        let password_checked = password.is_some();
+        if password_checked {
             state.password = password;
         }
         state.sync = sync.map(Arc::new);
@@ -379,6 +380,9 @@ impl Actor {
         self.account = Some(state);
         self.providers_changed();
         self.connect_auth_changed();
+        if password_checked {
+            self.login_accepted();
+        }
         self.emit_account();
         if self.started {
             self.register_job_runners();
@@ -432,6 +436,13 @@ impl Actor {
         // Work still running off the loop (a sync, artwork fetches, a pin
         // reconcile, the local saved list) writes nothing from here on.
         self.db.bump_account_epoch();
+        // Reads into the stream cache, and lyrics fetches, would cache the
+        // account's audio and lyrics: they stop before anything is wiped.
+        self.cancel_prefetch();
+        self.cancel_prime();
+        for (_, (_, _, task)) in self.lyrics_inflight.drain() {
+            task.abort();
+        }
         // Nothing of the account's keeps working: its jobs (syncs,
         // downloads, the outbox flush) stop and go, with their problems.
         if let Err(e) = self.jobs.forget_all() {
@@ -473,10 +484,6 @@ impl Actor {
 
     /// What the actor remembers of the account's data, gone with it.
     fn forget_account_memory(&mut self) {
-        // Lyrics fetches in flight would cache the account's lyrics.
-        for (_, (_, _, task)) in self.lyrics_inflight.drain() {
-            task.abort();
-        }
         self.undo.clear();
         self.live_home = Default::default();
         self.sync_progress = None;
@@ -640,7 +647,7 @@ impl Actor {
         }
     }
 
-    fn probe_failed(&mut self, account_id: &str, kind: ErrorKind, detail: String) {
+    pub(crate) fn probe_failed(&mut self, account_id: &str, kind: ErrorKind, detail: String) {
         let message = match kind {
             ErrorKind::Auth => "Wrong username or password",
             ErrorKind::Network => "Couldn't reach the server",
@@ -1154,7 +1161,7 @@ impl Actor {
             return;
         }
         self.flush_in_flight = true;
-        let outbox = self.outbox.clone();
+        let outbox = self.outbox.account_scoped();
         let tx = self.tx.clone();
         self.spawn(async move {
             let total = outbox.flush(provider.as_ref(), 100).await.ok();

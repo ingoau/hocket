@@ -4204,6 +4204,15 @@ pub enum Event {
     YtmSignInFailed {
         message: String,
     },
+    /// A `SignIn` to YouTube Music went through: the core checked these
+    /// cookies (or none, anonymous) and is signed in to `account_id` with
+    /// them, after its `AccountChanged`. The one answer tied to that
+    /// sign-in (a re-sign-in to the same account changes nothing else
+    /// visible): platforms store the cookies, and setup stops waiting, on
+    /// this; on `YtmSignInFailed` they drop them.
+    YtmSignedIn {
+        account_id: AccountId,
+    },
     SyncProgress {
         progress: SyncProgress,
     },
