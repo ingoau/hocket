@@ -1,5 +1,5 @@
-//! YouTube Music analysis on the coordinator (docs/providers.md, Phase 4
-//! follow-up): misses are queued by video id, the worker resolves its own
+//! YouTube Music analysis on the coordinator (docs/providers.md →
+//! *The coordinator's YouTube Music analysis*): misses are queued by video id, the worker resolves its own
 //! googlevideo URL (never a device's), analyses itag 140 and stores the
 //! record under `AnalysisKey::ytm`; `--analysis-ytm-cookies` signs it in.
 //! InnerTube and googlevideo are a fake transport answering from recorded

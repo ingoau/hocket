@@ -41,7 +41,7 @@ const NETWORK_JOB_KINDS: [JobKind; 7] = [
     JobKind::LyricsPrefetch,
 ];
 
-/// Deterministic server id from the identity the device authenticated with.
+/// Deterministic server id from the login (server URL and user) the device authenticated with.
 pub fn server_id_for(url: &str, username: &str) -> String {
     crate::connect::wire::account_id_for_scope(&scope_key(url, username))
 }
@@ -1094,8 +1094,8 @@ impl Actor {
     // -- outbox -----------------------------------------------------------------------
 
     /// Flush the outbox now (bounded to one in flight); pending entries are
-    /// retried from the tick. Each account's entries go to its provider; an
-    /// account that is offline keeps its entries for a later flush.
+    /// retried from the tick. Entries go to the account's provider; while it
+    /// is offline they wait for a later flush.
     pub(crate) fn schedule_flush(&mut self) {
         if self.flush_in_flight {
             return;

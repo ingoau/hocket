@@ -15,8 +15,8 @@ pub(crate) struct AccountState {
     pub provider: Option<Arc<dyn Provider>>,
     /// The concrete Subsonic client, for the capability probe.
     pub client: Option<Arc<Client>>,
-    /// The password the platform supplied (kept in memory only, for
-    /// credential sync).
+    /// The password the platform supplied (kept in memory only: the LAN
+    /// room key and the coordinator login are derived from it).
     pub password: Option<crate::api::Secret>,
     pub sync: Option<Arc<LibrarySync>>,
     pub probing: bool,

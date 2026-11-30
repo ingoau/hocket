@@ -58,7 +58,7 @@ export function useResolvedPins(kind?: PinKind): ResolvedPin[] | undefined {
   return resolved;
 }
 
-/** A song pin's reference: its `source` (the account), else the first account's. */
+/** A song pin's reference: its `source`, else the account's. */
 function pinTrack(p: LibraryPin): TrackRef {
   const source = typeof p.source === "string" ? p.source : (useApp.getState().account?.id ?? "");
   return { source, id: p.id };

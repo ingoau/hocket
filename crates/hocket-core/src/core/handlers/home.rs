@@ -1,12 +1,11 @@
-//! Home's shelves (`docs/providers.md`, Phase 3): each provider supplies
+//! Home's shelves (`docs/providers.md` → *The provider layer*): each provider supplies
 //! some, and Hocket adds its own Continue listening. Home's section list
 //! (`home.sections`, synced) orders and hides them by id.
 //!
 //! An account the core mirrors (Navidrome) gets its shelves from the mirror,
 //! so Home never waits on the network: Recently added, Most played and
 //! Recently played, the lists Home showed before providers. A provider
-//! without a mirror answers `Provider::home_shelves` live (YouTube Music,
-//! Phase 4).
+//! without a mirror answers `Provider::home_shelves` live (YouTube Music).
 
 use crate::api::{Album, AlbumResumePoint, HomeShelf, HomeShelfKind, SortOrder};
 use crate::core::actor::Actor;

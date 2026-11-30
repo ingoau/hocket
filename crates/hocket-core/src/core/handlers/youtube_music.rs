@@ -1,5 +1,5 @@
 //! YouTube Music accounts: anonymous or signed in on this device
-//! (`docs/providers.md`, Phase 4), and the bridge to the platform's JS host.
+//! (`docs/providers.md` → *Accounts*), and the bridge to the platform's JS host.
 
 use std::sync::Arc;
 

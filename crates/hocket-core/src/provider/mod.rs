@@ -1,5 +1,5 @@
 //! Music providers: the source-neutral seam between the core and a music
-//! service (`docs/providers.md`, Phase 1).
+//! service (`docs/providers.md` → *The provider layer*).
 //!
 //! A [`Provider`] serves one account. It answers in the core's own types
 //! (`api::Track`, `api::Album`…), resolves a track to a [`ResolvedStream`],

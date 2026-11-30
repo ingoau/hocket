@@ -478,7 +478,7 @@ class PebbleBridge(
             "devices" -> playOn(item)
             "queues" -> savedQueueId(item)?.let { dispatch(Command.RestoreSavedQueue(CommandRestoreSavedQueueInner(it))) }
             "snooze" -> snooze(item)
-            // Each list names its own account: an album, playlist or artist is played from the one it is in.
+            // Each list names its item's source: an album, playlist or artist is played from its own `serverId`.
             "album" -> album(id)?.let { a -> playIn(Commands.albumContext(a.serverId, a.id, a.name), item) }
             "playlist" -> playlist(id)?.let { p -> playIn(Commands.playlistContext(p.serverId, p.id, p.name), item) }
             "artist" -> artist(id)?.let { a -> playIn(Commands.artistContext(a.serverId, a.id, a.name), item) }
@@ -518,10 +518,10 @@ class PebbleBridge(
         return TrackRef(source, id)
     }
 
-    /** A pinned download's song: pins name the id only, so the first account's, as the phone's pins do. */
+    /** A pinned download's song: pins name the id only, so the account's, as the phone's pins do. */
     private fun defaultSource(): String = account?.source ?: serverId().orEmpty()
 
-    /** The songs a held row stands for (Play next / Add to queue), each in its own account. */
+    /** The songs a held row stands for (Play next / Add to queue), each from its own source. */
     private suspend fun trackRefs(rawPath: String, item: String): List<TrackRef> {
         if (item.startsWith("track:")) return listOfNotNull(trackRef(item))
         if (item.startsWith("album:")) return albumTracks(item.removePrefix("album:")).map { TrackRef(it.serverId, it.id) }

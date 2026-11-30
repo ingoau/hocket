@@ -1617,6 +1617,6 @@
         <item quantity="one">Playing %d song next</item>
         <item quantity="other">Playing %d songs next</item>
     </plurals>
-    <!-- Several accounts (docs/providers.md, Phase 3) -->
+    <!-- Home shelves the core supplies (docs/providers.md) -->
     <string name="home_section_shelf_desc">A shelf from your music service</string>
 </resources>

@@ -1,7 +1,7 @@
 // Setup: the entire first screen, nothing else. "Where's your music?" offers a
 // card per source: one Navidrome server, or YouTube Music (signed in with Google,
 // or without an account). The install keeps that
-// one source until Settings → Accounts logs out. The Navidrome card's form takes
+// one source until Settings → Account logs out. The Navidrome card's form takes
 // the server's address, then username and password. Once the source answers, the
 // card turns into what was found (the Navidrome version, who is signed in where,
 // which features it offers) while the first library sync runs, then the app.

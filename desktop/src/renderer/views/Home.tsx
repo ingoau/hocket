@@ -60,7 +60,7 @@ interface Item {
  */
 export function Home() {
   const stored = useJsonSetting(HOME_SECTIONS_KEY);
-  // The core's shelves (each account's and Continue listening) are sections too.
+  // The core's shelves (the account's and Continue listening) are sections too.
   const shelves = useQuery(() => ({ type: "homeShelves" }), "homeShelves", []).data;
   const prefs = useMemo(() => {
     setShelves(shelves ?? []);

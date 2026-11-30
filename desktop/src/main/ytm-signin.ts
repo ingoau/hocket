@@ -1,4 +1,4 @@
-// YouTube Music sign-in (docs/providers.md, Phase 4): a BrowserWindow on
+// YouTube Music sign-in (docs/providers.md → *Accounts*): a BrowserWindow on
 // Google's sign-in page with an in-memory session of its own, closed once it
 // lands on music.youtube.com signed in. Its cookies for music.youtube.com
 // become the account's `Cookie:` header, which the core keeps in memory and

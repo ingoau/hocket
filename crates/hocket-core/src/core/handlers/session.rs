@@ -1151,8 +1151,8 @@ impl Actor {
     // -- public queue commands ----------------------------------------------------
 
     pub(crate) fn play_context(&mut self, mut args: PlayContextArgs) {
-        // An album, artist or playlist is its owner's: platforms name the
-        // unified library's account for every list.
+        // An album, artist or playlist is its owner's: one named under a
+        // source that doesn't hold it plays from the source that does.
         if let Some(owner) = self.owner_of_context(&args.context.source, &args.context.kind) {
             args.context.source = owner;
         }
@@ -1794,7 +1794,7 @@ impl Actor {
             ContextKind::Album { id } => refs(self.db.album_tracks(id)),
             ContextKind::Artist { id } => refs(self.db.artist_tracks(id)),
             ContextKind::Playlist { id } => self.db.playlist_track_refs(id).unwrap_or_default(),
-            // A genre spans the unified library.
+            // A genre spans the whole library.
             ContextKind::Genre { name } => refs(
                 self.db
                     .genre_tracks(&self.library_scope(source.to_string()), name),

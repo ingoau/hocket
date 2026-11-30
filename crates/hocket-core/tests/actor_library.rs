@@ -1227,7 +1227,7 @@ async fn setting_of(t: &TestCore, key: &str) -> Setting {
     }
 }
 
-/// `ImportConfig` on two paired cores (LAN): account-synced keys the
+/// `ImportConfig` on two connected cores (LAN): account-synced keys the
 /// document changes are broadcast like a local edit (the peer sees them
 /// instead of reverting the import on its next merge); a far-future
 /// `updatedAt` is clamped to now so it cannot pin the value against later
@@ -1242,7 +1242,7 @@ async fn import_config_broadcasts_synced_keys_and_keeps_device_local_unless_aske
     let a = TestCore::start_on("a", server.clone(), Some(net.clone()), 1, clock.clone()).await;
     let b = TestCore::start_on("b", server.clone(), Some(net.clone()), 2, clock.clone()).await;
     TestCore::run_all_for(&[&a, &b], 8_000.0).await;
-    assert_eq!(a.snapshot().await.devices.len(), 2, "a and b paired");
+    assert_eq!(a.snapshot().await.devices.len(), 2, "a and b connected");
 
     // The document comes from a third, unconnected device: a synced key and
     // a device-local key, with the synced key stamped far in the future.

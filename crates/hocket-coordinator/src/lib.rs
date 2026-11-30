@@ -185,7 +185,7 @@ pub struct Args {
     /// deleted to make room.
     #[arg(long, default_value_t = 20480)]
     pub reports_quota_mb: u64,
-    /// Don't keep AutoMix analysis records (`<data-dir>/automix.sqlite`, in
+    /// Don't keep AutoMix analysis records (`<data-dir>/analysis.sqlite`, in
     /// memory without a data dir) for clients to share.
     #[arg(long, default_value_t = false)]
     pub no_analysis_store: bool,

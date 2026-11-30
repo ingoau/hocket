@@ -97,7 +97,7 @@ impl Actor {
     }
 
     /// Put the whole local saved list back on the mirror, off the loop
-    /// (after the accounts or a mirror change): rows an account's purge or
+    /// (after a sign-in or a mirror change): rows an account's purge or
     /// sync dropped come back from their snapshots.
     pub(crate) fn apply_local_saved(&mut self) {
         let sources = self.local_saved_sources();

@@ -1,5 +1,6 @@
 //! AutoMix analysis of YouTube Music tracks on the coordinator
-//! (`docs/providers.md`, Phase 4 follow-up). Off unless `--analysis-ytm`.
+//! (`docs/providers.md` → *The coordinator's YouTube Music analysis*). Off
+//! unless `--analysis-ytm`.
 //!
 //! - **On demand only.** There's no library to walk: tracks clients asked
 //!   the store for and missed (`AnalysisKey::ytm(videoId, 140)`) are queued,

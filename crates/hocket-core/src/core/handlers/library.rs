@@ -25,7 +25,7 @@ use crate::undo::{
 };
 
 /// How long a search waits for the next keystroke before asking the
-/// servers: a newer search replaces it, so typing a word sends one server
+/// server: a newer search replaces it, so typing a word sends one server
 /// search rather than one per letter.
 pub(crate) const SERVER_SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -167,7 +167,7 @@ impl Actor {
                 .ok()
                 .flatten()
                 .map(|t| (t.rating, t.loved))?,
-            // That account's row, not the first account's with the id.
+            // That source's row, not another source's with the id.
             LibraryItemKind::Album => self
                 .db
                 .with_conn(|c| {
@@ -1999,10 +1999,10 @@ impl Actor {
         include_server: bool,
         request_id: String,
     ) -> SearchResults {
-        // A newer search replaces the one still asking the servers (one per
-        // keystroke), whether or not it asks them itself: the old one stops
+        // A newer search replaces the one still asking the server (one per
+        // keystroke), whether or not it asks it itself: the old one stops
         // and its caller gets its one server batch, empty. Unless this
-        // search reuses its request id and asks the servers too: two
+        // search reuses its request id and asks the server too: two
         // batches for one id would read as the answer twice.
         if let Some((_, old_id, old_query, task)) = self.server_search.take() {
             task.abort();

@@ -41,36 +41,6 @@ pub trait ConnectIo: Send + Sync {
     ) -> BoxFuture<'static, Result<Box<dyn Listener>, TransportError>>;
     /// A fresh discovery instance (started by the actor).
     fn discovery(&self) -> Box<dyn Discovery>;
-    /// Where a device on the LAN reaches our listener on `port` (a pairing
-    /// invite's rendezvous).
-    fn lan_urls(&self, port: u16) -> Vec<String> {
-        local_ips()
-            .into_iter()
-            .map(|ip| match ip {
-                std::net::IpAddr::V4(a) => format!("ws://{a}:{port}"),
-                std::net::IpAddr::V6(a) => format!("ws://[{a}]:{port}"),
-            })
-            .collect()
-    }
-}
-
-/// This host's addresses another device on the LAN could reach: the source
-/// address of the default route, IPv4 and IPv6 (nothing is sent).
-pub fn local_ips() -> Vec<std::net::IpAddr> {
-    let mut out = vec![];
-    for (bind, target) in [("0.0.0.0:0", "192.0.2.1:9"), ("[::]:0", "[2001:db8::1]:9")] {
-        if let Ok(s) = std::net::UdpSocket::bind(bind) {
-            if s.connect(target).is_ok() {
-                if let Ok(a) = s.local_addr() {
-                    let ip = a.ip();
-                    if !ip.is_unspecified() && !ip.is_loopback() && !out.contains(&ip) {
-                        out.push(ip);
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Production I/O.
@@ -504,10 +474,6 @@ pub mod memory {
                 };
                 Ok(Box::new(MemoryListener { net, port, rx }) as Box<dyn Listener>)
             })
-        }
-
-        fn lan_urls(&self, port: u16) -> Vec<String> {
-            vec![MemoryNet::url_for(port)]
         }
 
         fn discovery(&self) -> Box<dyn Discovery> {

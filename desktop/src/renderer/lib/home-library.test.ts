@@ -32,7 +32,7 @@ describe("home sections", () => {
     expect(moveShown(prefs, "rediscover", 1).map((p) => p.id)).toEqual(["spotlight", "filters", "rediscover"]);
   });
 
-  it("lists the core's shelves: Continue listening after Spotlight, the accounts' after the sections that are on", () => {
+  it("lists the core's shelves: Continue listening after Spotlight, the account's after the sections that are on", () => {
     setShelves([
       { id: "hocket/continueListening", title: "Continue listening", defaultOn: true },
       { id: "a/recentlyAdded", title: "Recently added", defaultOn: true },

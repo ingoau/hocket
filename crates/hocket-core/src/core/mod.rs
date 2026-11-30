@@ -159,7 +159,6 @@ pub enum Internal {
         tx: mpsc::UnboundedSender<WireMessage>,
     },
     Discovery(DiscoveryEvent),
-    /// A pairing or coordinator exchange finished.
     /// The autoplay engine comes back from a fetch with its picks.
     Autoplay {
         engine: Box<AutoplayEngine>,

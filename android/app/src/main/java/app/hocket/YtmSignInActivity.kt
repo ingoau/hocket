@@ -14,7 +14,7 @@ import androidx.activity.ComponentActivity
 import app.hocket.playback.YtmLogin
 
 /**
- * YouTube Music sign-in (docs/providers.md, Phase 4): Google's sign-in page in a WebView of its
+ * YouTube Music sign-in (docs/providers.md → *Accounts*): Google's sign-in page in a WebView of its
  * own, finished once it lands on music.youtube.com with a session. Its cookies for
  * music.youtube.com go back as [EXTRA_COOKIES]; the core keeps them in memory and the keystore
  * keeps them on this device only (never synced). The user agent drops WebView's `; wv` token,

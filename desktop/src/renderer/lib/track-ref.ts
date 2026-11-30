@@ -6,7 +6,7 @@ export interface HasRef {
   serverId: string;
 }
 
-/** The reference commands and queries name a song by (`docs/providers.md`, Phase 3). */
+/** The reference commands and queries name a song by (`docs/providers.md` → *The provider layer*). */
 export const refOf = (t: HasRef): TrackRef => ({ source: t.serverId, id: t.id });
 
 export const refsOf = (list: readonly HasRef[]): TrackRef[] => list.map(refOf);

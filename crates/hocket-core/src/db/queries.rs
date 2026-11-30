@@ -19,7 +19,7 @@ use super::{Db, DbResult};
 
 /// A raw SQL fragment over `tracks` with positional parameters. Built by the
 /// filters module; the query layer only ever wraps it in parentheses and
-/// ANDs it with `server_id = ?` (an empty server id: every account).
+/// ANDs it with `server_id = ?` (an empty server id: every source).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WhereClause {
     pub sql: String,
@@ -963,8 +963,7 @@ impl Db {
     /// [`Db::artist`], or for an artist the server lists no row for (Navidrome's `getArtists`
     /// names album artists only, so one who is only ever a track artist, a guest, has none) a
     /// stand-in made from the tracks that credit them: their name and song count. `None` when
-    /// no track credits them either. `server_id`: only that server's tracks (the active one), so
-    /// the same library mirrored from two servers is counted once.
+    /// no track credits them either. `server_id`: only that account's tracks.
     pub fn artist_or_credited(
         &self,
         id: &str,
@@ -1106,8 +1105,7 @@ impl Db {
 
     /// A playlist's songs in order: every entry, so an index here is an
     /// index into the playlist (what remove and move name). A song the
-    /// mirror doesn't have (another account's, one swept, one from the
-    /// catalogue) comes from the catalogue, or as a bare entry with its id.
+    /// mirror doesn't have (one swept, one from the catalogue) comes from the catalogue, or as a bare entry with its id.
     /// Track ids of a playlist's songs from `source`, in position order.
     pub fn playlist_track_ids_on(&self, playlist_id: &str, source: &str) -> DbResult<Vec<String>> {
         self.with_conn(|c| {
@@ -2021,7 +2019,7 @@ fn bump_local_plays(
 }
 
 /// Plays read from a room's shared log (`log_id`): each one of a source in
-/// `sources` (the accounts this device has; a play's source is its
+/// `sources` (the sources this device has; a play's source is its
 /// account id, the same on every device) that this device has no row for is
 /// recorded as `remote` (never as scrobbled: whether the server has it is
 /// the recording device's business, and a flag here would stop this device
@@ -2060,7 +2058,7 @@ pub fn import_plays_in(
     Ok(added)
 }
 
-/// Plays since `since` (epoch ms), of every account, that the log `log_id`
+/// Plays since `since` (epoch ms), of every source, that the log `log_id`
 /// is not known to hold, oldest recorded first, at most `limit`:
 /// `(row id, play)`.
 pub fn unrelayed_plays_in(
@@ -3604,7 +3602,7 @@ mod tests {
         let ids: Vec<_> = page.items.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["al-high", "al-low"]);
         assert_eq!(page.total, 2);
-        // The unified library: every account's albums, by the account each track is on.
+        // No source filter: every source's albums, by the source each track is on.
         let all = db
             .albums_of_tracks(
                 &TrackQuery {

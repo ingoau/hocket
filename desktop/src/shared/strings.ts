@@ -1152,7 +1152,7 @@ const STRINGS = {
   "settings.ratingBridgeStars": "{n} stars and up",
   "settings.outputDeviceDefault": "{name} (default)",
   "settings.settingsSync": "Sync settings between devices",
-  "settings.servers": "Accounts",
+  "settings.servers": "Account",
   "settings.accounts.kind.navidrome": "Navidrome",
   "settings.accounts.kind.youtubeMusic": "YouTube Music",
   "settings.logOut": "Log out",

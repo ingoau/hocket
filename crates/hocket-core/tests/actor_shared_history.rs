@@ -11,7 +11,7 @@ use hocket_core::core::io::memory::MemoryNet;
 use hocket_core::core::test_support::{seeded_server, TestCore};
 use hocket_core::sim::SimTime;
 
-/// Two cores on a LAN, paired and synced.
+/// Two cores of one account on a LAN, connected and synced.
 async fn pair() -> (TestCore, TestCore, Arc<MemoryNet>) {
     let server = seeded_server(6, 200.0);
     let net = MemoryNet::new();

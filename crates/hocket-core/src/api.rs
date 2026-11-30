@@ -43,7 +43,7 @@ pub const PROTOCOL_MIN_VERSION: u32 = crate::connect::wire::PROTOCOL_MIN;
 pub const PROTOCOL_VERSION: u32 = crate::connect::wire::PROTOCOL;
 
 // ---------------------------------------------------------------------------
-// Identity
+// Accounts
 // ---------------------------------------------------------------------------
 
 /// A Navidrome account's id (the `server_id` on library rows). The same as its [`AccountId`].
@@ -781,7 +781,7 @@ pub enum SortOrder {
 #[serde(rename_all = "camelCase")]
 pub struct QueueContext {
     /// Where the context's own id (its album, artist or playlist) is valid. Its `tracks` name
-    /// their own source: a queue can mix accounts.
+    /// their own source.
     pub source: SourceId,
     pub kind: ContextKind,
     pub label: String,
@@ -3178,7 +3178,7 @@ pub enum Command {
         comment: Option<String>,
         public: Option<bool>,
     },
-    /// Songs of another account are left out.
+    /// Songs of another source are left out.
     PlaylistAdd {
         playlist_id: PlaylistId,
         tracks: Vec<TrackRef>,
@@ -3820,10 +3820,10 @@ pub struct SearchResults {
     /// Phrases found in lyrics already cached on this device. Empty for a server batch.
     #[serde(default)]
     pub lyrics: Vec<LyricHit>,
-    /// A server batch only: the servers were asked and every one answered.
-    /// False when none was asked (the local results were enough, offline,
-    /// data saver, no account), one failed, or a newer search replaced this
-    /// one: then the batch says nothing about what the servers have.
+    /// A server batch only: the server was asked and answered. False when
+    /// it wasn't asked (the local results were enough, offline, data saver,
+    /// no account), it failed, or a newer search replaced this one: then
+    /// the batch says nothing about what the server has.
     #[serde(default)]
     pub server_answered: bool,
 }

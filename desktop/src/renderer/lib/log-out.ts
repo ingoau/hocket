@@ -1,4 +1,4 @@
-// What logging out loses, in words for its confirmation (Settings → Accounts → Log out).
+// What logging out loses, in words for its confirmation (Settings → Account → Log out).
 import type { SignOutPreview } from "@core/api";
 import { t } from "@shared/strings";
 import { fmtBytes } from "./format";

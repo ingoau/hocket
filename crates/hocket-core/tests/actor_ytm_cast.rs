@@ -1,4 +1,4 @@
-//! YouTube Music on a Cast device (docs/providers.md, Phase 5): the receiver
+//! YouTube Music on a Cast device (docs/providers.md → *Cast for YouTube Music*): the receiver
 //! gets the direct googlevideo URL, fetched when the track is about to be
 //! handed over; the follow-up's at preload time; anew after a long pause;
 //! and a failure re-resolves once, then skips. The InnerTube transport is a

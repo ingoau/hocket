@@ -26,7 +26,7 @@ export function SearchView({ query }: { query: string }) {
   const serverBatch = useApp((s) => s.lastServerSearch);
   const [kind, setKind] = useState<Kind>("all");
   // Opened from the search box on its query: take its request over. Its server
-  // batch shows at once, and when it was the whole answer the servers aren't asked again;
+  // batch shows at once, and when it was the whole answer the server isn't asked again;
   // otherwise this page's larger search replaces the box's under the same id.
   const box = useMemo(() => boxSearchFor(query), [query]);
   const reuse = box;

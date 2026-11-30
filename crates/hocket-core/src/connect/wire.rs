@@ -222,11 +222,11 @@ pub const ANALYSIS_FETCH_MAX: usize = 64;
 /// carries; the coordinator drops the rest of an upload.
 pub const ANALYSIS_BATCH_MAX: usize = 16;
 
-/// Where an analysis record is valid, independent of accounts and
-/// identities: the provider instance (`navidrome:<server>`, later `ytm`) and
-/// a fingerprint of the audio within it (for Navidrome the track id, file
-/// size and suffix). The coordinator's store is keyed by it, so every
-/// identity using the same server shares records.
+/// Where an analysis record is valid, independent of accounts: the
+/// provider instance (`navidrome:<server>`, `ytm`) and a fingerprint of the
+/// audio within it (for Navidrome the track id, file size and suffix). The
+/// coordinator's store is keyed by it, so every account using the same
+/// server shares records.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalysisKey {
@@ -1421,7 +1421,6 @@ impl Msg {
         "stashSync",
         "snoozeSync",
         "albumResumeSync",
-        "libraryRecordsSync",
         "undoEntryShared",
         "libraryEdited",
         "playsPush",

@@ -1024,7 +1024,7 @@ function Backup() {
     // writes the file to a path the user picks; the page never sees a path.
     void bridge().config.export(doc).catch((err: unknown) => console.error("config export failed", err));
   }, [exported, pending]);
-  // Main picks the file, confirms, adds any servers whose passwords the file carries, then imports.
+  // Main picks the file, confirms, signs in to the server whose password the file carries, then imports.
   const doImport = () => bridge().config.import().catch((err: unknown) => console.error("config import failed", err));
   return (
     <>

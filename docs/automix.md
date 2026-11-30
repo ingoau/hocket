@@ -780,7 +780,9 @@ message types they don't know):
   Only records of the coordinator's `ANALYSIS_VERSION`; misses are left out.
   With the worker on, the ids that missed (no record, or one without a
   beat grid that isn't the worker's) on the server it analyses go onto its
-  priority queue (see *Coordinator worker*); the answer doesn't wait.
+  priority queue, and with `--analysis-ytm` the YouTube Music misses go
+  onto that worker's queue (see *Coordinator worker*); the answer doesn't
+  wait.
 - `AnalysisUpload { records }` → coordinator (≤ 16; more are dropped). No
   answer.
 - The engine: `Input::FetchAnalysis` / `Input::UploadAnalysis` go upstream
@@ -793,16 +795,21 @@ Coordinator (`hocket-coordinator/src/analysis.rs`):
   `--no-analysis-store`), table `records(server, track_id, version,
   has_beats, produced_by, json, updated_at)`, primary key (server, track
   id), holding a provider-aware fingerprint (`wire::AnalysisKey`): `server`
-  is the provider (`navidrome:` plus `wire::server_key` of the account's
-  URL: trimmed, without a trailing `/`, scheme and host lowercased) and
-  `track_id` the file within it (`<track id>|<size>|<suffix>`). Clients
-  send the key with every fetch and upload; every admitted identity using a
-  server reads and writes that server's records. (Records keyed by
-  `(server, track)` lived in `automix.sqlite`, which is no longer read.)
+  is the provider and `track_id` the file within it. Navidrome
+  (`AnalysisKey::navidrome`): `navidrome:` plus `wire::server_key` of the
+  account's URL (trimmed, without a trailing `/`, scheme and host
+  lowercased), and `<track id>|<size>|<suffix>`. YouTube Music
+  (`AnalysisKey::ytm`): `ytm` for every account (video ids are global), and
+  the video id with the itag analysed (140). Clients send the key with
+  every fetch and upload. (Records keyed by `(server, track)` lived in
+  `automix.sqlite`, which is no longer read.)
 - Analysis messages are the coordinator's own business: never passed to
-  the room, only from a socket whose device is an admitted member, at most
-  60 per minute per socket (the rest are dropped). Store work runs on the
-  blocking pool.
+  the room, only from a socket whose device is an admitted member of its
+  room, at most 60 per minute per socket (the rest are dropped). Any
+  member may fetch and upload records under any key: the key isn't checked
+  against the room's account, so every account using the same server (and
+  every YouTube Music account) shares those records. Store work runs on
+  the blocking pool.
 - Uploads are made honest (`analysis::sanitize_upload`: a claimed `Worker`
   becomes `Desktop`, only the coordinator's worker writes `Worker`;
   `created_at` is clamped to the coordinator's now), then validated
@@ -817,14 +824,14 @@ Coordinator (`hocket-coordinator/src/analysis.rs`):
   a stale fingerprint can't wipe the worker's beat grid. An older version
   never replaces a newer one.
 - Quota: at most `--analysis-records-per-server` (400 000) records and
-  `--analysis-mb-per-server` (2048 MiB of JSON) per server, and
+  `--analysis-mb-per-server` (2048 MiB of JSON) per provider (a Navidrome
+  server, or YouTube Music), and
   `--analysis-quota-mb` (8192 MiB) in all. Past a cap the least recently
   updated records are dropped, down to 90% of it.
 
 Client (`core/handlers/analysis_share.rs`):
 
-- With the store advertised for the current server and the mode on
-  AutoMix, every 2 s (and when the store appears or an answer arrives) the
+- With the store advertised and the mode on AutoMix, every 2 s (and when the store appears or an answer arrives) the
   actor asks for the current track and, of the next sixteen (as far as
   AutoMix's order looks, see *Order*), those that need a record (none
   usable, or only a phone's loudness-only one), nearest first: one
@@ -832,8 +839,9 @@ Client (`core/handlers/analysis_share.rs`):
   answer is one frame (an empty one, nothing found, answers it too), given
   up after 15 s. Each track asked is not asked again for
   30 minutes, answered or not (an unanswered fetch's tracks are freed).
-  A miss on the coordinator worker's server gets that track analysed next,
-  so the re-ask half an hour later usually finds it.
+  A miss on the coordinator worker's server, or on YouTube Music with
+  `--analysis-ytm`, gets that track analysed next, so the re-ask half an
+  hour later usually finds it.
 - Answers go through `store_analysis_record` (local store + replan when
   near the current track). Fetched records are never uploaded.
 - A record of another `ANALYSIS_VERSION` is dropped before anything else
@@ -847,17 +855,21 @@ Client (`core/handlers/analysis_share.rs`):
   and anything a platform stores with `Command::StoreAnalysisRecord`
   (Android's loudness-only records) — are queued (≤ 64, newest per track)
   and uploaded in batches of 16 whenever the store is advertised; records
-  of another server are dropped at that point.
+  of a source the signed-in account doesn't serve are dropped at that
+  point.
 - Offline nothing changes: planning reads only the local store.
+- The local store (`automix_records`) is account data: logout wipes it
+  with the rest (`Db::wipe_account_data`).
 
 ## Coordinator worker
 
-`hocket-coordinator/src/worker.rs`, off unless `--analysis-server` is set:
+`hocket-coordinator/src/worker.rs`, off unless `--analysis-user` is given
+(the store must be on: no `--no-analysis-store`):
 
 | Flag | Default | |
 |---|---|---|
-| `--analysis-server URL` | off | The Navidrome URL the worker fetches from, with its own account. Records are keyed by this URL, which must be the one **your clients use**. |
-| `--analysis-user NAME` | — | A dedicated non-admin Navidrome user. |
+| `--analysis-user NAME` | off | A dedicated non-admin Navidrome user. Giving it turns the worker on. |
+| `--analysis-server URL` | `--navidrome-url` | The Navidrome URL the worker fetches from, with its own account (one of the two is required). Records are keyed by this URL, which must be the one **your clients use**. |
 | `--analysis-password-file PATH` | — | Its password (trailing newline trimmed); or env `HOCKET_ANALYSIS_PASSWORD`. Never logged. |
 | `--analysis-nice N` | 10 | Nice value of the worker thread (0–19, Linux; 0 leaves it). The inference pool inherits it. |
 | `--analysis-pause-secs S` | 2 | Pause between tracks. |
@@ -879,7 +891,7 @@ Client (`core/handlers/analysis_share.rs`):
 - **Priority queue**: `answer_analysis_fetch` pushes the ids an
   `AnalysisFetch` missed (no record, or one without a beat grid that isn't
   the worker's) onto `PriorityQueue`, but only when the key's provider is
-  the worker's (`--analysis-server`). Only
+  the worker's server. Only
   ids are taken (non-empty, ≤ 256 bytes), deduplicated, at most 256 queued
   (the oldest dropped: clients are untrusted), and ids the worker failed on
   or won't analyse in this process (bad file, too long or large, unknown to
@@ -912,7 +924,7 @@ services:
     command:
       - --listen=0.0.0.0:7373
       - --data-dir=/data
-      - --analysis-server=https://music.example.net
+      - --navidrome-url=https://music.example.net
       - --analysis-user=hocket-analysis
       - --analysis-password-file=/run/secrets/hocket_analysis_password
     volumes:
@@ -930,6 +942,29 @@ volumes:
 
 Create the Navidrome user first (Settings → Users, not an admin; it needs
 access to every library the clients see).
+
+YouTube Music (`hocket-coordinator/src/ytm.rs`), off unless
+`--analysis-ytm` (needs the store too):
+
+- **On demand only**: there's no library to walk. The video ids of
+  `AnalysisKey::ytm` misses in an `AnalysisFetch` are queued (at most 256,
+  the oldest dropped; ids already queued or failed lately are skipped) and
+  analysed one at a time on their own thread, with `--analysis-pause-secs`
+  between, into `<data-dir>/analysis-tmp-ytm/`.
+- The worker resolves every stream itself (googlevideo URLs are bound to
+  the address that resolved them) and never takes one from a device: a
+  request names only the video id. Streams over 200 MiB are skipped.
+- **Anonymous** unless `--analysis-ytm-cookies FILE`: a `music.youtube.com`
+  Cookie header with `SAPISID` (optionally prefixed `Cookie:`), read once
+  at start. Signed in, it resolves through the TV app with the session
+  first, so uploads and account- or region-only tracks can be analysed,
+  and falls back to the anonymous chain when that's refused.
+- A failure that may pass (network, refused stream) is retried after 10
+  minutes, doubling per repeat up to 24 h; a stream too large or that
+  can't be analysed isn't tried again (the last 4096 failed ids are
+  remembered, for the life of the process).
+- Records are of the decoded audio with the MP4 edit list applied (the AAC
+  priming trimmed), as both platforms play it.
 
 ## Harness
 

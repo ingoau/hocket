@@ -3068,8 +3068,8 @@ export class FakeCore implements CoreHandle {
   }
 
   private answer(q: Query): QueryResult {
-    // A list query naming an account other than the library's (the source filter chip) lists
-    // nothing: the fake core keeps one library, on the first account.
+    // A list query naming a source other than the library's lists nothing: the fake core keeps
+    // one library, on its account.
     const elsewhere = (sid: string | undefined) => !!sid && sid !== this.lib?.serverId;
     const lib = "data" in q && q.data && typeof q.data === "object" && "server_id" in q.data && elsewhere((q.data as { server_id?: string }).server_id) && q.type !== "playlistMembership" ? undefined : this.lib;
     switch (q.type) {
@@ -3378,7 +3378,7 @@ export class FakeCore implements CoreHandle {
     ];
   }
 
-  /** `lib` is undefined when the search names another account. */
+  /** `lib` is undefined when the search names another source. */
   private search(lib: FakeLibrary | undefined, query: string, limit: number, requestId: string, includeServer: boolean): SearchResults {
     const q = query.trim().toLowerCase();
     const empty: SearchResults = { requestId, query, tracks: [], albums: [], artists: [], playlists: [], fromServer: false, lyrics: [] };

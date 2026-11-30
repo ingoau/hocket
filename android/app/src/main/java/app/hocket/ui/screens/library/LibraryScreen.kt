@@ -541,7 +541,7 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList) {
                 },
             ) { padding ->
                 val top = padding.calculateTopPadding()
-                // Every account's items ("").
+                // No source filter ("").
                 val source = ""
                 Box(Modifier.fillMaxSize()) {
                     ShimmerHost {

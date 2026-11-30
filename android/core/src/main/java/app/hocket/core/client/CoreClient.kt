@@ -396,7 +396,7 @@ class CoreClient(
         publishSelection()
     }
 
-    /** Selects exactly these songs (an album's or a playlist's every song), remembering their accounts. */
+    /** Selects exactly these songs (an album's or a playlist's every song), remembering their sources. */
     fun selectTracks(tracks: Collection<TrackRef>) {
         tracks.forEach { selectedRefs[it.id] = it }
         selectIds(SelectionKind.Tracks, tracks.map { it.id })

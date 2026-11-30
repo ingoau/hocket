@@ -1,4 +1,4 @@
-//! YouTube Music through the actor (docs/providers.md, Phase 4), with the
+//! YouTube Music through the actor (docs/providers.md → *YouTube Music*), with the
 //! InnerTube transport answered from recorded fixtures: anonymous and
 //! signed-in accounts, the catalogue, the mirror sync, writes through the
 //! outbox, home shelves and an expired sign-in.

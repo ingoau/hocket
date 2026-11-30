@@ -122,7 +122,7 @@ function SearchBox() {
     const id = `s-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     reqId.current = id;
     const h = setTimeout(() => {
-      // The core asks the servers once typing pauses (a newer search replaces this one).
+      // The core asks the server once typing pauses (a newer search replaces this one).
       noteBoxSearch(id, q);
       void bridge().query({ type: "search", data: { server_id: "", query: q, limit: BOX_LIMIT, include_server: true, request_id: id } }).then((r) => {
         if (reqId.current !== id || r.type !== "search") return;

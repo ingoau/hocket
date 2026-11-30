@@ -1,5 +1,5 @@
-//! The coordinator's YouTube Music JS host (`docs/providers.md`, Phase 4
-//! follow-up): yt-dlp's EJS solver, the same vendored script the platforms
+//! The coordinator's YouTube Music JS host (`docs/providers.md` →
+//! *The coordinator's YouTube Music analysis*): yt-dlp's EJS solver, the same vendored script the platforms
 //! run, in an embedded QuickJS (`rquickjs`). It answers the core's
 //! [`JsHost`] requests for the TV app, the one client that streams with the
 //! coordinator's own session and needs no PO token:

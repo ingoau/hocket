@@ -10,7 +10,7 @@
 //! only ever reads the local store.
 //!
 //! Records are keyed by a provider-aware fingerprint ([`AnalysisKey`]): the
-//! provider instance and the file, never the account or the identity.
+//! provider instance and the file, never the account.
 
 use std::collections::HashMap;
 

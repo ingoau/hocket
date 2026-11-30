@@ -772,8 +772,8 @@ impl Downloads {
         Ok(())
     }
 
-    /// At start: the folders of accounts other than `keep` (dropped when
-    /// the install went down to one account, or logged out of) go.
+    /// At start: the folders of accounts other than `keep` (logged out of)
+    /// go.
     pub fn remove_foreign_files(&self, keep: &[&str]) {
         for root in [
             self.inner.data_dir.join("downloads"),

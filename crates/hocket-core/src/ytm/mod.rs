@@ -1,4 +1,4 @@
-//! YouTube Music (`docs/providers.md`, Phase 4): a slim in-tree InnerTube
+//! YouTube Music (`docs/providers.md` → *YouTube Music*): a slim in-tree InnerTube
 //! client and the provider built on it.
 //!
 //! - [`clients`]: every client profile (names, versions, user agents) in one table.

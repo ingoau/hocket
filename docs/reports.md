@@ -5,17 +5,22 @@ five screenshots and one screen recording) on the hosted coordinator straight
 from the diagnostics page, instead of saving a file and attaching it somewhere.
 Reports stay on the coordinator's disk; nothing goes to a third party.
 
-Only the devices of the identity that claimed the coordinator (its owner,
-`hocket-coordinator pair`) may save reports, and only on a coordinator with a
-`--data-dir` (and without `--no-reports`). The apps show **Save to
+Every device the coordinator admitted (by its join key or, with
+`--navidrome-url`, by its Navidrome login) may save reports, on a coordinator
+with a `--data-dir` and without `--no-reports`, at most 20 new ones per
+account per hour. Each report also keeps the coordinator's whole log at that
+moment, which covers every room, so reports are read only on the
+coordinator's host (`reports list|show`, below); no HTTP route reads one back.
+Seeing the coordinator's log from the app, in developer diagnostics, is for
+the devices of a `--diagnostics-user` account only. The apps show **Save to
 Coordinator** only once the coordinator has said this device may, so it is
 never greyed out or broken.
 
 ## Flow
 
 1. The diagnostics page collects room diagnostics as it opens
-   (`Query::RoomDiagnostics`). The coordinator's answer to an account it keeps
-   reports for carries a `reportGrant` on part 0 of its `DiagnosticsReply`
+   (`Query::RoomDiagnostics`). When the coordinator keeps reports, its answer
+   carries a `reportGrant` on part 0 of its `DiagnosticsReply`
    (`wire::ReportGrant { token, expiresInMs }`). The room never relays a grant
    (it rebuilds every reply it passes on with none), and a client takes one
    only from the `coordinator` source.
@@ -134,6 +139,9 @@ removes it.
 
 - Times are epoch milliseconds (UTC). The upload key is kept only as its
   SHA-256.
+- `serverUrl` and `username` name the account whose room the device was
+  admitted to: a Navidrome server and user, or `ytm` and a YouTube Music
+  channel id (`anon` for anonymous YouTube Music).
 - Recordings are deleted 30 days after their report was made (the file's
   `deletedAt` is set), everything else after 90 days; unfinished reports
   after 48 hours. The coordinator checks at startup and hourly, by the dates

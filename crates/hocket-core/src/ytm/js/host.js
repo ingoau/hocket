@@ -1,6 +1,6 @@
 /*
- * Hocket's YouTube Music JS host (docs/providers.md, Phase 4 "Premium JS
- * path"). Runs in a hidden browser page on https://www.youtube.com (a
+ * Hocket's YouTube Music JS host (docs/providers.md → *The JS
+ * host*). Runs in a hidden browser page on https://www.youtube.com (a
  * WebView on Android, a BrowserWindow on desktop), after yt-dlp's EJS
  * solver (ejs-lib.min.js, ejs-core.min.js: `jsc`). The core asks through
  * `Event::YtmJsRequest`; the platform calls one of these and answers with
