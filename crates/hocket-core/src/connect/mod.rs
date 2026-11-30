@@ -51,19 +51,20 @@
 //! 6. `Output::FilePreviousStateAsSavedQueue` means: snapshot this document
 //!    with `session::saved::snapshot`, upsert it locally and report it back
 //!    through `Input::SavedQueuesChanged`. Never merge it.
-//! 7. **Supply the identity.** Set [`EngineConfig::identity`] to this
-//!    device's [`crate::identity::SharedIdentity`] (its id is the session
-//!    scope). Every room, LAN or hosted, admits only current members of the
-//!    identity, after a mutual signature handshake ([`auth`]); a device
-//!    only follows a LAN leader that proves membership (or the coordinator
-//!    whose key the identity pinned). The engine merges what peers sync into
-//!    the shared identity and reports [`Output::IdentityChanged`]: persist
-//!    it. When the actor changes it (an invite, a removal, credential sync,
-//!    the coordinator), send [`Input::IdentityChanged`]. With `None` the
-//!    engine neither serves nor follows anyone and advertises nothing. A
-//!    coordinator URL is used only when [`auth::coordinator_url_check`]
-//!    passes: `wss://`, or `ws://` to the loopback, or `ws://` to a private
-//!    host when [`EngineConfig::allow_insecure_coordinator`] is set from the
+//! 7. **Supply the keys.** [`EngineConfig::scope`] is the account
+//!    ([`auth`]) and [`EngineConfig::auth`] how this device proves itself:
+//!    the LAN room's key (every device of the account derives the same one),
+//!    the hosted coordinator's join key, or a Navidrome login the
+//!    coordinator checks with a `ping`. Every room, LAN or hosted, admits
+//!    only devices that prove the key (or whose login the coordinator
+//!    verified), after a mutual HMAC handshake; a device only follows a LAN
+//!    leader that proves the key too. Without a LAN key the engine neither
+//!    serves nor follows LAN peers and advertises nothing; without a join
+//!    key or login it never dials the coordinator. When they change, send
+//!    [`Input::SetAuth`]. A coordinator URL is used only when
+//!    [`auth::coordinator_url_check`] passes: `wss://`, or `ws://` to the
+//!    loopback, or `ws://` to a private host when
+//!    [`EngineConfig::allow_insecure_coordinator`] is set from the
 //!    `connect.allowInsecureCoordinator` setting
 //!    ([`Input::SetAllowInsecureCoordinator`] on change).
 //! 8. **Persist [`Engine::known_scrobbled`]** next to the sync base (it is
@@ -93,6 +94,7 @@
 pub mod auth;
 pub mod channel;
 pub mod clock;
+pub mod crypto;
 pub mod diagnostics;
 pub mod discovery;
 pub mod election;
@@ -110,7 +112,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{EpochMs, Ms, SessionDocument, SessionId};
 
-pub use engine::{DocChange, Engine, EngineConfig, Input, Output, ResumeOfferDraft, SyncBase};
+pub use engine::{
+    ConnectAuth, CoordinatorLogin, DocChange, Engine, EngineConfig, Input, Output,
+    ResumeOfferDraft, SyncBase,
+};
 pub use room::{Room, RoomAuth, RoomConfig, RoomInput, RoomOutput};
 pub use session_adapter::RealReducer;
 pub use wire::{Msg, SessionOp, WireMessage};

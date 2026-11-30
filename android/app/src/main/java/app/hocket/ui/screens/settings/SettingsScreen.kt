@@ -160,7 +160,8 @@ private fun SettingsList(nav: NavHostController, selected: SettingsCategory?, on
         topBar = {
             app.hocket.ui.components.ContentWidthTopBar { insets -> LargeFlexibleTopAppBar(windowInsets = insets,
                 title = { Text(stringResource(R.string.settings_title), style = brandTitleStyle(), modifier = Modifier.semantics { heading() }) },
-                navigationIcon = { if (nav.previousBackStackEntry != null) androidx.compose.material3.IconButton(onClick = { nav.popBackStack() }) { Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
+                // As a bar item, Settings is top level: no way back from it, as for the bar's other places.
+                navigationIcon = { if (nav.previousBackStackEntry != null && app.hocket.ui.nav.LocalShellNavigator.current?.items.orEmpty().none { it == app.hocket.ui.nav.NavItem.Settings }) androidx.compose.material3.IconButton(onClick = { nav.popBackStack() }) { Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
                 scrollBehavior = scroll,
             ) }
         },
@@ -219,7 +220,7 @@ private fun SettingsCategory.Screen(nav: NavHostController) = when (this) {
 @Composable
 private fun AccountCard(onOpen: () -> Unit, onStats: () -> Unit, onDevices: () -> Unit) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val sync by client.syncProgress.collectAsStateWithLifecycle()
     val s = server
     val scheme = MaterialTheme.colorScheme
@@ -248,7 +249,7 @@ private fun AccountCard(onOpen: () -> Unit, onStats: () -> Unit, onDevices: () -
                 Spacer(Modifier.height(8.dp))
                 // The core keeps the last progress (finished) after a sync, so only an unfinished one for this server is syncing.
                 val syncing = sync?.let { !it.finished && it.serverId == s.id } == true
-                Button(onClick = { client.dispatch(Commands.syncLibrary(s.id, false)) }, enabled = !syncing, shapes = ButtonDefaults.shapes(), modifier = Modifier.heightIn(min = ButtonDefaults.MediumContainerHeight).testTag("settings.account.sync"),
+                Button(onClick = { client.dispatch(Commands.syncLibrary(full = false)) }, enabled = !syncing, shapes = ButtonDefaults.shapes(), modifier = Modifier.heightIn(min = ButtonDefaults.MediumContainerHeight).testTag("settings.account.sync"),
                     contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight)) {
                     Icon(HocketIcons.Filled.Sync, null, Modifier.size(ButtonDefaults.MediumIconSize))
                     Spacer(Modifier.width(ButtonDefaults.MediumIconSpacing))

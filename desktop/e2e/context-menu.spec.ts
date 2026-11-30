@@ -35,10 +35,9 @@ test.describe("context menu", () => {
     }
     await expect(menu.getByRole("menuitemcheckbox", { name: /Love/ })).toHaveAttribute("aria-checked", "false");
     await expect(menu.locator('[data-action="removeFromPlaylist"]')).toHaveText(/^Remove from Slow SundaysDel$/);
-    // The stars, Genius and Snooze wait until the user adds them (Settings → Customisation).
+    // The stars and Genius wait until the user adds them (Settings → Customisation).
     await expect(menu.getByRole("group", { name: "Rating" })).toHaveCount(0);
     await expect(menu.getByRole("menuitem", { name: "Open in Genius" })).toHaveCount(0);
-    await expect(menu.locator('[data-action="snooze"]')).toHaveCount(0);
     await page.keyboard.press("Escape");
     await showMenuRows(page, "rating", "genius");
     await page.getByTestId("track-row").first().click({ position: onTitle, button: "right" });
@@ -259,8 +258,8 @@ test.describe("context menu", () => {
     await completeSetup(page);
     // tr-1 has a guest (fake core): two artists.
     await page.evaluate(async () => {
-      const s = (await window.hocket.query({ type: "accounts" })) as { data: { id: string }[] };
-      window.hocket.dispatch({ type: "playTracks", data: { tracks: [{ source: s.data[0]!.id, id: "tr-1" }], start_index: 0, label: "e2e", shuffle: false } });
+      const s = (await window.hocket.query({ type: "account" })) as { data: { id: string } };
+      window.hocket.dispatch({ type: "playTracks", data: { tracks: [{ source: s.data.id, id: "tr-1" }], start_index: 0, label: "e2e", shuffle: false } });
     });
     await expect.poll(async () => ((await page.evaluate(() => window.hocket.query({ type: "snapshot" }))) as { data: { queue: { current?: { track: { id: string } } } } }).data.queue.current?.track.id).toBe("tr-1");
     const artists = ((await page.evaluate(() => window.hocket.query({ type: "snapshot" }))) as { data: { queue: { current?: { track: { artists?: { name: string }[] } } } } }).data.queue.current!.track.artists!;

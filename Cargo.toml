@@ -37,11 +37,12 @@ rand_chacha = "0.9"
 uuid = { version = "1", features = ["v4", "serde"] }
 md-5 = "0.10"
 hmac = "0.12"
-sha2 = "0.10"
+# `compress`: the bare block function, for the Navidrome LAN key's PBKDF2
+# loop (`connect/auth.rs`). SHA-NI / ARMv8 SHA2 are picked at run time.
+sha2 = { version = "0.10", features = ["compress"] }
 sha1 = "0.10"
 hex = "0.4"
-# Identity: device signing and key agreement, group-key envelopes, the credential blob.
-ed25519-dalek = "2"
+# Connect: the LAN channel's key agreement and sealed frames.
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
@@ -96,4 +97,10 @@ opt-level = 3
 [profile.dev.package.beat-this]
 opt-level = 3
 [profile.dev.package.rustfft]
+opt-level = 3
+# The Navidrome LAN key is 600k SHA-256 rounds: optimise the block function
+# so debug builds and `cargo test` derive it in well under a second.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.cpufeatures]
 opt-level = 3

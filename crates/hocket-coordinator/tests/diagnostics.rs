@@ -1,13 +1,13 @@
 //! Developer diagnostics through the hosted coordinator: the room answers for
 //! itself and routes the request and the answers under each member's real
-//! identity; the coordinator adds its own section, with its whole log only
-//! for the devices of the identity that claimed it.
+//! id; the coordinator adds its own section, with its whole log only for the
+//! devices of a `--diagnostics-user` account.
 
 mod common;
 
 use futures::SinkExt;
 
-use common::{frame as send, invited, join, owner, pair, start, try_join, until, Ws};
+use common::{frame as send, join, keyed, start, try_join, until, Ws};
 use hocket_coordinator::Args;
 use hocket_core::connect::diagnostics::{COORDINATOR, ROOM};
 use hocket_core::connect::wire::Msg;
@@ -34,18 +34,17 @@ fn replies(got: &[Msg], source: &str) -> Vec<(u32, u32, String, Vec<String>)> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn room_and_coordinator_answer_and_devices_are_routed_under_their_identity() {
-    let (app, url, _stop) = start(Args::for_tests()).await;
-    let mut alice = owner(&app, &url, "a").await;
-    let mut alice_b = pair(&mut alice, "b");
-    let mut alice_old = pair(&mut alice, "old");
-    let mut alice_room = pair(&mut alice, ROOM);
-    let mut a = join(&app, &url, &mut alice).await;
-    let mut b: Ws = join(&app, &url, &mut alice_b).await;
+async fn room_and_coordinator_answer_and_devices_are_routed_under_their_own_ids() {
+    let mut args = Args::for_tests();
+    args.diagnostics_users = vec!["ytm:alice".into()];
+    let (app, url, _stop) = start(args).await;
+    let alice = keyed(&app, "ytm|alice", "a");
+    let mut a = join(&url, &alice).await;
+    let mut b: Ws = join(&url, &alice.device("b")).await;
     // An older build: in the room, never asked.
-    let _old = try_join(&app, &url, &mut alice_old, false).await.unwrap();
+    let _old = try_join(&url, &alice.device("old"), false).await.unwrap();
     // A device named like the room: whatever it sends is not the room's answer.
-    let mut fake_room = join(&app, &url, &mut alice_room).await;
+    let mut fake_room = join(&url, &alice.device(ROOM)).await;
     a.send(send(Msg::DiagnosticsRequest {
         request_id: "r1".into(),
         from: "a".into(),
@@ -153,11 +152,11 @@ async fn room_and_coordinator_answer_and_devices_are_routed_under_their_identity
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn other_identities_get_the_version_only() {
-    let (app, url, _stop) = start(Args::for_tests()).await;
-    let alice = owner(&app, &url, "a").await;
-    let mut bob_id = invited(&app, &url, &alice.id, "x").await;
-    let mut bob = join(&app, &url, &mut bob_id).await;
+async fn other_accounts_get_the_version_only() {
+    let mut args = Args::for_tests();
+    args.diagnostics_users = vec!["ytm:alice".into(), "alice".into()];
+    let (app, url, _stop) = start(args).await;
+    let mut bob = join(&url, &keyed(&app, "ytm|bob", "x")).await;
     bob.send(send(Msg::DiagnosticsRequest {
         request_id: "r".into(),
         from: "x".into(),
@@ -177,5 +176,84 @@ async fn other_identities_get_the_version_only() {
         "{}",
         coordinator[0].2
     );
-    assert!(coordinator[0].2.contains("identity that claimed it"));
+    assert!(coordinator[0].2.contains("--diagnostics-user"));
+}
+
+/// With reports kept, the owner's device gets the whole log and a report
+/// grant on part 0; another account's device gets neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_owner_gets_a_report_grant_with_the_log() {
+    let data = tempfile::tempdir().unwrap();
+    let mut args = Args::for_tests();
+    args.data_dir = Some(data.path().to_path_buf());
+    args.diagnostics_users = vec!["ytm:alice".into()];
+    let (app, url, _stop) = start(args).await;
+    assert!(app.reports_enabled());
+    let ask = |who: &'static str| {
+        let me = keyed(&app, &format!("ytm|{who}"), who);
+        let url = url.clone();
+        async move {
+            let mut ws = join(&url, &me).await;
+            ws.send(send(Msg::DiagnosticsRequest {
+                request_id: "r".into(),
+                from: who.into(),
+            }))
+            .await
+            .unwrap();
+            until(
+                &mut ws,
+                |m| matches!(m, Msg::DiagnosticsReply { from, .. } if from == ROOM),
+            )
+            .await
+        }
+    };
+    let grant_and_log = |got: &[Msg]| {
+        let grant = got.iter().any(|m| {
+            matches!(m, Msg::DiagnosticsReply { from, part: 0, report_grant: Some(_), .. } if from == COORDINATOR)
+        });
+        let log = replies(got, COORDINATOR)
+            .iter()
+            .any(|r| r.2.contains("Process log"));
+        (grant, log)
+    };
+    let alice = ask("alice").await;
+    // Its log may still be on its way (paced parts); the grant is on part 0.
+    assert!(grant_and_log(&alice).0, "{alice:?}");
+    let bob = ask("bob").await;
+    assert_eq!(grant_and_log(&bob), (false, false), "{bob:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_socket_never_admitted_gets_nothing_by_naming_an_owner_device() {
+    let data = tempfile::tempdir().unwrap();
+    let mut args = Args::for_tests();
+    args.data_dir = Some(data.path().to_path_buf());
+    args.diagnostics_users = vec!["ytm:alice".into()];
+    let (app, url, _stop) = start(args).await;
+    // The owner's device is online and admitted.
+    let alice = keyed(&app, "ytm|alice", "alice");
+    let _owner = join(&url, &alice).await;
+    assert!(app.has_member("ytm|alice", "alice"));
+    // A stranger names the owner's room and online device, never proving
+    // anything (a Hello would only get it closed).
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    ws.send(send(Msg::Challenge {
+        nonce: hocket_core::connect::auth::new_nonce(),
+        scope: Some("ytm|alice".into()),
+        eph: None,
+    }))
+    .await
+    .unwrap();
+    ws.send(send(Msg::DiagnosticsRequest {
+        request_id: "r".into(),
+        from: "alice".into(),
+    }))
+    .await
+    .unwrap();
+    let got = until(&mut ws, |m| matches!(m, Msg::DiagnosticsReply { .. })).await;
+    assert!(
+        !got.iter()
+            .any(|m| matches!(m, Msg::DiagnosticsReply { .. })),
+        "{got:?}"
+    );
 }

@@ -65,10 +65,10 @@ impl Resolver for DbResolver<'_> {
 impl Actor {
     // -- session setup ----------------------------------------------------------
 
-    /// Open (or create) the session for this device's identity and build
-    /// the Connect engine around it.
+    /// Open (or create) the session for the account's scope and build the
+    /// Connect engine around it.
     pub(crate) fn open_session(&mut self) {
-        let scope = self.identity.lock().id.clone();
+        let scope = self.session_scope();
         let doc = match self.db.saved_state_get_raw(&format!("session:{scope}")) {
             Ok(Some(json)) => match crate::session::load(&json) {
                 Ok(d) if crate::session::validate(&d).is_ok() && d.scope == scope => d,
@@ -103,8 +103,8 @@ impl Actor {
             is_self: true,
         };
         let mut cfg = EngineConfig::new(device, scope.clone());
-        // Rooms admit members of this identity only (connect/mod.rs rule 7).
-        cfg.identity = Some(self.identity.clone());
+        // Rooms admit devices of this account only (connect/mod.rs rule 7).
+        cfg.auth = self.connect_auth();
         cfg.allow_insecure_coordinator = self
             .settings
             .get_bool(crate::settings::keys::CONNECT_ALLOW_INSECURE_COORDINATOR);
@@ -124,6 +124,7 @@ impl Actor {
         let mut engine = Engine::new(cfg, self.clock.clone(), reducer, doc.clone(), sync_base);
         // The scrobble dedupe log survives restarts (review connect #16).
         engine.restore_known_scrobbled(known_scrobbled);
+        engine.continue_connect_ids(self.connect_ids_used);
         self.last_saved_queues = doc.saved_queues.clone();
         self.last_doc = Some(doc.clone());
         self.engine = Some(engine);
@@ -145,9 +146,6 @@ impl Actor {
             self.engine_input(Input::PeerDiscovered(a));
         }
         self.load_stash();
-        self.load_snoozes();
-        self.load_album_resumes();
-        self.load_library_records();
         // Restore the resume point: the last known item and position, dormant
         // (never auto-resume on start).
         if let Ok(Some(pos)) = self
@@ -167,6 +165,8 @@ impl Actor {
         }
         // Plays still waiting for a scrobble verdict when the app stopped.
         self.resume_pending_scrobbles(&scope);
+        // Albums resume from this session's saved queues (a rescope opens another's).
+        self.emit_album_resumes();
     }
 
     // -- engine plumbing ----------------------------------------------------------
@@ -256,7 +256,7 @@ impl Actor {
             }
             return false;
         }
-        let album_ended = effects.as_ref().is_some_and(|fx| {
+        let ended = effects.as_ref().is_some_and(|fx| {
             fx.iter()
                 .any(|e| matches!(e, Effect::Stopped | Effect::NeedsAutoplay))
         });
@@ -264,9 +264,9 @@ impl Actor {
         self.engine_input(Input::LocalOp { op });
         self.pending_effects = None;
         // Ending the queue often leaves the document where it was (the last track stays
-        // current), so there is no document-changed event to clear the resume point from.
-        if album_ended {
-            self.finish_album_resume();
+        // current), so no document change says the playing album is finished.
+        if ended {
+            self.album_resume_live_changed();
         }
         true
     }
@@ -467,50 +467,32 @@ impl Actor {
                     let _ = tx.send(msg);
                 }
             }
-            Output::Connect { candidates } => self.io_connect(candidates),
+            Output::Connect {
+                attempt_id,
+                candidates,
+            } => self.io_connect(attempt_id, candidates),
             Output::Disconnect { peer } => {
                 self.conns.remove(&peer);
             }
             Output::StartListener => self.io_start_listener(),
             Output::StopListener => self.io_stop_listener(),
             Output::Advertise(a) => self.io_advertise(a),
-            Output::IdentityChanged => self.identity_changed_by_peer(),
-            Output::Paired { device_id, name } => self.on_paired(device_id, name),
-            Output::PairFailed { message } => self.emit(Event::PairingFailed { message }),
-            Output::CoordinatorInvites { invites, created } => {
-                self.emit(Event::CoordinatorInvites {
-                    invites: invites
-                        .into_iter()
-                        .map(|i| CoordinatorInviteInfo {
-                            code: i.code,
-                            created_at: i.created_at,
-                            expires_at: i.expires_at,
-                            redeemed: i.redeemed_by.is_some(),
-                        })
-                        .collect(),
-                    created,
-                })
-            }
-            Output::CoordinatorYtm {
-                enabled,
-                signed_in,
-                account,
-                error,
-            } => self.emit(Event::CoordinatorYtmStatus {
-                enabled,
-                signed_in,
-                account,
-                error,
-            }),
-            Output::CoordinatorUnreachable => self.emit(Event::CoordinatorFailed {
-                message: "Not connected to the coordinator right now.".into(),
-            }),
             Output::DocumentChanged {
                 document,
                 cause,
                 start_position_ms,
             } => self.on_document_changed(document, cause, start_position_ms),
-            Output::TransportChanged { .. } => self.emit_transport(),
+            Output::TransportChanged { .. } => {
+                self.emit_transport();
+                // Another device paused or seeked the playing album: where it would resume moved.
+                let paused_elsewhere = self
+                    .engine
+                    .as_ref()
+                    .is_some_and(|e| !e.owns_transport() && !e.transport().position.is_playing);
+                if paused_elsewhere {
+                    self.album_resume_live_changed();
+                }
+            }
             Output::LeaseChanged {
                 owns,
                 detached,
@@ -518,6 +500,7 @@ impl Actor {
             } => self.on_lease_changed(owns, detached, lease),
             Output::ConnectionChanged(state) => self.emit(Event::ConnectionChanged { state }),
             Output::DevicesChanged(devices) => self.emit_devices(devices),
+            Output::LoginRejected { message } => self.on_coordinator_login_rejected(message),
             Output::PickerChanged { open, targets } => {
                 self.picker_open = open;
                 self.picker_targets = targets.clone();
@@ -608,9 +591,6 @@ impl Actor {
             }
             Output::SettingsMerged(list) => self.on_settings_merged(list),
             Output::StashMerged(list) => self.on_stash_merged(list),
-            Output::SnoozesMerged(list) => self.on_snoozes_merged(list),
-            Output::AlbumResumeMerged(list) => self.on_album_resume_merged(list),
-            Output::LibraryRecordsMerged(list) => self.on_library_records_merged(list),
             Output::UndoEntryReceived {
                 entry,
                 before_revision: _,
@@ -751,23 +731,14 @@ impl Actor {
         } else {
             None
         };
-        let resume_at = if key_changed {
-            self.take_pending_resume(document.current.as_ref().map(|c| &c.track))
-        } else {
-            None
+        // An album moving on (or starting, or giving way) changes where it would resume.
+        let is_album = |d: Option<&SessionDocument>| {
+            d.and_then(|d| d.context.as_ref())
+                .and_then(crate::album_resume::album_of)
+                .is_some()
         };
-        // A change another device sent (Next, a tapped track, a new album) while this device
-        // plays is recorded here too: the outgoing track is still loaded, so its position is
-        // the real one. The device that sent it does not play and records nothing.
-        if cause == DocChange::Local || (cause == DocChange::Remote && owns) {
-            self.note_album_transition(
-                old.as_ref(),
-                &document,
-                key_changed,
-                stopped || needs_autoplay,
-                resume_at.or(remote_at),
-            );
-        }
+        let album_moved = (key_changed || stopped || needs_autoplay)
+            && (is_album(old.as_ref()) || is_album(Some(&document)));
 
         if new_key != old_key {
             match document.current.clone() {
@@ -779,7 +750,6 @@ impl Actor {
                         .filter(|(k, _)| *k == item.key)
                         .map(|(_, p)| p)
                         .or(restore_position)
-                        .or(resume_at)
                         .or(remote_at)
                         .unwrap_or(0);
                     if owns {
@@ -830,8 +800,9 @@ impl Actor {
         // document's bookkeeping is done (below), so it is persisted and
         // announced even when that op does not apply.
         let resolve_tracks = resolve
-            .map(|context| self.resolve_queued_context_tracks(&context.source, &context.kind))
+            .map(|context| self.resolve_context_tracks(&context.source, &context.kind))
             .filter(|tracks| !tracks.is_empty());
+        self.cancel_stale_autoplay(&document);
         if needs_autoplay && owns && resolve_tracks.is_none() {
             self.autoplay_advance = true;
             self.autoplay_prefetched = document.current.as_ref().map(|c| c.key.clone());
@@ -843,7 +814,8 @@ impl Actor {
             self.prefetch_autoplay(&document);
         }
         // Saved queues ride the engine's LWW set too.
-        if !same_saved_set(&document.saved_queues, &self.last_saved_queues) {
+        let saved_changed = !same_saved_set(&document.saved_queues, &self.last_saved_queues);
+        if saved_changed {
             self.last_saved_queues = document.saved_queues.clone();
             self.emit(Event::SavedQueuesChanged {
                 queues: self.visible_of(&document.saved_queues),
@@ -888,15 +860,13 @@ impl Actor {
             }
             self.emit_media_session();
         }
+        if saved_changed || album_moved {
+            self.emit_album_resumes();
+        }
         if let Some(tracks) = resolve_tracks {
             self.local_op(SessionOp::SetContextTracks { tracks });
         }
         self.post_order_for_mix();
-        if self.cache.links_present {
-            let _ = self.tx.send(crate::core::ActorMsg::Internal(
-                crate::core::Internal::OfferAlternates,
-            ));
-        }
     }
 
     pub(crate) fn emit_queue(&mut self) {
@@ -981,7 +951,6 @@ impl Actor {
             .unwrap_or_default();
         exclude.extend(doc.upcoming.iter().map(|i| i.track.clone()));
         exclude.extend(recent_ids);
-        exclude.extend(self.snoozed_ids());
         // Picks come from the seed's account: only its ids can collide.
         let exclude: Vec<TrackId> = exclude
             .into_iter()
@@ -1008,6 +977,7 @@ impl Actor {
                     engine,
                     picks,
                     generation,
+                    offline_top_up: None,
                 },
             ));
             return;
@@ -1015,32 +985,81 @@ impl Actor {
         let source = crate::core::handlers::library::DbAutoplaySource {
             api,
             provider,
-            db: self.db.clone(),
+            // Logged out meanwhile: what it fetches writes nothing.
+            db: self.db.account_scoped(),
             server_id: seed_source,
             now: self.now(),
             filters: self.filters(),
         };
         let tx = self.tx.clone();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        self.autoplay_inflight =
+            Some((cancel.clone(), doc.current.as_ref().map(|c| c.key.clone())));
         self.spawn(async move {
             let mut engine = engine;
-            let picks = engine.next_batch(&source, &seeds, AUTOPLAY_BATCH).await;
+            // Cancelled (the queue moved on): the engine comes back with
+            // nothing, under a generation that is no longer current.
+            let batch = tokio::select! {
+                batch = engine.next_batch(&source, &seeds, AUTOPLAY_BATCH) => batch,
+                _ = cancel.cancelled() => Default::default(),
+            };
+            // Unreachable: top up from what plays offline. Only slow: keep
+            // what came, unless nothing did.
+            let top_up = batch.unreachable || (batch.timed_out && batch.picks.is_empty());
             let _ = tx.send(crate::core::ActorMsg::Internal(
                 crate::core::Internal::Autoplay {
                     engine,
-                    picks,
+                    picks: batch.picks,
                     generation,
+                    offline_top_up: top_up.then_some(seeds),
                 },
             ));
         });
     }
 
+    /// The batch in flight was asked for another item than the one now
+    /// current (or autoplay went off): stop it rather than let it run to
+    /// the end and be dropped. The engine comes back (`on_autoplay_picks`)
+    /// and asks again for where the queue is, if it needs to.
+    fn cancel_stale_autoplay(&mut self, doc: &SessionDocument) {
+        let current = doc.current.as_ref().map(|c| &c.key);
+        let stale = self
+            .autoplay_inflight
+            .as_ref()
+            .is_some_and(|(_, asked_at)| !doc.autoplay || asked_at.as_ref() != current);
+        if !stale {
+            return;
+        }
+        if let Some((cancel, _)) = self.autoplay_inflight.take() {
+            cancel.cancel();
+        }
+        self.autoplay_generation += 1;
+        self.autoplay_advance = false;
+        self.autoplay_prefetched = None;
+    }
+
     pub(crate) fn on_autoplay_picks(
         &mut self,
         engine: Box<crate::autoplay::AutoplayEngine>,
-        picks: Vec<crate::autoplay::AutoplayPick>,
+        mut picks: Vec<crate::autoplay::AutoplayPick>,
         generation: u32,
+        offline_top_up: Option<crate::autoplay::SeedInput>,
     ) {
+        if let Some(seeds) = offline_top_up.filter(|_| generation == self.autoplay_generation) {
+            // The server could not be reached: fill the rest of the batch
+            // from what plays without it, as when offline.
+            let short = (AUTOPLAY_BATCH as usize).saturating_sub(picks.len());
+            if short > 0 {
+                let extra = self.offline_autoplay_picks(&seeds, &engine.exclusion_ids(), short);
+                for p in extra {
+                    if !picks.iter().any(|q| q.track.id == p.track.id) {
+                        picks.push(p);
+                    }
+                }
+            }
+        }
         self.autoplay = Some(engine);
+        self.autoplay_inflight = None;
         if let Some(a) = &self.autoplay {
             let _ = self.db.saved_state_set(
                 "autoplay:exclusion",
@@ -1049,6 +1068,14 @@ impl Actor {
             );
         }
         if generation != self.autoplay_generation {
+            // Cancelled as stale: ask for where the queue is now. The queue
+            // ran out meanwhile (`autoplay_advance`), or its last item may
+            // want a batch fetched ahead.
+            if self.autoplay_advance && self.owns_transport() {
+                self.request_autoplay();
+            } else if let Some(doc) = self.doc().cloned().filter(|_| self.owns_transport()) {
+                self.prefetch_autoplay(&doc);
+            }
             return;
         }
         // Played as soon as it lands only when the queue ran out for it;
@@ -1073,15 +1100,6 @@ impl Actor {
             }
             return;
         }
-        let snoozed = self.snoozed_ids();
-        let picks: Vec<_> = picks
-            .into_iter()
-            .filter(|p| {
-                !snoozed
-                    .iter()
-                    .any(|t| t.id == p.track.id && t.source == p.track.server_id)
-            })
-            .collect();
         if picks.is_empty() {
             if !advance {
                 // Fetched ahead: the end of the queue asks again, and says so.
@@ -1127,8 +1145,8 @@ impl Actor {
     // -- public queue commands ----------------------------------------------------
 
     pub(crate) fn play_context(&mut self, mut args: PlayContextArgs) {
-        // An album, artist or playlist is its owner's: platforms name the
-        // unified library's account for every list.
+        // An album, artist or playlist is its owner's: one named under a
+        // source that doesn't hold it plays from the source that does.
         if let Some(owner) = self.owner_of_context(&args.context.source, &args.context.kind) {
             args.context.source = owner;
         }
@@ -1143,15 +1161,10 @@ impl Actor {
             args.context.tracks =
                 self.resolve_context_tracks(&args.context.source, &args.context.kind);
         }
-        let (tracks, start) =
-            self.filter_snoozed_context(&args.context.tracks, &args.context.kind, args.start_index);
-        args.context.tracks = tracks;
-        args.start_index = start;
         if args.context.label.is_empty() {
             args.context.label = self.context_label(&args.context.source, &args.context.kind);
         }
         if args.context.tracks.is_empty() {
-            self.pending_resume_at = None;
             self.toast("Nothing to play", None);
             return;
         }
@@ -1166,7 +1179,7 @@ impl Actor {
             return;
         };
         let tracks = if saved::needs_resolution(&sq) {
-            let t = self.resolve_queued_context_tracks(&sq.context.source, &sq.context.kind);
+            let t = self.resolve_context_tracks(&sq.context.source, &sq.context.kind);
             if t.is_empty() {
                 None
             } else {
@@ -1233,8 +1246,7 @@ impl Actor {
                     // Stored without its entries: the context's tracks are the list.
                     let mut tracks = sq.context.tracks.clone();
                     if tracks.is_empty() {
-                        tracks = self
-                            .resolve_queued_context_tracks(&sq.context.source, &sq.context.kind);
+                        tracks = self.resolve_context_tracks(&sq.context.source, &sq.context.kind);
                     }
                     tracks
                 } else {
@@ -1254,13 +1266,12 @@ impl Actor {
                 .map(|i| i.track.clone())
                 .collect(),
         };
-        // On the first song's account; songs from another account go in as
-        // its copies, or the playlist is offered as Mixed.
-        let Some(server_id) = refs.first().map(|t| t.source.clone()) else {
+        // On the account; songs from another source are refused.
+        if refs.is_empty() {
             self.toast("Nothing to save", None);
             return;
-        };
-        self.create_playlist(server_id, name, refs);
+        }
+        self.create_playlist(name, refs);
     }
 
     // -- undo -------------------------------------------------------------------
@@ -1316,7 +1327,6 @@ impl Actor {
                 self.clear_offline_skips();
             }
             UndoAction::Cas(mutations) => self.run_cas(&result.entry_id, &label, mutations, redo),
-            UndoAction::Snoozes(states) => self.apply_snooze_states(states),
             UndoAction::Nothing => {}
         }
         self.selection = result.target;
@@ -1384,24 +1394,7 @@ impl Actor {
                 ids.push(i.track.clone());
             }
         }
-        let mut map = self.summaries(&ids);
-        // An item from an account this device lacks shows a copy it has.
-        let stand_ins: Vec<(TrackRef, Vec<TrackRef>)> = derived
-            .entries
-            .iter()
-            .map(|(i, _)| i)
-            .chain(derived.current.iter())
-            .chain(derived.wrap_next.iter())
-            .chain(derived.previous.iter())
-            .filter(|i| !i.alts.is_empty() && !map.contains_key(&i.track))
-            .map(|i| (i.track.clone(), i.alts.clone()))
-            .collect();
-        for (track, alts) in stand_ins {
-            let found = self.summaries(&alts);
-            if let Some(s) = alts.iter().find_map(|a| found.get(a)) {
-                map.insert(track, s.clone());
-            }
-        }
+        let map = self.summaries(&ids);
         derived.into_view(|id| map.get(id).cloned().unwrap_or_else(|| bare_summary(id)))
     }
 
@@ -1490,6 +1483,11 @@ impl Actor {
             .unwrap_or_else(|| bare_summary(track))
     }
 
+    /// The song a queue item plays (bare, by id, when no mirror has it).
+    pub(crate) fn track_for_item(&self, item: &QueueItem) -> Option<Track> {
+        self.track_or_bare(&item.track)
+    }
+
     pub(crate) fn track_or_bare(&self, track: &TrackRef) -> Option<Track> {
         match self.db.track_ref(track) {
             Ok(Some(t)) => Some(t),
@@ -1502,8 +1500,8 @@ impl Actor {
         }
     }
 
-    /// A bare track id from a UI target, named by its account: the
-    /// highest-priority account whose mirror has it, else `fallback`.
+    /// A bare track id from a UI target, named by its source: the mirror's
+    /// row, else `fallback`.
     pub(crate) fn ref_for_id(&self, id: &str, fallback: &str) -> TrackRef {
         self.db
             .ref_for_id(id)
@@ -1512,11 +1510,10 @@ impl Actor {
             .unwrap_or_else(|| TrackRef::new(fallback, id))
     }
 
-    /// Platforms name a list's tracks by one account: the unified library's
-    /// (the session's account) or none. A track the named account's mirror
-    /// doesn't have is the one the account that has it means.
+    /// Platforms name a list's tracks by the account's source or none. A
+    /// track named without one is the mirror's.
     pub(crate) fn fix_refs(&self, refs: &mut [TrackRef]) {
-        if self.accounts.len() < 2 && refs.iter().all(|t| !t.source.is_empty()) {
+        if refs.iter().all(|t| !t.source.is_empty()) {
             return;
         }
         let known: HashSet<TrackRef> = self
@@ -1536,12 +1533,11 @@ impl Actor {
         }
     }
 
-    /// The library a list query covers: every account (the unified library,
-    /// one row per dedup group) for none, else the one named (the source
-    /// filter chip).
+    /// The library a list query covers: the account named (or every row,
+    /// for none).
     pub(crate) fn library_scope(&self, server_id: String) -> String {
         // A YouTube Music account's library lives under its source (`ytm`).
-        match self.accounts.get(&server_id) {
+        match self.account_with_id(&server_id) {
             Some(a) => a.info.source.clone(),
             None => server_id,
         }
@@ -1742,21 +1738,11 @@ impl Actor {
                 }
             },
             volume_unknown: self.volume_control().0.is_none(),
-            snoozed_tracks: self.snoozed_ids().into_iter().map(|t| t.id).collect(),
             stash_entries: crate::stash::live(&self.stash)
                 .into_iter()
                 .map(|e| (e.track.clone(), e.entry_id.clone()))
                 .collect(),
-            hocket_library_sources: self
-                .accounts
-                .iter()
-                .filter(|a| {
-                    a.provider.is_some()
-                        && !a.info.features.library_edit
-                        && a.info.kind != AccountKind::Navidrome
-                })
-                .map(|a| a.info.source.clone())
-                .collect(),
+            local_saved_sources: self.local_saved_sources().into_iter().collect(),
             library_pins: crate::actions::LibraryPin::list_from(
                 &self
                     .settings
@@ -1794,7 +1780,7 @@ impl Actor {
             ContextKind::Album { id } => refs(self.db.album_tracks(id)),
             ContextKind::Artist { id } => refs(self.db.artist_tracks(id)),
             ContextKind::Playlist { id } => self.db.playlist_track_refs(id).unwrap_or_default(),
-            // A genre spans the unified library.
+            // A genre spans the whole library.
             ContextKind::Genre { name } => refs(
                 self.db
                     .genre_tracks(&self.library_scope(source.to_string()), name),

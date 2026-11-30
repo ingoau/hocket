@@ -32,8 +32,8 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as XPublic, StaticSecret};
 
+use crate::connect::crypto::{self, Canon, Sealed};
 use crate::connect::wire::{Msg, WireMessage};
-use crate::identity::crypto::{self, Canon, Sealed};
 
 /// One side's ephemeral X25519 key for one handshake.
 #[derive(Clone)]

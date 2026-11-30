@@ -253,7 +253,8 @@ impl FakeServer {
         self.state.lock().download_delay = delay;
     }
 
-    /// Make each call to `endpoint` (`search3`, `getLyricsBySongId`) take
+    /// Make each call to `endpoint` (`search3`, `getLyricsBySongId`,
+    /// `getArtistInfo2`, `getSimilarSongs2`) take
     /// [delay] (after it is counted).
     pub fn set_delay(&self, endpoint: &str, delay: Option<std::time::Duration>) {
         let mut st = self.state.lock();
@@ -802,6 +803,7 @@ impl SubsonicApi for FakeServer {
         let id = id.to_string();
         Box::pin(async move {
             self.gate("getSimilarSongs2")?;
+            self.delay("getSimilarSongs2").await;
             Ok(self
                 .state
                 .lock()
@@ -846,6 +848,7 @@ impl SubsonicApi for FakeServer {
         let id = id.to_string();
         Box::pin(async move {
             self.gate("getArtistInfo2")?;
+            self.delay("getArtistInfo2").await;
             let st = self.state.lock();
             Ok(ArtistInfo2 {
                 biography: st.artists.get(&id).map(|a| format!("About {}", a.name)),

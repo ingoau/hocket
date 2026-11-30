@@ -11,7 +11,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.navigation.compose.rememberNavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import app.hocket.core.api.AlbumResumePoint
 import app.hocket.ui.screens.detail.AlbumDetailScreen
 import app.hocket.ui.screens.settings.PlaybackSettingsScreen
 import org.junit.Assume.assumeTrue
@@ -46,7 +45,7 @@ class AlbumResumeScreenshotTest {
         val core = TestCore(startPlaying = false)
         val album = core.fake.library.albums.first()
         val track = core.fake.library.albumTracks(album.id)[1]
-        core.fake.albumResumes[album.id] = AlbumResumePoint(source = "fake-server", albumId = album.id, track.id, 1u, track.durationMs / 3u, track.durationMs, 1.0)
+        core.fake.saveAlbumQueue(album.id, 1, track.durationMs / 3u, 1.0)
         core.start()
         compose.setThemedContent(core) { AlbumDetailScreen(rememberNavController(), album.id) }
         compose.waitUntil(8_000) { compose.onAllNodesWithText("Resume", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }

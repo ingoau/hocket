@@ -62,7 +62,7 @@ import app.hocket.ui.nav.Route
 fun FiltersScreen(nav: NavHostController) {
     val client = LocalCoreClient.current
     val filters by client.filters.collectAsStateWithLifecycle()
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     var deleting by remember { mutableStateOf<Filter?>(null) }
     var menu by remember { mutableStateOf<Filter?>(null) }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()

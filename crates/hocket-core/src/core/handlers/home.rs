@@ -1,14 +1,13 @@
-//! Home's shelves (`docs/providers.md`, Phase 3): each provider supplies
+//! Home's shelves (`docs/providers.md` → *The provider layer*): each provider supplies
 //! some, and Hocket adds its own Continue listening. Home's section list
 //! (`home.sections`, synced) orders and hides them by id.
 //!
 //! An account the core mirrors (Navidrome) gets its shelves from the mirror,
 //! so Home never waits on the network: Recently added, Most played and
 //! Recently played, the lists Home showed before providers. A provider
-//! without a mirror answers `Provider::home_shelves` live (YouTube Music,
-//! Phase 4).
+//! without a mirror answers `Provider::home_shelves` live (YouTube Music).
 
-use crate::api::{Album, AlbumResumePoint, HomeShelf, HomeShelfKind, SortOrder, Track, TrackRef};
+use crate::api::{Album, AlbumResumePoint, HomeShelf, HomeShelfKind, SortOrder};
 use crate::core::actor::Actor;
 use crate::db::queries::AlbumQuery;
 
@@ -21,18 +20,10 @@ const SHELF_SIZE: u32 = 20;
 impl Actor {
     pub(crate) fn home_shelves(&self) -> Vec<HomeShelf> {
         let mut out = vec![self.continue_listening()];
-        let several = self.accounts.iter().count() > 1;
-        for a in self.accounts.iter() {
+        for a in self.account.iter() {
             if !a.info.features.library_sync {
                 continue;
             }
-            let label = |title: &str| {
-                if several && !a.info.name.is_empty() {
-                    format!("{title} \u{b7} {}", a.info.name)
-                } else {
-                    title.to_string()
-                }
-            };
             let source = a.info.source.clone();
             let shelves = [
                 (
@@ -61,7 +52,7 @@ impl Actor {
                 out.push(HomeShelf {
                     id: format!("{}/{id}", a.info.id),
                     account_id: Some(a.info.id.clone()),
-                    title: label(title),
+                    title: title.to_string(),
                     kind: HomeShelfKind::Albums,
                     albums,
                     tracks: vec![],
@@ -72,7 +63,7 @@ impl Actor {
             out.push(HomeShelf {
                 id: format!("{}/recentlyPlayed", a.info.id),
                 account_id: Some(a.info.id.clone()),
-                title: label("Recently played"),
+                title: "Recently played".to_string(),
                 kind: HomeShelfKind::Albums,
                 albums: self
                     .db
@@ -93,12 +84,11 @@ impl Actor {
     fn live_home_shelves(&self) -> Vec<HomeShelf> {
         let now = self.now();
         let mut out = vec![];
-        let mut seen = std::collections::HashSet::new();
-        for a in self.accounts.iter() {
+        for a in self.account.iter() {
             let Some(p) = a.provider.clone() else {
                 continue;
             };
-            if !a.info.features.home_shelves || !seen.insert(a.info.source.clone()) {
+            if !a.info.features.home_shelves {
                 continue;
             }
             let cached = self.live_home.lock().get(&a.info.id).cloned();
@@ -108,16 +98,33 @@ impl Actor {
             if let Some((_, shelves)) = cached {
                 out.extend(shelves);
             }
-            if stale && self.live_home_fetching.lock().insert(a.info.id.clone()) {
+            if stale
+                && !self.is_offline()
+                && self.live_home_fetching.lock().insert(a.info.id.clone())
+            {
                 let account = a.info.id.clone();
                 let cache = self.live_home.clone();
                 let fetching = self.live_home_fetching.clone();
-                let db = self.db.clone();
+                // Logged out while it runs: nothing of it is kept.
+                let epoch = self.db.account_epoch();
+                let db = self.db.in_account_epoch(epoch);
                 let tx = self.tx.clone();
                 self.rt.spawn(async move {
                     let got = p.home_shelves().await;
                     fetching.lock().remove(&account);
-                    let Ok(shelves) = got else { return };
+                    let Ok(shelves) = got else {
+                        // Kept as it was, and not asked again for a while:
+                        // Home is read on every library change.
+                        let mut cache = cache.lock();
+                        let kept = cache
+                            .get(&account)
+                            .map(|(_, s)| s.clone())
+                            .unwrap_or_default();
+                        let retry_at =
+                            now - LIVE_HOME_TTL_MS + crate::core::net_fetches::FAILURE_MEMORY_MS;
+                        cache.insert(account, (retry_at, kept));
+                        return;
+                    };
                     let mut list = vec![];
                     for s in shelves {
                         let _ = db.catalogue_put_tracks(&s.tracks, now);
@@ -139,6 +146,9 @@ impl Actor {
                             playlists: s.playlists,
                             default_on: true,
                         });
+                    }
+                    if db.account_epoch() != epoch {
+                        return;
                     }
                     cache.lock().insert(account.clone(), (now, list));
                     let _ = tx.send(crate::core::ActorMsg::Internal(
@@ -210,32 +220,5 @@ impl Actor {
             .ok()
             .flatten()
             .filter(|a| source.is_empty() || a.server_id == source)
-    }
-
-    /// Songs "Link to…" can offer: other accounts' songs matching `query`
-    /// (the song's own title when empty), best first.
-    pub(crate) fn link_candidates(&self, track: &TrackRef, query: &str) -> Vec<Track> {
-        let query = if query.trim().is_empty() {
-            self.db
-                .track_ref(track)
-                .ok()
-                .flatten()
-                .map(|t| t.title)
-                .unwrap_or_default()
-        } else {
-            query.to_string()
-        };
-        let mut out = vec![];
-        for a in self.accounts.iter() {
-            if a.info.source == track.source {
-                continue;
-            }
-            out.extend(
-                self.db
-                    .search_tracks(&a.info.source, &query, SHELF_SIZE)
-                    .unwrap_or_default(),
-            );
-        }
-        out
     }
 }

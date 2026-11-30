@@ -3,11 +3,10 @@
 //! A room is *transport and replica, never authority*: it orders ops against
 //! the document revision, relays what it accepted, arbitrates the transport
 //! lease, keeps presence, answers clock pings, holds the resume replica and
-//! the scrobble dedupe log. It never plays audio. It admits only current
-//! members of its identity (a mutual signature handshake, [`auth`]), keeps
-//! the identity's shared state ([`crate::identity::SharedState`]) in step
-//! with its members, drops a member the moment the list removes it, and
-//! relays pairing exchanges to the member that offered the invite.
+//! the scrobble dedupe log. It never plays audio. It admits only devices
+//! that prove they know the room's key (a mutual HMAC handshake, [`auth`]),
+//! or, on the hosted coordinator, whose credential its host verified
+//! ([`RoomOutput::Verify`]).
 //!
 //! The same struct runs inside every app (embedded in the engine, driven over
 //! a loopback when the device is alone or is the elected LAN coordinator) and
@@ -18,7 +17,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use crate::api::{DeviceId, DeviceInfo, EpochMs, QueueKey, TrackRef, TransportLease};
-use crate::connect::auth::{self, Role};
+use crate::connect::auth::{self, Psk, Role};
 use crate::connect::channel::{self, Channel, End, Ephemeral};
 use crate::connect::diagnostics;
 use crate::connect::lease::{
@@ -29,13 +28,11 @@ use crate::connect::replica::{
     new_replica, same_start, ReplicaExt, ScrobbleClaim, PLAY_FUTURE_SLACK_MS, PLAY_LOG_CAP,
     PLAY_PAGE,
 };
+use crate::connect::wire::Credential;
 use crate::connect::wire::{
     negotiate, LastStamp, Msg, PlayRecord, RefuseReason, RejectReason, ReplicaState, WireMessage,
 };
 use crate::connect::{apply_op, op_context, PeerId, ReducerHandle, LOOPBACK};
-use crate::identity::crypto::DeviceSecret;
-use crate::identity::pairing::PairJoin;
-use crate::identity::SharedState;
 use crate::util::Clock;
 
 /// A member that has sent nothing for this long is dropped. Clients ping
@@ -48,56 +45,30 @@ const SWEEP_INTERVAL_MS: f64 = 60_000.0;
 /// Sockets connected but not admitted are capped at this many per room
 /// (beyond it they are closed at once).
 pub const UNKNOWN_CAP: usize = 64;
+/// A socket must be admitted within this long of connecting, or it is
+/// closed (and its [`UNKNOWN_CAP`] slot freed). The handshake is a few
+/// round trips, plus at most one `ping` for a login (10 s at worst).
+pub const UNADMITTED_TIMEOUT_MS: f64 = 15_000.0;
 /// Room events kept for diagnostics ([`Room::diagnostics_text`]).
 const EVENTS_CAP: usize = 200;
 
-/// Pairing offers one room keeps at most.
-const OFFERS_CAP: usize = 16;
-
 /// How a room authenticates inbound peers (anything but the loopback).
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RoomAuth {
     /// Admit on `Hello` alone. Unit tests only.
     Open,
-    /// The mutual signature handshake ([`crate::connect::auth`]): our proofs
-    /// name `device_id` and are signed with `secret` (a member device's key,
-    /// or the hosted coordinator's own), and joiners must be current members
-    /// of the identity state set with [`Room::set_identity`].
-    Identity {
-        device_id: DeviceId,
-        secret: DeviceSecret,
-    },
-    /// No identity: refuse every inbound peer.
+    /// The mutual HMAC handshake ([`crate::connect::auth`]): our proofs
+    /// name `device_id`, and joiners must prove they know `psk` (or, with
+    /// [`RoomConfig::accept_credentials`], have their host verify a
+    /// credential).
+    Psk { device_id: DeviceId, psk: Psk },
+    /// No key: refuse every inbound peer.
     Closed,
-}
-
-impl PartialEq for RoomAuth {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (RoomAuth::Open, RoomAuth::Open) | (RoomAuth::Closed, RoomAuth::Closed) => true,
-            (RoomAuth::Identity { device_id: a, .. }, RoomAuth::Identity { device_id: b, .. }) => {
-                a == b
-            }
-            _ => false,
-        }
-    }
-}
-
-impl std::fmt::Debug for RoomAuth {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RoomAuth::Open => write!(f, "Open"),
-            RoomAuth::Identity { device_id, .. } => {
-                write!(f, "Identity{{device_id: {device_id:?}}}")
-            }
-            RoomAuth::Closed => write!(f, "Closed"),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
 pub struct RoomConfig {
-    /// The identity this room serves. `Hello.scope` must match.
+    /// The account this room serves. `Hello.scope` must match.
     pub scope: String,
     /// Refuse joins past this many members.
     pub max_members: usize,
@@ -112,6 +83,9 @@ pub struct RoomConfig {
     /// ([`crate::connect::channel`]): a device's own LAN room. The hosted
     /// coordinator is reached over TLS and doesn't.
     pub require_channel: bool,
+    /// A joiner may answer with a [`Credential`] instead of a MAC: the host
+    /// checks it ([`RoomOutput::Verify`]). The hosted coordinator only.
+    pub accept_credentials: bool,
 }
 
 impl RoomConfig {
@@ -123,6 +97,7 @@ impl RoomConfig {
             auth: RoomAuth::Open,
             analysis_store: false,
             require_channel: false,
+            accept_credentials: false,
         }
     }
 }
@@ -136,6 +111,13 @@ pub enum RoomInput {
     Connected(PeerId),
     Message(PeerId, WireMessage),
     Disconnected(PeerId),
+    /// The host's verdict on a [`RoomOutput::Verify`]: `Err` carries the
+    /// refusal the joiner is sent.
+    Verified {
+        peer: PeerId,
+        device_id: DeviceId,
+        verdict: Result<(), (RefuseReason, String)>,
+    },
     Tick,
 }
 
@@ -145,16 +127,13 @@ pub enum RoomOutput {
     Send(PeerId, WireMessage),
     /// Close the socket (after any preceding `Send`s were flushed).
     Close(PeerId),
-    /// The identity's shared state changed (a member or joiner synced, or a
-    /// device was seen): the host merges and persists it. Read the whole
-    /// state with [`Room::identity`].
-    IdentityChanged,
-    /// A new device wants to pair and no member offered the invite: the
-    /// host answers it (with `Msg::PairAccept` or `Msg::Refuse`) if it made
-    /// the invite.
-    PairJoin {
+    /// A joiner answered our challenge with a credential
+    /// ([`RoomConfig::accept_credentials`]): check it and answer with
+    /// [`RoomInput::Verified`]. Never logged with the credential.
+    Verify {
         peer: PeerId,
-        join: PairJoin,
+        device_id: DeviceId,
+        credential: Credential,
     },
     /// The replica changed in a way worth persisting soon (op, lease change,
     /// play/pause, track change, join). Read it with [`Room::replica`].
@@ -187,21 +166,13 @@ struct Unknown {
     since: EpochMs,
     /// The nonce we challenged it with.
     nonce: Option<String>,
-    /// The member it proved to be.
+    /// The device it proved to be.
     proven: Option<DeviceId>,
-    /// Waiting for a pairing answer from this member.
-    pairing_with: Option<DeviceId>,
+    /// Its credential is with the host ([`RoomOutput::Verify`]).
+    verifying: Option<DeviceId>,
     /// The LAN channel being set up: our ephemeral key, the joiner's, and
     /// the nonce it challenged us with.
     lan: Option<(Ephemeral, String, String)>,
-}
-
-/// A member's standing invite: joins for it are relayed to that member.
-#[derive(Debug, Clone)]
-struct Offer {
-    invite_id: String,
-    device_id: DeviceId,
-    expires_at: EpochMs,
 }
 
 /// A scrobble the room's own device (the loopback, so this is a LAN
@@ -233,9 +204,6 @@ pub struct Room {
     replica: ReplicaState,
     lease: LeaseMachine,
     members: Vec<Member>,
-    /// The identity's shared state (with [`RoomAuth::Identity`]).
-    identity: Option<SharedState>,
-    offers: Vec<Offer>,
     /// Sockets connected but not yet admitted.
     unknown: Vec<Unknown>,
     /// Sealed LAN channels by peer: everything to and from them is sealed.
@@ -289,8 +257,6 @@ impl Room {
             replica,
             lease,
             members: vec![],
-            identity: None,
-            offers: vec![],
             unknown: vec![],
             channels: HashMap::new(),
             dirty: false,
@@ -334,24 +300,6 @@ impl Room {
         }
     }
 
-    /// The identity's shared state as this room knows it.
-    pub fn identity(&self) -> Option<&SharedState> {
-        self.identity.as_ref()
-    }
-
-    /// Set the identity's shared state (the host's own copy, which it keeps
-    /// merged with what [`RoomOutput::IdentityChanged`] reports). Passed on
-    /// to the members when it changed; a member it no longer lists is
-    /// dropped.
-    pub fn set_identity(&mut self, shared: SharedState) -> Vec<RoomOutput> {
-        if self.identity.as_ref() != Some(&shared) {
-            self.identity = Some(shared);
-            self.broadcast_identity(None);
-            self.drop_non_members();
-        }
-        std::mem::take(&mut self.out)
-    }
-
     pub fn replica(&self) -> &ReplicaState {
         &self.replica
     }
@@ -380,6 +328,14 @@ impl Room {
 
     pub fn has_member(&self, device_id: &str) -> bool {
         self.members.iter().any(|m| m.device.id == device_id)
+    }
+
+    /// The device a socket was admitted as (`None`: not a member).
+    pub fn member_device(&self, peer: &str) -> Option<&str> {
+        self.members
+            .iter()
+            .find(|m| m.peer == peer)
+            .map(|m| m.device.id.as_str())
     }
 
     /// Replace the replica document wholesale (the host adopting a local
@@ -661,9 +617,8 @@ impl Room {
             r.devices.len()
         ));
         out.push_str(&format!(
-            "sockets: {} not admitted yet; {} pairing offers; {} unconfirmed scrobble claims\n",
+            "sockets: {} not admitted yet; {} unconfirmed scrobble claims\n",
             self.unknown.len(),
-            self.offers.len(),
             self.unconfirmed.len()
         ));
         out.push_str(&format!("members ({}):\n", self.members.len()));
@@ -708,7 +663,7 @@ impl Room {
                         since: now,
                         nonce: None,
                         proven: None,
-                        pairing_with: None,
+                        verifying: None,
                         lan: None,
                     });
                 }
@@ -730,6 +685,11 @@ impl Room {
                 }
             }
             RoomInput::Disconnected(peer) => self.on_disconnected(&peer),
+            RoomInput::Verified {
+                peer,
+                device_id,
+                verdict,
+            } => self.on_verified(&peer, device_id, verdict),
             RoomInput::Tick => self.on_tick(),
         }
         if self.dirty {
@@ -889,25 +849,16 @@ impl Room {
                     answers_diagnostics,
                 )
             }
-            Msg::Challenge {
-                nonce,
-                identity,
-                heads,
-                eph,
-            } if self.member_by_peer(&peer).is_none() => {
-                self.on_challenge(&peer, nonce, identity, heads, eph)
+            Msg::Challenge { nonce, scope, eph } if self.member_by_peer(&peer).is_none() => {
+                self.on_challenge(&peer, nonce, scope, eph)
             }
             Msg::Proof {
                 device_id,
-                sig,
-                heads,
-                sync,
+                mac,
+                credential,
                 ..
             } if self.member_by_peer(&peer).is_none() => {
-                self.on_proof(&peer, device_id, sig, heads, sync.map(|s| *s))
-            }
-            Msg::PairJoin { identity, join, .. } if self.member_by_peer(&peer).is_none() => {
-                self.on_pair_join(&peer, identity, join)
+                self.on_proof(&peer, device_id, mac, credential)
             }
             other => {
                 if self.member_by_peer(&peer).is_none() {
@@ -919,22 +870,21 @@ impl Room {
         }
     }
 
-    /// An inbound peer wants us to prove we are a member: answer with our
-    /// proof and the ops its heads lack, and challenge it back.
+    /// An inbound peer wants us to prove we know the room's key: answer
+    /// with our proof and challenge it back.
     fn on_challenge(
         &mut self,
         peer: &str,
         nonce: String,
-        identity: Option<String>,
-        heads: Vec<String>,
+        scope: Option<String>,
         eph: Option<String>,
     ) {
-        let RoomAuth::Identity { device_id, secret } = self.cfg.auth.clone() else {
+        let RoomAuth::Psk { device_id, psk } = self.cfg.auth.clone() else {
             if self.cfg.auth == RoomAuth::Closed {
                 self.refuse(
                     peer,
                     RefuseReason::Unauthorised,
-                    "no identity on this device",
+                    "no account on this device",
                 );
             }
             return;
@@ -945,7 +895,7 @@ impl Room {
         let Some(u) = self.unknown.iter().find(|u| u.peer == peer) else {
             return;
         };
-        if !auth::nonce_valid(&nonce) || u.nonce.is_some() || heads.len() > 64 {
+        if !auth::nonce_valid(&nonce) || u.nonce.is_some() {
             self.refuse(peer, RefuseReason::Unauthorised, "bad challenge");
             return;
         }
@@ -967,16 +917,11 @@ impl Room {
             }
             None => None,
         };
-        if identity.as_deref().is_some_and(|i| i != self.cfg.scope) {
-            self.refuse(peer, RefuseReason::ScopeMismatch, "another identity");
+        if scope.as_deref().is_some_and(|s| s != self.cfg.scope) {
+            self.refuse(peer, RefuseReason::ScopeMismatch, "another account");
             return;
         }
-        let Some(shared) = &self.identity else {
-            self.refuse(peer, RefuseReason::Unauthorised, "no identity here");
-            return;
-        };
         let ours = auth::new_nonce();
-        let my_heads = shared.log.heads();
         let signed_nonce = match &lan {
             Some((e, theirs, _)) => auth::bind_nonce(
                 &nonce,
@@ -984,15 +929,13 @@ impl Room {
             ),
             None => nonce.clone(),
         };
-        let sig = auth::prove(
-            &secret,
+        let mac = auth::prove(
+            &psk,
             Role::Leader,
             &self.cfg.scope,
             &signed_nonce,
             &device_id,
-            &my_heads,
         );
-        let sync = shared.sync_for(&heads);
         let our_eph = lan.as_ref().map(|(e, _, _)| e.public.clone());
         if let Some(u) = self.unknown.iter_mut().find(|u| u.peer == peer) {
             u.nonce = Some(ours.clone());
@@ -1002,9 +945,8 @@ impl Room {
             peer,
             Msg::Proof {
                 device_id,
-                sig,
-                heads: my_heads,
-                sync: Some(Box::new(sync)),
+                mac: Some(mac),
+                credential: None,
                 eph: our_eph,
             },
         );
@@ -1012,32 +954,31 @@ impl Room {
             peer,
             Msg::Challenge {
                 nonce: ours,
-                identity: None,
-                heads: vec![],
+                scope: None,
                 eph: None,
             },
         );
     }
 
-    /// The peer's answer to our challenge: take the ops it sent, then check
-    /// it is a current member.
+    /// The peer's answer to our challenge: a MAC we check, or (on the
+    /// hosted coordinator) a credential the host checks.
     fn on_proof(
         &mut self,
         peer: &str,
         device_id: DeviceId,
-        sig: String,
-        heads: Vec<String>,
-        sync: Option<SharedState>,
+        mac: Option<String>,
+        credential: Option<Credential>,
     ) {
-        let RoomAuth::Identity {
-            device_id: ours, ..
+        let RoomAuth::Psk {
+            device_id: ours,
+            psk,
         } = self.cfg.auth.clone()
         else {
             if self.cfg.auth == RoomAuth::Closed {
                 self.refuse(
                     peer,
                     RefuseReason::Unauthorised,
-                    "no identity on this device",
+                    "no account on this device",
                 );
             }
             return;
@@ -1045,7 +986,27 @@ impl Room {
         let Some(u) = self.unknown.iter().find(|u| u.peer == peer) else {
             return;
         };
-        let (nonce, already, lan) = (u.nonce.clone(), u.proven.is_some(), u.lan.clone());
+        let (nonce, already, lan) = (
+            u.nonce.clone(),
+            u.proven.is_some() || u.verifying.is_some(),
+            u.lan.clone(),
+        );
+        let fresh = !already && nonce.is_some() && device_id != ours && !device_id.is_empty();
+        if let (Some(credential), None, true) = (credential, &mac, self.cfg.accept_credentials) {
+            if !fresh || lan.is_some() {
+                self.refuse(peer, RefuseReason::Unauthorised, "bad proof");
+                return;
+            }
+            if let Some(u) = self.unknown.iter_mut().find(|u| u.peer == peer) {
+                u.verifying = Some(device_id.clone());
+            }
+            self.out.push(RoomOutput::Verify {
+                peer: peer.to_string(),
+                device_id,
+                credential,
+            });
+            return;
+        }
         let scope = self.cfg.scope.clone();
         // With a LAN channel, the proof binds the whole transcript, and the
         // keys come from it.
@@ -1065,27 +1026,13 @@ impl Room {
             (None, n) => n.clone(),
             (Some(_), None) => None,
         };
-        // Check the proof against our list plus the ops it sent (they are
-        // signed, so a peer with a newer list than ours still proves), and
-        // take nothing from it until it has proved it is a member.
-        let ok = match (&signed_nonce, self.identity.as_ref()) {
-            (Some(nonce), Some(shared)) => {
-                !already
-                    && device_id != ours
-                    && heads.len() <= 64
-                    && auth::verify_member_with_sync(
-                        &shared.log,
-                        sync.as_ref().map(|s| &s.log),
-                        Role::Joiner,
-                        &scope,
-                        nonce,
-                        &device_id,
-                        &heads,
-                        &sig,
-                    )
-            }
-            _ => false,
-        };
+        let ok = fresh
+            && match (&signed_nonce, &mac) {
+                (Some(n), Some(mac)) => {
+                    auth::verify(&psk, Role::Joiner, &scope, n, &device_id, mac)
+                }
+                _ => false,
+            };
         let channel = match (&lan, &transcript) {
             (Some((e, theirs, _)), Some(t)) => Channel::new(End::Leader, e, theirs, t),
             _ => None,
@@ -1095,123 +1042,36 @@ impl Room {
             if let Some(ch) = channel {
                 self.channels.insert(peer.to_string(), ch);
             }
-            if let Some(sync) = sync {
-                self.merge_identity(sync, None);
-            }
             if let Some(u) = self.unknown.iter_mut().find(|u| u.peer == peer) {
                 u.proven = Some(device_id);
             }
         } else {
             tracing::info!(scope = %self.cfg.scope, peer, "proof rejected");
-            self.refuse(
-                peer,
-                RefuseReason::Unauthorised,
-                "not a member of this identity",
-            );
+            self.refuse(peer, RefuseReason::Unauthorised, "wrong key for this room");
         }
     }
 
-    /// A new device's pairing request: relay it to the member that offered
-    /// the invite, or hand it to the host.
-    fn on_pair_join(&mut self, peer: &str, identity: String, join: PairJoin) {
-        if identity != self.cfg.scope {
-            self.refuse(peer, RefuseReason::ScopeMismatch, "another identity");
+    /// The host checked a joiner's credential.
+    fn on_verified(
+        &mut self,
+        peer: &str,
+        device_id: DeviceId,
+        verdict: Result<(), (RefuseReason, String)>,
+    ) {
+        let Some(u) = self
+            .unknown
+            .iter_mut()
+            .find(|u| u.peer == peer && u.verifying.as_deref() == Some(device_id.as_str()))
+        else {
             return;
-        }
-        if !self.unknown.iter().any(|u| u.peer == peer) {
-            return;
-        }
-        let now = self.now();
-        self.offers.retain(|o| o.expires_at > now);
-        let target = self
-            .offers
-            .iter()
-            .find(|o| o.invite_id == join.invite_id)
-            .and_then(|o| {
-                self.members
-                    .iter()
-                    .find(|m| m.device.id == o.device_id)
-                    .map(|m| (m.peer.clone(), o.device_id.clone()))
-            });
-        match target {
-            Some((member_peer, device_id)) => {
-                if let Some(u) = self.unknown.iter_mut().find(|u| u.peer == peer) {
-                    u.pairing_with = Some(device_id);
-                }
-                self.note(format!("pairing request on {peer} relayed"));
-                self.send(
-                    &member_peer,
-                    Msg::PairJoin {
-                        identity,
-                        join,
-                        relay: Some(peer.to_string()),
-                    },
-                );
+        };
+        u.verifying = None;
+        match verdict {
+            Ok(()) => u.proven = Some(device_id),
+            Err((reason, why)) => {
+                tracing::info!(scope = %self.cfg.scope, peer, ?reason, "credential rejected");
+                self.refuse(peer, reason, &why);
             }
-            None => self.out.push(RoomOutput::PairJoin {
-                peer: peer.to_string(),
-                join,
-            }),
-        }
-    }
-
-    /// Merge a peer's identity state; pass on what changed.
-    fn merge_identity(&mut self, sync: SharedState, from: Option<&str>) {
-        let Some(shared) = &mut self.identity else {
-            return;
-        };
-        let now = self.clock.now_ms();
-        match shared.merge(sync, now) {
-            Ok(ch) if ch.any() => {
-                self.out.push(RoomOutput::IdentityChanged);
-                self.broadcast_identity(from);
-                if ch.members {
-                    self.drop_non_members();
-                }
-            }
-            Ok(_) => {}
-            Err(e) => tracing::debug!(scope = %self.cfg.scope, error = %e, "identity sync refused"),
-        }
-    }
-
-    /// Send the whole identity state to every member but `except` (and the
-    /// loopback, whose host has it).
-    fn broadcast_identity(&mut self, except: Option<&str>) {
-        let Some(shared) = &self.identity else {
-            return;
-        };
-        let msg = Msg::IdentitySync {
-            sync: Box::new(shared.clone()),
-        };
-        let peers: Vec<PeerId> = self
-            .members
-            .iter()
-            .filter(|m| m.peer != LOOPBACK && Some(m.peer.as_str()) != except)
-            .map(|m| m.peer.clone())
-            .collect();
-        for p in peers {
-            self.send(&p, msg.clone());
-        }
-    }
-
-    /// Drop members the identity no longer lists.
-    fn drop_non_members(&mut self) {
-        if !matches!(self.cfg.auth, RoomAuth::Identity { .. }) {
-            return;
-        }
-        let Some(shared) = &mut self.identity else {
-            return;
-        };
-        let state = shared.state().clone();
-        let gone: Vec<PeerId> = self
-            .members
-            .iter()
-            .filter(|m| m.peer != LOOPBACK && !state.is_member(&m.device.id))
-            .map(|m| m.peer.clone())
-            .collect();
-        for p in gone {
-            self.refuse(&p, RefuseReason::Unauthorised, "this device was removed");
-            self.on_disconnected(&p);
         }
     }
 
@@ -1256,11 +1116,11 @@ impl Room {
                     self.refuse(
                         peer,
                         RefuseReason::Unauthorised,
-                        "no identity on this device",
+                        "no account on this device",
                     );
                     return;
                 }
-                RoomAuth::Identity { .. } => {
+                RoomAuth::Psk { .. } => {
                     let proven = self
                         .unknown
                         .iter()
@@ -1320,11 +1180,6 @@ impl Room {
         }
         self.admitted_any = true;
         self.replica.touch_device(&device, now);
-        if let Some(shared) = &mut self.identity {
-            if shared.touch(&device.id, now) {
-                self.out.push(RoomOutput::IdentityChanged);
-            }
-        }
         // A second Hello on the same socket re-admits rather than duplicates.
         self.members.retain(|m| m.peer != peer);
         let members_before = self.presence_list();
@@ -1414,68 +1269,7 @@ impl Room {
             | Msg::AnalysisFetch { .. }
             | Msg::AnalysisRecords { .. }
             | Msg::AnalysisUpload { .. }
-            | Msg::PairJoin { .. }
-            | Msg::CoordClaim { .. }
-            | Msg::CoordRedeem { .. }
-            | Msg::CoordAdmitted { .. }
-            | Msg::CoordInviteCreate
-            | Msg::CoordInviteRevoke { .. }
-            | Msg::CoordInviteList
-            | Msg::CoordInvites { .. }
-            | Msg::CoordYtmSignIn { .. }
-            | Msg::CoordYtmQuery
-            | Msg::CoordYtmStatus { .. }
             | Msg::Unknown => {}
-            Msg::IdentitySync { sync } => {
-                if peer != LOOPBACK {
-                    self.merge_identity(*sync, Some(peer));
-                }
-            }
-            Msg::PairOffer {
-                invite_id,
-                expires_at,
-            } => {
-                self.offers
-                    .retain(|o| o.invite_id != invite_id && o.expires_at > now);
-                if self.offers.len() < OFFERS_CAP {
-                    self.offers.push(Offer {
-                        invite_id,
-                        device_id: device_id.clone(),
-                        expires_at: expires_at.min(now + crate::identity::pairing::INVITE_TTL_MS),
-                    });
-                }
-            }
-            Msg::PairRefuse { relay, message } => {
-                let waiting = self
-                    .unknown
-                    .iter()
-                    .find(|u| u.peer == relay && u.pairing_with.as_deref() == Some(&device_id))
-                    .map(|u| u.peer.clone());
-                if let Some(p) = waiting {
-                    self.refuse(&p, RefuseReason::Unauthorised, &message);
-                }
-            }
-            Msg::PairAccept { accept, relay } => {
-                // Only to the socket that was relayed to this member.
-                let waiting = relay.as_deref().and_then(|r| {
-                    self.unknown
-                        .iter()
-                        .find(|u| u.peer == r && u.pairing_with.as_deref() == Some(&device_id))
-                        .map(|u| u.peer.clone())
-                });
-                if let Some(p) = waiting {
-                    self.offers.retain(|o| o.invite_id != accept.invite_id);
-                    self.send(
-                        &p,
-                        Msg::PairAccept {
-                            accept,
-                            relay: None,
-                        },
-                    );
-                    self.out.push(RoomOutput::Close(p.clone()));
-                    self.unknown.retain(|u| u.peer != p);
-                }
-            }
             Msg::Bye { .. } => {
                 self.out.push(RoomOutput::Close(peer.to_string()));
                 self.on_disconnected(peer);
@@ -1962,36 +1756,6 @@ impl Room {
                     self.send(peer, Msg::StashSync { entries: merged });
                 }
             }
-            Msg::SnoozeSync { entries } => {
-                let changed = self.replica.merge_snoozes(&entries, now);
-                let merged = self.replica.snoozes.clone();
-                if changed {
-                    self.dirty = true;
-                    self.broadcast(Msg::SnoozeSync { entries: merged }, None);
-                } else if crate::snooze::merge(&entries, &merged).1 {
-                    self.send(peer, Msg::SnoozeSync { entries: merged });
-                }
-            }
-            Msg::LibraryRecordsSync { records } => {
-                let changed = self.replica.merge_library_records(&records, now);
-                let merged = self.replica.library_records.clone();
-                if changed {
-                    self.dirty = true;
-                    self.broadcast(Msg::LibraryRecordsSync { records: merged }, None);
-                } else if crate::library::merge(&records, &merged).1 {
-                    self.send(peer, Msg::LibraryRecordsSync { records: merged });
-                }
-            }
-            Msg::AlbumResumeSync { entries } => {
-                let changed = self.replica.merge_album_resumes(&entries, now);
-                let merged = self.replica.album_resumes.clone();
-                if changed {
-                    self.dirty = true;
-                    self.broadcast(Msg::AlbumResumeSync { entries: merged }, None);
-                } else if crate::album_resume::merge(&entries, &merged).1 {
-                    self.send(peer, Msg::AlbumResumeSync { entries: merged });
-                }
-            }
             Msg::UndoEntryShared {
                 entry,
                 before_revision,
@@ -2266,7 +2030,7 @@ impl Room {
         let stale_unknown: Vec<PeerId> = self
             .unknown
             .iter()
-            .filter(|u| u.peer != LOOPBACK && now - u.since >= MEMBER_TIMEOUT_MS)
+            .filter(|u| u.peer != LOOPBACK && now - u.since >= UNADMITTED_TIMEOUT_MS)
             .map(|u| u.peer.clone())
             .collect();
         for p in stale_unknown {
@@ -3166,72 +2930,48 @@ mod tests {
         }
     }
 
-    use crate::identity::Identity;
-
-    /// A leader device "leader" and a member "a" of one identity whose id
-    /// is the room's scope ("scope" is not an identity id, but rooms only
-    /// compare it).
-    fn identities() -> (Identity, Identity) {
-        let mut leader = Identity::create_with(
-            "scope",
-            "leader",
-            "Leader",
-            crate::identity::crypto::DeviceSecret::from_seed(b"leader"),
-            0.0,
-        );
-        let a = crate::identity::testing::pair(&mut leader, "a", 1.0);
-        (leader, a)
+    fn key() -> Psk {
+        Psk::test("scope")
     }
 
-    fn id_room(leader: &Identity) -> (Room, Arc<TestClock>) {
+    fn psk_room() -> (Room, Arc<TestClock>) {
         let clock = Arc::new(TestClock(AtomicU64::new(1_000)));
         let mut cfg = RoomConfig::new("scope");
         cfg.session_id = Some("sid".into());
-        cfg.auth = RoomAuth::Identity {
+        cfg.auth = RoomAuth::Psk {
             device_id: "leader".into(),
-            secret: leader.secret().clone(),
+            psk: key(),
         };
-        let mut r = Room::new(cfg, clock.clone(), RealReducer::shared(), None);
-        let _ = r.set_identity(leader.shared.clone());
+        let r = Room::new(cfg, clock.clone(), RealReducer::shared(), None);
         (r, clock)
     }
 
-    /// Run the joiner side of the handshake against `r` as `me`; returns
-    /// the room's nonce (so the caller can answer it however it likes).
-    fn challenge(r: &mut Room, peer: &str, me: &mut Identity) -> String {
+    /// Run the joiner side of the handshake against `r`; checks the room's
+    /// proof with `key()` and returns the room's nonce (so the caller can
+    /// answer it however it likes).
+    fn challenge(r: &mut Room, peer: &str) -> String {
         r.handle(RoomInput::Connected(peer.into()));
         let nonce = auth::new_nonce();
         let outs = r.handle(RoomInput::Message(
             peer.into(),
             WireMessage::new(Msg::Challenge {
                 nonce: nonce.clone(),
-                identity: Some("scope".into()),
-                heads: me.heads(),
+                scope: Some("scope".into()),
                 eph: None,
             }),
         ));
         let msgs = sent(&outs, peer);
-        // the room proves itself first (with what we lack), then challenges
+        // the room proves itself first, then challenges
         match msgs[0] {
-            Msg::Proof {
-                device_id,
-                sig,
-                heads,
-                sync,
-                ..
-            } => {
+            Msg::Proof { device_id, mac, .. } => {
                 assert_eq!(device_id, "leader");
-                if let Some(sync) = sync {
-                    me.merge((**sync).clone(), f64::INFINITY).unwrap();
-                }
-                assert!(auth::verify_member(
-                    me.state(),
+                assert!(auth::verify(
+                    &key(),
                     Role::Leader,
                     "scope",
                     &nonce,
                     device_id,
-                    heads,
-                    sig
+                    mac.as_deref().unwrap()
                 ));
             }
             other => panic!("expected a proof, got {other:?}"),
@@ -3242,111 +2982,18 @@ mod tests {
         }
     }
 
-    fn proof(me: &Identity, as_id: &str, role: Role, nonce: &str) -> WireMessage {
+    fn proof(k: &Psk, as_id: &str, role: Role, nonce: &str) -> WireMessage {
         WireMessage::new(Msg::Proof {
             device_id: as_id.into(),
-            sig: auth::prove(me.secret(), role, "scope", nonce, as_id, &me.heads()),
-            heads: me.heads(),
-            sync: Some(Box::new(me.sync())),
+            mac: Some(auth::prove(k, role, "scope", nonce, as_id)),
+            credential: None,
             eph: None,
         })
     }
 
-    /// A peer that fails its proof gets nothing into the identity: not its
-    /// blob, grants or sync times.
     #[test]
-    fn a_failed_proof_merges_nothing() {
-        let (leader, mut a) = identities();
-        let (mut r, _) = id_room(&leader);
-        let before = r.identity().unwrap().clone();
-        let stranger = Identity::create_with(
-            "scope",
-            "x",
-            "X",
-            crate::identity::crypto::DeviceSecret::from_seed(b"x"),
-            0.0,
-        );
-        let mut sync = leader.sync();
-        sync.blob = Some(crate::identity::CredentialBlob {
-            key_id: "junk".into(),
-            author: "a".into(),
-            at: 1e300,
-            sealed: crate::identity::crypto::seal(&[0; 32], b"", b"junk"),
-        });
-        sync.last_synced.insert("a".into(), 1e300);
-        let nonce = challenge(&mut r, "p1", &mut a);
-        let outs = r.handle(RoomInput::Message(
-            "p1".into(),
-            WireMessage::new(Msg::Proof {
-                device_id: "a".into(),
-                sig: auth::prove(
-                    stranger.secret(),
-                    Role::Joiner,
-                    "scope",
-                    &nonce,
-                    "a",
-                    &leader.heads(),
-                ),
-                heads: leader.heads(),
-                sync: Some(Box::new(sync)),
-                eph: None,
-            }),
-        ));
-        assert!(matches!(sent(&outs, "p1")[0], Msg::Refuse { .. }));
-        assert_eq!(r.identity().unwrap(), &before);
-    }
-
-    /// A stranger's proof is checked before any of the ops it sent are
-    /// merged: a big unsigned-for sync costs nothing.
-    #[test]
-    fn a_strangers_sync_is_never_merged_to_check_its_proof() {
-        let (leader, mut a) = identities();
-        let (mut r, _) = id_room(&leader);
-        let stranger = Identity::create_with(
-            "scope",
-            "x",
-            "X",
-            crate::identity::crypto::DeviceSecret::from_seed(b"x"),
-            0.0,
-        );
-        let nonce = challenge(&mut r, "p1", &mut a);
-        let mut sync = stranger.sync();
-        // Many ops of the right identity id, none naming x.
-        let mut big = leader.clone();
-        for i in 0..800 {
-            big.rotate(i as f64).unwrap();
-        }
-        sync.log = big.sync().log;
-        let t = std::time::Instant::now();
-        let outs = r.handle(RoomInput::Message(
-            "p1".into(),
-            WireMessage::new(Msg::Proof {
-                device_id: "x".into(),
-                sig: auth::prove(
-                    stranger.secret(),
-                    Role::Joiner,
-                    "scope",
-                    &nonce,
-                    "x",
-                    &stranger.heads(),
-                ),
-                heads: stranger.heads(),
-                sync: Some(Box::new(sync)),
-                eph: None,
-            }),
-        ));
-        assert!(matches!(sent(&outs, "p1")[0], Msg::Refuse { .. }));
-        assert!(
-            t.elapsed() < std::time::Duration::from_millis(1500),
-            "{:?}",
-            t.elapsed()
-        );
-    }
-
-    #[test]
-    fn identity_auth_admits_a_member_and_refuses_everything_else() {
-        let (leader, mut a) = identities();
-        let (mut r, _) = id_room(&leader);
+    fn psk_auth_admits_a_key_holder_and_refuses_everything_else() {
+        let (mut r, _) = psk_room();
         // no proof at all: refused
         r.handle(RoomInput::Connected("p0".into()));
         let outs = r.handle(RoomInput::Message("p0".into(), hello("a")));
@@ -3358,18 +3005,11 @@ mod tests {
             }
         ));
         assert!(outs.contains(&RoomOutput::Close("p0".into())));
-        // a device of another identity: refused at the proof
-        let stranger = Identity::create_with(
-            "scope",
-            "x",
-            "X",
-            crate::identity::crypto::DeviceSecret::from_seed(b"x"),
-            0.0,
-        );
-        let nonce = challenge(&mut r, "p1", &mut a.clone());
+        // the wrong key: refused at the proof
+        let nonce = challenge(&mut r, "p1");
         let outs = r.handle(RoomInput::Message(
             "p1".into(),
-            proof(&stranger, "x", Role::Joiner, &nonce),
+            proof(&Psk::test("other"), "a", Role::Joiner, &nonce),
         ));
         assert!(matches!(
             sent(&outs, "p1")[0],
@@ -3378,41 +3018,65 @@ mod tests {
                 ..
             }
         ));
-        // claiming a member's id with the wrong key
-        let nonce = challenge(&mut r, "p1b", &mut a.clone());
-        let outs = r.handle(RoomInput::Message(
-            "p1b".into(),
-            proof(&stranger, "a", Role::Joiner, &nonce),
-        ));
-        assert!(matches!(sent(&outs, "p1b")[0], Msg::Refuse { .. }));
         // reflecting the leader's own proof (role/id) is refused
-        let nonce = challenge(&mut r, "p2", &mut a);
+        let nonce = challenge(&mut r, "p2");
         let outs = r.handle(RoomInput::Message(
             "p2".into(),
-            proof(&leader, "leader", Role::Leader, &nonce),
+            proof(&key(), "leader", Role::Leader, &nonce),
         ));
         assert!(matches!(sent(&outs, "p2")[0], Msg::Refuse { .. }));
-        // a member's proof signed for the wrong role
-        let nonce = challenge(&mut r, "p2b", &mut a);
+        // the right key for the wrong role
+        let nonce = challenge(&mut r, "p2b");
         let outs = r.handle(RoomInput::Message(
             "p2b".into(),
-            proof(&a, "a", Role::Leader, &nonce),
+            proof(&key(), "a", Role::Leader, &nonce),
         ));
         assert!(matches!(sent(&outs, "p2b")[0], Msg::Refuse { .. }));
+        // a credential where the room takes none: refused
+        let nonce = challenge(&mut r, "p2c");
+        let _ = nonce;
+        let outs = r.handle(RoomInput::Message(
+            "p2c".into(),
+            WireMessage::new(Msg::Proof {
+                device_id: "a".into(),
+                mac: None,
+                credential: Some(auth::mint_credential("u", "p")),
+                eph: None,
+            }),
+        ));
+        assert!(matches!(sent(&outs, "p2c")[0], Msg::Refuse { .. }));
+        assert!(!outs.iter().any(|o| matches!(o, RoomOutput::Verify { .. })));
         // a good proof for device "a", then a Hello claiming "b": refused
-        let nonce = challenge(&mut r, "p3", &mut a);
+        let nonce = challenge(&mut r, "p3");
         let outs = r.handle(RoomInput::Message(
             "p3".into(),
-            proof(&a, "a", Role::Joiner, &nonce),
+            proof(&key(), "a", Role::Joiner, &nonce),
         ));
         assert!(sent(&outs, "p3").is_empty());
         let outs = r.handle(RoomInput::Message("p3".into(), hello("b")));
         assert!(matches!(sent(&outs, "p3")[0], Msg::Refuse { .. }));
+        // another room's challenge: refused
+        r.handle(RoomInput::Connected("p3b".into()));
+        let outs = r.handle(RoomInput::Message(
+            "p3b".into(),
+            WireMessage::new(Msg::Challenge {
+                nonce: auth::new_nonce(),
+                scope: Some("elsewhere".into()),
+                eph: None,
+            }),
+        ));
+        assert!(matches!(
+            sent(&outs, "p3b")[0],
+            Msg::Refuse {
+                reason: RefuseReason::ScopeMismatch,
+                ..
+            }
+        ));
         // the real thing
-        let nonce = challenge(&mut r, "p4", &mut a);
+        let nonce = challenge(&mut r, "p4");
         r.handle(RoomInput::Message(
             "p4".into(),
-            proof(&a, "a", Role::Joiner, &nonce),
+            proof(&key(), "a", Role::Joiner, &nonce),
         ));
         let outs = r.handle(RoomInput::Message("p4".into(), hello("a")));
         assert!(matches!(sent(&outs, "p4")[0], Msg::Welcome { .. }));
@@ -3423,8 +3087,7 @@ mod tests {
             "p5".into(),
             WireMessage::new(Msg::Challenge {
                 nonce: "short".into(),
-                identity: None,
-                heads: vec![],
+                scope: None,
                 eph: None,
             }),
         ));
@@ -3434,108 +3097,85 @@ mod tests {
         assert!(matches!(sent(&outs, LOOPBACK)[0], Msg::Welcome { .. }));
     }
 
+    /// The hosted coordinator's rooms hand a credential to their host and
+    /// admit on its word.
     #[test]
-    fn a_joiner_with_a_newer_list_brings_the_room_up_to_date() {
-        let (mut leader, mut a) = identities();
-        let (mut r, _) = id_room(&leader);
-        // a paired "c" the leader hasn't heard of.
-        let mut c = crate::identity::testing::pair(&mut a, "c", 2.0);
-        // c joins the leader's room: its proof carries the op that admits it.
-        let nonce = challenge(&mut r, "pc", &mut c);
-        let outs = r.handle(RoomInput::Message(
-            "pc".into(),
-            proof(&c, "c", Role::Joiner, &nonce),
-        ));
-        assert!(outs.contains(&RoomOutput::IdentityChanged));
-        let outs = r.handle(RoomInput::Message("pc".into(), hello("c")));
-        assert!(matches!(sent(&outs, "pc")[0], Msg::Welcome { .. }));
-        leader
-            .merge(r.identity().unwrap().clone(), f64::INFINITY)
-            .unwrap();
-        assert!(leader.state().is_member("c"));
-    }
-
-    #[test]
-    fn a_removed_member_is_dropped_and_refused() {
-        let (mut leader, mut a) = identities();
-        let (mut r, _) = id_room(&leader);
-        let nonce = challenge(&mut r, "pa", &mut a);
-        r.handle(RoomInput::Message(
-            "pa".into(),
-            proof(&a, "a", Role::Joiner, &nonce),
-        ));
-        r.handle(RoomInput::Message("pa".into(), hello("a")));
-        assert_eq!(r.member_count(), 1);
-        leader.remove_device("a", 5.0).unwrap();
-        let outs = r.set_identity(leader.shared.clone());
-        assert!(outs.contains(&RoomOutput::Close("pa".into())));
-        assert_eq!(r.member_count(), 0);
-        // and it can't come back, even with its old (stale) list
-        let mut stale = a.clone();
-        let nonce = challenge(&mut r, "pa2", &mut stale);
-        let outs = r.handle(RoomInput::Message(
-            "pa2".into(),
-            proof(&a, "a", Role::Joiner, &nonce),
-        ));
-        assert!(matches!(sent(&outs, "pa2")[0], Msg::Refuse { .. }));
-    }
-
-    #[test]
-    fn pairing_joins_are_relayed_to_the_member_that_offered() {
-        let (leader, mut a) = identities();
-        let (mut r, _) = id_room(&leader);
-        let nonce = challenge(&mut r, "pa", &mut a);
-        r.handle(RoomInput::Message(
-            "pa".into(),
-            proof(&a, "a", Role::Joiner, &nonce),
-        ));
-        r.handle(RoomInput::Message("pa".into(), hello("a")));
-        let invite = a.invite(Default::default(), vec![], None, 1_000.0);
-        r.handle(RoomInput::Message(
-            "pa".into(),
-            WireMessage::new(Msg::PairOffer {
-                invite_id: invite.invite_id(),
-                expires_at: invite.expires_at,
-            }),
-        ));
-        let joiner = crate::identity::pairing::Joiner::new(invite, "n", "New", 1_000.0).unwrap();
-        r.handle(RoomInput::Connected("new".into()));
-        let outs = r.handle(RoomInput::Message(
-            "new".into(),
-            WireMessage::new(Msg::PairJoin {
-                identity: "scope".into(),
-                join: joiner.join.clone(),
-                relay: None,
-            }),
-        ));
-        let relayed = sent(&outs, "pa");
-        let Msg::PairJoin { join, relay, .. } = relayed[0] else {
-            panic!("expected the join relayed, got {relayed:?}")
+    fn credentials_go_to_the_host_and_its_verdict_admits() {
+        let (mut r, _) = psk_room();
+        r.cfg.accept_credentials = true;
+        let cred = |id: &str| {
+            WireMessage::new(Msg::Proof {
+                device_id: id.into(),
+                mac: None,
+                credential: Some(auth::mint_credential("ann", "pw")),
+                eph: None,
+            })
         };
-        assert_eq!(relay.as_deref(), Some("new"));
-        let accept = a.accept_join(join, 1_001.0).unwrap();
-        let outs = r.handle(RoomInput::Message(
-            "pa".into(),
-            WireMessage::new(Msg::PairAccept {
-                accept: Box::new(accept),
-                relay: Some("new".into()),
-            }),
-        ));
-        assert!(matches!(sent(&outs, "new")[0], Msg::PairAccept { .. }));
-        assert!(outs.contains(&RoomOutput::Close("new".into())));
-        // no offer: the host gets it
-        r.handle(RoomInput::Connected("new2".into()));
-        let outs = r.handle(RoomInput::Message(
-            "new2".into(),
-            WireMessage::new(Msg::PairJoin {
-                identity: "scope".into(),
-                join: joiner.join,
-                relay: None,
-            }),
-        ));
-        assert!(outs
+        // a credential before our challenge: refused
+        r.handle(RoomInput::Connected("p0".into()));
+        let outs = r.handle(RoomInput::Message("p0".into(), cred("a")));
+        assert!(matches!(sent(&outs, "p0")[0], Msg::Refuse { .. }));
+        // refused by the host
+        challenge(&mut r, "p1");
+        let outs = r.handle(RoomInput::Message("p1".into(), cred("a")));
+        let verify: Vec<_> = outs
             .iter()
-            .any(|o| matches!(o, RoomOutput::PairJoin { peer, .. } if peer == "new2")));
+            .filter_map(|o| match o {
+                RoomOutput::Verify {
+                    peer,
+                    device_id,
+                    credential,
+                } => Some((peer.clone(), device_id.clone(), credential.username.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(verify, vec![("p1".into(), "a".into(), "ann".into())]);
+        // a second answer while one is out is refused
+        let outs = r.handle(RoomInput::Message("p1".into(), cred("a")));
+        assert!(matches!(sent(&outs, "p1")[0], Msg::Refuse { .. }));
+        challenge(&mut r, "p2");
+        r.handle(RoomInput::Message("p2".into(), cred("b")));
+        // a verdict for another device on that socket does nothing
+        r.handle(RoomInput::Verified {
+            peer: "p2".into(),
+            device_id: "z".into(),
+            verdict: Ok(()),
+        });
+        let outs = r.handle(RoomInput::Message("p2".into(), hello("b")));
+        assert!(matches!(sent(&outs, "p2")[0], Msg::Refuse { .. }));
+        challenge(&mut r, "p3");
+        r.handle(RoomInput::Message("p3".into(), cred("c")));
+        let outs = r.handle(RoomInput::Verified {
+            peer: "p3".into(),
+            device_id: "c".into(),
+            verdict: Err((RefuseReason::LoginRejected, "no".into())),
+        });
+        assert!(matches!(
+            sent(&outs, "p3")[0],
+            Msg::Refuse {
+                reason: RefuseReason::LoginRejected,
+                ..
+            }
+        ));
+        // admitted on the host's word
+        challenge(&mut r, "p4");
+        r.handle(RoomInput::Message("p4".into(), cred("d")));
+        let outs = r.handle(RoomInput::Verified {
+            peer: "p4".into(),
+            device_id: "d".into(),
+            verdict: Ok(()),
+        });
+        assert!(sent(&outs, "p4").is_empty());
+        let outs = r.handle(RoomInput::Message("p4".into(), hello("d")));
+        assert!(matches!(sent(&outs, "p4")[0], Msg::Welcome { .. }));
+        // and a key holder still gets in with a MAC
+        let nonce = challenge(&mut r, "p5");
+        r.handle(RoomInput::Message(
+            "p5".into(),
+            proof(&key(), "e", Role::Joiner, &nonce),
+        ));
+        let outs = r.handle(RoomInput::Message("p5".into(), hello("e")));
+        assert!(matches!(sent(&outs, "p5")[0], Msg::Welcome { .. }));
     }
 
     #[test]
@@ -3549,8 +3189,7 @@ mod tests {
             "p".into(),
             WireMessage::new(Msg::Challenge {
                 nonce: auth::new_nonce(),
-                identity: None,
-                heads: vec![],
+                scope: None,
                 eph: None,
             }),
         ));

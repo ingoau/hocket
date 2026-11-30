@@ -3,7 +3,7 @@
 //! fingerprint ([`hocket_core::connect::wire::AnalysisKey`]: the provider
 //! instance, such as one Navidrome server, and the file within it) in
 //! `<data-dir>/analysis.sqlite` (in memory without a data dir). Every
-//! admitted identity's devices read and write them, whoever their account;
+//! admitted device reads and writes them, whatever its account;
 //! the opt-in worker ([`crate::worker`]) writes them too. The `server` and
 //! `track_id` columns hold the key's provider and fingerprint.
 //!
@@ -23,8 +23,7 @@ use hocket_core::api::{AnalysisProducer, AnalysisRecord, SourceFingerprint, Trac
 use hocket_core::automix::record::{
     compact, fingerprint_matches, has_beats, is_usable, preference, ANALYSIS_VERSION,
 };
-/// The store's file name in `--data-dir` (records keyed by `(server,
-/// track)` lived in `automix.sqlite`; they are not read any more).
+/// The store's file name in `--data-dir`.
 pub const STORE_FILE: &str = "analysis.sqlite";
 
 /// Upload limits. A five-minute track has ~600 beats and 600 points per

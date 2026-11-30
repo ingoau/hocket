@@ -1,6 +1,5 @@
 package app.hocket.ui.components
 
-import app.hocket.core.queueViewOf
 import app.hocket.core.ActionIds
 import app.hocket.core.MenuItemIds
 import app.hocket.core.api.MenuItem
@@ -11,12 +10,8 @@ import app.hocket.core.api.TrackRef
 import app.hocket.core.api.ActionDescriptor
 import app.hocket.core.api.ActionTarget
 import app.hocket.core.api.ActionTargetAlbumsInner
-import app.hocket.core.api.QueueEntry
-import app.hocket.core.api.QueueItem
-import app.hocket.core.api.QueueSource
 import app.hocket.core.api.QueueView
 import app.hocket.core.api.RepeatMode
-import app.hocket.core.api.TrackSummary
 import app.hocket.core.api.OfflineState
 import app.hocket.core.api.Playlist
 import app.hocket.core.api.PlaylistEntryRef
@@ -52,46 +47,19 @@ class MenuLogicTest {
         item(ActionIds.DOWNLOAD, MenuSection.Keep, false, d(ActionIds.DOWNLOAD), d(ActionIds.UNPIN)),
         item(MenuItemIds.SHARE, MenuSection.Keep),
         item(MenuItemIds.INFO, MenuSection.About, true), item(MenuItemIds.GENIUS, MenuSection.About, true),
-        item(ActionIds.SNOOZE, MenuSection.Tune, true, d(ActionIds.SNOOZE), d(ActionIds.UNSNOOZE)),
         row(ActionIds.REMOVE_FROM_QUEUE, MenuSection.Danger),
     ))
 
     @Test
-    fun snoozeOnQueueRowsSnoozesTheirSongs() {
-        fun entry(key: String, track: String) = QueueEntry(
-            QueueItem(key, TrackRef("fake-server", track), QueueSource.Inserted),
-            TrackSummary(id = track, serverId = "s", title = track, durationMs = 1u, rating = 0u, loved = false, offline = OfflineState.None),
-        )
-        val queue = queueViewOf(
-            history = listOf(entry("k0", "a")), current = entry("k1", "b"),
-            group = listOf(entry("k2", "c")), rest = listOf(entry("k3", "d"), entry("k4", "c")),
-        )
-        val ids = { refs: List<app.hocket.core.api.TrackRef> -> refs.map { it.id } }
-        assertEquals(listOf("d", "c", "a"), ids(snoozeTrackRefs(Commands.queueItems(listOf("k3", "k2", "k4", "k0")), null, queue)))
-        assertEquals(listOf("x"), ids(snoozeTrackRefs(Commands.queueItems(listOf("gone")), app.hocket.core.api.TrackRef("s", "x"), queue)))
-        assertEquals(listOf("y"), ids(snoozeTrackRefs(Commands.tracks(listOf(app.hocket.core.api.TrackRef("s", "y"))), null, queue)))
-    }
-
-    @Test
-    fun snoozeSitsUnderMoreAndASnoozedSongOffersUnsnooze() {
-        val fresh = sheetLayout(song, canGoToAlbum = true, canGoToArtist = true, snoozed = false)
-        assertTrue(fresh.more.any { it.key == ActionIds.SNOOZE })
-        assertTrue(fresh.more.none { it.key == ActionIds.UNSNOOZE })
-        val snoozed = sheetLayout(song, canGoToAlbum = true, canGoToArtist = true, snoozed = true)
-        assertTrue(snoozed.more.any { it.key == ActionIds.UNSNOOZE })
-        assertTrue(snoozed.more.none { it.key == ActionIds.SNOOZE })
-    }
-
-    @Test
     fun theSongMenuFollowsTheCoresRowsAndFolds() {
-        val l = sheetLayout(song, canGoToAlbum = true, canGoToArtist = true, snoozed = false)
+        val l = sheetLayout(song, canGoToAlbum = true, canGoToArtist = true)
         assertEquals(listOf(ActionIds.PLAY, ActionIds.PLAY_NEXT, ActionIds.PLAY_LATER), l.play.map { it.id })
         assertTrue(l.love != null && l.rating)
         assertEquals(listOf(ActionIds.ADD_TO_PLAYLIST, ActionIds.STASH, ActionIds.GO_TO_ALBUM, ActionIds.GO_TO_ARTIST, "download", "share"), l.primary.map { it.key })
-        assertEquals(listOf("pin", "info", "genius", ActionIds.SNOOZE), l.more.map { it.key })
+        assertEquals(listOf("pin", "info", "genius"), l.more.map { it.key })
         // Removing is last and never under More.
         assertEquals(listOf(ActionIds.REMOVE_FROM_QUEUE), l.danger.map { it.key })
-        assertEquals(4, l.hidden)
+        assertEquals(3, l.hidden)
         // Nowhere to go: no go-to rows.
         assertTrue(sheetLayout(song).primary.none { it is MenuEntry.GoTo })
     }
@@ -108,11 +76,11 @@ class MenuLogicTest {
         val remove = SongMenuExtra("Remove from Late night", app.hocket.ui.icons.HocketIcons.Filled.Remove, {}, destructive = true, testTag = "rm", replaces = ActionIds.REMOVE_FROM_QUEUE)
         val sleep = SongMenuExtra("Sleep timer", app.hocket.ui.icons.HocketIcons.Filled.Bedtime, {}, testTag = "sleep")
         val timing = SongMenuExtra("Lyrics timing", app.hocket.ui.icons.HocketIcons.Filled.Tune, {}, testTag = "timing", item = MenuItemIds.LYRICS_TIMING)
-        val menu = CoreMenu(song.items.dropLast(2) + item(MenuItemIds.LYRICS_TIMING, MenuSection.About, true) + song.items.takeLast(2))
+        val menu = CoreMenu(song.items.dropLast(1) + item(MenuItemIds.LYRICS_TIMING, MenuSection.About, true) + song.items.takeLast(1))
         val extras = listOf(remove, sleep, timing)
-        val l = sheetLayout(menu, extras, canGoToAlbum = true, canGoToArtist = true, snoozed = false)
+        val l = sheetLayout(menu, extras, canGoToAlbum = true, canGoToArtist = true)
         assertEquals("sleep", l.primary.first().key)
-        assertEquals(listOf("pin", "info", "genius", "timing", ActionIds.SNOOZE), l.more.map { it.key })
+        assertEquals(listOf("pin", "info", "genius", "timing"), l.more.map { it.key })
         // The extra stands in for the row it replaces.
         assertEquals(listOf("rm"), l.danger.map { it.key })
         // What the query is asked with: the extras that count, and the app items.
@@ -125,12 +93,12 @@ class MenuLogicTest {
     @Test
     fun anExtraUnderMoreLeadsMoreAndLeavesTheShortListsRoom() {
         val sleep = SongMenuExtra("Sleep timer", app.hocket.ui.icons.HocketIcons.Filled.Bedtime, {}, testTag = "sleep", underMore = true)
-        val l = sheetLayout(song, listOf(sleep), canGoToAlbum = true, canGoToArtist = true, snoozed = false)
+        val l = sheetLayout(song, listOf(sleep), canGoToAlbum = true, canGoToArtist = true)
         assertTrue(l.primary.none { it.key == "sleep" })
         assertEquals("sleep", l.more.first().key)
         assertEquals(0, menuExtraCount(listOf(sleep)))
         // A menu that folds nothing keeps it in the list rather than alone under More.
-        val short = sheetLayout(CoreMenu(song.items.map { it.copy(folded = false) }), listOf(sleep), canGoToAlbum = true, canGoToArtist = true, snoozed = false)
+        val short = sheetLayout(CoreMenu(song.items.map { it.copy(folded = false) }), listOf(sleep), canGoToAlbum = true, canGoToArtist = true)
         assertEquals("sleep", short.primary.first().key)
         assertTrue(short.more.isEmpty())
     }

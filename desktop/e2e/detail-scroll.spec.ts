@@ -93,10 +93,10 @@ test.describe("detail pages scroll as one page", () => {
     await completeSetup(page);
     const name = "Everything at once";
     await page.evaluate(async (name) => {
-      const servers = (await window.hocket.query({ type: "accounts" })) as { data: { id: string }[] };
-      const source = servers.data[0]!.id;
+      const servers = (await window.hocket.query({ type: "account" })) as { data: { id: string } };
+      const source = servers.data.id;
       const r = (await window.hocket.query({ type: "tracks", data: { server_id: source, filter: undefined, sort: "title", descending: false, page: { offset: 0, limit: 400 } } })) as unknown as { data: { items: { id: string; source: string }[] } };
-      await window.hocket.dispatch({ type: "createPlaylist", data: { account_id: source, name, tracks: r.data.items.map((x) => ({ source: x.source, id: x.id })) } });
+      await window.hocket.dispatch({ type: "createPlaylist", data: { name, tracks: r.data.items.map((x) => ({ source: x.source, id: x.id })) } });
     }, name);
     await openPlace(page, "playlists");
     await page.getByTestId("grid-tile").filter({ hasText: name }).dblclick();

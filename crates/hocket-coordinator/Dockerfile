@@ -1,15 +1,17 @@
 # Headless Hocket coordinator. Build from the workspace root:
 #   docker build -f crates/hocket-coordinator/Dockerfile -t hocket-coordinator .
-# Run:
+# Run (add --navidrome-url https://music.example to also admit that server's logins):
 #   docker run -p 7373:7373 -v hocket-data:/data hocket-coordinator
-# Claim it (the first Hocket device to enter the code owns it; good for 10 minutes):
+# Print the join link (text + QR) that devices scan; its key is /data/join-key:
 #   docker exec <container> hocket-coordinator --data-dir /data pair --url wss://your.host/ws
-# Its key is /data/coordinator-key.json, the admitted identities /data/identities.json.
-# Reports (saved by the owner's devices) are kept in /data/reports; read them with:
+# --diagnostics-user USER (or ytm:CHANNEL) names the owner, whose devices get the whole log
+# and may save reports, kept in /data/reports; read them with:
 #   docker exec <container> hocket-coordinator --data-dir /data reports list
 # AutoMix records are kept in /data/analysis.sqlite. The opt-in analysis worker
-# (--analysis-server/--analysis-user/--analysis-password-file, docs/automix.md
-# → Coordinator worker) downloads into /data/analysis-tmp.
+# (--analysis-user/--analysis-password-file, on --analysis-server or else
+# --navidrome-url; docs/automix.md → Coordinator worker) downloads into
+# /data/analysis-tmp. --analysis-ytm analyses YouTube Music tracks on demand,
+# signed in with --analysis-ytm-cookies FILE when given.
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./

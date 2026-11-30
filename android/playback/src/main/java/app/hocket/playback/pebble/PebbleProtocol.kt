@@ -10,13 +10,13 @@ import java.util.UUID
  */
 object PebbleProtocol {
     val APP_UUID: UUID = UUID.fromString("2447e130-2efa-41b2-a729-e57ee2f531b2")
-    const val PROTO = 2
+    const val PROTO = 3
 
     /** Rows per list page; the watch caches two pages. */
     const val PAGE = 12
 
     /** `MAX_MENU_ITEMS` in hocket.h: how many menu or action ids one settings blob carries. */
-    const val MAX_MENU_ITEMS = 20
+    const val MAX_MENU_ITEMS = 19
 
     /** Album-art bytes per message (the watch's inbox is 4 KiB). */
     const val ART_CHUNK = 1800
@@ -53,7 +53,6 @@ object PebbleProtocol {
         const val ARG = 61u
         const val PATH = 62u
         const val ITEM = 63u
-        const val NOTICE = 70u
     }
 
     object Type {
@@ -62,7 +61,6 @@ object PebbleProtocol {
         const val ART = 3
         const val SETTINGS = 4
         const val HELLO_REPLY = 5
-        const val NOTICE = 6
         const val HELLO = 10
         const val CMD = 11
         const val LIST_REQ = 12
@@ -218,7 +216,7 @@ object PebbleProtocol {
 
     /**
      * A track row's id: `track:<sourceTag>:<id>`, so playing it or holding it reaches the right
-     * account (#multi-account: the first account's id named another account's song). An id too long
+     * source. An id too long
      * for that goes as `track:#<hash of source and id>`, which the bridge remembers.
      */
     fun trackRowId(source: String, id: String): String {
@@ -302,10 +300,10 @@ object PebbleProtocol {
     val MENU_ITEMS = listOf(
         "nowPlaying", "queue", "library", "love", "rating", "shuffle", "repeat", "goAlbum",
         "goArtist", "playOn", "playlists", "albums", "artists", "downloads", "search", "lyrics", "stash",
-        "queues", "snooze", "offline",
+        "queues", "offline",
     )
     val DEFAULT_MENU = listOf("nowPlaying", "queue", "library", "love", "stash", "rating", "shuffle", "repeat", "goAlbum", "goArtist", "playOn")
-    val DEFAULT_ACTIONS = listOf("rating", "love", "stash", "snooze", "shuffle", "repeat", "goAlbum", "goArtist", "playOn")
+    val DEFAULT_ACTIONS = listOf("rating", "love", "stash", "shuffle", "repeat", "goAlbum", "goArtist", "playOn")
     val ACTION_ITEMS = DEFAULT_ACTIONS + listOf("lyrics", "queues")
     val LIBRARY_SECTIONS = listOf("playlists", "albums", "artists", "recent", "offline", "downloads", "search")
 
@@ -332,7 +330,7 @@ object PebbleProtocol {
      */
     fun encodeSettings(s: WatchSettings): ByteArray {
         val out = ByteArrayOutputStream()
-        out.write(1)
+        out.write(2)
         var flags = 0
         if (s.touchNavigation) flags = flags or 1
         if (s.buttonsOnly) flags = flags or 2

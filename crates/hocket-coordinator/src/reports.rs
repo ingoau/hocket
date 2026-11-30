@@ -1,5 +1,5 @@
 //! Save to Coordinator (`docs/reports.md`): grants handed out with the
-//! diagnostics answer, the HTTP upload API, storage under
+//! diagnostics answer to the owner's (`--diagnostics-user`) devices, the HTTP upload API, storage under
 //! `<data-dir>/reports/`, quota, retention and the `reports` CLI.
 //!
 //! Nothing a client sends is ever used as a path: report directories are

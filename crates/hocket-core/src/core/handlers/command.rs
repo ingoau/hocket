@@ -35,44 +35,15 @@ impl Actor {
             Command::Shutdown => {}
             Command::RequestSnapshot => self.emit_everything(false),
             Command::SetNetworkState { state } => self.set_network_state(state),
-            Command::SetVisibility { visible, focused } => {
-                self.visible = visible;
-                self.focused = focused;
-            }
+            Command::RetryFailedFetches => self.net_fetches.clear_failures(),
+            Command::SetVisibility { visible, focused } => self.set_visibility(visible, focused),
             Command::SetPowerSave { enabled } => self.set_power_save(enabled),
 
-            // -- accounts --
-            Command::AddAccount { setup } => self.add_account(setup),
-            Command::RemoveAccount { account_id } => self.remove_account(account_id),
-            Command::ReorderAccounts { account_ids } => self.reorder_accounts(account_ids),
-            Command::ProbeAccount { account_id } => self.probe_account(&account_id),
-            Command::CreatePairingInvite => self.create_pairing_invite(),
-            Command::PairWithInvite { link } => self.pair_with_invite(link),
-            Command::RemoveDevice { device_id } => self.remove_device(device_id),
-            Command::SetCredentialSync { on } => self.set_credential_sync(on),
-            Command::ResetIdentity => self.reset_identity(),
-            Command::ClaimCoordinator { url, code } => self.join_coordinator(url, code, true),
-            Command::RedeemCoordinatorInvite { url, code } => {
-                self.join_coordinator(url, code, false)
-            }
-            Command::CreateCoordinatorInvite => {
-                self.coordinator_request(crate::connect::wire::Msg::CoordInviteCreate)
-            }
-            Command::RevokeCoordinatorInvite { code } => {
-                self.coordinator_request(crate::connect::wire::Msg::CoordInviteRevoke { code })
-            }
-            Command::ListCoordinatorInvites => {
-                self.coordinator_request(crate::connect::wire::Msg::CoordInviteList)
-            }
-            Command::SignCoordinatorInToYoutubeMusic { cookies } => {
-                self.sign_coordinator_in_to_ytm(cookies)
-            }
-            Command::CoordinatorYtmStatus => {
-                self.coordinator_request(crate::connect::wire::Msg::CoordYtmQuery)
-            }
-            Command::SyncLibrary { account_id, full } => {
-                self.maybe_start_sync_for(&account_id, full, true);
-            }
+            // -- account --
+            Command::SignIn { setup } => self.sign_in(setup),
+            Command::SignOut => self.sign_out(),
+            Command::ProbeAccount => self.probe_account(),
+            Command::SyncLibrary { full } => self.maybe_start_sync(full, true),
             Command::SetTranscodingProfile {
                 network_id,
                 profile,
@@ -109,11 +80,7 @@ impl Actor {
             | Command::StashRestore { .. }) => self.stash_command(c),
             Command::StashQueueGroup => self.stash_queue_group(),
             Command::ResumeAlbum { album_id } => self.resume_album(album_id),
-            Command::ClearAlbumResume { album_id } => self.clear_album_resume(&album_id, true),
-
-            c @ (Command::Snooze { .. }
-            | Command::SnoozeUntil { .. }
-            | Command::Unsnooze { .. }) => self.snooze_command(c),
+            Command::ClearAlbumResume { album_id } => self.clear_album_resume(&album_id),
 
             // -- queue --
             Command::PlayContext { args } => self.play_context(args),
@@ -160,11 +127,7 @@ impl Actor {
             Command::SetRating { targets, rating } => self.set_rating(targets, rating),
             Command::SetLoved { targets, loved } => self.set_loved(targets, loved),
             Command::SetArtistLoved { artist_id, loved } => self.set_artist_loved(artist_id, loved),
-            Command::CreatePlaylist {
-                account_id,
-                name,
-                tracks,
-            } => self.create_playlist(account_id, name, tracks),
+            Command::CreatePlaylist { name, tracks } => self.create_playlist(name, tracks),
             Command::DeletePlaylist { playlist_id } => self.delete_playlist(playlist_id),
             Command::RenamePlaylist {
                 playlist_id,
@@ -177,11 +140,6 @@ impl Actor {
                 tracks,
                 at_index,
             } => self.playlist_add(playlist_id, tracks, at_index),
-            Command::ConvertPlaylistToMixed { playlist_id, add } => {
-                self.convert_playlist_to_mixed(playlist_id, add)
-            }
-            Command::LinkTracks { track, to } => self.link_tracks(track, to),
-            Command::UnlinkTrack { track } => self.unlink_track(track),
             Command::SetInLibrary { tracks, added } => self.set_in_library(tracks, added),
             Command::YtmJsAnswer {
                 request_id,
@@ -286,6 +244,7 @@ impl Actor {
                 );
             }
             Command::FetchLyrics { track_id } => self.fetch_lyrics(track_id, true),
+            Command::ClearLyricsCache => self.clear_lyrics_cache(),
 
             // -- settings --
             Command::SetSetting { key, value } => self.set_setting_json(&key, &value),
@@ -337,6 +296,9 @@ impl Actor {
                     _ => serde_json::Value::Null,
                 };
                 self.set_setting_value(crate::settings::keys::CONNECT_COORDINATOR_URL, v);
+            }
+            Command::SetCoordinatorJoin { url, join_key } => {
+                self.set_coordinator_join(url, join_key)
             }
             Command::ConnectCoordinator => self.engine_input(Input::ConnectCoordinator),
             Command::DisconnectCoordinator => self.engine_input(Input::DisconnectCoordinator),

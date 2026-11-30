@@ -17,10 +17,11 @@
 --     (api::EpochMs). Durations are INTEGER milliseconds.
 --   * JSON blob columns are TEXT.
 --   * Mirror tables (tracks, albums, artists, genres, playlists, playlist_tracks,
---     capabilities, image_cache, lyrics_cache, cache_entries) are a cache and
---     may be dropped and rebuilt. Non-rebuildable tables (servers, pins,
---     pin_tracks, outbox, jobs, job_items, problems, play_history, saved_state,
---     settings, filters, accounts, automix_records) get a file backup before any migration runs.
+--     capabilities, image_cache, cache_entries) are a cache and may be dropped
+--     and rebuilt. Non-rebuildable tables (servers, pins, pin_tracks, outbox,
+--     jobs, job_items, problems, play_history, saved_state, settings, filters,
+--     accounts, automix_records, and lyrics_cache/lyrics_search, which
+--     downloaded songs need offline) get a file backup before any migration runs.
 
 PRAGMA foreign_keys = ON;
 
@@ -431,7 +432,7 @@ CREATE TABLE IF NOT EXISTS pin_tracks (
     peak          REAL,
     downloaded_at REAL,
     error         TEXT,
-    -- (0016 adds `failures` and `permanent`: see that migration)
+    -- (0016 adds `failures` and `permanent`, 0018 `source_tag`: see those migrations)
     PRIMARY KEY (server_id, target_kind, target_id, track_id)
 );
 CREATE INDEX IF NOT EXISTS idx_pin_tracks_track ON pin_tracks(server_id, track_id);

@@ -191,7 +191,7 @@ class PlaybackService : MediaLibraryService() {
                 bridge.applyQueue(event.data.queue)
                 backend.onQueueChanged(event.data.queue)
             }
-            is Event.AccountsChanged -> serverId = event.data.accounts.firstOrNull()?.id
+            is Event.AccountChanged -> serverId = event.data.account?.id
             is Event.LibraryChanged -> scheduleLibraryNotify()
             is Event.ConnectionChanged -> clockOffsetMs = event.data.state.clockOffsetMs
             is Event.NetworkChanged -> applyNetwork(event.data.network)
@@ -278,7 +278,7 @@ class PlaybackService : MediaLibraryService() {
     /** `Started` (once per core) and `Snapshot` (every RequestSnapshot) carry the same state. */
     private fun applySnapshot(snapshot: app.hocket.core.api.Snapshot) {
         clockOffsetMs = snapshot.connection.clockOffsetMs
-        serverId = snapshot.accounts.firstOrNull()?.id
+        serverId = snapshot.account?.id
         bridge.applyQueue(snapshot.queue)
         backend.onQueueChanged(snapshot.queue)
         backend.onAudioSettings(snapshot.audio)

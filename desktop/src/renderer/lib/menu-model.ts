@@ -2,7 +2,7 @@
 // items: the renderer's items first, then the play actions as one icon-only strip, then the core's
 // rows in its order with a separator wherever its section changes. The six rate actions are an
 // inline Rating row; Love / Download / Pin are checkboxes (one row for each pair the core offers);
-// Add to playlist, Share, Snooze (and Go to artist for a song with several artists) are submenus;
+// Add to playlist, Share (and Go to artist for a song with several artists) are submenus;
 // the danger section is drawn red. Desktop shows every row: the phone's fold (`folded`) is ignored.
 // Pure: the menu component draws and runs what this returns.
 import type { ActionDescriptor, ActionTarget, MenuItem as LayoutItem, MenuSection, TrackRef } from "@core/api";
@@ -27,12 +27,8 @@ export interface MenuFacts {
   header?: MenuHeader;
   /** The songs the target stands for: what the add to playlist submenu adds. */
   trackIds?: string[];
-  /** The same songs as references (their accounts too). */
+  /** The same songs as references (their sources too). */
   trackRefs?: TrackRef[];
-  /** How many of those songs are snoozed. */
-  snoozed?: number;
-  /** When the one song's snooze ends. Null means it doesn't; absent means it isn't snoozed. */
-  snoozeUntil?: number | null;
   /** One song's artists that have a page (Go to artist lets you pick when there are several). */
   artists?: { id: string; name: string }[];
 }
@@ -202,17 +198,6 @@ export function buildMenu(layout: readonly LayoutItem[], items: readonly MenuIte
         return geniusApplies(facts) ? [{ kind: "genius", label: t("menu.openGenius"), enabled: true }] : [];
       case "lyricsTiming":
         return [];
-      case "snooze": {
-        // A snoozed song offers Unsnooze, and when the snooze ends, instead of the duration submenu.
-        if (facts?.kind !== "song") return [];
-        const snoozedN = facts.snoozed ?? 0;
-        const snooze = it.actions.find((a) => a.id === "snooze");
-        const unsnooze = it.actions.find((a) => a.id === "unsnooze");
-        const out: MenuRow[] = [];
-        if (unsnooze && snoozedN > 0) out.push(plain(unsnooze));
-        if (snooze && snoozedN < count) out.push({ kind: "submenu", id: "snooze", label: t("action.snooze"), enabled: snooze.enabled });
-        return out;
-      }
       default:
         return it.actions.map((a) => plain(a));
     }
@@ -263,9 +248,6 @@ export function infoApplies(facts: MenuFacts | undefined): boolean {
 /** A row's words: the registry's, except where the menu design names it for its target. */
 export function labelFor(a: ActionDescriptor, facts: MenuFacts | undefined): string {
   const count = facts?.count ?? 1;
-  if (a.id === "unsnooze" && facts?.count === 1) {
-    return facts.snoozeUntil == null ? `${a.label} · ${t("snooze.untilNever")}` : `${a.label} · ${t("snooze.until", { when: new Date(facts.snoozeUntil).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) })}`;
-  }
   if (a.id === "ui.info" && facts?.kind === "song") return t("menu.songInfo");
   if (a.id === "ui.info" && facts?.kind === "album") return t("menu.albumInfo");
   if (a.id === "removeFromPlaylist" && facts?.playlistName) return count > 1 ? t("menu.removeSomeFrom", { n: count, playlist: facts.playlistName }) : t("menu.removeFrom", { playlist: facts.playlistName });

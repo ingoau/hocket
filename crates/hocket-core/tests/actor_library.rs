@@ -97,9 +97,9 @@ async fn library_sync_reports_ready_tables_in_order_and_fills_the_mirror() {
         QueryResult::Count(n) => assert_eq!(n, 3),
         other => panic!("{other:?}"),
     }
-    let servers = t.snapshot().await.accounts;
-    assert!(servers[0].last_sync.is_some());
-    assert!(servers[0].reachable);
+    let account = t.snapshot().await.account.unwrap();
+    assert!(account.last_sync.is_some());
+    assert!(account.reachable);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -143,6 +143,7 @@ async fn search_answers_locally_first_then_from_the_server() {
     assert_eq!(batches.len(), 2, "local batch then server batch");
     assert!(!batches[0].from_server);
     assert!(batches[1].from_server);
+    assert!(batches[1].server_answered, "the server answered");
     assert!(batches[1].tracks.iter().any(|t| t.id == "later"));
 }
 
@@ -253,7 +254,6 @@ async fn offline_changes_flush_after_the_network_returns() {
     })
     .await;
     t.run(Command::CreatePlaylist {
-        account_id: t.server_id.clone(),
         name: "Road trip".into(),
         tracks: TrackRef::list(&t.server_id, ["t0", "t1"]),
     })
@@ -430,7 +430,6 @@ async fn synced_with_http(name: &str, server: FakeServer, http: Arc<dyn LyricsHt
         TestOptions {
             backend,
             api: Some(Arc::new(server.clone())),
-            more_apis: vec![],
             server_url: "https://music.example/".into(),
             password: "pw".into(),
             net: None,
@@ -701,8 +700,8 @@ async fn a_forced_lyrics_fetch_asks_a_server_marked_unreachable() {
         })
         .unwrap();
     t.core.settle().await;
-    match t.query(Query::Accounts).await {
-        QueryResult::Accounts(a) => assert!(!a[0].reachable),
+    match t.query(Query::Account).await {
+        QueryResult::Account(a) => assert!(!a.unwrap().reachable),
         other => panic!("{other:?}"),
     }
     // Unasked, it isn't bothered.
@@ -720,6 +719,268 @@ async fn a_forced_lyrics_fetch_asks_a_server_marked_unreachable() {
     assert!(t.events.all().iter().any(
         |e| matches!(e, Event::LyricsChanged { track_id, lyrics: Some(_) } if track_id == "t0")
     ));
+}
+
+fn plain_entry(text: &str) -> StructuredLyrics {
+    StructuredLyrics {
+        synced: false,
+        line: vec![LyricLineBody {
+            start: None,
+            value: text.into(),
+        }],
+        ..Default::default()
+    }
+}
+
+/// What `LyricsChanged` said about `id` since the log was cleared: whether
+/// each had lyrics, and their tier.
+fn lyrics_announced(t: &TestCore, id: &str) -> Vec<Option<LyricsTier>> {
+    t.events
+        .all()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::LyricsChanged { track_id, lyrics } if track_id == id => {
+                Some(lyrics.map(|l| l.tier))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+const TWO_HOURS: f64 = 2.0 * 3600.0 * 1000.0;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_lyrics_are_shown_then_refreshed_in_the_background() {
+    let server = seeded_server(2, 180.0);
+    server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![syllable_entry()]);
+    let t = synced("lyrics-refresh", server).await;
+    assert_eq!(
+        lyrics_of(&t, "t0").await.unwrap().tier,
+        LyricsTier::Syllable
+    );
+    let calls = t.server.calls_to("getLyricsBySongId");
+    // The server's copy changes. Fresh, the cached one is served alone.
+    t.server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![plain_entry("New words")]);
+    lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(t.server.calls_to("getLyricsBySongId"), calls);
+
+    // Stale: the cached copy answers at once, the newer one follows.
+    t.clock.advance(TWO_HOURS);
+    t.events.clear();
+    match t
+        .query(Query::Lyrics {
+            track_id: "t0".into(),
+        })
+        .await
+    {
+        QueryResult::LyricsResult(Some(l)) => assert_eq!(l.tier, LyricsTier::Syllable),
+        other => panic!("{other:?}"),
+    }
+    t.core.settle().await;
+    assert_eq!(t.server.calls_to("getLyricsBySongId"), calls + 1);
+    assert_eq!(lyrics_announced(&t, "t0"), vec![Some(LyricsTier::Unsynced)]);
+
+    // Stale again but unchanged: asked, nothing announced.
+    t.clock.advance(TWO_HOURS);
+    t.events.clear();
+    lyrics_of(&t, "t0").await.unwrap();
+    t.core.settle().await;
+    assert_eq!(t.server.calls_to("getLyricsBySongId"), calls + 2);
+    assert!(lyrics_announced(&t, "t0").is_empty());
+
+    // A refresh that fails keeps what is shown.
+    t.clock.advance(TWO_HOURS);
+    t.server.set_offline(true);
+    t.events.clear();
+    assert!(lyrics_of(&t, "t0").await.is_some());
+    t.core.settle().await;
+    assert!(lyrics_announced(&t, "t0").is_empty());
+    assert_eq!(
+        lyrics_of(&t, "t0").await.unwrap().tier,
+        LyricsTier::Unsynced,
+        "the cache is untouched"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_refresh_that_finds_none_drops_the_lyrics() {
+    let server = seeded_server(2, 180.0);
+    server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![syllable_entry()]);
+    let t = synced("lyrics-gone", server).await;
+    lyrics_of(&t, "t0").await.unwrap();
+    t.server.state.lock().lyrics.remove("t0");
+    t.clock.advance(TWO_HOURS);
+    t.events.clear();
+    assert!(lyrics_of(&t, "t0").await.is_some(), "shown until answered");
+    t.core.settle().await;
+    assert_eq!(lyrics_announced(&t, "t0"), vec![None]);
+    assert!(lyrics_of(&t, "t0").await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refetching_lyrics_replaces_fresh_ones_and_a_failure_keeps_them() {
+    let server = seeded_server(2, 180.0);
+    server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![syllable_entry()]);
+    let t = synced("lyrics-refetch", server).await;
+    lyrics_of(&t, "t0").await.unwrap();
+    t.server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![plain_entry("New words")]);
+    t.events.clear();
+    t.run(Command::FetchLyrics {
+        track_id: "t0".into(),
+    })
+    .await;
+    t.core.settle().await;
+    assert_eq!(lyrics_announced(&t, "t0"), vec![Some(LyricsTier::Unsynced)]);
+    let toasted = |t: &TestCore, text: &str| {
+        t.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, Event::Toast { toast } if toast.message.contains(text)))
+    };
+    assert!(!toasted(&t, "up to date"));
+    // Asked again with nothing new: the user is told so.
+    t.events.clear();
+    t.run(Command::FetchLyrics {
+        track_id: "t0".into(),
+    })
+    .await;
+    t.core.settle().await;
+    assert!(toasted(&t, "Lyrics are up to date"));
+
+    // The server is down: the cached copy stays, and the user is told.
+    t.server.set_offline(true);
+    t.events.clear();
+    t.run(Command::FetchLyrics {
+        track_id: "t0".into(),
+    })
+    .await;
+    t.core.settle().await;
+    assert_eq!(lyrics_announced(&t, "t0"), vec![Some(LyricsTier::Unsynced)]);
+    assert!(t.events.all().iter().any(
+        |e| matches!(e, Event::Toast { toast } if toast.message.contains("refetch the lyrics"))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clearing_the_lyrics_cache_forgets_them_and_refetches_the_playing_track() {
+    let server = seeded_server(2, 180.0);
+    {
+        let mut st = server.state.lock();
+        st.lyrics.insert("t0".into(), vec![syllable_entry()]);
+        st.lyrics.insert("t1".into(), vec![plain_entry("Words")]);
+    }
+    let t = synced("lyrics-clear", server).await;
+    t.run(Command::PlayTracks {
+        tracks: TrackRef::list("srv", ["t0"]),
+        start_index: 0,
+        label: "Sel".into(),
+        shuffle: false,
+        start_position_ms: 0,
+    })
+    .await;
+    t.run_for(500.0).await;
+    lyrics_of(&t, "t1").await.unwrap();
+    // A "none" answer is forgotten too.
+    t.run(Command::FetchLyrics {
+        track_id: "t1".into(),
+    })
+    .await;
+    t.server.state.lock().lyrics.remove("t1");
+    t.run(Command::FetchLyrics {
+        track_id: "t1".into(),
+    })
+    .await;
+    t.core.settle().await;
+    assert!(t.events.all().iter().any(
+        |e| matches!(e, Event::Toast { toast } if toast.message == "No lyrics found for this track")
+    ));
+    assert!(lyrics_of(&t, "t1").await.is_none());
+    t.server
+        .state
+        .lock()
+        .lyrics
+        .insert("t1".into(), vec![plain_entry("Back")]);
+
+    let calls = t.server.calls_to("getLyricsBySongId");
+    t.events.clear();
+    t.run(Command::ClearLyricsCache).await;
+    t.core.settle().await;
+    let events = t.events.all();
+    let cleared = events
+        .iter()
+        .position(|e| matches!(e, Event::LyricsCacheCleared))
+        .expect("cleared");
+    let refetched = events
+        .iter()
+        .position(
+            |e| matches!(e, Event::LyricsChanged { track_id, lyrics: Some(_) } if track_id == "t0"),
+        )
+        .expect("the playing track's lyrics are fetched again");
+    assert!(cleared < refetched);
+    assert_eq!(t.server.calls_to("getLyricsBySongId"), calls + 1);
+    // t1 is asked again: its "none" was forgotten.
+    match t
+        .query(Query::Lyrics {
+            track_id: "t1".into(),
+        })
+        .await
+    {
+        QueryResult::LyricsResult(None) => {}
+        other => panic!("not cached: {other:?}"),
+    }
+    t.core.settle().await;
+    assert!(lyrics_of(&t, "t1").await.is_some());
+}
+
+/// A server reachable again: pages answered without it (notes, top songs)
+/// are told to ask again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_reachable_again_has_its_pages_refetched() {
+    let t = synced("reachable-again", seeded_server(2, 180.0)).await;
+    let caps = match t.query(Query::Account).await {
+        QueryResult::Account(Some(a)) => a.capabilities.clone(),
+        other => panic!("{other:?}"),
+    };
+    t.core
+        .post_internal(hocket_core::core::Internal::Probed {
+            account_id: t.server_id.clone(),
+            result: Err((ErrorKind::Network, "no route".into())),
+        })
+        .unwrap();
+    t.core.settle().await;
+    t.events.clear();
+    t.core
+        .post_internal(hocket_core::core::Internal::Probed {
+            account_id: t.server_id.clone(),
+            result: Ok(caps),
+        })
+        .unwrap();
+    t.core.settle().await;
+    assert!(t.events.all().iter().any(|e| matches!(
+        e,
+        Event::LibraryChanged { tables, .. }
+            if tables.iter().any(|t| t == "externalInfo") && tables.iter().any(|t| t == "artistTopSongs")
+    )));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -749,6 +1010,9 @@ async fn a_stale_lyrics_answer_leaves_the_newer_fetch_alone() {
             lyrics: None,
             announce: true,
             failed: true,
+            refresh: false,
+            same: false,
+            forced: false,
             generation: 0,
         })
         .unwrap();
@@ -1169,11 +1433,7 @@ async fn playlist_remove_and_move_undo_are_compare_and_swap() {
         "pl".into(),
         vec!["t0".into(), "t1".into(), "t2".into(), "t3".into()],
     );
-    t.run(Command::SyncLibrary {
-        account_id: t.server_id.clone(),
-        full: true,
-    })
-    .await;
+    t.run(Command::SyncLibrary { full: true }).await;
     t.wait_until(30_000.0, |t| {
         t.events
             .all()
@@ -1201,7 +1461,7 @@ async fn setting_of(t: &TestCore, key: &str) -> Setting {
     }
 }
 
-/// `ImportConfig` on two paired cores (LAN): account-synced keys the
+/// `ImportConfig` on two connected cores (LAN): account-synced keys the
 /// document changes are broadcast like a local edit (the peer sees them
 /// instead of reverting the import on its next merge); a far-future
 /// `updatedAt` is clamped to now so it cannot pin the value against later
@@ -1216,7 +1476,7 @@ async fn import_config_broadcasts_synced_keys_and_keeps_device_local_unless_aske
     let a = TestCore::start_on("a", server.clone(), Some(net.clone()), 1, clock.clone()).await;
     let b = TestCore::start_on("b", server.clone(), Some(net.clone()), 2, clock.clone()).await;
     TestCore::run_all_for(&[&a, &b], 8_000.0).await;
-    assert_eq!(a.snapshot().await.devices.len(), 2, "a and b paired");
+    assert_eq!(a.snapshot().await.devices.len(), 2, "a and b connected");
 
     // The document comes from a third, unconnected device: a synced key and
     // a device-local key, with the synced key stamped far in the future.
@@ -1346,6 +1606,11 @@ async fn artist_top_songs_are_cached_and_refreshed_in_the_background() {
     assert_eq!(track_ids(t.query(top(10)).await).len(), 10);
     let calls = calls + 1;
     assert_eq!(server.calls_to("getTopSongs"), calls);
+    // The failure is remembered for a while: the mirror answers at once.
+    assert_eq!(track_ids(t.query(top(10)).await).len(), 10);
+    assert_eq!(server.calls_to("getTopSongs"), calls);
+    t.clock
+        .advance(hocket_core::core::net_fetches::FAILURE_MEMORY_MS + 1.0);
 
     // First visit asks the server and caches the answer.
     let first = track_ids(t.query(top(10)).await);
@@ -1439,6 +1704,7 @@ async fn artist_and_album_info_come_from_the_server_and_are_cached() {
         external(t.query(Query::ArtistInfo { id: "ar0".into() }).await),
         Some(artist.clone())
     );
+    t.core.settle().await;
     assert_eq!(
         server.calls_to("getArtistInfo2"),
         2,
@@ -1449,6 +1715,93 @@ async fn artist_and_album_info_come_from_the_server_and_are_cached() {
         external(t.query(Query::AlbumInfo { id: "al1".into() }).await),
         None
     );
+}
+
+/// #303: a stale answer comes at once and is refreshed behind it (UIs are
+/// told when it changed); askers of the same notes share one fetch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_artist_info_answers_at_once_and_refreshes_behind_it() {
+    let server = seeded_server(12, 180.0);
+    let t = synced("info-swr", server.clone()).await;
+    let ask = || t.query(Query::ArtistInfo { id: "ar0".into() });
+    let slow = std::time::Duration::from_secs(2);
+    server.set_delay("getArtistInfo2", Some(slow));
+    let (a, b) = tokio::join!(ask(), ask());
+    let first = external(a).unwrap();
+    assert_eq!(external(b), Some(first.clone()));
+    assert_eq!(server.calls_to("getArtistInfo2"), 1, "one fetch for both");
+
+    // The server's notes change; the cached ones go stale.
+    server.state.lock().artists.get_mut("ar0").unwrap().name = "Renamed".into();
+    t.clock.advance(8.0 * 86_400_000.0);
+    t.events.clear();
+    let started = std::time::Instant::now();
+    assert_eq!(external(ask().await), Some(first.clone()));
+    assert!(started.elapsed() < slow, "answered from the cache at once");
+    t.core.settle().await;
+    assert_eq!(server.calls_to("getArtistInfo2"), 2);
+    assert!(t.events.all().iter().any(|e| matches!(
+        e,
+        Event::LibraryChanged { tables, ids, .. }
+            if tables == &["externalInfo".to_string()] && ids == &["ar0".to_string()]
+    )));
+    server.set_delay("getArtistInfo2", None);
+    let fresh = external(ask().await).unwrap();
+    assert_eq!(fresh.text.as_deref(), Some("About Renamed"));
+    assert_eq!(server.calls_to("getArtistInfo2"), 2, "fresh again");
+}
+
+/// #303: a failed fetch is not tried again at once, and a server marked
+/// unreachable is not asked: notes and top songs answer at once from what
+/// is here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_backed_queries_fail_fast_and_remember_failures() {
+    let server = seeded_server(12, 180.0);
+    let t = synced("info-fail-fast", server.clone()).await;
+    let info = || t.query(Query::ArtistInfo { id: "ar0".into() });
+    server.fail_next(
+        hocket_core::subsonic::SubsonicError::Network("down".into()),
+        1,
+    );
+    assert_eq!(external(info().await), None);
+    assert_eq!(server.calls_to("getArtistInfo2"), 1);
+    assert_eq!(external(info().await), None);
+    assert_eq!(
+        server.calls_to("getArtistInfo2"),
+        1,
+        "not asked again at once"
+    );
+    t.clock
+        .advance(hocket_core::core::net_fetches::FAILURE_MEMORY_MS + 1.0);
+    assert!(external(info().await).is_some());
+    assert_eq!(server.calls_to("getArtistInfo2"), 2);
+
+    // The server stops answering and a probe says so.
+    server.set_offline(true);
+    t.core
+        .post_internal(hocket_core::core::Internal::Probed {
+            account_id: t.server_id.clone(),
+            result: Err((ErrorKind::Network, "no route".into())),
+        })
+        .unwrap();
+    t.core.settle().await;
+    let album_calls = server.calls_to("getAlbumInfo2");
+    let top_calls = server.calls_to("getTopSongs");
+    assert_eq!(
+        external(t.query(Query::AlbumInfo { id: "al0".into() }).await),
+        None
+    );
+    let top = t
+        .query(Query::ArtistTopSongs {
+            id: "ar0".into(),
+            count: 10,
+        })
+        .await;
+    assert_eq!(track_ids(top).len(), 10, "the most played, from the mirror");
+    assert_eq!(server.calls_to("getAlbumInfo2"), album_calls);
+    assert_eq!(server.calls_to("getTopSongs"), top_calls);
+    // The notes fetched before are still there.
+    assert!(external(info().await).is_some());
 }
 
 /// Deezer by URL: the answer for the first key the URL contains, else 404. Records each URL.
@@ -1710,7 +2063,13 @@ async fn a_newer_search_replaces_the_one_still_asking_the_server() {
         .await;
     }
     t.core.settle().await;
-    assert_eq!(api.calls_to("search3"), asked + 2, "both asked the server");
+    // The first was replaced while it waited for more typing (#305): only
+    // the second asked the server.
+    assert_eq!(
+        api.calls_to("search3"),
+        asked + 1,
+        "only the latest asked the server"
+    );
     let server: Vec<SearchResults> = t
         .events
         .all()
@@ -1731,8 +2090,10 @@ async fn a_newer_search_replaces_the_one_still_asking_the_server() {
     let k1 = server.iter().find(|b| b.request_id == "k1").unwrap();
     assert_eq!(k1.query, "Tra");
     assert!(k1.tracks.is_empty(), "replaced, answered empty: {k1:?}");
+    assert!(!k1.server_answered, "the server never answered k1");
     let k2 = server.iter().find(|b| b.request_id == "k2").unwrap();
     assert_eq!(k2.query, "Track");
+    assert!(k2.server_answered);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1766,6 +2127,7 @@ async fn a_newer_search_not_asking_the_server_stops_the_one_still_asking() {
         .collect();
     assert_eq!(server.len(), 1, "one server batch for the id: {server:?}");
     assert_eq!(server[0].query, "", "the newer search's");
+    assert!(!server[0].server_answered, "not asked");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

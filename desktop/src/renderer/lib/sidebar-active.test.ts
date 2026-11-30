@@ -28,7 +28,6 @@ describe("the highlighted sidebar item", () => {
     const items: ViewName[] = ["home", "library"];
     expect(active({ view: "album", id: "a1" }, items)).toEqual(["library"]);
     expect(active({ view: "songs" }, items)).toEqual(["library"]);
-    expect(active({ view: "snoozed" })).toEqual(["library"]);
   });
 
   it("is nothing in the sidebar list when a pin is the open page (the pin is)", () => {

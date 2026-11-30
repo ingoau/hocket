@@ -8,7 +8,7 @@ Hocket — a medieval technique where one melody is split between two or more vo
 ## The shape of it  
 *Status: decided*
 
-One Navidrome server holds the music. Several devices can play it, exactly one at a time, while the others watch, control, and can take over. A coordinator ties them together across networks, and on a LAN they find each other without one.
+One source holds the music: a Navidrome server or a YouTube Music account. Several devices can play it, exactly one at a time, while the others watch, control, and can take over. A coordinator ties them together across networks, and on a LAN they find each other without one.
 
 > Figure: Solid: audio, always server to player, never proxied through another device. Dashed: session state, over the LAN or through the coordinator, or nowhere at all.
 
@@ -40,12 +40,18 @@ Deterministic simulation. The core exposes a harness with a virtual clock and an
 - JSON over WebSocket, Rust types as schema authority, TypeScript generated from them. Being able to read the protocol in a log is worth more than the bytes saved.
 - Session documents carry a schema version; the handshake negotiates a minimum common protocol and refuses below a hard floor. **Older devices must round-trip unknown fields untouched**, or a stale device silently strips new state every time it writes.
 - Forward-only numbered migrations locally. The mirror is a cache, so a failed migration can drop and re-sync; downloads, outbox, saved queues and settings are not rebuildable and get real migrations plus a backup.
-- No network telemetry. Local crash logs with a copy-diagnostics action. *(Since: with developer mode on, a bundle can also collect the Connect room's state and the other devices' bundles over Connect. Each device answers only while its own developer mode is on. The hosted coordinator adds its version, and its whole process log only for the accounts its operator names with `--diagnostics-user`. Nothing goes anywhere but the user's own devices. Those accounts can also save a report — a note, the bundle, screenshots and a screen recording — on that coordinator from the diagnostics page; see `docs/reports.md`.)*
+- No network telemetry. Local crash logs with a copy-diagnostics action. *(Since: with developer mode on, a bundle can also collect the Connect room's state and the other devices' bundles over Connect. Each device answers only while its own developer mode is on. The hosted coordinator adds its version, and its whole process log only for its owner: the accounts its operator names with `--diagnostics-user`. Nothing goes anywhere but the user's own devices. Only the owner's devices can save a report — a note, the bundle, screenshots and a screen recording — on that coordinator from the diagnostics page; see `docs/reports.md`.)*
 - Strings externalised from the first commit.
 
 
 ## Server baseline  
 *Status: decided*
+
+**One account per install.** Setup asks *Where's your music?* and takes one source: a Navidrome server, or a YouTube Music account (signed in with Google, or without an account). The install stays on it until the user logs out. The core holds one `Account` and one provider. `SignIn` while signed in is accepted only for the same account, to re-authenticate after a changed password or expired cookies, and keeps its data; a different account is refused. There is no Hocket identity on top: the account is the source's own login, and it is also what puts devices in the same Connect room.
+
+Writes go where the account lives: Navidrome to the server, signed-in YouTube Music to YouTube Music. Without a YouTube Music account, stars, likes, ratings and saved items stay in the local database and don't sync.
+
+**Logout wipes the account.** Everything kept for it goes: the mirror, outbox, history, pins and downloaded files, the stream, image, lyrics and metadata caches, AutoMix records, saved queues, stash and session state. Device settings and the coordinator address and join key stay. The confirmation says how many downloaded songs will be deleted (and their size), and how many changes, plays included, haven't reached the server and will be lost. Using another account means logging out first.
 
 **Navidrome 0.63.0 is the minimum.** Sidecar lyrics landed in 0.63, `sonicSimilarity` in 0.62, and 0.63 also made full-library sync via `search3` flat at every offset. Setting the floor there collapses most of the capability matrix into "assume it's there".
 
@@ -53,12 +59,12 @@ Deterministic simulation. The core exposes a harness with a virtual clock and an
 |---|---|
 | Capabilities | Probe `getOpenSubsonicExtensions` plus a native-API ping on connect, store a capability set per server as a first-class record. Never feature-detect by attempting an action and catching failure. |
 | Auth | Token+salt today, which means retaining the password in the platform keystore. `apiKeyAuthentication` is tracked by Navidrome but has no implementation yet; the probe lights it up when it lands, and then the password can be discarded. Never plaintext, never the `jwt` parameter. |
-| Coordinator auth | Verifies a client by proxying a `ping` with the presented credential. It never holds credentials itself. |
+| Coordinator auth | A device with the coordinator's join key proves it; a Navidrome device without one presents its token and salt, which the coordinator checks with one `ping` to the server it was started with and then drops. It never stores credentials. See Connect. |
 | Transcoding | Client is authoritative about what it can play. Use the OpenSubsonic transcoding extension where advertised, otherwise explicit `format` and `maxBitRate`. Profiles vary per network. Document that server-side player profiles should be left permissive. |
 | Smart playlists | Rules can only be changed by editing the .nsp file or through the native API, and a smart playlist's track list is read-only — so no drag-reorder or manual add in the UI for one. |
 | Native API | Undocumented and unstable; Feishin reverse-engineered it and an official rewrite is planned. Keep native-API writes behind a capability flag and don't depend on them. |
-| Multi-server | No UI yet. `serverId` on every entity table and in every queue, outbox, download and snapshot reference. A `ServerRegistry` that always returns one element for now. Download and cache paths include it. |
-| Households | Sessions are strictly per-user, scoped by the Navidrome identity the device authenticated with. |
+| Server id | `server_id` on every entity table and in every queue, outbox, download and snapshot reference, and in download and cache paths. With one account per install it is always that account's. |
+| Households | Sessions are strictly per account: a Navidrome user on a server, or a YouTube Music channel. Everyone using YouTube Music without an account on one coordinator shares one room. |
 
 
 ## Queue model  
@@ -146,6 +152,7 @@ Playing something new replaces the queue and the old one is kept. Snapshotting d
 | Pin the playing queue | The Queues page's playing-queue card has a Pin toggle (`PinCurrentQueue`): pinning saves the queue first if it has no entry yet. The queue view carries `savedQueueId`, the entry holding the playing context, so the UIs know whether it is pinned. |
 | Clear | Recent's header has Clear (`ClearSavedQueues`): it removes every unpinned entry at once, without asking; undo brings them back. |
 | Last queue | Holding the queue button or the queue switcher (Android: either half of the player's queue split button; desktop: the player bar's and the fullscreen pill's queue toggles and the queue selector) restores the most recently played saved queue other than the playing one. |
+| Album resume | An album has no resume record of its own: its page offers Resume while the album has a shown saved queue that isn't finished (nothing of the album left to come and its last track within 5 s of the end, or autoplay took over). While the album is the playing queue, the live queue is read instead. Resume restores that queue as it was, edits, shuffle and position included; Start over and deleting the queue forget the album's place. The `playback.resumeAlbums` switch hides it all. |
 | Sync | A last-write-wins set keyed on context identity; pin state rides along as another LWW field. |
 | Size | Most reference their context by ID. Ad-hoc contexts — a search result, an arbitrary selection — store the track list, so cap on total bytes (512 KiB, a protocol constant). A snapshot keeps the latest 200 history entries and at most 1,000 entries in all; past that it stores only the current entry and rebuilds the rest from the context on restore (shuffled again if it was shuffled). |
 
@@ -196,7 +203,18 @@ The volume control always controls the speaker that's playing.
 
 ### Discovery and tiers
 
-> Figure: Any client can perform the coordinator role, so the hosted server is a headless build of code that already ships in the desktop app. mDNS covers the LAN; the remote case is a typed URL, with the last-known address tried first.
+> Figure: Any client can perform the coordinator role, so the hosted server is a headless build of code that already ships in the desktop app. mDNS covers the LAN; the remote case is a coordinator address, typed or set by a join link, with the last-known address tried first.
+
+The coordinator is a device setting, not part of the account: Settings → Connect → Coordinator holds its address (`SetCoordinatorUrl`) and its join key. A join link, `hocket://coordinator?url=…&key=…`, sets both (`SetCoordinatorJoin`); it can be pasted, opened from outside the app, or on the phone scanned as a QR code. Both apps ask "Use this coordinator?" before they apply a link opened from outside, naming its address (on the desktop a cold start from one asks once the app shows); links pasted or scanned in Settings apply at once. A different address forgets the key. Logout keeps both.
+
+
+### Rooms and admission
+
+A room is one account's devices, and its scope is the account: `scope_key(url, user)` for a Navidrome login, `ytm|<channelId>` for a signed-in YouTube Music account, `ytm|anon` without one. Every anonymous device holding one coordinator's join key shares that room, an accepted trade-off.
+
+- **The handshake is a mutual HMAC over nonces, keyed by the room's PSK** (`connect/auth.rs`). The joiner sends nothing but a nonce until the leader has proved it knows the PSK, and roles and scope are bound into every MAC, so a proof can't be replayed into another room. On the LAN (plain `ws://`) both sides also bind an ephemeral X25519 key into the MACs, and every frame after the handshake is sealed (`connect/channel.rs`).
+- **Two PSKs.** A Navidrome login stretches its scope and password (`derive_lan_key`), so the account's devices find each other on the LAN with nothing to set up. A join key gives HKDF(joinKey, scope) (`join_psk`): the hosted coordinator's room key, and the LAN key for YouTube Music, which has no shared password. A YouTube Music device without a join key has no rooms.
+- **The hosted coordinator admits a device two ways.** With the join key: the operator runs `hocket-coordinator --data-dir D pair --url wss://…/ws`, which prints the join link as text and a QR code (the key itself lives in `<data-dir>/join-key`), and a device with it joins its own account's room; the coordinator proves the same key back. Or, for Navidrome only, with its login: started with `--navidrome-url`, the coordinator takes a device's Subsonic token and salt (never the password) in place of a MAC, checks them with one `GET {url}/rest/ping.view` against that one server and drops them. That device can't check the coordinator's proof and relies on TLS, so it sends the login only over `wss://` (or `ws://` to loopback), never to a `ws://` coordinator on the LAN. The server URLs are compared up to case, a default port and a trailing `/`; a device on another server is told which one the coordinator checks. Five wrong passwords (the server's error 40; no answer doesn't count, nor do checks still running) for one account from one client address within 10 minutes lock that address's logins of the account out (not its join key holders, nor its devices elsewhere) for 1 minute, doubling each time up to 15. The client address is the socket's peer and no forwarded header is trusted, so behind a reverse proxy every client is the proxy's address: there the per-address limits apply to everyone together. A device told its login is wrong (`Refuse{LoginRejected}`) stops sending it until the password changes or the user signs in again, and shows it like any wrong password (an `auth` Error naming the account). A socket has 15 s to be admitted, and one address may have 8 waiting in a room.
 
 
 ### Handoff
@@ -235,7 +253,7 @@ The coordinator keeps a replica of the session and the saved queues so a device 
 | Stored | Detail |
 |---|---|
 | Session | Context, cursor, history, shuffle permutation, insertion list, and `(position, takenAt, isPlaying)` as last received. |
-| Saved queues | The LWW set, scoped per Navidrome user. |
+| Saved queues | The LWW set, scoped per account. |
 | Leases | Per-device last-seen and the current transport lease. |
 | Plays | The shared listening history: the last 5,000 plays of 90 days, `(trackId, playedAt, playedMs, deviceId)` numbered in arrival order under a log id. Devices push every play the log has not acknowledged (offline plays included, when the room is next reachable) and read what they have not seen past a per-log mark; the play's `(trackId, playedAt)` identity keeps it to one row everywhere. Never sent in `Welcome`. |
 | Not stored | Library metadata, anything re-derivable. |
@@ -283,7 +301,7 @@ Everything that costs data is decided by whether the connection is **metered**, 
 | Prefetch | Off, and read-ahead limited, unless `storage.prefetchOnMobileData`. |
 | Data saver (`network.dataSaver`, default on) | No early load of a next track that would stream (one on the device still plays gaplessly), no full reconciles, no server search, lyrics only for what plays, and a larger cached cover reused rather than fetching another size. |
 
-A download keeps its covers and the server's lyrics, so playing it offline needs nothing else. Desktop has no metered signal and reports only online/offline.
+A download keeps its covers and the server's lyrics, so playing it offline needs nothing else. Desktop reads the link's kind, network id and metered flag from the OS where it can without a native module (Linux via NetworkManager, macOS for an iPhone hotspot; Windows reports only online/offline), and re-reports it on wake and unlock even when unchanged.
 
 
 ### One outbox
@@ -332,8 +350,8 @@ Transitions between consecutive tracks, from a plain crossfade up to beat-matche
 | Late queue edits | The transition is committed about 30 s before the mix-out point. An edit to what plays next after that still wins and gets a plain fade; it is never silently pushed to the track after. |
 | Analysis | Beat This! (CPJKU, MIT code and weights) through `beat-this-rs` for beats and downbeats (its small checkpoint, embedded in the binary, run by the pure-Rust `rten`), plus a loudness envelope of each track's head and tail, plus where someone sings or raps in the first and last ~36 s (musicnn's MagnaTagATune model, ISC), plus the musical key of the whole track, its first and its last minute (chroma against key profiles, our own code). One versioned record per track. Never computed on phones. |
 | Vocals | A singing-voice *detector*, not synced lyrics and not stem separation (Demucs-class is too slow for the worker on CPU). Blends keep one voice at a time: the usual length with the handover between A's last voice and B's first, else a blend short enough for the instrumental gap, else either with B entering at a later downbeat up to 20 s past its first (past chops or ad-libs, never into its main voice), else the blend moved up to 20 s earlier into an instrumental break in A, else a short blend with an early bass swap and a presence cut on A. Without voice data (old or loudness-only records) the planner is unchanged. |
-| Where analysis comes from | An opt-in worker in the coordinator, with its own non-admin Navidrome account, analyses the whole library once at low priority. Desktops analyse on a miss and upload. Phones only read; with no record they fall back to a loudness-based plain fade. |
-| Where analysis lives | The coordinator stores records in SQLite per Navidrome server, readable and writable by any verified user of that server. Devices keep a local copy so offline playback still mixes. This is the coordinator's first state that isn't per room, and the worker its first contact with audio; with the worker off it still never holds credentials. |
+| Where analysis comes from | An opt-in worker in the coordinator, with its own non-admin Navidrome account, analyses the whole library once at low priority. For YouTube Music, `--analysis-ytm` analyses on demand only the tracks members asked for and missed, anonymously unless given `--analysis-ytm-cookies`. Desktops analyse on a miss and upload. Phones only read; with no record they fall back to a loudness-based plain fade. |
+| Where analysis lives | The coordinator stores records in SQLite per server, readable and writable by every admitted account that uses that server; YouTube Music records are keyed by video and format. Devices keep a local copy so offline playback still mixes. This is the coordinator's first state that isn't per room, and the worker its first contact with audio; with the worker off and no YouTube Music cookies it holds no credentials. |
 | Keys | Harmonic mixing on the Camelot wheel: compatible keys (same, a fifth, relative major/minor) or unknown ones keep the usual blends; near keys stop short of the longest; clashing keys get a 4-bar blend or the shortest beat-aligned fade. Keys below a confidence threshold count as unknown. |
 | Order | With AutoMix on and the order Hocket's (shuffle, autoplay/radio), the playing device moves the best-mixing of the next six entries up to follow the next track, only when clearly better, never more than three times past the same entry. User-queued or added entries and in-order albums and playlists are never moved. |
 | Tempo | Only the outgoing track is time-stretched, and only when the tempo gap is within 8%, ramping over the bars before the overlap. Pitch-preserving stretch was deferred as "not wanted" for playback speed; it is wanted here, over seconds rather than whole tracks. |
@@ -482,9 +500,9 @@ Every user-visible action is a first-class object: id, label, icon, applicabilit
 
 ### Item menus
 
-The song, album, artist, playlist and saved-queue menus are one layout on every platform, built by the core (`Query::Menu`, `crates/hocket-core/src/actions/menu.rs`). Each row has a section, which fixes its place: the play strip, rating and Love, organise (Add to playlist, Stash, Pin to Library, Add to library, saved-queue actions), go to (album, artist), keep (Download, Share), about (info, Open in Genius, Lyrics timing), Snooze, then removing and deleting. Pairs (Love, Download, Pin, Library, Snooze) and the six ratings are one row each. Share, info, Genius and Lyrics timing are the app's own, offered when the app says it can; Sleep timer, Start over and Select songs are screen extras the app puts first; the phone keeps the Sleep timer under More until it is set.
+The song, album, artist, playlist and saved-queue menus are one layout on every platform, built by the core (`Query::Menu`, `crates/hocket-core/src/actions/menu.rs`). Each row has a section, which fixes its place: the play strip, rating and Love, organise (Add to playlist, Stash, Pin to Library, Add to library, saved-queue actions), go to (album, artist), keep (Download, Share), about (info, Open in Genius, Lyrics timing), then removing and deleting. Pairs (Love, Download, Pin, Library) and the six ratings are one row each. Share, info, Genius and Lyrics timing are the app's own, offered when the app says it can; Sleep timer, Start over and Select songs are screen extras the app puts first; the phone keeps the Sleep timer under More until it is set.
 
-- **Song first by default.** The heart is in view and the stars are not (`rating` defaults to Hidden, and so does the player's rating, `display.playerRating`). A song's short list is Add to playlist, Go to album and Go to artist; Stash, Pin to Library, Add to library, Download, Share and the info wait under More; Open in Genius, Lyrics timing and Snooze are hidden until the user adds them. Saved-queue rows and removing stay in view.
+- **Song first by default.** The heart is in view and the stars are not (`rating` defaults to Hidden, and so does the player's rating, `display.playerRating`). A song's short list is Add to playlist, Go to album and Go to artist; Stash, Pin to Library, Add to library, Download, Share and the info wait under More; Open in Genius and Lyrics timing are hidden until the user adds them. Saved-queue rows and removing stay in view.
 - **Preview is the artwork.** Not a row: tapping a song menu's cover plays a 30-second clip of the song (`PreviewStart` with `clip`, from 30% in), this device only, what was playing paused and given back when it ends or the menu closes. While it plays a ring over the cover fills with the clip and holds a pause button (play while paused); a tap toggles it. The player's own menu doesn't preview the song that is playing.
 - **Where it was opened** changes it: an album or artist page drops the row that goes to itself, and only a playlist you can edit offers removing a song from it.
 - **The phone folds.** At most six rows sit in the short list (screen extras count), the rest under More, chosen by each row's default tier and priority; Go to album and Go to artist have the highest priority, so they're the last to fold. A menu of seven rows or fewer folds nothing of its own, but a row the user put under More stays there. Removing and deleting are always last and always in view, after a gap.
@@ -564,7 +582,7 @@ All rebindable. Media keys arrive through the native media session, not here.
 
 ### Empty states
 
-Server setup is the entire first screen, nothing else. Every other empty state names the one action that fills it — an empty downloads list says how to pin something, an empty queue says nothing is playing. No illustrations, no tips carousel.
+Setup is the entire first screen, nothing else: *Where's your music?*, then that source's sign-in. Every other empty state names the one action that fills it — an empty downloads list says how to pin something, an empty queue says nothing is playing. No illustrations, no tips carousel.
 
 
 ### Android v1
@@ -606,7 +624,6 @@ It's also arguably the more fitting licence for something whose whole shape is s
 | findSonicPath | Sonic paths from one track to another are a genuinely novel queue-building idea, but not now. |
 | Playback speed | Pitch-preserving resampling of whole tracks is a real chunk of DSP work for a feature not wanted. AutoMix stretches only short outgoing tails (see AutoMix). |
 | Tag editing | Out of scope — Subsonic can't write tags and Navidrome is scanner-driven. Playlists are the management surface. |
-| Multi-server UI | Framework now, interface later. |
 | Direct Last.fm / ListenBrainz | Navidrome already fronts these. |
 | Automatic downloads | Listening-based auto-download is surprising and eats storage. Filter-driven offline sync covers the same want explicitly. |
 

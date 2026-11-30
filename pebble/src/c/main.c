@@ -202,7 +202,7 @@ static void prv_send_hello(void) {
 
 static const uint8_t DEFAULT_MENU[] = {ItemNowPlaying, ItemQueue, ItemLibrary, ItemLove, ItemStash, ItemRating,
                                        ItemShuffle, ItemRepeat, ItemGoAlbum, ItemGoArtist, ItemPlayOn};
-static const uint8_t DEFAULT_ACTIONS[] = {ItemRating, ItemLove, ItemStash, ItemSnooze, ItemShuffle, ItemRepeat,
+static const uint8_t DEFAULT_ACTIONS[] = {ItemRating, ItemLove, ItemStash, ItemShuffle, ItemRepeat,
                                           ItemGoAlbum, ItemGoArtist, ItemPlayOn};
 
 static void prv_default_settings(Settings *s) {
@@ -219,10 +219,10 @@ static void prv_default_settings(Settings *s) {
   memcpy(s->actions, DEFAULT_ACTIONS, sizeof(DEFAULT_ACTIONS));
 }
 
-// Blob: [1 version][flags][5 gestures][timeout][n menu][menu…][n actions][actions…][close min]
+// Blob: [2 version][flags][5 gestures][timeout][n menu][menu…][n actions][actions…][close min]
 // The trailing byte is optional (an older phone app leaves it out: never close).
 static bool prv_parse_settings(const uint8_t *b, size_t len, Settings *out) {
-  if (len < 9 || b[0] != 1) return false;
+  if (len < 9 || b[0] != 2) return false;
   Settings s;
   prv_default_settings(&s);
   s.touch_navigation = b[1] & 1;
@@ -311,15 +311,6 @@ static uint32_t prv_u32(DictionaryIterator *iter, uint32_t key, uint32_t fallbac
   }
 }
 
-static void prv_str(DictionaryIterator *iter, uint32_t key, char *dst, size_t n) {
-  Tuple *t = dict_find(iter, key);
-  if (t && t->type == TUPLE_CSTRING) {
-    strncpy(dst, t->value->cstring, n - 1);
-    dst[n - 1] = 0;
-  } else {
-    dst[0] = 0;
-  }
-}
 
 static void prv_stamp_position(uint32_t position_ms) {
   g_now.position_ms = position_ms;
@@ -490,12 +481,6 @@ static void prv_inbox(DictionaryIterator *iter, void *context) {
       g_version_mismatch = prv_u32(iter, MESSAGE_KEY_Proto, HOCKET_PROTO) != HOCKET_PROTO;
       now_playing_update(false);
       break;
-    case MsgNotice: {
-      char text[64];
-      prv_str(iter, MESSAGE_KEY_Notice, text, sizeof(text));
-      if (text[0]) show_notice(text);
-      break;
-    }
   }
 }
 
@@ -604,14 +589,6 @@ void open_menu_item(MenuItemId id, bool from_menu) {
     case ItemPlayOn: list_push_remote("devices", "Play on"); break;
     case ItemQueues: list_push_remote("queues", "Queues"); break;
     case ItemOffline: list_push_remote("offline", "Available offline"); break;
-    case ItemSnooze:
-      if (g_now.flags & NowHasTrack) {
-        list_push_remote("snooze", "Snooze for");
-      } else {
-        pop_to_now_playing();
-        show_notice("Nothing playing");
-      }
-      break;
     case ItemLove:
       send_cmd(CmdToggleLove, 0, NULL, NULL);
       g_now.flags ^= NowLoved;  // optimistic; the phone's next state confirms
@@ -668,7 +645,6 @@ const char *menu_item_label(MenuItemId id, char *buf, size_t n) {
     case ItemSearch: return "Search";
     case ItemLyrics: return "Lyrics";
     case ItemQueues: return "Queues";
-    case ItemSnooze: return "Snooze";
     case ItemOffline: return "Available offline";
     case ItemCount: break;
   }
@@ -733,7 +709,7 @@ static void prv_demo(void) {
 #ifdef HOCKET_DEMO_BUTTONS
   // Emulator screenshots on a touch watch: Back opens the menu, so the buttons reach every screen.
   g_settings.buttons_only = true;
-  static const uint8_t MORE[] = {ItemSnooze, ItemQueues, ItemOffline};
+  static const uint8_t MORE[] = {ItemQueues, ItemOffline};
   for (size_t i = 0; i < sizeof(MORE) && g_settings.menu_count < MAX_MENU_ITEMS; i++) g_settings.menu[g_settings.menu_count++] = MORE[i];
   prv_apply_settings();
 #endif

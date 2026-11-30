@@ -46,8 +46,8 @@ test("home and library", async () => {
       const genres = (await page.evaluate(() => window.hocket.query({ type: "genres", data: { server_id: "" } }).catch(() => undefined))) as { data?: { name: string }[] } | undefined;
       const genre = genres?.data?.[0]?.name ?? "Ambient";
       const playlists = (await page.evaluate(async () => {
-        const s = (await window.hocket.query({ type: "accounts" })) as { data: { id: string }[] };
-        return window.hocket.query({ type: "playlists", data: { server_id: s.data[0]!.id } });
+        const s = (await window.hocket.query({ type: "account" })) as { data: { id: string } };
+        return window.hocket.query({ type: "playlists", data: { server_id: s.data.id } });
       })) as { data: { id: string }[] };
       await setSetting(page, "library.pins", [
         { kind: "playlist", id: playlists.data[0]?.id ?? "pl-1", tap: "open" },

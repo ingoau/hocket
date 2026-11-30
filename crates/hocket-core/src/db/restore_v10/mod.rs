@@ -10,16 +10,16 @@
 //! anything else reads the new database (the download and stream-cache
 //! sweeps in particular):
 //!
-//! - **accounts**: each old `servers` row, under the id `AddAccount` derives
+//! - **accounts**: each old `servers` row, under the id `SignIn` derives
 //!   for its URL and username (the same md5 of `scope_key` as before, so the
 //!   ids are unchanged). The platforms replay their logins at start; finding
-//!   the row, `AddAccount` installs the account at once, as it did before.
+//!   the row, `SignIn` installs the account at once, as it did before.
 //!   The account whose session was used last comes first.
 //! - **settings**: the settings document (`saved_state("settings")`; the
 //!   `settings` table was never used, its rows are copied too), minus keys
 //!   the registry doesn't know, values that no longer validate and
-//!   `connect.coordinatorUrl` (a coordinator now admits paired identities
-//!   only; claiming or redeeming an invite sets it again). Synced settings are
+//!   `connect.coordinatorUrl` (set again from Settings or a join link).
+//!   Synced settings are
 //!   not signed: they ride the session, which broadcasts them on open.
 //! - **pins, pin_tracks, cache_entries, cache_signals, automix_records**:
 //!   unchanged columns and keys (`server_id` is the account id, the source of
@@ -36,16 +36,15 @@
 //! - **device-local saved state**: volume, mute, renderer formats, traffic
 //!   totals, autoplay exclusions, lyric offsets.
 //! - **scope-keyed saved state** (the queue document, resume position,
-//!   stash, snoozes, album resume points, plays awaiting a scrobble verdict):
-//!   the session now belongs to the device's identity, which doesn't exist
-//!   until the actor starts. These are converted to track references here
-//!   and parked under [`PENDING_KEY`]; [`finish`] writes them under the
-//!   identity's scope once it exists, and deletes the parked row in the same
-//!   transaction.
+//!   stash, plays awaiting a scrobble verdict):
+//!   the session belongs to the account's scope, which the actor knows once
+//!   it has loaded the account. These are converted to track references here
+//!   and parked under [`PENDING_KEY`]; [`finish`] writes them under that
+//!   scope, and deletes the parked row in the same transaction.
 //!
 //! Not restored: the mirror and metadata caches (they resync), sync cursors
 //! (the mirror is empty, so the next sync is a full one), the room's sync
-//! base (`connect:`; a new identity has a new room), jobs and problems.
+//! base (`connect:`; the room is a new one), jobs and problems.
 //!
 //! Every part is best effort: a part that fails is rolled back to its
 //! savepoint, logged and reported, and the rest carries on. When SQLite rolls
@@ -70,13 +69,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{Db, DbResult};
-use crate::api::{AlbumResumeEntry, SessionDocument, Snooze, StashEntry};
+use crate::api::{SessionDocument, StashEntry};
 use crate::util::Clock;
 
 /// The only version restored: what released devices run.
 pub const FROM_VERSION: u32 = 10;
 
-/// `saved_state` key of the scope-keyed state waiting for the identity.
+/// `saved_state` key of the scope-keyed state waiting for the account's scope.
 pub const PENDING_KEY: &str = "restore:v10:pending";
 
 /// `saved_state` key recording that the restore ran (its report).
@@ -134,15 +133,13 @@ impl RestoreReport {
     }
 }
 
-/// Scope-keyed state parked until the identity exists ([`finish`]).
+/// Scope-keyed state parked until the account's scope is known ([`finish`]).
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Pending {
     session: Option<SessionDocument>,
     position: Option<Value>,
     stash: Vec<StashEntry>,
-    snoozes: Vec<Snooze>,
-    album_resumes: Vec<AlbumResumeEntry>,
     /// `core::state::PendingScrobble`s; their format did not change.
     pending_scrobbles: Vec<Value>,
 }
@@ -152,8 +149,6 @@ impl Pending {
         self.session.is_none()
             && self.position.is_none()
             && self.stash.is_empty()
-            && self.snoozes.is_empty()
-            && self.album_resumes.is_empty()
             && self.pending_scrobbles.is_empty()
     }
 }
@@ -472,7 +467,7 @@ pub(super) fn first_backup(dir: &Path, db_path: &Path) -> Option<std::path::Path
         .map(|(_, p)| p)
 }
 
-/// Write the parked scope-keyed state under `scope` (this device's identity)
+/// Write the parked scope-keyed state under `scope` (the account's)
 /// and drop the parked row, in one transaction. Keys that already hold
 /// something are left alone. Returns how many documents were written; `0`
 /// when nothing was parked.
@@ -509,12 +504,6 @@ pub fn finish(db: &Db, scope: &str, clock: &dyn Clock) -> usize {
                 serde_json::to_string(&pending.stash)?,
             ));
         }
-        if !pending.snoozes.is_empty() {
-            docs.push((
-                crate::snooze::state_key(scope),
-                serde_json::to_string(&pending.snoozes)?,
-            ));
-        }
         if !pending.pending_scrobbles.is_empty() {
             // `core::state::pending_scrobbles_key`.
             docs.push((
@@ -529,23 +518,6 @@ pub fn finish(db: &Db, scope: &str, clock: &dyn Clock) -> usize {
                  ON CONFLICT(key) DO NOTHING",
                 params![key, json, now],
             )?;
-        }
-        // Album resume points are rows of their own (one per album): one document, left
-        // alone when the scope already has any.
-        let has_resumes: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM album_resumes WHERE scope = ?1)",
-            [scope],
-            |r| r.get(0),
-        )?;
-        if !pending.album_resumes.is_empty() && !has_resumes {
-            for e in &pending.album_resumes {
-                tx.execute(
-                    "INSERT INTO album_resumes(scope, album_id, json) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(scope, album_id) DO NOTHING",
-                    params![scope, e.album_id, serde_json::to_string(e)?],
-                )?;
-            }
-            written += 1;
         }
         Ok(written)
     });
@@ -1023,46 +995,6 @@ fn restore_deferred(ctx: &Ctx) -> DbResult<(usize, usize)> {
                 }
                 Some(_) => {}
                 None => skipped += 1,
-            }
-        }
-    }
-    for (_, account, json) in old_scoped(ctx, "snooze")? {
-        for mut e in entries(&json) {
-            let mapped = e.as_object_mut().and_then(|o| {
-                let id = o.remove("trackId")?;
-                o.insert("track".into(), track_ref(&account, id.as_str()?));
-                Some(())
-            });
-            match mapped.and_then(|()| serde_json::from_value::<Snooze>(e).ok()) {
-                Some(s) => {
-                    match pending.snoozes.iter_mut().find(|x| x.track == s.track) {
-                        Some(x) if x.updated_at < s.updated_at => *x = s,
-                        Some(_) => {}
-                        None => pending.snoozes.push(s),
-                    }
-                    kept += 1;
-                }
-                None => skipped += 1,
-            }
-        }
-    }
-    for (_, account, json) in old_scoped(ctx, "album-resume")? {
-        for e in entries(&json) {
-            match serde_json::from_value::<AlbumResumeEntry>(e) {
-                Ok(mut a) => {
-                    a.source = account.clone();
-                    match pending
-                        .album_resumes
-                        .iter_mut()
-                        .find(|x| x.source == a.source && x.album_id == a.album_id)
-                    {
-                        Some(x) if x.updated_at < a.updated_at => *x = a,
-                        Some(_) => {}
-                        None => pending.album_resumes.push(a),
-                    }
-                    kept += 1;
-                }
-                Err(_) => skipped += 1,
             }
         }
     }

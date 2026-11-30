@@ -54,7 +54,6 @@ export const MENU_DEFS: readonly Def[] = [
   def("info", "about", M, 12, true, "app"),
   def("genius", "about", H, 10, true, "app"),
   def("lyricsTiming", "about", H, 8, true, "app"),
-  def("snooze", "tune", H, 5, false, ["snooze", "unsnooze"]),
   def("removeFromQueue", "danger", S, 0, false, ["removeFromQueue"]),
   def("removeFromPlaylist", "danger", S, 0, false, ["removeFromPlaylist"]),
   def("deleteSavedQueue", "danger", S, 0, false, ["deleteSavedQueue"]),

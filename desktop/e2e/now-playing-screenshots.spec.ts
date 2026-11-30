@@ -50,8 +50,8 @@ async function setSetting(page: Page, key: string, value: unknown): Promise<void
 }
 
 async function playAlbum(page: Page, index: number, label: string): Promise<void> {
-  const servers = (await page.evaluate(() => window.hocket.query({ type: "accounts" }))) as { data: AccountInfo[] };
-  const serverId = servers.data[0]!.id;
+  const servers = (await page.evaluate(() => window.hocket.query({ type: "account" }))) as { data: AccountInfo };
+  const serverId = servers.data.id;
   // The fake library's albums are al-1, al-2, …; with HOCKET_FAKE_COVERS album n wears cover n - 1.
   const id = `al-${index + 1}`;
   await page.evaluate(({ serverId, id, label }) => window.hocket.dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "album", data: { id } }, label, sort: "default" }, shuffle: false, saveOutgoing: true } } }), { serverId, id, label });

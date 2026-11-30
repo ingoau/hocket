@@ -5,8 +5,8 @@ import { completeSetup, expect, test } from "./fixtures";
 
 async function seedPins(page: Page, hidden: object[] = []): Promise<string> {
   const genres = (await page.evaluate(async () => {
-    const s = (await window.hocket.query({ type: "accounts" })) as { data: { id: string }[] };
-    return window.hocket.query({ type: "genres", data: { server_id: s.data[0]!.id } });
+    const s = (await window.hocket.query({ type: "account" })) as { data: { id: string } };
+    return window.hocket.query({ type: "genres", data: { server_id: s.data.id } });
   })) as { data?: { name: string }[] };
   const genre = genres.data?.[0]?.name ?? "Ambient";
   const pins = [

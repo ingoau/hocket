@@ -27,7 +27,6 @@ export function songLayout(opts: { playlist?: boolean; addToQueue?: boolean; lab
     row("share", "keep"),
     row("info", "about", [], true),
     row("genius", "about", [], true),
-    row("snooze", "tune", [d("snooze", "queue"), d("unsnooze", "queue", { label: "Unsnooze" })], true),
     ...(opts.playlist ? [row("removeFromPlaylist", "danger", [d("removeFromPlaylist", "library", { label: "Remove from playlist" })])] : []),
   ];
 }

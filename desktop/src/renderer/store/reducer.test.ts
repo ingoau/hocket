@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { Event, Snapshot } from "@core/api";
+import type { Event, Lyrics, Snapshot } from "@core/api";
 import { SAVER_OFF, applySnapshot, dismissToast, initialCoreState, reduce, saverEngaged, saverHas, settingValue } from "./reducer";
 
 const snapshot: Snapshot = {
-  identity: { id: "i", deviceId: "me", devices: [], removed: false, credentialSync: false, coordinator: undefined },
-  accounts: [],
+  account: undefined,
   session: undefined,
   queue: { contextLabel: "Album", entries: [], windowStart: 0, total: 0, historyCount: 0, currentIndex: undefined, groupCount: 0, totalUpcoming: 0, current: undefined, shuffle: true, repeat: "all", autoplay: true },
   transport: { lease: { owner: "me", epoch: 3, expiresAt: 1 }, position: { positionMs: 5000, takenAt: 0, rate: 1, isPlaying: true }, buffering: false, playedMs: 0, volume: 0.5 },
@@ -34,17 +33,6 @@ describe("reducer", () => {
     expect(saverHas(s.batterySaver, "simpleLyrics")).toBe(false);
     expect(settingValue(s, "appearance.theme", "system")).toBe("dark");
     expect(settingValue(s, "missing", 42)).toBe(42);
-  });
-
-  it("counts every pairing failure, the same message twice included, across new invites", () => {
-    const fail = (s: typeof initialCoreState) => reduce(s, { type: "pairingFailed", data: { message: "invite expired" } });
-    const s1 = fail(initialCoreState);
-    const s2 = fail(s1);
-    expect(s2.pairing.error).toBe("invite expired");
-    expect([s1.pairing.failures, s2.pairing.failures]).toEqual([1, 2]);
-    const s3 = reduce(s2, { type: "pairingInvite", data: { link: "hocket://pair?d=x", expires_at: 1 } });
-    expect(s3.pairing.error).toBeUndefined();
-    expect(fail(s3).pairing.failures).toBe(3);
   });
 
   it("does not mirror mediaSession into view state (OS session is main-process only)", () => {
@@ -87,9 +75,20 @@ describe("reducer", () => {
     expect(s.resumeOffer?.deviceName).toBe("Pixel");
   });
 
+  it("holds the lyrics from lyricsChanged and drops them when the lyrics cache is cleared", () => {
+    const lyrics: Lyrics = { trackId: "t", tier: "line", source: "server", agents: [], lines: [], offsetMs: 0 };
+    let s = applySnapshot(initialCoreState, snapshot);
+    s = reduce(s, { type: "lyricsChanged", data: { track_id: "t", lyrics } });
+    expect(s.lyrics).toEqual({ trackId: "t", lyrics });
+    s = reduce(s, { type: "lyricsCacheCleared" });
+    expect(s.lyrics).toBeUndefined();
+    s = reduce(s, { type: "lyricsChanged", data: { track_id: "t", lyrics } });
+    expect(s.lyrics?.lyrics).toBe(lyrics);
+  });
+
   it("returns the same state when libraryItemsChanged does not touch held copies", () => {
     const s0 = applySnapshot(initialCoreState, snapshot);
-    const s1 = reduce(s0, { type: "libraryItemsChanged", data: { server_id: "s", items: [{ kind: "track", id: "nope", rating: 5, loved: true }], from_device: "other" } });
+    const s1 = reduce(s0, { type: "libraryItemsChanged", data: { server_id: "s", items: [{ kind: "track", id: "nope", serverId: "s", rating: 5, loved: true }], from_device: "other" } });
     expect(s1).toBe(s0);
   });
 
@@ -99,7 +98,7 @@ describe("reducer", () => {
     let s = applySnapshot(initialCoreState, { ...snapshot, queue: { ...snapshot.queue, current: entry("t1"), entries: [entry("t1"), entry("t2"), entry("t1")], total: 3, currentIndex: 0, totalUpcoming: 2 } });
     s = reduce(s, { type: "searchResults", data: { results: { requestId: "r", query: "q", tracks: [track("t1"), track("t3")], albums: [], artists: [], playlists: [], fromServer: true, lyrics: [] } } });
     const version = s.libraryChanges.seq;
-    s = reduce(s, { type: "libraryItemsChanged", data: { server_id: "s", items: [{ kind: "track", id: "t1", rating: 4, loved: true }], from_device: "other" } });
+    s = reduce(s, { type: "libraryItemsChanged", data: { server_id: "s", items: [{ kind: "track", id: "t1", serverId: "s", rating: 4, loved: true }], from_device: "other" } });
     expect(s.nowPlaying?.track).toMatchObject({ rating: 4, loved: true });
     expect(s.queue.entries.map((e) => e.track.rating)).toEqual([4, 0, 4]);
     expect(s.queue.current?.track.rating).toBe(4);

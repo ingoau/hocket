@@ -4,7 +4,7 @@
 // for sidebar / context menu / media session), keyboard shortcuts editor,
 // config backup, diagnostics, about.
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AccountKind, ActionDescriptor, ActionTarget, AudioSettings, MenuItemInfo, MenuSection, MenuTier, EqBand, ReplayGainMode, Setting, TransitionMode, TransitionSettings } from "@core/api";
+import type { AccountKind, ActionDescriptor, SignOutPreview, ActionTarget, AudioSettings, MenuItemInfo, MenuSection, MenuTier, EqBand, ReplayGainMode, Setting, TransitionMode, TransitionSettings } from "@core/api";
 import { TransitionModeValues } from "@core/api";
 import { t, type StringId } from "@shared/strings";
 import { useApp, useSetting } from "../store/app";
@@ -18,6 +18,7 @@ import { CUSTOMISABLE, DEFAULT_ORDER, NOT_LISTED, mergeOrder } from "@shared/act
 import { DEFAULT_KEYMAP } from "@shared/keymap";
 import { executeAction } from "../store/actions";
 import { CredentialWarning } from "../components/CredentialWarning";
+import { isAnonymousYtm, openSignInAgain } from "../components/SignInAgain";
 import { DEFAULT_ACCENT, SK } from "@shared/settings-keys";
 import { LYRICS_SIZES, setLyricsAnimated, setLyricsSize, useLyricsAnimated, useLyricsSize, type LyricsSize } from "../lib/lyrics-size";
 import { setIdleHide, useIdleHide } from "../lib/idle-hide";
@@ -28,11 +29,11 @@ import { Select, Slider, Switch } from "../components/controls";
 import { warnChoices } from "../lib/storage-warn";
 import { isWaiting, jobStateLabel } from "../lib/jobs";
 import { useUnreachableIds } from "../lib/unreachable";
+import { logOutMessage } from "../lib/log-out";
 import { reconcileChoices, reconcileLabel, syncIntervalChoices, syncIntervalLabel } from "../lib/sync-interval";
 import { SettingsSearch, useSettingsJump } from "../components/SettingsSearch";
 import { SETTINGS_SECTIONS, type SettingsSection } from "../lib/settings-index";
-import { startAddAccount } from "./Setup";
-import { IdentitySettings } from "../components/IdentitySettings";
+import { parseCoordinatorJoinLink } from "@shared/deep-link";
 import { CROSSFADE_MAX, CROSSFADE_MIN, DEFAULT_TRANSITIONS, isTransitionMode, withCrossfade, withMode } from "../lib/transitions";
 
 const SECTIONS = SETTINGS_SECTIONS;
@@ -93,10 +94,8 @@ export function Settings({ section }: { section?: string }) {
 
 /** The signed-in account and its server at the top of the nav: who and where, a sync button saying when the library last synced, and the two pages people look for here. */
 function AccountCard() {
-  const accounts = useApp((s) => s.accounts);
-  const server = accounts[0];
+  const server = useApp((s) => s.account);
   const navigate = useApp((s) => s.navigate);
-  const openDialog = useApp((s) => s.openDialog);
   const syncJob = useApp((s) => s.jobs.find((j) => j.kind === "librarySync" && (j.state === "running" || j.state === "queued")));
   // A sync held for the network says what it waits for instead of spinning.
   const held = syncJob && isWaiting(syncJob) ? syncJob : undefined;
@@ -113,14 +112,13 @@ function AccountCard() {
           <span className="truncate settings-account-sub">{server.name && server.name !== host ? t("settings.account.on", { server: server.name, host }) : host}</span>
         </span>
       </div>
-      <button type="button" className="btn primary settings-account-sync" disabled={!!syncJob} onClick={() => { for (const a of accounts) bridge().dispatch({ type: "syncLibrary", data: { account_id: a.id, full: false } }); }} data-testid="settings-account-sync">
+      <button type="button" className="btn primary settings-account-sync" disabled={!!syncJob} onClick={() => bridge().dispatch({ type: "syncLibrary", data: { full: false } })} data-testid="settings-account-sync">
         <Icon name="sync" size={18} className={syncing ? "spin" : undefined} />
         <span className="truncate">{held ? t(jobStateLabel(held)) : syncing ? t("settings.account.syncing") : t("settings.account.syncNow", { last })}</span>
       </button>
       <div className="settings-account-links">
         <button type="button" className="btn settings-account-link" onClick={() => navigate({ view: "stats" })} data-testid="settings-account-stats"><Icon name="stats" size={18} />{t("settings.account.stats")}</button>
         <button type="button" className="btn settings-account-link" onClick={() => navigate({ view: "settings", param: "connect" }, true)} data-testid="settings-account-devices"><Icon name="devices" size={18} />{t("settings.account.devices")}</button>
-        <button type="button" className="btn settings-account-link" onClick={() => openDialog({ kind: "pairDevice" })} data-testid="settings-account-setup-device"><Icon name="qr" size={18} />{t("settings.account.setUpDevice")}</button>
       </div>
     </div>
   );
@@ -156,20 +154,36 @@ function Toggle({ settingKey, title, desc, anchor, fallback = false }: { setting
   );
 }
 
+/**
+ * Log out: first ask the core what that loses (downloads, unsent changes), then confirm. Setup takes
+ * over once the core reports no account.
+ */
+async function confirmLogOut(name: string): Promise<void> {
+  let preview: SignOutPreview | undefined;
+  try {
+    const r = await bridge().query({ type: "signOutPreview" });
+    if (r.type === "signOutPreview") preview = r.data;
+  } catch (err) {
+    console.error("sign-out preview failed", err);
+  }
+  const app = useApp.getState();
+  app.openDialog({
+    kind: "confirm",
+    title: t("settings.logOutTitle", { name }),
+    message: logOutMessage(preview),
+    destructive: true,
+    confirmLabel: t("settings.logOut"),
+    onConfirm: () => {
+      useApp.getState().navigate({ view: "home" });
+      bridge().dispatch({ type: "signOut" });
+    },
+  });
+}
+
 function General() {
-  const servers = useApp((s) => s.accounts);
+  const server = useApp((s) => s.account);
   const cap = useSetting(SK.queueSavedCap, 10);
-  // Move an account up or down the priority order (the first plays first and holds the session).
-  const move = (from: number, to: number) => {
-    if (to < 0 || to >= servers.length) return;
-    const ids = servers.map((a) => a.id);
-    const [id] = ids.splice(from, 1);
-    if (id === undefined) return;
-    ids.splice(to, 0, id);
-    bridge().dispatch({ type: "reorderAccounts", data: { account_ids: ids } });
-  };
   const set = useApp((s) => s.setSetting);
-  const openDialog = useApp((s) => s.openDialog);
   const bridgeOn = useSetting(SK.ratingsLoveBridgeEnabled, false);
   const threshold = useSetting(SK.ratingsLoveBridgeThreshold, 4);
   const prefs = useApp((s) => s.prefs);
@@ -182,32 +196,21 @@ function General() {
     <>
       <h2 className="section-title" id="setting-servers" tabIndex={-1}>{t("settings.servers")}</h2>
       <CredentialWarning />
-      {servers.length > 1 ? <p className="muted small">{t("settings.accounts.orderHint")}</p> : null}
-      {servers.map((s, i) => (
-        <div key={s.id} className="setting-row" data-testid="server-row">
+      {server ? (
+        <div className="setting-row" data-testid="server-row">
           <div className="label">
-            <div className="title">{s.name} <span className="muted small" data-testid="server-row-kind">{[t(ACCOUNT_KIND_LABEL[s.kind]), s.url, s.username].filter(Boolean).join(" · ")}</span></div>
-            <div className="desc">{s.capabilities.serverVersion ? t("settings.serverVersion", { version: s.capabilities.serverVersion }) : ""}{!s.capabilities.meetsFloor ? ` · ${t("settings.serverBelowFloor")}` : ""}{unreachableIds.includes(s.id) ? ` · ${t("settings.serverUnreachable")}` : ""}{s.lastSync ? ` · ${t("sync.done")} ${fmtRelative(s.lastSync)}` : ""}</div>
+            <div className="title">{server.name} <span className="muted small" data-testid="server-row-kind">{[t(ACCOUNT_KIND_LABEL[server.kind]), server.url, server.username].filter(Boolean).join(" · ")}</span></div>
+            <div className="desc">{server.capabilities.serverVersion ? t("settings.serverVersion", { version: server.capabilities.serverVersion }) : ""}{!server.capabilities.meetsFloor ? ` · ${t("settings.serverBelowFloor")}` : ""}{unreachableIds.includes(server.id) ? ` · ${t("settings.serverUnreachable")}` : ""}{server.lastSync ? ` · ${t("sync.done")} ${fmtRelative(server.lastSync)}` : ""}</div>
           </div>
           <div className="control">
-            {servers.length > 1 ? (
-              <>
-                <button type="button" className="btn icon sm" disabled={i === 0} aria-label={t("settings.accounts.up", { name: s.name })} title={t("settings.accounts.up", { name: s.name })} onClick={() => move(i, i - 1)} data-testid="account-up"><Icon name="arrowUp" size={16} /></button>
-                <button type="button" className="btn icon sm" disabled={i === servers.length - 1} aria-label={t("settings.accounts.down", { name: s.name })} title={t("settings.accounts.down", { name: s.name })} onClick={() => move(i, i + 1)} data-testid="account-down"><Icon name="arrowDown" size={16} /></button>
-              </>
-            ) : null}
-            <button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "syncLibrary", data: { account_id: s.id, full: false } })}>{t("settings.serverResync")}</button>
-            <button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "syncLibrary", data: { account_id: s.id, full: true } })}>{t("settings.serverFullResync")}</button>
-            <button type="button" className="btn sm danger" onClick={() => openDialog({ kind: "confirm", title: t("settings.serverRemove"), message: t("dialog.removeServer", { name: s.name }), destructive: true, confirmLabel: t("dialog.delete"), onConfirm: () => bridge().dispatch({ type: "removeAccount", data: { account_id: s.id } }) })}>{t("settings.serverRemove")}</button>
+            <button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "syncLibrary", data: { full: false } })}>{t("settings.serverResync")}</button>
+            <button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "syncLibrary", data: { full: true } })}>{t("settings.serverFullResync")}</button>
+            {/* The same account again (a changed password, expired cookies): its data stays. */}
+            <button type="button" className="btn sm" onClick={openSignInAgain} data-testid="account-signin-again">{isAnonymousYtm(server) ? t("setup.ytm.signIn") : t("login.signInAgain")}</button>
+            <button type="button" className="btn sm danger" onClick={() => void confirmLogOut(server.name)} data-testid="account-logout">{t("settings.logOut")}</button>
           </div>
         </div>
-      ))}
-      <div className="setting-row">
-        <div className="label"><div className="desc">{t("settings.accounts.addHint")}</div></div>
-        <div className="control">
-          <button type="button" className="btn tonal sm" onClick={startAddAccount} data-testid="account-add"><Icon name="plus" size={16} />{t("settings.accounts.add")}</button>
-        </div>
-      </div>
+      ) : null}
       <Toggle anchor="offlineMode" settingKey={SK.networkOfflineMode} title={t("settings.offlineMode")} desc={t("settings.offlineModeDesc")} />
       <Row anchor="syncInterval" title={t("settings.syncInterval")} desc={t("settings.syncIntervalDesc")} settingKey={SK.librarySyncIntervalMinutes}>
         <Select value={syncMinutes} aria-label={t("settings.syncInterval")} onChange={(e) => set(SK.librarySyncIntervalMinutes, Number(e.target.value))} data-testid="setting-syncInterval">
@@ -479,9 +482,81 @@ function Connect() {
     <>
       <Row anchor="deviceName" title={t("settings.deviceName")} settingKey="device.name"><span className="muted">{meta?.deviceName}</span></Row>
       <Toggle anchor="lanDiscovery" settingKey={SK.connectLanDiscovery} title={t("settings.lanDiscovery")} desc={lanPeers} />
-      <IdentitySettings />
+      <CoordinatorSettings />
       <h2 className="section-title">{t("connect.title")}</h2>
       {devices.map((d) => <div key={d.id} className="setting-row"><div className="label"><div className="title">{d.name}{d.isSelf ? <span className="badge">{t("connect.thisDevice")}</span> : null}{d.playing ? <span className="badge ok">{t("connect.playing")}</span> : null}</div><div className="desc">{d.platform} · {d.appVersion} · {fmtRelative(d.lastSeen)}</div></div><div className="control" /></div>)}
+    </>
+  );
+}
+
+/**
+ * Settings → Connect → Coordinator: its address (typed, or from a join link), whether this device
+ * holds a join key for it, and the connection to it. A pasted join link (`hocket://coordinator?…`,
+ * what `hocket-coordinator pair` prints) sets both; the core keeps the key.
+ */
+function CoordinatorSettings() {
+  const connection = useApp((s) => s.connection);
+  const current = connection.coordinatorUrl ?? "";
+  const [url, setUrl] = useState(current);
+  const [link, setLink] = useState("");
+  const [linkError, setLinkError] = useState(false);
+  // The core's address wins whenever it changes (a join link, another window, a reset).
+  useEffect(() => setUrl(current), [current]);
+  const connected = connection.tier === "coordinator" && connection.connected;
+  const dirty = url.trim() !== current;
+  const saveUrl = () => {
+    const next = url.trim();
+    bridge().dispatch({ type: "setCoordinatorUrl", data: { url: next || undefined } });
+    if (!next) bridge().dispatch({ type: "disconnectCoordinator" });
+  };
+  const forget = () => {
+    setUrl("");
+    bridge().dispatch({ type: "setCoordinatorUrl", data: { url: undefined } });
+    bridge().dispatch({ type: "disconnectCoordinator" });
+  };
+  const paste = () => {
+    const parsed = parseCoordinatorJoinLink(link);
+    if (!parsed) return setLinkError(true);
+    setLinkError(false);
+    setLink("");
+    bridge().dispatch({ type: "setCoordinatorJoin", data: { url: parsed.url, join_key: parsed.key } });
+  };
+  return (
+    <>
+      {/* The settings search's "coordinator" entry lands here (`setting-coordinator`), on the address. */}
+      <h2 className="section-title">{t("coordinator.title")}</h2>
+      <div className="setting-row stacked coordinator-join" id="setting-coordinator" data-testid="coordinator-section">
+        <div className="label">
+          <div className="title">{t("coordinator.url")}</div>
+          <div className="desc" data-testid="coordinator-status">{!current ? t("coordinator.none") : connected ? t("coordinator.connected", { peers: t("connect.peers", { count: connection.peerCount }), ms: connection.roundTripMs ?? "?" }) : t("coordinator.disconnected")}</div>
+          {current && connection.error ? <div className="desc error" role="alert">{connection.error}</div> : null}
+        </div>
+        <form className="control" onSubmit={(e) => { e.preventDefault(); saveUrl(); }}>
+          <input className="input coordinator-url" placeholder="wss://coordinator.example.org/ws" aria-label={t("coordinator.url")} value={url} onChange={(e) => setUrl(e.target.value)} data-testid="coordinator-url" />
+          <button type="submit" className="btn sm" disabled={!dirty} data-testid="coordinator-url-save">{t("coordinator.save")}</button>
+          {current
+            ? connected
+              ? <button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "disconnectCoordinator" })} data-testid="coordinator-disconnect">{t("coordinator.disconnect")}</button>
+              : <button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "connectCoordinator" })} data-testid="coordinator-reconnect">{t("coordinator.reconnect")}</button>
+            : null}
+          {current ? <button type="button" className="btn sm" onClick={forget} data-testid="coordinator-forget">{t("coordinator.forget")}</button> : null}
+        </form>
+      </div>
+      {current ? (
+        <div className="setting-row" id="setting-coordinatorJoinKey" data-testid="coordinator-join-key">
+          <div className="label"><div className="desc" data-testid="coordinator-join-key-status">{connection.joinKey ? t("coordinator.joinKeySet") : t("coordinator.joinKeyNone")}</div></div>
+          <div className="control">
+            {connection.joinKey ? <button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "setCoordinatorJoin", data: { url: current, join_key: undefined } })} data-testid="coordinator-forget-key">{t("coordinator.forgetKey")}</button> : null}
+          </div>
+        </div>
+      ) : null}
+      <div className="setting-row stacked coordinator-join" id="setting-coordinatorJoinLink">
+        <div className="label"><div className="title">{t("coordinator.link")}</div>{linkError ? <div className="desc error" role="alert" id="coordinator-link-error" data-testid="coordinator-link-error">{t("coordinator.linkInvalid")}</div> : null}</div>
+        <form className="control" onSubmit={(e) => { e.preventDefault(); paste(); }}>
+          <input className="input coordinator-url" placeholder="hocket://coordinator?url=…&key=…" aria-label={t("coordinator.link")} aria-invalid={linkError || undefined} aria-describedby={linkError ? "coordinator-link-error" : undefined} value={link} onChange={(e) => { setLink(e.target.value); setLinkError(false); }} data-testid="coordinator-link" />
+          <button type="submit" className="btn sm" disabled={!link.trim()} data-testid="coordinator-link-paste">{t("coordinator.pasteLink")}</button>
+        </form>
+      </div>
     </>
   );
 }
@@ -522,6 +597,7 @@ function Storage() {
         </Select>
       </Row>
       <Row anchor="clearCache" title={t("downloads.clearCache")} settingKey="storage"><button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "clearStreamCache" })} data-testid="clear-cache">{t("downloads.clearCache")}</button></Row>
+      <Row anchor="clearLyricsCache" title={t("settings.clearLyricsCache")} desc={t("settings.clearLyricsCacheDesc")} settingKey="storage"><button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "clearLyricsCache" })} data-testid="clear-lyrics-cache">{t("settings.clearLyricsCache")}</button></Row>
       <BatterySaverRows />
     </>
   );
@@ -771,7 +847,7 @@ function SwipeChoice({ anchor, settingKey, fallback, choices, title, testId }: {
 const MENU_ITEM_ICONS: Record<string, string> = {
   rating: "star", love: "heart", addToPlaylist: "playlistAdd", stash: "stash", pinToLibrary: "pin", addToLibrary: "library",
   restoreSavedQueue: "restore", pinSavedQueue: "pin", saveQueueAsPlaylist: "playlistAdd", goToAlbum: "album", goToArtist: "artist",
-  download: "download", share: "share", info: "info", genius: "external", lyricsTiming: "lyrics", snooze: "sleep",
+  download: "download", share: "share", info: "info", genius: "external", lyricsTiming: "lyrics",
   removeFromQueue: "remove", removeFromPlaylist: "remove", deleteSavedQueue: "trash", deletePlaylist: "trash",
 };
 
@@ -952,7 +1028,7 @@ function Backup() {
     // writes the file to a path the user picks; the page never sees a path.
     void bridge().config.export(doc).catch((err: unknown) => console.error("config export failed", err));
   }, [exported, pending]);
-  // Main picks the file, confirms, adds any servers whose passwords the file carries, then imports.
+  // Main picks the file, confirms, signs in to the server whose password the file carries, then imports.
   const doImport = () => bridge().config.import().catch((err: unknown) => console.error("config import failed", err));
   return (
     <>

@@ -69,7 +69,12 @@ class FakeCore(
     val deviceId = "fake-device"
 
     // -- state -------------------------------------------------------------------------------------
-    private var servers = ArrayList<AccountInfo>()
+    /** The one account (null before setup and after logging out). */
+    private var account: AccountInfo? = null
+    /** Changes not yet sent to the server, as the core's outbox would count them (tests set it). */
+    var unsentChanges: Int = 0
+    /** Tests: `SignOutPreview` fails (the client answers null), as a core that can't count would. */
+    var signOutPreviewFails: Boolean = false
     private var context: QueueContext? = null
     private var contextTracks: List<TrackId> = emptyList()
     /** The queue: one flat list with a pointer ("Queue model" in docs/design.md). */
@@ -114,7 +119,7 @@ class FakeCore(
     private var batterySaver = Saver.OFF
     private var started = false
     private var syncProgress: SyncProgress? = null
-    private var connection = ConnectionState(ConnectionTier.Lan, true, null, 0.0, 12.0, 2u, null)
+    private var connection = ConnectionState(ConnectionTier.Lan, true, null, joinKey = false, clockOffsetMs = 0.0, roundTripMs = 12.0, peerCount = 2u, error = null)
     private val devices = ArrayList<DeviceInfo>()
     private var pickerOpen = false
     private var resumeOffer: ResumeOffer? = null
@@ -128,8 +133,6 @@ class FakeCore(
     private var savedQueueCap = 10
     /** The song stash (#150): entry id → track id, in order; no sync on one fake device. */
     private val stash = mutableListOf<Pair<String, TrackId>>()
-    /** Album id to the resume point the album page queries. Tests seed this. */
-    val albumResumes = mutableMapOf<String, app.hocket.core.api.AlbumResumePoint>()
     private val stashRemoved = mutableMapOf<String, Pair<Int, TrackId>>()
     private var warnThreshold: Double? = 4.0 * 1024 * 1024 * 1024
     private val playHistory = ArrayList<PlayHistoryEntry>()
@@ -196,6 +199,7 @@ class FakeCore(
         def(SettingKeys.CONNECT_HEADPHONE_HANDOFF, "false", SettingScope.DeviceLocal)
         def(SettingKeys.CONNECT_COORDINATOR_URL, "null", SettingScope.DeviceLocal)
         def(SettingKeys.CONNECT_LAN_DISCOVERY, "true", SettingScope.DeviceLocal)
+        def(SettingKeys.CONNECT_ALLOW_INSECURE_COORDINATOR, "false", SettingScope.DeviceLocal)
         def(SettingKeys.STORAGE_WARN_THRESHOLD_BYTES, "4294967296.0", SettingScope.DeviceLocal)
         // null: an automatic budget; any number (2 GiB included) is the user's.
         def(SettingKeys.STORAGE_CACHE_MAX_BYTES, "null", SettingScope.DeviceLocal)
@@ -223,8 +227,8 @@ class FakeCore(
         filters += Filter(BUILTIN_AVAILABLE_OFFLINE, "Available offline", FilterNode.All(listOf(
             FilterNode.Rule(FilterRule(FilterField.AvailableOffline, FilterOp.IsTrue, FilterValue.Bool(true))),
         )), SortOrder.Artist, false, null)
-        pins += Pin(PinTarget.Playlist(PinTargetPlaylistInner("pl0")), "Late night", library.playlist("pl0")?.coverArt, 18u, 18u, 4.1e8, now() - 5 * 86_400_000.0, false)
-        pins += Pin(PinTarget.Album(PinTargetAlbumInner("al3")), library.album("al3")?.name ?: "Album", "al3", 9u, 6u, 2.2e8, now() - 3_600_000.0, false)
+        pins += Pin(PinTarget.Playlist(PinTargetPlaylistInner("pl0")), "Late night", library.playlist("pl0")?.coverArt, 18u, 18u, 4.1e8, now() - 5 * 86_400_000.0, false, 0u, PinState.Done, null)
+        pins += Pin(PinTarget.Album(PinTargetAlbumInner("al3")), library.album("al3")?.name ?: "Album", "al3", 9u, 6u, 2.2e8, now() - 3_600_000.0, false, 0u, PinState.Downloading, null)
         problems += Problem("p1", "job-sync-old", "Couldn't fetch artwork for 3 albums", "HTTP 502 from the server while fetching cover art.", now() - 900_000.0, true)
         jobs += Job("job-sync-old", JobKind.ArtworkPrefetch, "Artwork prefetch", JobState.Failed, 412u, 415u, 3u, now() - 1_200_000.0, now() - 1_150_000.0, false)
         library.tracks.filter { it.playCount > 0u }.take(40).forEachIndexed { i, t ->
@@ -232,7 +236,7 @@ class FakeCore(
         }
         if (startWithServer) {
             // Last synced an hour ago.
-            servers += fakeAccount("https://music.example.net", "ada", "music.example.net", capabilities(), lastSync = now() - 3_600_000.0,
+            account = fakeAccount("https://music.example.net", "ada", "music.example.net", capabilities(), lastSync = now() - 3_600_000.0,
                 lastSyncTracks = library.tracks.size.toUInt())
             if (startPlaying) {
                 val album = library.albums[5]
@@ -359,12 +363,12 @@ class FakeCore(
         return lyrics
     }
 
-    /** Test helper: replace the jobs, sync progress and/or servers, announced as the core would. */
-    fun stageSync(jobs: List<Job>? = null, progress: SyncProgress? = null, servers: List<AccountInfo>? = null) {
+    /** Test helper: replace the jobs, sync progress and/or the account, announced as the core would. */
+    fun stageSync(jobs: List<Job>? = null, progress: SyncProgress? = null, account: AccountInfo? = null) {
         scope.launch {
             jobs?.let { this@FakeCore.jobs.clear(); this@FakeCore.jobs += it; emitJobs() }
             progress?.let { syncProgress = it; emit(Event.SyncProgress(EventSyncProgressInner(it))) }
-            servers?.let { this@FakeCore.servers.clear(); this@FakeCore.servers += it; emit(Event.AccountsChanged(EventAccountsChangedInner(it))) }
+            account?.let { this@FakeCore.account = it; emitAccount() }
         }
     }
 
@@ -382,24 +386,11 @@ class FakeCore(
 
     // -- snapshot ----------------------------------------------------------------------------------
     private fun snapshot() = Snapshot(
-        accounts = servers.toList(), session = sessionDocument(), queue = queueView(), transport = transport(), connection = connection,
+        account = account, session = sessionDocument(), queue = queueView(), transport = transport(), connection = connection,
         devices = devices.toList(), jobs = jobs.toList(), problems = problems.toList(), undo = undoState(), settings = settings.values.toList(),
         audio = audio, mediaSession = mediaSessionState(), resumeOffer = resumeOffer, sleepTimer = sleepTimer, network = network,
-        batterySaver = batterySaver, syncProgress = syncProgress, identity = identity,
+        batterySaver = batterySaver, syncProgress = syncProgress,
     )
-
-    // -- identity: one device, enough for the pairing and devices screens -------------------------
-    private fun freshIdentity() = IdentityInfo("fake-identity", deviceId, listOf(IdentityDevice(deviceId, "This phone", true, now())), removed = false, credentialSync = false)
-    private var identity: IdentityInfo = freshIdentity()
-    private val coordinatorInvites = mutableListOf<CoordinatorInviteInfo>()
-    private fun emitIdentity() = emit(Event.IdentityChanged(EventIdentityChangedInner(identity)))
-    private var coordinatorYtmAccount: String? = null
-
-    private fun emitCoordinatorYtm(error: String? = null) = emit(
-        Event.CoordinatorYtmStatus(EventCoordinatorYtmStatusInner(enabled = true, signed_in = coordinatorYtmAccount != null, account = coordinatorYtmAccount, error = error)),
-    )
-
-    private fun emitInvites(created: String? = null) = emit(Event.CoordinatorInvites(EventCoordinatorInvitesInner(coordinatorInvites.toList(), created)))
 
     private fun sessionDocument() = SessionDocument(1u, "fake-session", "$serverId:ada", revision, now(), context, history.toList(), current,
         upcoming.toList(), shuffle, repeat, autoplay, transport(), shownSaved(), null)
@@ -478,25 +469,111 @@ class FakeCore(
         emit(Event.NowPlayingChanged(EventNowPlayingChangedInner(current?.let(::entry))))
         emit(Event.SessionChanged(EventSessionChangedInner(sessionDocument())))
         emitMedia()
+        // A queue change can move, start or end the playing album's place.
+        emitAlbumResumes()
     }
 
     private fun emitTransport() {
         emit(Event.TransportChanged(EventTransportChangedInner(transport())))
         emitMedia()
+        // Paused, the playing album's place is where it would resume.
+        if (!stamp.isPlaying) emitAlbumResumes()
     }
 
     private fun emitMedia() = emit(Event.MediaSession(EventMediaSessionInner(mediaSessionState())))
     private fun emitUndo() = emit(Event.UndoChanged(EventUndoChangedInner(undoState())))
     private fun emitJobs() = emit(Event.JobsChanged(EventJobsChangedInner(jobs.toList())))
     private fun emitProblems() = emit(Event.ProblemsChanged(EventProblemsChangedInner(problems.toList())))
-    private fun emitSaved() = emit(Event.SavedQueuesChanged(EventSavedQueuesChangedInner(shownSaved())))
+    private fun emitSaved() {
+        emit(Event.SavedQueuesChanged(EventSavedQueuesChangedInner(shownSaved())))
+        emitAlbumResumes()
+    }
+    private fun emitAlbumResumes() = emit(Event.AlbumResumesChanged(EventAlbumResumesChangedInner(albumResumePoints())))
+
+    /**
+     * Where an album was left, read from its queue as the core's `album_resume::point` does: none when
+     * it isn't an album, autoplay took over, or the album's last track to come is (nearly) over.
+     */
+    private fun resumePoint(ctx: QueueContext?, history: List<QueueItem>, cur: QueueItem?, upcoming: List<QueueItem>, trackCount: Int, positionMs: Long, updatedAt: Double): AlbumResumePoint? {
+        val albumId = (ctx?.kind as? ContextKind.Album)?.data?.id ?: return null
+        if (cur == null || cur.source is QueueSource.Autoplay) return null
+        val src = cur.source
+        val index = if (src is QueueSource.Context) src.data.index.toInt()
+        else history.asReversed().firstNotNullOfOrNull { (it.source as? QueueSource.Context)?.data?.index?.toInt() } ?: 0
+        val duration = library.track(cur.track.id)?.durationMs?.toLong() ?: 0L
+        val more = upcoming.any { it.source is QueueSource.Context }
+        val kept = history.isNotEmpty() || upcoming.isNotEmpty()
+        val last = !more && (kept || index + 1 >= trackCount)
+        if (src is QueueSource.Context) {
+            if (last && duration > 0 && positionMs + 5_000 >= duration) return null
+        } else if (last && history.any { it.source is QueueSource.Context }) {
+            // Songs added after the album's last track: the album itself is done.
+            return null
+        }
+        return AlbumResumePoint(ctx.source, albumId, cur.track.id, index.toUInt(), positionMs.toUInt(), duration.toUInt(), updatedAt)
+    }
+    private fun savedPoint(q: SavedQueue) = resumePoint(q.context, q.history, q.current, q.upcoming, q.trackCount.toInt(), q.positionMs.toLong(), q.lastInteractedAt)
+    private fun livePoint() = resumePoint(context, history, current, upcoming, contextTracks.size, positionNow(), now())
+    private fun playingAlbum(): String? = (context?.kind as? ContextKind.Album)?.data?.id
+    private fun resumesEnabled() = settings[SettingKeys.PLAYBACK_RESUME_ALBUMS]?.value?.trim() != "false"
+    /** The shown saved queue an album resumes from: its most recently left one with something to resume. */
+    private fun resumeQueue(albumId: String): SavedQueue? =
+        shownSaved().filter { (it.context.kind as? ContextKind.Album)?.data?.id == albumId && savedPoint(it) != null }.maxByOrNull { it.lastInteractedAt }
+    private fun albumResumePoint(albumId: String): AlbumResumePoint? = when {
+        !resumesEnabled() -> null
+        playingAlbum() == albumId -> livePoint()
+        else -> resumeQueue(albumId)?.let(::savedPoint)
+    }
+    /** Every album the shown saved queues (and the playing album) can resume, most recently left first. */
+    private fun albumResumePoints(): List<AlbumResumePoint> {
+        if (!resumesEnabled()) return emptyList()
+        val out = LinkedHashMap<String, AlbumResumePoint>()
+        for (q in shownSaved()) {
+            val p = savedPoint(q) ?: continue
+            if ((out[p.albumId]?.updatedAt ?: Double.NEGATIVE_INFINITY) < p.updatedAt) out[p.albumId] = p
+        }
+        // The playing album is read from the playing queue, even when it has nothing left to resume.
+        playingAlbum()?.let { out.remove(it) }
+        livePoint()?.let { out[it.albumId] = it }
+        return out.values.sortedByDescending { it.updatedAt }
+    }
+
+    /** Tests: a saved queue of [albumId] left on its track [index], [positionMs] in, at [at]. */
+    fun saveAlbumQueue(albumId: String, index: Int, positionMs: UInt, at: Double = now()) {
+        val tracks = library.albumTracks(albumId).map { it.id }
+        val items = tracks.mapIndexed { i, id -> QueueItem(newKey(), ref(id), QueueSource.Context(QueueSourceContextInner(i.toUInt())), false, ordinal = i.toUInt()) }
+        val ctx = Commands.albumContext(serverId, albumId, library.album(albumId)?.name ?: "").copy(tracks = emptyList())
+        savedQueues.removeAll { it.context.kind == ctx.kind }
+        savedQueues.add(0, SavedQueue(newId("sq"), ctx, ctx.label, items.take(index), items[index], items.drop(index + 1), false, RepeatMode.Off,
+            positionMs, false, at, at, at, tracks.size.toUInt(), library.album(albumId)?.coverArt))
+        emitSaved()
+    }
     /** As the core: pinned queues and the [savedQueueCap] most recent unpinned ones (the document keeps up to [SAVED_KEPT]). */
     private fun shownSaved(): List<SavedQueue> {
         val recent = savedQueues.filter { !it.pinned }.sortedByDescending { it.lastInteractedAt }.take(savedQueueCap.coerceAtLeast(0)).toSet()
         return savedQueues.filter { it.pinned || it in recent }
     }
+    /**
+     * Like the core (`Pin::settle_state`): where each pin stands, with the downloads' hold. The fake's
+     * jobs fetch every track not done, failed or paused.
+     */
+    private fun shownPins(): List<Pin> {
+        val hold = holdFor(JobKind.Download)
+        return pins.map { p ->
+            val paused = p.pausedCount?.toInt() ?: 0
+            val coming = p.comingCount?.toInt() ?: (p.trackCount.toInt() - p.downloadedCount.toInt() - p.failedCount.toInt() - paused)
+            when {
+                p.trackCount == 0u -> p.copy(state = PinState.Done, waiting = null)
+                coming > 0 && hold != null -> p.copy(state = PinState.Waiting, waiting = hold)
+                coming > 0 -> p.copy(state = PinState.Downloading, waiting = null)
+                paused > 0 -> p.copy(state = PinState.Paused, waiting = null)
+                else -> p.copy(state = if (p.failedCount > 0u) PinState.Failed else PinState.Done, waiting = null)
+            }
+        }
+    }
+
     private fun emitPins() {
-        emit(Event.PinsChanged(EventPinsChangedInner(pins.toList())))
+        emit(Event.PinsChanged(EventPinsChangedInner(shownPins())))
         storage = storage.copy(downloadsBytes = pins.sumOf { it.bytes }, warnThresholdBytes = warnThreshold)
         emit(Event.StorageChanged(EventStorageChangedInner(storage)))
     }
@@ -504,43 +581,6 @@ class FakeCore(
     private fun emitLibrary(ids: List<String>, table: String = "tracks") = emit(Event.LibraryChanged(EventLibraryChangedInner(serverId, listOf(table), ids)))
     private fun stashItems(): List<StashItem> = stash.mapNotNull { (id, t) -> library.track(t)?.let { StashItem(id, 0.0, it) } }
     private fun emitStash() = emit(Event.StashChanged(EventStashChangedInner(stashItems())))
-    private val snoozes = linkedMapOf<String, Double?>()
-    private fun snoozeItems(): List<SnoozeItem> = snoozes.mapNotNull { (id, until) -> library.track(id)?.let { SnoozeItem(ref(id), until, it) } }
-    private fun emitSnoozes() = emit(Event.SnoozesChanged(EventSnoozesChangedInner(snoozeItems())))
-    private fun untilFor(duration: SnoozeFor): Double? {
-        val day = 86_400_000.0
-        val now = now()
-        return when (duration) {
-            SnoozeFor.Day -> now + day
-            SnoozeFor.ThreeDays -> now + 3 * day
-            SnoozeFor.Week -> now + 7 * day
-            SnoozeFor.Month -> now + 30 * day
-            SnoozeFor.Indefinite -> null
-        }
-    }
-    private fun applySnooze(ids: List<String>, until: Double?, unsnooze: Boolean) {
-        val before = snoozes.toMap()
-        var changed = false
-        for (id in ids.distinct()) {
-            if (library.track(id) == null) continue
-            if (unsnooze) {
-                if (snoozes.remove(id) != null || id in before) changed = id in before
-            } else if (id !in snoozes || snoozes[id] != until) {
-                snoozes[id] = until
-                changed = true
-            }
-        }
-        if (!changed) return
-        emitSnoozes()
-        val message = if (unsnooze) "Unsnoozed" else if (until == null) "Snoozed indefinitely" else "Snoozed"
-        pushUndo(message) {
-            for (id in ids) {
-                if (id in before) snoozes[id] = before[id] else snoozes.remove(id)
-            }
-            emitSnoozes()
-        }
-        toast(message, "Undo", Command.Undo)
-    }
     private fun stashAdd(trackIds: List<TrackId>) {
         val fresh = trackIds.distinct().filter { t -> stash.none { it.second == t } && library.track(t) != null }
         fresh.forEach { stash.add(newId("stash") to it) }
@@ -572,17 +612,6 @@ class FakeCore(
         if (undoStack.size > 50) undoStack.removeAt(0)
         redoStack.clear()
         emitUndo()
-    }
-
-    private fun filterSnoozed(kind: ContextKind, tracks: List<TrackId>, start: Int?): Pair<List<TrackId>, Int?> {
-        val leaves = kind is ContextKind.Playlist || kind is ContextKind.Artist || kind is ContextKind.Genre || kind is ContextKind.Filter || kind is ContextKind.Autoplay
-        if (!leaves || tracks.isEmpty() || snoozes.isEmpty()) return tracks to start
-        val keep = start?.takeIf { it in tracks.indices }
-        val filtered = tracks.filterIndexed { i, id -> i == keep || id !in snoozes }
-        if (filtered.isEmpty()) return tracks to start
-        // Count what stays ahead of the picked song, as the core does: an earlier copy of it isn't it.
-        val next = keep?.let { k -> tracks.take(k).count { it !in snoozes } }
-        return filtered to next
     }
 
     /** Playing something new replaces the whole list (group and history included). */
@@ -825,8 +854,8 @@ class FakeCore(
                 }
                 emit(Event.SavedQueuesChanged(EventSavedQueuesChangedInner(shownSaved())))
                 // As the real core does with every snapshot (actor.rs).
-                emit(Event.AlbumResumesChanged(EventAlbumResumesChangedInner(albumResumes.values.sortedBy { it.albumId })))
-                emit(Event.PinsChanged(EventPinsChangedInner(pins.toList())))
+                emitAlbumResumes()
+                emit(Event.PinsChanged(EventPinsChangedInner(shownPins())))
                 emit(Event.StorageChanged(EventStorageChangedInner(storage)))
                 emit(Event.FiltersChanged(EventFiltersChangedInner(filters.toList())))
                 emit(Event.PlayerNotice(playerNotice ?: EventPlayerNoticeInner()))
@@ -840,20 +869,12 @@ class FakeCore(
                 applyNetwork()
             }
             is Command.SetVisibility -> Unit
+            Command.RetryFailedFetches -> Unit
             is Command.SetPowerSave -> if (powerSave != c.data.enabled) { powerSave = c.data.enabled; refreshBatterySaver() }
 
-            is Command.AddAccount -> when (val setup = c.data.setup) {
-                is AccountSetup.Navidrome -> addServer(setup.data)
-                is AccountSetup.YoutubeMusic -> addYoutubeMusic(setup.data.cookies != null)
-            }
-            is Command.ReorderAccounts -> {
-                val order = c.data.account_ids
-                val sorted = servers.sortedBy { order.indexOf(it.id) }.mapIndexed { i, a -> a.copy(priority = i.toUInt()) }
-                servers.clear(); servers += sorted
-                emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList())))
-            }
-            is Command.RemoveAccount -> { servers.clear(); jobs.removeAll { it.kind == JobKind.LibrarySync }; emitJobs(); emit(Event.AccountsChanged(EventAccountsChangedInner(emptyList()))) }
-            is Command.ProbeAccount -> emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList())))
+            is Command.SignIn -> signIn(c.data.setup)
+            Command.SignOut -> signOut()
+            Command.ProbeAccount -> emitAccount()
             is Command.SyncLibrary -> startSync(c.data.full)
             is Command.SetTranscodingProfile -> {
                 // Like the core: one JSON map keyed by network id, "default" when none.
@@ -884,24 +905,25 @@ class FakeCore(
             Command.PreviewStop -> previewStop(true)
 
             is Command.ResumeAlbum -> {
-                val p = albumResumes[c.data.album_id]
-                if (p == null) handle(Commands.playContext(Commands.albumContext(serverId, c.data.album_id, library.album(c.data.album_id)?.name ?: "")))
-                else {
-                    handle(Commands.playContext(Commands.albumContext(serverId, c.data.album_id, library.album(c.data.album_id)?.name ?: ""), startIndex = p.trackIndex.toInt()))
-                    handle(Command.SeekTo(CommandSeekToInner(p.positionMs)))
+                val id = c.data.album_id
+                val q = resumeQueue(id)?.takeIf { resumesEnabled() }
+                when {
+                    playingAlbum() == id -> handle(Command.Play)
+                    q != null -> restoreSaved(q.id)
+                    else -> handle(Commands.playContext(Commands.albumContext(serverId, id, library.album(id)?.name ?: "")))
                 }
             }
             is Command.ClearAlbumResume -> {
-                albumResumes.remove(c.data.album_id)
-                emit(Event.AlbumResumesChanged(EventAlbumResumesChangedInner(albumResumes.values.sortedBy { it.albumId })))
+                // Start over: the album's saved queues go, and with them its place.
+                savedQueues.removeAll { (it.context.kind as? ContextKind.Album)?.data?.id == c.data.album_id }
+                emitSaved(); emitQueue()
             }
             is Command.PlayContext -> {
                 val a = c.data.args
                 val before = captureSession()
                 if (a.saveOutgoing != false) saveOutgoingQueue()
                 val resolved = resolveContext(a.context)
-                val (tracks, start) = filterSnoozed(a.context.kind, resolved, a.startIndex?.toInt())
-                setContext(a.context, tracks, start ?: 0, a.shuffle)
+                setContext(a.context, resolved, a.startIndex?.toInt() ?: 0, a.shuffle)
                 startPlayback(handedOverAt(a.startPositionMs?.toLong() ?: 0), true)
                 pushUndo("Play ${a.context.label}") { restoreSession(before) }
                 emitQueue(); emitTransport()
@@ -1009,11 +1031,6 @@ class FakeCore(
                 back.forEach { (id, at) -> if (stash.none { it.second == at.second }) stash.add(at.first.coerceIn(0, stash.size), id to at.second) }
                 if (back.isNotEmpty()) emitStash()
             }
-            is Command.Snooze -> applySnooze(c.data.tracks.map { it.id }, untilFor(c.data.duration), false)
-            is Command.SnoozeUntil ->
-                if (c.data.until <= now()) toast("Pick a time in the future to snooze until")
-                else applySnooze(c.data.tracks.map { it.id }, c.data.until, false)
-            is Command.Unsnooze -> applySnooze(c.data.tracks.map { it.id }, null, true)
 
             Command.Undo -> undo()
             Command.Redo -> redo()
@@ -1025,8 +1042,8 @@ class FakeCore(
 
             is Command.SetRating -> setRating(c.data.targets, c.data.rating.toInt())
             is Command.SetLoved -> setLoved(c.data.targets, c.data.loved)
-            // One library on one account: nothing to link, convert or keep apart.
-            is Command.LinkTracks, is Command.UnlinkTrack, is Command.SetInLibrary, is Command.ConvertPlaylistToMixed -> Unit
+            // One library on one account: no local saved list to keep.
+            is Command.SetInLibrary -> Unit
             is Command.SetArtistLoved -> { library.updateArtist(c.data.artist_id) { it.copy(loved = c.data.loved) }; emitLibrary(listOf(c.data.artist_id), "artists") }
             is Command.CreatePlaylist -> { createPlaylist(c.data.name, c.data.tracks.map { it.id }); toast("Created “${c.data.name}”") }
             is Command.DeletePlaylist -> { library.playlists.removeAll { it.id == c.data.playlist_id }; library.playlistTracks.remove(c.data.playlist_id); emitLibrary(listOf(c.data.playlist_id), "playlists"); toast("Playlist deleted") }
@@ -1099,6 +1116,12 @@ class FakeCore(
             }
             is Command.SetExternalLyricsEnabled -> { externalLyrics = c.data.enabled; setSetting(SettingKeys.LYRICS_EXTERNAL_ENABLED, c.data.enabled.toString()) }
             is Command.FetchLyrics -> emit(Event.LyricsChanged(EventLyricsChangedInner(c.data.track_id, lyricsFor(c.data.track_id))))
+            // The fake caches nothing (its lyrics are the library's): like the core, it announces the
+            // clear and fetches the playing track's again.
+            Command.ClearLyricsCache -> {
+                emit(Event.LyricsCacheCleared)
+                current?.trackId?.let { emit(Event.LyricsChanged(EventLyricsChangedInner(it, lyricsFor(it)))) }
+            }
 
             is Command.SetSetting -> setSetting(c.data.key, c.data.value)
             is Command.ResetSetting -> settings[c.data.key]?.let { setSetting(c.data.key, defaults[c.data.key] ?: it.value) }
@@ -1114,9 +1137,27 @@ class FakeCore(
             is Command.SetOutputDevice -> { audio = audio.copy(outputDevice = c.data.id); emit(Event.AudioSettingsChanged(EventAudioSettingsChangedInner(audio))) }
             Command.RefreshOutputDevices -> emit(Event.OutputDevicesChanged(EventOutputDevicesChangedInner(listOf(OutputDevice("default", "Phone speaker", true), OutputDevice("bt", "Headphones", false)))))
 
+            // As the core: a different address forgets the join key (it belongs to the old coordinator).
             is Command.SetCoordinatorUrl -> {
                 setSetting(SettingKeys.CONNECT_COORDINATOR_URL, c.data.url?.let { "\"$it\"" } ?: "null")
-                connection = connection.copy(coordinatorUrl = c.data.url, tier = if (c.data.url != null) ConnectionTier.Coordinator else ConnectionTier.Lan)
+                val keep = connection.joinKey == true && c.data.url == connection.coordinatorUrl
+                connection = connection.copy(coordinatorUrl = c.data.url, joinKey = keep, tier = if (c.data.url != null) ConnectionTier.Coordinator else ConnectionTier.Lan)
+                emit(Event.ConnectionChanged(EventConnectionChangedInner(connection)))
+            }
+            // A join link: this coordinator and its key (none keeps the address and forgets the key).
+            // As the core, an address it can't use, or a key that isn't one, is refused with a toast.
+            is Command.SetCoordinatorJoin -> {
+                val url = c.data.url.trim()
+                coordinatorUrlProblem(url, settings[SettingKeys.CONNECT_ALLOW_INSECURE_COORDINATOR]?.value?.trim() == "true")?.let {
+                    toast("That coordinator address can't be used: $it")
+                    return
+                }
+                if (c.data.join_key?.let { JOIN_KEY.matches(it.trim()) } == false) {
+                    toast("That join link's key isn't valid.")
+                    return
+                }
+                setSetting(SettingKeys.CONNECT_COORDINATOR_URL, "\"$url\"")
+                connection = connection.copy(coordinatorUrl = url, joinKey = c.data.join_key != null, tier = ConnectionTier.Coordinator)
                 emit(Event.ConnectionChanged(EventConnectionChangedInner(connection)))
             }
             // As the core: nothing to connect to without an address.
@@ -1207,47 +1248,7 @@ class FakeCore(
                 ?: emit(Event.Error(EventErrorInner(ErrorKind.Internal, "${c.data.id} can't be ${c.data.tier.string}", null)))
             is Command.SetSelection -> { selection = c.data.target }
             is Command.Touch -> Unit
-            Command.CreatePairingInvite -> emit(Event.PairingInvite(EventPairingInviteInner("hocket://pair?d=ZmFrZS1wYWlyaW5nLWludml0ZQ", now() + 600_000.0)))
-            is Command.PairWithInvite -> emit(Event.PairingFinished(EventPairingFinishedInner(emptyList())))
-            is Command.RemoveDevice -> {
-                identity = if (c.data.device_id == deviceId) freshIdentity() else identity.copy(devices = identity.devices.filter { it.id != c.data.device_id })
-                emitIdentity()
-            }
-            Command.ResetIdentity -> { identity = freshIdentity(); emitIdentity() }
-            is Command.SetCredentialSync -> { identity = identity.copy(credentialSync = c.data.on); emitIdentity() }
-            is Command.ClaimCoordinator, is Command.RedeemCoordinatorInvite -> {
-                val owner = c is Command.ClaimCoordinator
-                val url = (c as? Command.ClaimCoordinator)?.data?.url ?: (c as Command.RedeemCoordinatorInvite).data.url
-                val shown = url.ifBlank { "wss://coordinator.example/ws" }
-                identity = identity.copy(coordinator = CoordinatorInfo(shown, owner, identity.credentialSync))
-                emitIdentity()
-                // As the core does: the pinned coordinator becomes the one to connect to, and it connects.
-                setSetting(SettingKeys.CONNECT_COORDINATOR_URL, "\"$shown\"")
-                connection = connection.copy(coordinatorUrl = shown, connected = true, tier = ConnectionTier.Coordinator, error = null, roundTripMs = 48.0)
-                emit(Event.ConnectionChanged(EventConnectionChangedInner(connection)))
-                emit(Event.CoordinatorJoined(EventCoordinatorJoinedInner(shown, owner)))
-            }
-            Command.CreateCoordinatorInvite -> {
-                val code = "FAKE-" + (coordinatorInvites.size + 1).toString().padStart(4, '0')
-                coordinatorInvites += CoordinatorInviteInfo(code, now(), now() + 7 * 86_400_000.0, false)
-                emitInvites(code)
-            }
-            is Command.RevokeCoordinatorInvite -> { coordinatorInvites.removeAll { it.code == c.data.code }; emitInvites() }
             is Command.YtmJsAnswer -> Unit
-            Command.ListCoordinatorInvites -> emitInvites()
-            // The coordinator's YouTube Music analysis, as an owned coordinator with --analysis-ytm
-            // answers: a session with SAPISID signs it in as "Coordinator Account", anything else is
-            // refused, none signs it out.
-            is Command.SignCoordinatorInToYoutubeMusic -> {
-                val cookies = c.data.cookies
-                when {
-                    identity.coordinator == null -> emit(Event.CoordinatorFailed(EventCoordinatorFailedInner("No coordinator: claim one first.")))
-                    cookies == null -> { coordinatorYtmAccount = null; emitCoordinatorYtm() }
-                    "SAPISID=" in cookies -> { coordinatorYtmAccount = FAKE_COORDINATOR_YTM_ACCOUNT; emitCoordinatorYtm() }
-                    else -> emitCoordinatorYtm(error = "that isn't a signed-in YouTube session")
-                }
-            }
-            Command.CoordinatorYtmStatus -> if (identity.coordinator?.owner == true) emitCoordinatorYtm()
         }
     }
 
@@ -1418,8 +1419,8 @@ class FakeCore(
     private fun emitItems(targets: List<RatingTarget>) {
         val items = targets.mapNotNull { t ->
             when (t) {
-                is RatingTarget.Track -> library.track(t.data.id)?.let { LibraryItemState(LibraryItemKind.Track, it.id, it.rating, it.loved) }
-                is RatingTarget.Album -> library.album(t.data.id)?.let { LibraryItemState(LibraryItemKind.Album, it.id, it.rating, it.loved) }
+                is RatingTarget.Track -> library.track(t.data.id)?.let { LibraryItemState(LibraryItemKind.Track, it.id, serverId, it.rating, it.loved) }
+                is RatingTarget.Album -> library.album(t.data.id)?.let { LibraryItemState(LibraryItemKind.Album, it.id, serverId, it.rating, it.loved) }
             }
         }
         if (items.isNotEmpty()) emit(Event.LibraryItemsChanged(EventLibraryItemsChangedInner(serverId, items, null)))
@@ -1439,7 +1440,7 @@ class FakeCore(
             is PinTarget.Playlist -> library.playlist(target.data.id)?.let { p -> Quad(p.name, p.coverArt, p.songCount.toInt(), (library.playlistTracks[p.id] ?: emptyList()).sumOf { library.track(it)?.sizeBytes ?: 8e6 }) } ?: return
         }
         if (pins.any { it.target == target }) return
-        pins += Pin(target, label, cover, count.toUInt(), 0u, bytes, now(), transcode)
+        pins += Pin(target, label, cover, count.toUInt(), 0u, bytes, now(), transcode, 0u, PinState.Downloading, null)
         emitPins()
         val jobId = startJob(JobKind.Download, "Downloading $label", count)
         toast("Downloading $label")
@@ -1497,6 +1498,8 @@ class FakeCore(
             }
         }
         if (changed) emitJobs()
+        // Unfinished pins say whether they wait, and why.
+        if (pins.any { it.downloadedCount < it.trackCount }) emitPins()
     }
 
     private fun updateJob(id: JobId, f: (Job) -> Job) {
@@ -1521,25 +1524,87 @@ class FakeCore(
                 if (jobs[i].kind == JobKind.LibrarySync) {
                     syncProgress = SyncProgress(serverId, if (done < total / 2u) "tracks" else "albums", done, total, if (done > total / 3u) listOf("artists", "albums") else listOf("artists"), done >= total)
                     emit(Event.SyncProgress(EventSyncProgressInner(syncProgress!!)))
-                    if (done >= total) { servers[0] = servers[0].copy(lastSync = now(), lastSyncTracks = total); emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList()))); emitLibrary(emptyList()) }
+                    if (done >= total) { account = account?.copy(lastSync = now(), lastSyncTracks = total); emitAccount(); emitLibrary(emptyList()) }
                 }
                 if (done >= total) return@launch
             }
         }
     }
 
+    private fun emitAccount() = emit(Event.AccountChanged(EventAccountChangedInner(account)))
+
+    /**
+     * Like the core: one account per install. While signed in, only the same account signs in again
+     * (re-auth) and anonymous YouTube Music may become a signed-in one; anything else is refused.
+     */
+    private fun signIn(setup: AccountSetup) {
+        val current = account
+        if (current != null) {
+            val same = when (setup) {
+                is AccountSetup.Navidrome -> current.kind == AccountKind.Navidrome && current.url.trimEnd('/') == setup.data.url.trimEnd('/') && current.username == setup.data.username
+                is AccountSetup.YoutubeMusic -> current.kind == AccountKind.YoutubeMusic && (current.id == ANON_YTM || setup.data.cookies != null)
+            }
+            if (!same) {
+                val message = "You're signed in to ${current.name}. Log out first to use another account."
+                toast(message)
+                // Like the core: the error names the account tried (none for a Google sign-in not checked yet).
+                val tried = when (setup) {
+                    is AccountSetup.Navidrome -> "${setup.data.username}@${setup.data.url.trimEnd('/')}"
+                    is AccountSetup.YoutubeMusic -> if (setup.data.cookies == null) ANON_YTM else null
+                }
+                emit(Event.Error(EventErrorInner(ErrorKind.Auth, message, null, tried)))
+                // Setup waits for a Google sign-in's answer.
+                if (setup is AccountSetup.YoutubeMusic && setup.data.cookies != null) emit(Event.YtmSignInFailed(EventYtmSignInFailedInner("You're signed in to another account. Log out first.")))
+                return
+            }
+        }
+        when (setup) {
+            is AccountSetup.Navidrome -> addServer(setup.data)
+            is AccountSetup.YoutubeMusic -> {
+                val cookies = setup.data.cookies
+                // As the core's `Cookies::parse`: a Google sign-in needs a YouTube session (SAPISID).
+                if (cookies != null && !hasYoutubeSession(cookies)) {
+                    val message = "That Google sign-in didn't include a YouTube session. Try signing in again."
+                    toast(message)
+                    emit(Event.YtmSignInFailed(EventYtmSignInFailedInner(message)))
+                    return
+                }
+                addYoutubeMusic(cookies != null)
+            }
+        }
+    }
+
+    /** Like the core: everything account-scoped goes, device settings stay; a snapshot replay follows. */
+    private fun signOut() {
+        account = null
+        unsentChanges = 0
+        jobs.removeAll { it.kind == JobKind.LibrarySync }
+        pins.clear()
+        playHistory.clear()
+        syncProgress = null
+        emitJobs()
+        emitPins()
+        emit(Event.Snapshot(EventSnapshotInner(snapshot())))
+        emitAccount()
+    }
+
+    private fun signOutPreview(): SignOutPreview {
+        val downloaded = library.tracks.filter { it.offline == OfflineState.Downloaded }
+        return SignOutPreview(unsentChanges.toUInt(), downloaded.size.toUInt(), downloaded.sumOf { it.sizeBytes ?: 0.0 })
+    }
+
     private fun addServer(a: AccountSetupNavidromeInner) {
         when {
             a.password == "wrong" -> emit(Event.Error(EventErrorInner(ErrorKind.Auth, "Wrong username or password", "The server refused the credentials.")))
             a.url.contains("old") -> {
-                servers.clear(); servers += fakeAccount(a.url, a.username, a.name ?: a.url.removePrefix("https://"), capabilities(false), null)
-                emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList())))
+                account = fakeAccount(a.url, a.username, a.name ?: a.url.removePrefix("https://"), capabilities(false), null)
+                emitAccount()
                 emit(Event.Error(EventErrorInner(ErrorKind.Server, "Navidrome 0.58.0 is too old", "Hocket needs Navidrome 0.63.0 or newer for synced lyrics and fast library sync.")))
             }
             a.url.contains("down") -> emit(Event.Error(EventErrorInner(ErrorKind.Network, "Couldn't reach ${a.url}", null)))
             else -> {
-                servers.clear(); servers += fakeAccount(a.url, a.username, a.name ?: a.url.removePrefix("https://").removePrefix("http://"), capabilities(), null)
-                emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList())))
+                account = fakeAccount(a.url, a.username, a.name ?: a.url.removePrefix("https://").removePrefix("http://"), capabilities(), null)
+                emitAccount()
                 startSync(true)
             }
         }
@@ -1551,22 +1616,23 @@ class FakeCore(
 
     /** The fake's one Navidrome account (its library is `fake-server`'s). */
     private fun fakeAccount(url: String, username: String, name: String, caps: ServerCapabilities, lastSync: Double?, lastSyncTracks: UInt? = null) =
-        AccountInfo("fake-server", AccountKind.Navidrome, 0u, "fake-server", url, username, name,
+        AccountInfo("fake-server", AccountKind.Navidrome, "fake-server", url, username, name,
             ProviderCapabilities(librarySync = true, search = true, browse = true, stream = true, download = true, transcode = true, coverArt = true, star = true,
                 rate = true, playlists = true, smartPlaylists = caps.nativeApi, reportPlay = true, lyrics = true, radio = true, homeShelves = false, share = true),
             caps, lastSync, lastSyncTracks, reachable = true)
 
-    /** YouTube Music, anonymous or signed in, after any other account (the fake has no YouTube Music library). */
+    /** YouTube Music, anonymous or signed in (the fake has no YouTube Music library). */
     private fun addYoutubeMusic(signedIn: Boolean) {
         val caps = ServerCapabilities(null, false, emptyList(), false, false, false, false, false, false, false, false)
-        val account = AccountInfo(if (signedIn) "UCfakeChannel" else "ytm:anon", AccountKind.YoutubeMusic, servers.size.toUInt(), "ytm", "https://music.youtube.com",
+        val ytm = AccountInfo(if (signedIn) "UCfakeChannel" else ANON_YTM, AccountKind.YoutubeMusic, "ytm", "https://music.youtube.com",
             if (signedIn) "Test User" else "", if (signedIn) "YouTube Music (Test User)" else "YouTube Music",
             ProviderCapabilities(librarySync = signedIn, search = true, browse = true, stream = true, download = false, transcode = false, coverArt = true, star = signedIn,
                 rate = false, playlists = signedIn, smartPlaylists = false, reportPlay = signedIn, lyrics = true, radio = true, homeShelves = true, share = true, libraryEdit = signedIn),
             caps, null, null, reachable = true)
-        servers.removeAll { it.kind == AccountKind.YoutubeMusic }
-        servers += account
-        emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList())))
+        account = ytm
+        emitAccount()
+        // Like the core: the answer tied to this sign-in, after its AccountChanged.
+        emit(Event.YtmSignedIn(EventYtmSignedInInner(ytm.id)))
     }
 
     private fun startSync(full: Boolean) {
@@ -1578,7 +1644,7 @@ class FakeCore(
             updateJob(id) { it.copy(state = JobState.Done, done = total.toUInt()) }
             syncProgress = syncProgress!!.copy(done = total.toUInt(), finished = true, readyTables = listOf("artists", "albums", "tracks"))
             emit(Event.SyncProgress(EventSyncProgressInner(syncProgress!!)))
-            if (servers.isNotEmpty()) { servers[0] = servers[0].copy(lastSync = now(), lastSyncTracks = total.toUInt()); emit(Event.AccountsChanged(EventAccountsChangedInner(servers.toList()))) }
+            if (account != null) { account = account?.copy(lastSync = now(), lastSyncTracks = total.toUInt()); emitAccount() }
         }
     }
 
@@ -1644,6 +1710,7 @@ class FakeCore(
         if (key == SettingKeys.NETWORK_OFFLINE_MODE) applyNetwork()
         if (key == SettingKeys.DOWNLOADS_WIFI_ONLY) applyHolds()
         if (key == SettingKeys.QUEUE_SAVED_CAP) value.toIntOrNull()?.let { savedQueueCap = it }
+        if (key == SettingKeys.QUEUE_SAVED_CAP || key == SettingKeys.PLAYBACK_RESUME_ALBUMS) emitAlbumResumes()
         // Open item menus refresh, as the core's do.
         if (key == SettingKeys.MENU_OVERRIDES) emit(Event.ActionsChanged(EventActionsChangedInner("contextMenu")))
         if (key == SettingKeys.QUEUE_SECTION) {
@@ -1673,7 +1740,7 @@ class FakeCore(
         for ((key, value) in obj) if (settings[key]?.scope == SettingScope.AccountSynced) setSetting(key, value.toString())
     }
 
-    private fun configDocument(secrets: Boolean) = HocketJson.json.encodeToString(ConfigDocument.serializer(), ConfigDocument(2u, now(), settings.values.toList(), filters.toList(), emptyList(), servers.toList(),
+    private fun configDocument(secrets: Boolean) = HocketJson.json.encodeToString(ConfigDocument.serializer(), ConfigDocument(2u, now(), settings.values.toList(), filters.toList(), emptyList(), listOfNotNull(account),
         if (secrets) hashMapOf("fake-server.password" to "••••") else null, audio, autoplaySettings, null))
 
     private var preview: PreviewState? = null
@@ -1902,11 +1969,7 @@ class FakeCore(
         val base: List<ActionDescriptor> = pins + when (target) {
             is ActionTarget.Tracks -> {
                 val ids = target.data.tracks.map { it.id }
-                val snoozed = ids.any { it in snoozes }
-                val fresh = ids.any { it !in snoozes }
                 library + listOf(
-                    d(ActionIds.SNOOZE, "Snooze", "bedtime", "queue", enabled = fresh),
-                    d(ActionIds.UNSNOOZE, "Unsnooze", "bedtime", "queue", enabled = snoozed),
                     d(ActionIds.REMOVE_FROM_STASH, "Remove from stash", "remove", "queue", enabled = stash.any { it.second in ids }),
                     d(ActionIds.GO_TO_ALBUM, "Go to album", "album", "navigation", undoable = false),
                     d(ActionIds.GO_TO_ARTIST, "Go to artist", "artist", "navigation", undoable = false),
@@ -1917,7 +1980,6 @@ class FakeCore(
             is ActionTarget.Playlists -> library + listOf(d(ActionIds.DELETE_PLAYLIST, "Delete playlist", "delete_forever", "library", undoable = false, destructive = true))
             is ActionTarget.QueueItems -> listOf(d(ActionIds.REMOVE_FROM_QUEUE, "Remove from queue", "remove_from_queue", "queue"), d(ActionIds.PLAY_NEXT, "Play next", "playlist_play", "queue"),
                 *addToQueue.toTypedArray(), d(ActionIds.PLAY_LATER, "Play later", "playlist_add", "queue"),
-                d(ActionIds.SNOOZE, "Snooze", "bedtime", "queue"), d(ActionIds.UNSNOOZE, "Unsnooze", "bedtime", "queue"),
                 d(ActionIds.PREVIEW, "Preview", "headphones", "playback", undoable = false, enabled = target.data.keys.size == 1),
                 d(ActionIds.ADD_TO_PLAYLIST, "Add to playlist", "playlist_add", "library", undoable = false), d(ActionIds.LOVE, "Love", "favorite", "library"), d(ActionIds.UNLOVE, "Unlove", "heart_minus", "library"),
                 *(5 downTo 0).map { d(ActionIds.rate(it), if (it == 0) "Clear rating" else "Rate $it", if (it == 0) "star_outline" else "star", "library") }.toTypedArray(),
@@ -1934,7 +1996,8 @@ class FakeCore(
     // -- queries -----------------------------------------------------------------------------------
     private fun answer(q: Query): QueryResult = when (q) {
         Query.Snapshot -> QueryResult.SnapshotResult(snapshot())
-        Query.Accounts -> QueryResult.Accounts(servers.toList())
+        Query.Account -> QueryResult.Account(account)
+        Query.SignOutPreview -> if (signOutPreviewFails) error("sign-out preview unavailable") else QueryResult.SignOutPreview(signOutPreview())
         // The fake never sends YtmJsRequest.
         Query.YtmJsHostScript -> QueryResult.Text("")
         is Query.Tracks -> {
@@ -1945,11 +2008,6 @@ class FakeCore(
         }
         is Query.TrackCount -> QueryResult.Count((q.data.filter?.let { f -> library.tracks.count { matches(it, f) } } ?: library.tracks.size).toUInt())
         is Query.Track -> QueryResult.TrackDetail(library.track(q.data.track.id))
-        is Query.TrackSources -> QueryResult.TrackSources(library.track(q.data.track.id)?.let { t ->
-            listOf(TrackSource(t, t.serverId, servers.firstOrNull { it.id == t.serverId }?.name.orEmpty(), true, false, true))
-        }.orEmpty())
-        // One library on one account: nothing to link to.
-        is Query.LinkCandidates -> QueryResult.TrackList(emptyList())
         Query.HomeShelves -> QueryResult.HomeShelves(homeShelves())
         is Query.TracksByIds -> QueryResult.TrackList(q.data.tracks.mapNotNull { library.track(it.id) })
         is Query.Albums -> {
@@ -1999,8 +2057,7 @@ class FakeCore(
         is Query.QueueRange -> QueryResult.Queue(queueView(q.data.start.toInt(), q.data.count.toInt().coerceAtMost(2 * QUEUE_VIEW_SIDE + 1)))
         Query.SavedQueues -> QueryResult.SavedQueues(shownSaved())
         Query.Stash -> QueryResult.StashItems(stashItems())
-        Query.Snoozes -> QueryResult.SnoozeItems(snoozeItems())
-        is Query.AlbumResume -> QueryResult.AlbumResumeState(albumResumes[q.data.id])
+        is Query.AlbumResume -> QueryResult.AlbumResumeState(albumResumePoint(q.data.id))
         is Query.Lyrics -> QueryResult.LyricsResult(lyricsFor(q.data.track_id))
         is Query.Related -> {
             val seed = library.track(q.data.track_id)
@@ -2013,7 +2070,7 @@ class FakeCore(
         is Query.RecentlyPlayed -> QueryResult.History(playHistory.take(q.data.limit.toInt()))
         Query.Jobs -> QueryResult.Jobs(jobs.toList())
         Query.Problems -> QueryResult.Problems(problems.toList())
-        Query.Pins -> QueryResult.Pins(pins.toList())
+        Query.Pins -> QueryResult.Pins(shownPins())
         Query.Storage -> QueryResult.Storage(storage)
         Query.Filters -> QueryResult.Filters(filters.toList())
         is Query.FilterPreview -> {
@@ -2037,12 +2094,11 @@ class FakeCore(
         Query.Shortcuts -> QueryResult.Shortcuts(emptyList())
         is Query.Artwork -> QueryResult.Path(artworkFile?.invoke(q.data.id, q.data.size.toInt()))
         is Query.MediaSource -> QueryResult.Source(library.track(q.data.track_id)?.let { MediaSource("k", it.toSummary(), "https://music.example.net/rest/stream?id=${it.id}", hashMapOf(), "audio/flac", -3.0, false) })
-        Query.Diagnostics -> QueryResult.Text("Hocket fake core\ndevice=$deviceId\nserver=${servers.firstOrNull()?.url}\ntracks=${library.tracks.size}\n")
+        Query.Diagnostics -> QueryResult.Text("Hocket fake core\ndevice=$deviceId\nserver=${account?.url}\ntracks=${library.tracks.size}\n")
         Query.RoomDiagnostics -> error("RoomDiagnostics is answered by query()")
         Query.ReportUpload -> QueryResult.ReportUpload(reportUpload)
         is Query.ConfigDocument -> QueryResult.Text(configDocument(q.data.include_secrets))
         Query.SetupSettings -> QueryResult.Text(setupSettings())
-        Query.Identity -> QueryResult.Identity(identity)
         is Query.CreateShare -> QueryResult.Share(q.data.ids.filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }?.let { CreatedShare("https://navidrome.example/share/${it.joinToString("-")}") })
         is Query.ExportAudio -> QueryResult.AudioFile(null)
         is Query.SongLink -> QueryResult.SongLink(
@@ -2054,15 +2110,15 @@ class FakeCore(
     /** As the native core: every playlist, in name order, with the indices holding any of [trackIds]. */
     /** Like the core's: Continue listening, then the account's Recently added, Most played and Recently played. */
     private fun homeShelves(): List<HomeShelf> {
-        val account = servers.firstOrNull()?.id ?: serverId
+        val accountId = account?.id ?: serverId
         fun shelf(id: String, title: String, albums: List<Album>, on: Boolean, owner: String?) =
             HomeShelf(id, owner, title, HomeShelfKind.Albums, albums.take(20), emptyList(), emptyList(), on)
         val recent = library.albums.take(6)
         return listOf(
             shelf("hocket/continueListening", "Continue listening", recent, true, null),
-            shelf("$account/recentlyAdded", "Recently added", library.sortedAlbums(library.albums, SortOrder.DateAdded, true), true, account),
-            shelf("$account/mostPlayed", "Most played", library.sortedAlbums(library.albums, SortOrder.PlayCount, true), false, account),
-            shelf("$account/recentlyPlayed", "Recently played", recent, false, account),
+            shelf("$accountId/recentlyAdded", "Recently added", library.sortedAlbums(library.albums, SortOrder.DateAdded, true), true, accountId),
+            shelf("$accountId/mostPlayed", "Most played", library.sortedAlbums(library.albums, SortOrder.PlayCount, true), false, accountId),
+            shelf("$accountId/recentlyPlayed", "Recently played", recent, false, accountId),
         )
     }
 
@@ -2144,8 +2200,7 @@ class FakeCore(
     }
 
     companion object {
-        /** The account the fake coordinator's YouTube Music analysis is signed in as. */
-        const val FAKE_COORDINATOR_YTM_ACCOUNT = "Coordinator Account"
+        private const val ANON_YTM = "ytm:anon"
         /** Rows the queue view carries on each side of the pointer, as the core's `QUEUE_VIEW_BEFORE` / `_AFTER`. */
         const val QUEUE_VIEW_SIDE = 100
         /** The core's protocol constants (`HISTORY_CAP`, `MAX_QUEUE_LEN`; "Limits" in docs/design.md). */
@@ -2156,6 +2211,64 @@ class FakeCore(
         /** The core's automatic stream-cache budget on a roomy volume: min(2 GiB, 10% of the space). */
         const val AUTO_CACHE_BUDGET = 2.0 * 1024 * 1024 * 1024
         const val BUILTIN_AVAILABLE_OFFLINE = "builtin:available-offline"
+
+        /** Whether a cookie header holds a YouTube session, as the core's `Cookies::sapisid`: a non-empty `SAPISID` or `__Secure-3PAPISID`. */
+        fun hasYoutubeSession(cookies: String): Boolean = cookies.split(';').map { it.trim() }.any { part ->
+            val name = part.substringBefore('=', "")
+            (name == "SAPISID" || name == "__Secure-3PAPISID") && part.substringAfter('=').isNotEmpty()
+        }
+
+        /** A join key as the core's `JoinKey::parse` takes it: 32 bytes in hex. */
+        private val JOIN_KEY = Regex("[0-9a-fA-F]{64}")
+        private val IPV4 = Regex("""(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})""")
+
+        /**
+         * Why the core's `connect::auth::coordinator_url_check` refuses [url] (its words), or null when
+         * it may be used: `wss://` anywhere; `ws://` to a loopback host always, to a private one only
+         * with [allowInsecure] (`connect.allowInsecureCoordinator`), never to a public one.
+         */
+        fun coordinatorUrlProblem(url: String, allowInsecure: Boolean): String? {
+            val u = runCatching { java.net.URI(url) }.getOrElse { return it.message ?: "not a URL" }
+            if (u.rawUserInfo != null) return "coordinator URL must not contain credentials"
+            val host = u.host?.takeIf { it.isNotEmpty() } ?: return "coordinator URL needs a host"
+            return when (u.scheme?.lowercase()) {
+                "wss" -> null
+                "ws" -> when {
+                    hostIsLoopback(host) -> null
+                    hostIsPrivate(host) -> if (allowInsecure) null else "ws:// to a private host needs connect.allowInsecureCoordinator"
+                    else -> "coordinator URL must be wss:// (ws:// only on the local network)"
+                }
+                else -> "expected a wss:// URL"
+            }
+        }
+
+        /** An IP literal (IPv6 with or without its brackets) as an address, or null for a name; never a DNS lookup. */
+        private fun ipLiteral(host: String): java.net.InetAddress? {
+            val h = host.removePrefix("[").removeSuffix("]")
+            val v4 = IPV4.matchEntire(h)
+            return when {
+                v4 != null -> v4.groupValues.drop(1).map { it.toInt() }.takeIf { o -> o.all { it in 0..255 } }
+                    ?.let { o -> java.net.InetAddress.getByAddress(ByteArray(4) { o[it].toByte() }) }
+                ':' in h -> runCatching { java.net.InetAddress.getByName(h) }.getOrNull()
+                else -> null
+            }
+        }
+
+        private fun domain(host: String) = host.trimEnd('.').lowercase()
+
+        private fun hostIsLoopback(host: String): Boolean = ipLiteral(host)?.isLoopbackAddress
+            ?: domain(host).let { it == "localhost" || it.endsWith(".localhost") }
+
+        /** As the core's `host_is_private`: loopback, RFC 1918, link-local, CGNAT, unique-local, multicast, LAN-only names. */
+        private fun hostIsPrivate(host: String): Boolean {
+            val ip = ipLiteral(host)
+                ?: return domain(host).let { d -> d == "localhost" || listOf(".localhost", ".local", ".lan", ".home.arpa", ".internal").any(d::endsWith) }
+            if (ip.isLoopbackAddress || ip.isLinkLocalAddress || ip.isAnyLocalAddress || ip.isMulticastAddress) return true
+            val b = ip.address.map { it.toInt() and 0xff }
+            return if (b.size == 4) b[0] == 10 || (b[0] == 172 && b[1] in 16..31) || (b[0] == 192 && b[1] == 168) || b[0] == 0 ||
+                b == listOf(255, 255, 255, 255) || (b[0] == 100 && b[1] in 64..127)
+            else (b[0] and 0xfe) == 0xfc
+        }
         /** The id the fake core's report uploads end with. */
         const val FAKE_REPORT_ID = "R-20261101-test"
         /** The core's English texts for the offline PlayerNotices (core/handlers/cache.rs); platforms match on the code. */

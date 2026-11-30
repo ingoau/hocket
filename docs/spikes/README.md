@@ -1,6 +1,6 @@
 # Phase 0 spike results
 
-*14 Nov 2026. These are the spikes from [providers.md](../providers.md#phase-0-spikes-34-days) that could run on the dev host. The ones that need a person, a Google account or a Chromecast are written up in [manual.md](manual.md).*
+*14 Nov 2026. These are the YouTube Music spikes (the plan behind [providers.md](../providers.md)) that could run on the dev host. The ones that need a person, a Google account or a Chromecast are written up in [manual.md](manual.md).*
 
 ## Needs a decision
 

@@ -150,7 +150,6 @@ internal fun PlayerAbout(
     ) {
         if (summary == null) return@LazyColumn
         item(key = "head") { AboutHeader(summary, title, onClose, onOpenAlbum, onOpenArtist) }
-        item(key = "sources") { SongSources(summary.ref) }
         item(key = "tabs") {
             val tabs = listOf(R.string.about_tab_song, R.string.about_tab_about, R.string.about_tab_file)
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {

@@ -16,7 +16,7 @@ import { useScrollMemory } from "../lib/scroll-memory";
 import { dropOnPlaylist, playlistAccepts, playlistDropZone } from "../lib/playlist-drop";
 
 export function PlaylistDetail({ id }: { id: string }) {
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  const serverId = useApp((s) => s.account?.id ?? "");
   const playing = useApp((s) => s.nowPlaying?.track.id);
   const pl = useQuery(() => ({ type: "playlist", data: { id } }), "playlistDetail", [id]);
   const fetchPage = useCallback(async (offset: number, limit: number) => {

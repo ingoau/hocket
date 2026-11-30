@@ -38,7 +38,7 @@ import app.hocket.ui.screens.detail.PlayShuffleRow
 @Composable
 fun AvailableOfflineScreen(nav: NavHostController) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val filters by client.filters.collectAsStateWithLifecycle()
     val serverId = server?.id ?: return
     val filter = availableOfflineFilter(filters)

@@ -287,61 +287,6 @@ fn clear_stash(_: &ActionTarget, _: &StateView, _: &dyn Resolver) -> Vec<Command
     vec![Command::StashClear]
 }
 
-fn snoozed(id: &str, s: &StateView) -> bool {
-    s.snoozed_tracks.iter().any(|t| t == id)
-}
-
-fn snoozed_ref(t: &TrackRef, s: &StateView) -> bool {
-    snoozed(&t.id, s)
-}
-
-/// Snooze is on when any selected song isn't snoozed. A queue row's track isn't known here, so the
-/// menu decides; the action stays available.
-fn snooze_enabled(t: &ActionTarget, s: &StateView) -> bool {
-    match t {
-        ActionTarget::Tracks { tracks } if !tracks.is_empty() => {
-            tracks.iter().any(|t| !snoozed_ref(t, s))
-        }
-        ActionTarget::QueueItems { keys } if !keys.is_empty() => true,
-        ActionTarget::None => s
-            .current_track_id
-            .as_ref()
-            .is_some_and(|id| !snoozed(id, s)),
-        _ => false,
-    }
-}
-
-fn unsnooze_enabled(t: &ActionTarget, s: &StateView) -> bool {
-    match t {
-        ActionTarget::Tracks { tracks } if !tracks.is_empty() => {
-            tracks.iter().any(|t| snoozed_ref(t, s))
-        }
-        ActionTarget::QueueItems { keys } if !keys.is_empty() => true,
-        ActionTarget::None => s.current_track_id.as_ref().is_some_and(|id| snoozed(id, s)),
-        _ => false,
-    }
-}
-
-fn snooze(t: &ActionTarget, s: &StateView, r: &dyn Resolver) -> Vec<Command> {
-    let tracks = track_refs_of(t, s, r);
-    if tracks.is_empty() {
-        return vec![];
-    }
-    // The song menu offers every duration itself. A swipe or the palette uses a week.
-    vec![Command::Snooze {
-        tracks,
-        duration: crate::api::SnoozeFor::Week,
-    }]
-}
-
-fn unsnooze(t: &ActionTarget, s: &StateView, r: &dyn Resolver) -> Vec<Command> {
-    let tracks = track_refs_of(t, s, r);
-    if tracks.is_empty() {
-        return vec![];
-    }
-    vec![Command::Unsnooze { tracks }]
-}
-
 macro_rules! rate_fn {
     ($name:ident, $n:literal) => {
         fn $name(t: &ActionTarget, s: &StateView, r: &dyn Resolver) -> Vec<Command> {
@@ -380,19 +325,19 @@ fn set_loved(t: &ActionTarget, s: &StateView, r: &dyn Resolver, loved: bool) -> 
 }
 
 /// Songs of an account that keeps no library of its own (anonymous YouTube
-/// Music): "Add to library" puts them in the Hocket library.
-fn hocket_library_songs(t: &ActionTarget, s: &StateView) -> bool {
-    if s.hocket_library_sources.is_empty() {
+/// Music): "Add to library" puts them in the local saved list.
+fn local_saved_songs(t: &ActionTarget, s: &StateView) -> bool {
+    if s.local_saved_sources.is_empty() {
         return false;
     }
     match t {
         ActionTarget::Tracks { tracks } => tracks
             .iter()
-            .any(|r| s.hocket_library_sources.contains(&r.source)),
+            .any(|r| s.local_saved_sources.contains(&r.source)),
         ActionTarget::None => s
             .current_track
             .as_ref()
-            .is_some_and(|r| s.hocket_library_sources.contains(&r.source)),
+            .is_some_and(|r| s.local_saved_sources.contains(&r.source)),
         _ => false,
     }
 }
@@ -400,7 +345,7 @@ fn hocket_library_songs(t: &ActionTarget, s: &StateView) -> bool {
 fn set_in_library(t: &ActionTarget, s: &StateView, r: &dyn Resolver, added: bool) -> Vec<Command> {
     let tracks: Vec<TrackRef> = track_refs_of(t, s, r)
         .into_iter()
-        .filter(|x| s.hocket_library_sources.contains(&x.source))
+        .filter(|x| s.local_saved_sources.contains(&x.source))
         .collect();
     if tracks.is_empty() {
         vec![]
@@ -976,34 +921,6 @@ static ALL: &[ActionDef] = &[
         clear_stash
     ),
     action!(
-        "snooze",
-        "Snooze",
-        "bedtime",
-        Queue,
-        &[
-            TargetKind::Tracks,
-            TargetKind::QueueItems,
-            TargetKind::Global
-        ],
-        snooze_enabled,
-        snooze,
-        undoable = true
-    ),
-    action!(
-        "unsnooze",
-        "Unsnooze",
-        "bedtime",
-        Queue,
-        &[
-            TargetKind::Tracks,
-            TargetKind::QueueItems,
-            TargetKind::Global
-        ],
-        unsnooze_enabled,
-        unsnooze,
-        undoable = true
-    ),
-    action!(
         "removeFromQueue",
         "Remove from queue",
         "remove_from_queue",
@@ -1274,9 +1191,9 @@ static ALL: &[ActionDef] = &[
         "library_add",
         Library,
         TRACKISH,
-        hocket_library_songs,
+        local_saved_songs,
         add_to_library,
-        visible = Some(hocket_library_songs)
+        visible = Some(local_saved_songs)
     ),
     action!(
         "removeFromLibrary",
@@ -1284,9 +1201,9 @@ static ALL: &[ActionDef] = &[
         "library_remove",
         Library,
         TRACKISH,
-        hocket_library_songs,
+        local_saved_songs,
         remove_from_library,
-        visible = Some(hocket_library_songs)
+        visible = Some(local_saved_songs)
     ),
     action!("download", "Download", "download", Library, PINNABLE, has_items, download),
     action!(

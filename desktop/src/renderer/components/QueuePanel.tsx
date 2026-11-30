@@ -289,10 +289,9 @@ export function QueuePanel({ large = false }: { large?: boolean }) {
   const settle = useSettle(swipeTuning, reducedMotion);
   const swipeStart = useSetting<string>(SWIPE_KEYS.queue.startToEnd, SWIPE_DEFAULTS.queue.startToEnd);
   const swipeEnd = useSetting<string>(SWIPE_KEYS.queue.endToStart, SWIPE_DEFAULTS.queue.endToStart);
-  const snoozedIds = useApp((s) => s.snoozes.map((x) => x.trackRef.id).join("\n"));
   const swipeActions = (e: QueueEntry | undefined): { right: RowSwipeAction | null; left: RowSwipeAction | null } => {
     if (!e) return { right: null, left: null };
-    const facts = { loved: !!e.track.loved, downloaded: e.track.offline === "downloaded", snoozed: snoozedIds.split("\n").includes(e.track.id), queueSection: section };
+    const facts = { loved: !!e.track.loved, downloaded: e.track.offline === "downloaded", queueSection: section };
     const rtl = isRtl();
     // The song playing never swipes out of the queue (as on Android); its other actions still run.
     const current = e.item.key === queue.current?.item.key;
@@ -607,7 +606,6 @@ function swipeStyle(swipe: RowSwipe | undefined, dndTransition: string | undefin
 
 const QueueRow = memo(function QueueRow({ id, entry, swipe, kind, large, selected, focused, sortable, carried, dropAt, onLibraryOver, onClick, onDoubleClick, onContextMenu }: { id: string; entry: QueueEntry; swipe?: RowSwipe; kind: QueueRowKind; large: boolean; selected: boolean; focused: boolean; sortable: boolean; carried: boolean; dropAt?: "before" | "after"; onLibraryOver: (e: React.DragEvent) => void; onClick: (e: React.MouseEvent) => void; onDoubleClick: () => void; onContextMenu: (e: React.MouseEvent) => void }) {
   const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: entry.item.key, disabled: !sortable });
-  const snoozed = useApp((s) => s.snoozes.some((x) => x.trackRef.id === entry.track.id));
   // Offline, a song that isn't on this device is skipped when this device plays (the core marks what
   // it can't play at all as unavailable).
   const offline = useOfflineDimming();
@@ -618,7 +616,7 @@ const QueueRow = memo(function QueueRow({ id, entry, swipe, kind, large, selecte
   return (
     <div className={`qrow-slot${swipe?.leaving ? " leaving" : ""}`}>
     {swipe?.reveal && swipe.side !== 0 ? <SwipeReveal action={swipe.reveal} side={swipe.side} armed={swipe.armed} /> : null}
-    <div ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), ...swipeStyle(swipe, transition) }} className={`qrow ${kind} ${swipe ? "swiping" : ""} ${selected ? "selected" : ""} ${isDragging || carried ? "dragging" : ""} ${dropAt ? `drop-${dropAt}` : ""} ${entry.item.unavailable ? "unavailable" : ""} ${snoozed ? "snoozed" : ""} ${away ? "offline-unavailable" : ""}`} id={id} role="option" aria-selected={selected} aria-current={kind === "current" ? "true" : undefined} aria-disabled={entry.item.unavailable || undefined} aria-description={away ? t("misc.notAvailableOffline") : undefined} data-key={entry.item.key} data-drop={dropAt} data-testid={`queue-row-${kind}`}
+    <div ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), ...swipeStyle(swipe, transition) }} className={`qrow ${kind} ${swipe ? "swiping" : ""} ${selected ? "selected" : ""} ${isDragging || carried ? "dragging" : ""} ${dropAt ? `drop-${dropAt}` : ""} ${entry.item.unavailable ? "unavailable" : ""} ${away ? "offline-unavailable" : ""}`} id={id} role="option" aria-selected={selected} aria-current={kind === "current" ? "true" : undefined} aria-disabled={entry.item.unavailable || undefined} aria-description={away ? t("misc.notAvailableOffline") : undefined} data-key={entry.item.key} data-drop={dropAt} data-testid={`queue-row-${kind}`}
       onClick={onClick} onDoubleClick={onDoubleClick} onContextMenu={onContextMenu} onDragOver={onLibraryOver} title={entry.item.unavailable ? t("queue.unavailable") : away ? t("misc.notAvailableOffline") : undefined}
       // Rows that can't move (history, the current song) still drag, as their songs: onto a playlist, or the queue to hear again.
       {...(sortable ? listeners : dragSource({ target: { type: "queueItems", data: { keys: [entry.item.key] } }, label: entry.track.title }))}

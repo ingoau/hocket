@@ -6,7 +6,7 @@
 //! | Need | Call |
 //! |---|---|
 //! | Construct once, keep in the actor | [`AutoplayEngine::new`] `(AutoplaySettings, seed)` then [`AutoplayEngine::set_settings`] on change |
-//! | Queue is running dry | [`AutoplayEngine::next_batch`] `(&dyn AutoplaySource, &SeedInput, want) → Vec<AutoplayPick>`; turn each into a queue item with [`AutoplayPick::to_queue_item`] |
+//! | Queue is running dry | [`AutoplayEngine::next_batch`] `(&dyn AutoplaySource, &SeedInput, want) → Batch`; turn each pick into a queue item with [`AutoplayPick::to_queue_item`], and top up from offline tracks when [`Batch::unreachable`] |
 //! | Related tab for one track | [`related`] `(&dyn AutoplaySource, &TrackSummary, count) → Vec<api::RelatedTrack>` |
 //! | Persist / restore the recently-autoplayed exclusion set | [`AutoplayEngine::exclusion_ids`] / [`AutoplayEngine::restore_exclusion`] |
 //! | Defaults | [`default_settings`], [`default_overrides`] |
@@ -82,6 +82,75 @@ pub trait AutoplaySource: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<TrackSummary>, AutoplayError>>;
 }
 
+/// How long one [`AutoplayEngine::next_batch`] may spend on the server. The
+/// chain makes a call per seed per provider, one after another; against a
+/// server that never answers, each would wait out the HTTP timeout and the
+/// end of the queue would sit empty for many minutes.
+pub const BATCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// What [`AutoplayEngine::next_batch`] found.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Batch {
+    pub picks: Vec<AutoplayPick>,
+    /// The server could not be reached: a call failed with a network error.
+    /// The chain stopped there and `picks` holds what came before; the
+    /// caller tops up from what plays offline.
+    pub unreachable: bool,
+    /// The batch ran past [`BATCH_DEADLINE`] (a slow server, not
+    /// necessarily an unreachable one): the chain stopped asking and `picks`
+    /// holds what came before. The caller tops up from what plays offline
+    /// only when that is nothing.
+    pub timed_out: bool,
+}
+
+/// One batch's allowance of server calls: they share [`BATCH_DEADLINE`],
+/// and the first network error ends them all.
+struct Budget {
+    deadline: tokio::time::Instant,
+    unreachable: bool,
+    timed_out: bool,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Budget {
+            deadline: tokio::time::Instant::now() + BATCH_DEADLINE,
+            unreachable: false,
+            timed_out: false,
+        }
+    }
+
+    /// Whether the chain should stop asking the server.
+    fn spent(&self) -> bool {
+        self.unreachable || self.timed_out
+    }
+
+    /// Run one server call. `None` once the server is unreachable or the
+    /// batch's time is up: stop asking it anything.
+    async fn call<T>(
+        &mut self,
+        what: &str,
+        fut: BoxFuture<'_, Result<T, AutoplayError>>,
+    ) -> Option<Result<T, AutoplayError>> {
+        if self.spent() {
+            return None;
+        }
+        match tokio::time::timeout_at(self.deadline, fut).await {
+            Ok(Err(AutoplayError::Network(e))) => {
+                tracing::warn!(error = %e, "autoplay: {what} failed; the server looks unreachable");
+                self.unreachable = true;
+                None
+            }
+            Ok(r) => Some(r),
+            Err(_) => {
+                tracing::warn!("autoplay: {what} ran past the batch deadline");
+                self.timed_out = true;
+                None
+            }
+        }
+    }
+}
+
 /// The session state autoplay seeds from.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SeedInput {
@@ -152,7 +221,6 @@ impl AutoplayPick {
             added: false,
             queued: false,
             ordinal: 0,
-            alts: vec![],
         }
     }
 
@@ -273,18 +341,21 @@ impl AutoplayEngine {
 
     /// Picks up to `want` tracks. Providers run in chain order; each one
     /// contributes what it can after dedupe, and the next is consulted only
-    /// while the batch is short. Errors and empties fall through.
+    /// while the batch is short. Server errors and empties fall through; a
+    /// network error ([`Batch::unreachable`]) or the [`BATCH_DEADLINE`]
+    /// ([`Batch::timed_out`]) ends the chain.
     pub async fn next_batch(
         &mut self,
         source: &dyn AutoplaySource,
         seeds: &SeedInput,
         want: u32,
-    ) -> Vec<AutoplayPick> {
+    ) -> Batch {
         let want = want as usize;
         let mut picks: Vec<AutoplayPick> = Vec::new();
         if want == 0 {
-            return picks;
+            return Batch::default();
         }
+        let mut budget = Budget::new();
         let mut seen: HashSet<TrackId> = seeds.exclude.iter().cloned().collect();
         seen.extend(seeds.recent.iter().map(|t| t.id.clone()));
         seen.extend(self.recently_autoplayed.iter().cloned());
@@ -297,15 +368,16 @@ impl AutoplayEngine {
         let fetch = (want as u32).saturating_mul(2).clamp(10, 100);
 
         for provider in self.chain_for(seeds.context) {
-            if picks.len() >= want {
+            if picks.len() >= want || budget.spent() {
                 break;
             }
+            let b = &mut budget;
             let candidates = match provider {
-                AutoplayProvider::SonicSimilarity => self.sonic(source, &window, fetch).await,
-                AutoplayProvider::SimilarSongs => Self::similar(source, &window, fetch).await,
-                AutoplayProvider::TopSongs => Self::top(source, &window, fetch).await,
-                AutoplayProvider::Random => Self::random(source, fetch).await,
-                AutoplayProvider::SavedFilter => self.saved_filter(source, fetch).await,
+                AutoplayProvider::SonicSimilarity => self.sonic(source, b, &window, fetch).await,
+                AutoplayProvider::SimilarSongs => Self::similar(source, b, &window, fetch).await,
+                AutoplayProvider::TopSongs => Self::top(source, b, &window, fetch).await,
+                AutoplayProvider::Random => Self::random(source, b, fetch).await,
+                AutoplayProvider::SavedFilter => self.saved_filter(source, b, fetch).await,
             };
             for c in candidates {
                 if picks.len() >= want {
@@ -319,19 +391,30 @@ impl AutoplayEngine {
         for p in &picks {
             self.remember(&p.track.id);
         }
-        picks
+        Batch {
+            picks,
+            unreachable: budget.unreachable,
+            timed_out: budget.timed_out,
+        }
     }
 
     async fn sonic(
         &self,
         source: &dyn AutoplaySource,
+        budget: &mut Budget,
         window: &[&TrackSummary],
         fetch: u32,
     ) -> Vec<AutoplayPick> {
         let threshold = self.settings.min_similarity.unwrap_or(0.0);
         let mut per_seed: Vec<Vec<AutoplayPick>> = Vec::new();
         for seed in window {
-            match source.sonic_similar(&seed.id, fetch).await {
+            let Some(r) = budget
+                .call("sonic similarity", source.sonic_similar(&seed.id, fetch))
+                .await
+            else {
+                break;
+            };
+            match r {
                 Ok(list) => {
                     let mut items: Vec<AutoplayPick> = list
                         .into_iter()
@@ -364,12 +447,19 @@ impl AutoplayEngine {
 
     async fn similar(
         source: &dyn AutoplaySource,
+        budget: &mut Budget,
         window: &[&TrackSummary],
         fetch: u32,
     ) -> Vec<AutoplayPick> {
         let mut per_seed = Vec::new();
         for seed in window {
-            match source.similar_songs(&seed.id, fetch).await {
+            let Some(r) = budget
+                .call("similar songs", source.similar_songs(&seed.id, fetch))
+                .await
+            else {
+                break;
+            };
+            match r {
                 Ok(list) => per_seed.push(
                     list.into_iter()
                         .filter(|t| t.id != seed.id)
@@ -389,6 +479,7 @@ impl AutoplayEngine {
 
     async fn top(
         source: &dyn AutoplaySource,
+        budget: &mut Budget,
         window: &[&TrackSummary],
         fetch: u32,
     ) -> Vec<AutoplayPick> {
@@ -402,7 +493,13 @@ impl AutoplayEngine {
         }
         let mut per_artist = Vec::new();
         for (name, id) in artists {
-            match source.top_songs(name, id, fetch).await {
+            let Some(r) = budget
+                .call("top songs", source.top_songs(name, id, fetch))
+                .await
+            else {
+                break;
+            };
+            match r {
                 Ok(list) => per_artist.push(
                     list.into_iter()
                         .map(|t| AutoplayPick {
@@ -419,8 +516,18 @@ impl AutoplayEngine {
         interleave(per_artist)
     }
 
-    async fn random(source: &dyn AutoplaySource, fetch: u32) -> Vec<AutoplayPick> {
-        match source.random_songs(fetch).await {
+    async fn random(
+        source: &dyn AutoplaySource,
+        budget: &mut Budget,
+        fetch: u32,
+    ) -> Vec<AutoplayPick> {
+        let Some(r) = budget
+            .call("random songs", source.random_songs(fetch))
+            .await
+        else {
+            return Vec::new();
+        };
+        match r {
             Ok(list) => list
                 .into_iter()
                 .map(|t| AutoplayPick {
@@ -437,14 +544,25 @@ impl AutoplayEngine {
         }
     }
 
-    async fn saved_filter(&mut self, source: &dyn AutoplaySource, fetch: u32) -> Vec<AutoplayPick> {
+    async fn saved_filter(
+        &mut self,
+        source: &dyn AutoplaySource,
+        budget: &mut Budget,
+        fetch: u32,
+    ) -> Vec<AutoplayPick> {
         let Some(filter_id) = self.settings.filter_id.clone() else {
             return Vec::new();
         };
-        match source
-            .filter_tracks(&filter_id, fetch.saturating_mul(5))
+        let Some(r) = budget
+            .call(
+                "saved filter",
+                source.filter_tracks(&filter_id, fetch.saturating_mul(5)),
+            )
             .await
-        {
+        else {
+            return Vec::new();
+        };
+        match r {
             Ok(mut list) => {
                 list.shuffle(&mut self.rng);
                 list.truncate(fetch as usize);
@@ -584,6 +702,12 @@ mod tests {
         top: HashMap<String, Vec<TrackSummary>>,
         random: Vec<TrackSummary>,
         random_fails: bool,
+        /// Every call to these fails as if the server were unreachable.
+        unreachable: bool,
+        /// Every call to these never answers.
+        hangs: bool,
+        /// The sonic call for this seed never answers.
+        hangs_on: Option<String>,
         filter: HashMap<String, Vec<TrackSummary>>,
         calls: Mutex<Vec<String>>,
     }
@@ -596,6 +720,9 @@ mod tests {
         ) -> BoxFuture<'a, Result<Vec<ScoredTrack>, AutoplayError>> {
             Box::pin(async move {
                 self.calls.lock().push(format!("sonic:{track_id}:{count}"));
+                if self.hangs || self.hangs_on.as_deref() == Some(track_id) {
+                    futures::future::pending::<()>().await;
+                }
                 if self.sonic_unsupported {
                     return Err(AutoplayError::Unsupported);
                 }
@@ -609,6 +736,9 @@ mod tests {
         ) -> BoxFuture<'a, Result<Vec<TrackSummary>, AutoplayError>> {
             Box::pin(async move {
                 self.calls.lock().push(format!("similar:{track_id}"));
+                if self.unreachable {
+                    return Err(AutoplayError::Network("connection refused".into()));
+                }
                 Ok(self.similar.get(track_id).cloned().unwrap_or_default())
             })
         }
@@ -630,7 +760,7 @@ mod tests {
             Box::pin(async move {
                 self.calls.lock().push("random".into());
                 if self.random_fails {
-                    Err(AutoplayError::Network("down".into()))
+                    Err(AutoplayError::Server("down".into()))
                 } else {
                     Ok(self.random.clone())
                 }
@@ -675,7 +805,7 @@ mod tests {
             recent: vec![ts("seed1", "A")],
             ..Default::default()
         };
-        let picks = engine.next_batch(&fake, &seeds, 5).await;
+        let picks = engine.next_batch(&fake, &seeds, 5).await.picks;
         let ids: Vec<&str> = picks.iter().map(|p| p.track.id.as_str()).collect();
         assert_eq!(ids, vec!["hi", "mid"]); // sorted by score, below-threshold and self dropped
         assert_eq!(picks[0].provider, AutoplayProvider::SonicSimilarity);
@@ -725,7 +855,7 @@ mod tests {
             context: None,
             exclude: vec!["inqueue".into()],
         };
-        let picks = engine.next_batch(&fake, &seeds, 10).await;
+        let picks = engine.next_batch(&fake, &seeds, 10).await.picks;
         let ids: Vec<&str> = picks.iter().map(|p| p.track.id.as_str()).collect();
         assert_eq!(ids, vec!["n1", "o1", "shared", "n2"]);
         let calls = fake.calls.lock().clone();
@@ -734,7 +864,7 @@ mod tests {
         assert!(!calls.contains(&"sonic:old:20".to_string()));
         // Exclusion set now holds the picks; a second batch never repeats them.
         assert_eq!(engine.exclusion_ids(), vec!["n1", "o1", "shared", "n2"]);
-        let again = engine.next_batch(&fake, &seeds, 10).await;
+        let again = engine.next_batch(&fake, &seeds, 10).await.picks;
         assert!(again.is_empty());
     }
 
@@ -751,9 +881,9 @@ mod tests {
         settings.chain = vec![AutoplayProvider::Random];
         let mut engine = AutoplayEngine::new(settings, 7);
         let seeds = SeedInput::default();
-        let a = engine.next_batch(&fake, &seeds, 3).await;
+        let a = engine.next_batch(&fake, &seeds, 3).await.picks;
         assert_eq!(a.len(), 3);
-        let b = engine.next_batch(&fake, &seeds, 3).await;
+        let b = engine.next_batch(&fake, &seeds, 3).await.picks;
         assert_eq!(
             b.iter().map(|p| p.track.id.as_str()).collect::<Vec<_>>(),
             vec!["r3", "r4", "r5"]
@@ -761,7 +891,7 @@ mod tests {
         assert_eq!(engine.exclusion_ids(), vec!["r2", "r3", "r4", "r5"]);
         let mut fresh = AutoplayEngine::new(engine.settings().clone(), 7);
         fresh.restore_exclusion(engine.exclusion_ids());
-        let c = fresh.next_batch(&fake, &seeds, 1).await;
+        let c = fresh.next_batch(&fake, &seeds, 1).await.picks;
         assert_eq!(c[0].track.id, "r0");
         assert_eq!(c[0].reason, "Random pick");
     }
@@ -781,13 +911,16 @@ mod tests {
             exclude: vec![],
         };
         assert_eq!(
-            engine.next_batch(&fake, &seeds(None), 1).await[0].track.id,
+            engine.next_batch(&fake, &seeds(None), 1).await.picks[0]
+                .track
+                .id,
             "sonic1"
         );
         assert_eq!(
             engine
                 .next_batch(&fake, &seeds(Some(ContextClass::Album)), 1)
-                .await[0]
+                .await
+                .picks[0]
                 .track
                 .id,
             "sim1"
@@ -795,7 +928,8 @@ mod tests {
         assert_eq!(
             engine
                 .next_batch(&fake, &seeds(Some(ContextClass::Artist)), 1)
-                .await[0]
+                .await
+                .picks[0]
                 .track
                 .id,
             "top1"
@@ -811,7 +945,8 @@ mod tests {
         assert_eq!(
             engine
                 .next_batch(&fake, &seeds(Some(ContextClass::Album)), 1)
-                .await[0]
+                .await
+                .picks[0]
                 .track
                 .id,
             "sonic1"
@@ -841,7 +976,7 @@ mod tests {
             recent: vec![ts("s", "A")],
             ..Default::default()
         };
-        let picks = engine.next_batch(&fake, &seeds, 3).await;
+        let picks = engine.next_batch(&fake, &seeds, 3).await.picks;
         assert_eq!(picks.len(), 3);
         assert!(picks
             .iter()
@@ -855,7 +990,74 @@ mod tests {
             calls,
             vec!["sonic:s:10", "similar:s", "top:A", "random", "filter:f1"]
         );
-        assert!(engine.next_batch(&fake, &seeds, 0).await.is_empty());
+        assert!(engine.next_batch(&fake, &seeds, 0).await.picks.is_empty());
+    }
+
+    /// A server that can't be reached ends the chain at the first network
+    /// error, rather than at one timeout per seed per provider.
+    #[tokio::test]
+    async fn a_network_error_ends_the_chain() {
+        let fake = Fake {
+            sonic: [("s1".to_string(), vec![scored("x1", 0.9)])].into(),
+            unreachable: true,
+            ..Default::default()
+        };
+        let mut engine = AutoplayEngine::new(default_settings(), 1);
+        let seeds = SeedInput {
+            recent: vec![ts("s1", "A"), ts("s2", "B"), ts("s3", "C")],
+            ..Default::default()
+        };
+        let batch = engine.next_batch(&fake, &seeds, 5).await;
+        assert!(batch.unreachable);
+        // What came before the failure is kept.
+        let ids: Vec<&str> = batch.picks.iter().map(|p| p.track.id.as_str()).collect();
+        assert_eq!(ids, vec!["x1"]);
+        assert_eq!(
+            fake.calls.lock().clone(),
+            vec!["sonic:s1:10", "sonic:s2:10", "sonic:s3:10", "similar:s1"]
+        );
+    }
+
+    /// A server that never answers costs one batch deadline, not the HTTP
+    /// timeout of every call in the chain.
+    #[tokio::test(start_paused = true)]
+    async fn a_batch_stops_at_its_deadline() {
+        let fake = Fake {
+            hangs: true,
+            ..Default::default()
+        };
+        let mut engine = AutoplayEngine::new(default_settings(), 1);
+        let seeds = SeedInput {
+            recent: vec![ts("s1", "A"), ts("s2", "B")],
+            ..Default::default()
+        };
+        let started = tokio::time::Instant::now();
+        let batch = engine.next_batch(&fake, &seeds, 5).await;
+        assert_eq!(started.elapsed(), BATCH_DEADLINE);
+        assert!(batch.timed_out);
+        assert!(!batch.unreachable, "slow is not unreachable");
+        assert!(batch.picks.is_empty());
+        assert_eq!(fake.calls.lock().clone(), vec!["sonic:s1:10"]);
+    }
+
+    /// A slow server is not an unreachable one: the batch keeps what it
+    /// got before the deadline and says it ran out of time.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_batch_keeps_its_picks() {
+        let fake = Fake {
+            sonic: [("s1".to_string(), vec![scored("x1", 0.9)])].into(),
+            hangs_on: Some("s2".into()),
+            ..Default::default()
+        };
+        let mut engine = AutoplayEngine::new(default_settings(), 1);
+        let seeds = SeedInput {
+            recent: vec![ts("s1", "A"), ts("s2", "B")],
+            ..Default::default()
+        };
+        let batch = engine.next_batch(&fake, &seeds, 5).await;
+        assert!(batch.timed_out && !batch.unreachable);
+        let ids: Vec<&str> = batch.picks.iter().map(|p| p.track.id.as_str()).collect();
+        assert_eq!(ids, vec!["x1"]);
     }
 
     #[tokio::test]

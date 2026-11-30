@@ -95,7 +95,7 @@ export interface RowState {
 
 /**
  * The songs among [tracks] whose id is in [ids] (membership names songs by id alone), once each
- * and in [tracks]' order. Two songs that share an id on different accounts are both kept.
+ * and in [tracks]' order. Two songs that share an id on different sources are both kept.
  */
 export function refsWithIds(tracks: readonly TrackRef[], ids: readonly string[]): TrackRef[] {
   const wanted = new Set(ids);

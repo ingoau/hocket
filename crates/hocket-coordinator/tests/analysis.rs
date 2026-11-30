@@ -1,6 +1,6 @@
 //! AutoMix analysis records through the coordinator: real engines over real
 //! WebSockets learn from the Welcome that the store exists, upload and
-//! fetch records shared by every admitted identity using a server (keyed
+//! fetch records shared by every admitted account using a server (keyed
 //! by provider-aware fingerprint), uploads are validated and only preferred
 //! records replace stored ones; and the opt-in worker walks a fake library, downloads a
 //! synthesised WAV, analyses it and stores the record.
@@ -19,32 +19,20 @@ use hocket_core::api::{
     AnalysisProducer, AnalysisRecord, DeviceInfo, LoudnessCurve, Platform, SourceFingerprint,
 };
 use hocket_core::automix::ANALYSIS_VERSION;
+use hocket_core::connect::auth;
 use hocket_core::connect::engine::{Engine, EngineConfig, Input, Output};
 use hocket_core::connect::session_adapter::RealReducer;
 use hocket_core::connect::transport::{connect_first, Connection, PeerIds, WsTransport};
 use hocket_core::connect::wire::{AnalysisEntry, AnalysisKey, AnalysisWant, Msg, WireMessage};
-use hocket_core::identity::{CoordinatorPin, Identity};
+use hocket_core::connect::ConnectAuth;
 use hocket_core::subsonic::fake::FakeServer;
 use hocket_core::util::WallClock;
 
 use common::start;
 
-/// A device of a new identity admitted to `app` (the owner's, or invited by
-/// it), with the coordinator pinned.
-async fn admitted(app: &App, url: &str, device_id: &str) -> Identity {
-    let mut me = match app.identities().owner() {
-        None => common::owner(app, url, device_id).await,
-        Some(owner) => common::invited(app, url, &owner, device_id).await,
-    };
-    me.set_coordinator(
-        Some(CoordinatorPin {
-            url: url.into(),
-            keys: app.identities().keys(),
-            owner: false,
-        }),
-        1.0,
-    );
-    me
+/// A device of an account of its own, holding `app`'s join key.
+async fn admitted(app: &App, _url: &str, device_id: &str) -> common::Me {
+    common::keyed(app, &format!("ytm|{device_id}-account"), device_id)
 }
 
 fn fingerprint(id: &str) -> String {
@@ -77,11 +65,18 @@ struct Host {
 }
 
 impl Host {
-    fn new(identity: Identity, server: &str, ws_url: &str) -> Host {
-        let scope = identity.id.clone();
-        let id = identity.device_id.clone();
+    fn new(me: common::Me, server: &str, ws_url: &str) -> Host {
+        let scope = me.scope.clone();
+        let id = me.device_id.clone();
         let mut cfg = EngineConfig::new(device(&id), &scope);
-        cfg.identity = Some(Arc::new(parking_lot::Mutex::new(identity)));
+        let common::Login::Key(key) = &me.login else {
+            panic!("a join key holder")
+        };
+        cfg.auth = ConnectAuth {
+            lan_psk: None,
+            coordinator_psk: Some(auth::join_psk(key, &scope)),
+            login: None,
+        };
         cfg.coordinator_url = Some(ws_url.to_string());
         cfg.lan_enabled = false;
         let doc = hocket_core::session::new_document(&scope, format!("session-{id}"), 0.0);
@@ -100,12 +95,20 @@ impl Host {
     async fn handle(&mut self, input: Input) {
         let outs = self.engine.handle(input);
         for o in outs {
-            if let Output::Connect { candidates } = &o {
+            if let Output::Connect {
+                attempt_id,
+                candidates,
+            } = &o
+            {
                 let peer = self.ids.next("up");
                 if let Ok(c) = connect_first(&self.transport, peer.clone(), candidates).await {
                     let url = c.url.clone();
                     self.conn = Some(c);
-                    let outs = self.engine.handle(Input::Connected { peer, url });
+                    let outs = self.engine.handle(Input::Connected {
+                        attempt_id: *attempt_id,
+                        peer,
+                        url,
+                    });
                     for o in outs {
                         self.perform(&o);
                         self.outputs.push(o);
@@ -257,7 +260,7 @@ async fn records_are_shared_by_the_users_of_a_server_and_nobody_else() {
     args.data_dir = Some(dir.path().to_path_buf());
     let (app, url, _stop) = start(args).await;
 
-    // Three identities (alice owns the coordinator and invited the others).
+    // Three accounts, each holding the join key.
     let mut alice = Host::new(admitted(&app, &url, "alice-desk").await, s1, &url);
     let mut bob = Host::new(admitted(&app, &url, "bob-phone").await, s1, &url);
     let mut carol = Host::new(admitted(&app, &url, "carol-desk").await, s2, &url);
@@ -354,15 +357,14 @@ async fn an_unadmitted_socket_cannot_read_or_write_records() {
             1,
         )
         .unwrap();
-    // an identity it never admitted, and one that is admitted but whose
-    // device proves nothing
-    let stranger = Identity::create("intruder", "Intruder", 1.0);
+    // a device that never proves the key, in a room nobody is in and in
+    // one with a member
     let admitted = admitted(&app, &url, "a").await;
-    for id in [&stranger.id, &admitted.id] {
+    let _member = common::join(&url, &admitted).await;
+    for scope in ["ytm|intruder", admitted.scope.as_str()] {
         let challenge = WireMessage::new(Msg::Challenge {
             nonce: hocket_core::connect::auth::new_nonce(),
-            identity: Some(id.clone()),
-            heads: vec![],
+            scope: Some(scope.to_string()),
             eph: None,
         });
         let fetch = WireMessage::new(Msg::AnalysisFetch {

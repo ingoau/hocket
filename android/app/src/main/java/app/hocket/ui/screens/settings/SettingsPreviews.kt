@@ -1,5 +1,8 @@
 package app.hocket.ui.screens.settings
 
+import app.hocket.ui.nav.NavItem
+import app.hocket.ui.nav.NavItemIcon
+import app.hocket.ui.nav.barLabel
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -268,22 +271,23 @@ private fun NotificationButton(id: String, faded: Boolean) {
 
 /** The bottom bar as it will look: its places' icons, the first one picked, in a floating pill. */
 @Composable
-fun BottomBarPreview(items: List<Pair<ImageVector, String>>, modifier: Modifier = Modifier) {
+fun BottomBarPreview(items: List<NavItem>, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     Box(modifier.fillMaxWidth().clearAndSetSemantics { }, contentAlignment = Alignment.Center) {
         Row(
             Modifier.clip(CircleShape).background(scheme.surfaceContainerHighest).padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            items.forEachIndexed { i, (icon, label) ->
+            items.forEachIndexed { i, item ->
+                val label = item.barLabel()
                 if (i == 0) {
                     Row(Modifier.clip(CircleShape).background(scheme.secondaryContainer).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(icon, null, tint = scheme.onSecondaryContainer)
+                        NavItemIcon(item, true, tint = scheme.onSecondaryContainer)
                         Spacer(Modifier.width(8.dp))
                         Text(label, style = MaterialTheme.typography.labelLarge, color = scheme.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
-                    Box(Modifier.padding(10.dp)) { Icon(icon, null, tint = scheme.onSurfaceVariant) }
+                    Box(Modifier.padding(10.dp)) { NavItemIcon(item, false, tint = scheme.onSurfaceVariant) }
                 }
             }
         }
@@ -308,7 +312,6 @@ fun actionIdIcon(id: String): ImageVector = when (id) {
     ActionIds.PIN_TO_LIBRARY, ActionIds.PIN_SAVED_QUEUE -> HocketIcons.Filled.PushPin
     ActionIds.GO_TO_ALBUM -> HocketIcons.Filled.Album
     ActionIds.GO_TO_ARTIST -> HocketIcons.Filled.Person
-    ActionIds.SNOOZE, ActionIds.UNSNOOZE -> HocketIcons.Filled.Snooze
     ActionIds.REMOVE_FROM_QUEUE, ActionIds.REMOVE_FROM_PLAYLIST -> HocketIcons.Filled.PlaylistRemove
     ActionIds.RESTORE_SAVED_QUEUE -> HocketIcons.Filled.History
     ActionIds.SAVE_QUEUE_AS_PLAYLIST -> HocketIcons.Filled.Save

@@ -13,6 +13,7 @@
 mod actor;
 pub(crate) mod handlers;
 pub mod io;
+pub mod net_fetches;
 mod queries;
 mod state;
 pub mod stream_reader;
@@ -90,6 +91,13 @@ pub(crate) fn fanout_event(sinks: &[Arc<dyn EventSink>], event: Event) {
 pub enum Internal {
     /// The periodic tick (250 ms while hot, 1 s while idle; tests drive it explicitly).
     Tick,
+    /// A Navidrome LAN key derived off the loop (it takes ~0.3 s): the
+    /// scope and SHA-256 of the password it is for, and the key.
+    LanKeyDerived {
+        scope: String,
+        password_hash: [u8; 32],
+        psk: crate::connect::auth::Psk,
+    },
     /// A report from the playback backend.
     Backend(BackendReport),
     /// The settle window of a skip burst may have passed: load the item
@@ -105,6 +113,8 @@ pub enum Internal {
     /// (auth / network / server) and a message.
     /// A YouTube Music sign-in was checked: `(channel id, name, premium)`.
     YtmProbed {
+        /// Which sign-in it answers (`Actor::pending_ytm_sign_in`).
+        attempt: u64,
         cookies: Option<crate::api::Secret>,
         js_host: bool,
         result: Result<(String, String, bool), (ErrorKind, String)>,
@@ -131,11 +141,13 @@ pub enum Internal {
     },
     /// Connect I/O reports.
     Connected {
+        attempt_id: u64,
         peer: PeerId,
         url: String,
         tx: mpsc::UnboundedSender<WireMessage>,
     },
     ConnectFailed {
+        attempt_id: u64,
         error: String,
     },
     WireIn {
@@ -156,13 +168,14 @@ pub enum Internal {
         tx: mpsc::UnboundedSender<WireMessage>,
     },
     Discovery(DiscoveryEvent),
-    /// A pairing or coordinator exchange finished.
-    Exchange(crate::core::handlers::identity::ExchangeResult),
     /// The autoplay engine comes back from a fetch with its picks.
     Autoplay {
         engine: Box<AutoplayEngine>,
         picks: Vec<AutoplayPick>,
         generation: u32,
+        /// The server could not be reached: top the batch up from what
+        /// plays offline, seeded from these.
+        offline_top_up: Option<crate::autoplay::SeedInput>,
     },
     /// The server half of a two-batch search.
     ServerSearch {
@@ -179,6 +192,13 @@ pub enum Internal {
         announce: bool,
         /// Nothing found because a request failed (not "no lyrics").
         failed: bool,
+        /// A background refresh: announced only if it changed what is shown.
+        refresh: bool,
+        /// The answer is what was shown (a refresh) or cached (a forced
+        /// fetch).
+        same: bool,
+        /// Asked for (`FetchLyrics`): a failure is reported.
+        forced: bool,
         /// The fetch's generation (`Actor::lyrics_inflight`).
         generation: u64,
     },
@@ -188,6 +208,12 @@ pub enum Internal {
         server_id: ServerId,
         artist_id: ArtistId,
         changed: bool,
+    },
+    /// A background refresh of stale artist or album notes found them
+    /// changed.
+    ExternalInfoRefreshed {
+        server_id: ServerId,
+        id: String,
     },
     /// Artwork resolved through the image cache.
     Artwork {
@@ -233,9 +259,6 @@ pub enum Internal {
     /// Clear offline skip marks if online (posted when this device takes
     /// transport, so it never runs inside the lease reaction).
     ClearOfflineSkips,
-    /// Record other copies of queue items' songs on the document (posted
-    /// after a document change, so it never runs inside that reaction).
-    OfferAlternates,
     /// Decide AutoMix's order (`handlers::mix_order`). Posted, never run
     /// inside a document or lease reaction: its op must reach the room
     /// after the op that changed the document.
@@ -263,11 +286,36 @@ pub enum Internal {
     /// Test hook: hold this report grant as if the coordinator had sent it.
     #[cfg(any(feature = "sim", test))]
     ReportGrant(crate::reports::HeldGrant),
+    /// A query answered off the loop found no such album or artist in the
+    /// library: the catalogue may have it (`queries::ReadAnswer`).
+    CatalogueFallback {
+        id: String,
+        want: handlers::catalogue::CatalogueWant,
+        fallback: QueryResult,
+        reply: oneshot::Sender<QueryResult>,
+    },
+    /// The local saved list was put back on the mirror (rows changed).
+    LocalSavedApplied(Result<usize, String>),
+    /// A source's pins were reconciled with its finished sync, off the loop:
+    /// the fetch jobs to submit and whether any pin changed.
+    PinsReconciled {
+        source: String,
+        /// The account epoch it started in ([`crate::db::Db::account_epoch`]).
+        epoch: u64,
+        done: Result<(Vec<crate::jobs::JobSpec>, bool), String>,
+    },
     /// A spawned short task finished (bookkeeping for `settle`).
     TaskDone,
     /// Test barrier: answered once every message before it was handled, with
     /// whether anything is still in flight.
     Barrier(oneshot::Sender<bool>),
+    /// Test hook: hold the database writer for `ms` on another thread, as a
+    /// long write would; `held` is answered once it is held.
+    #[cfg(feature = "sim")]
+    HoldDbWriter {
+        ms: u64,
+        held: oneshot::Sender<()>,
+    },
     /// Test probe: the Connect engine's `SlowSync` flag (`None` without a
     /// session).
     #[cfg(feature = "sim")]
@@ -339,16 +387,16 @@ impl LateSink {
     }
 }
 
-/// A server the core is attached to from construction (tests): the fake
-/// server plus the metadata the platform would otherwise supply through
-/// `Command::AddAccount`.
-/// A server whose credentials are being verified before it is added.
+/// A server whose credentials are being verified before it is signed in to.
 pub(crate) struct PendingAccount {
     pub info: AccountInfo,
     pub client: Arc<crate::subsonic::Client>,
     pub password: crate::api::Secret,
 }
 
+/// A server the core is attached to from construction (tests): the fake
+/// server plus the metadata the platform would otherwise supply through
+/// `Command::SignIn`.
 pub(crate) struct PresetServer {
     pub api: Arc<dyn SubsonicApi>,
     pub url: String,
@@ -363,7 +411,7 @@ pub(crate) struct Deps {
     pub io: Arc<dyn ConnectIo>,
     pub storage: Arc<dyn StorageProbe>,
     pub lyrics_http: Option<Arc<dyn LyricsHttp>>,
-    pub servers: Vec<PresetServer>,
+    pub server: Option<PresetServer>,
     /// Session entropy seed for deterministic tests (`None` = OS random).
     pub seed: Option<u64>,
     /// Drive time from the tick only (no wall-clock ticker task).
@@ -374,9 +422,6 @@ pub(crate) struct Deps {
     pub ytm_http: Option<Arc<dyn crate::ytm::http::YtmHttp>>,
     /// The session reducer Connect applies ops with (`None` = this build's).
     pub reducer: Option<crate::connect::ReducerHandle>,
-    /// The identity a device without one starts with (tests: cores on one
-    /// network share one; `None` = a new one).
-    pub identity: Option<crate::identity::Identity>,
 }
 
 impl Deps {
@@ -387,13 +432,12 @@ impl Deps {
             io: Arc::new(RealIo::new(config)),
             storage: Arc::new(crate::downloads::UnknownStorage),
             lyrics_http: None,
-            servers: vec![],
+            server: None,
             seed: None,
             manual_tick: false,
             stream_upstream: None,
             ytm_http: None,
             reducer: None,
-            identity: None,
         }
     }
 }

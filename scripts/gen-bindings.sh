@@ -31,6 +31,9 @@ sed -i 's/data class List(val data: List</data class List(val data: kotlin.colle
 # variant's own name shadows inside the sealed class; qualify it.
 sed -i 's/data class ExternalInfo(val data: ExternalInfo?): QueryResult()/data class ExternalInfo(val data: app.hocket.core.api.ExternalInfo?): QueryResult()/' \
   "$ROOT/android/core/src/main/java/app/hocket/core/api/Generated.kt"
+# And `QueryResult::SignOutPreview` the `SignOutPreview` struct.
+sed -i 's/data class SignOutPreview(val data: SignOutPreview): QueryResult()/data class SignOutPreview(val data: app.hocket.core.api.SignOutPreview): QueryResult()/' \
+  "$ROOT/android/core/src/main/java/app/hocket/core/api/Generated.kt"
 
 # UniFFI Kotlin glue (from the compiled host cdylib; proc-macro metadata lives in the binary).
 cargo build -p hocket-android --features bindgen --quiet

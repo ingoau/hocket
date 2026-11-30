@@ -187,7 +187,6 @@ async fn playlist_edits_reach_the_other_device() {
 
     // A new playlist shows up once the server has given it an id.
     a.run(Command::CreatePlaylist {
-        account_id: a.server_id.clone(),
         name: "Road trip".into(),
         tracks: TrackRef::list(&a.server_id, ["t2", "t3"]),
     })

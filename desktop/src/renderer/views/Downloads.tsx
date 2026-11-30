@@ -15,7 +15,7 @@ import { EmptyState } from "../components/EmptyState";
 import { Icon } from "../components/Icon";
 import { TrackTable, usePagedTracks } from "../components/TrackTable";
 import { fmtBytes } from "../lib/format";
-import { downloadWait, waitLabel } from "../lib/jobs";
+import { waitLabel } from "../lib/jobs";
 import { AVAILABLE_OFFLINE_FILTER, AVAILABLE_OFFLINE_NODE } from "../lib/filters";
 import { AVAILABLE_OFFLINE_FILTER_ID } from "@shared/constants";
 
@@ -44,31 +44,28 @@ export function Downloads({ tab }: { tab?: string }) {
 /** Downloads as a table (what, how far along, size, files), with the device's storage beside it. */
 function Pins() {
   const pins = useApp((s) => s.pins);
-  const wait = useApp((s) => downloadWait(s.jobs));
   const navigate = useApp((s) => s.navigate);
   const openDialog = useApp((s) => s.openDialog);
   const fetched = useQuery(() => ({ type: "pins" }), "pins", [], { static: true });
   const list = pins.length ? pins : (fetched.data ?? []);
-  // A held download says what it waits for once, over the list: a pin doesn't say which job is
-  // its own, so an incomplete pin may be waiting or may have failed tracks to retry.
-  const waiting = wait && list.some((p) => p.downloadedCount < p.trackCount) ? wait : undefined;
   const remove = (p: (typeof list)[number]) => openDialog({ kind: "confirm", title: t("downloads.remove"), message: t("dialog.deleteDownload", { name: p.label }), confirmLabel: t("dialog.delete"), destructive: true, onConfirm: () => bridge().dispatch({ type: "unpin", data: { target: p.target } }) });
   const open = (p: (typeof list)[number]) => {
     if (p.target.type === "album") navigate({ view: "album", id: p.target.data.id });
     else if (p.target.type === "playlist") navigate({ view: "playlist", id: p.target.data.id });
   };
+  // Pinning again retries what failed (and resumes a paused download); the core keeps the pin's
+  // own transcoding.
+  const retry = (p: (typeof list)[number]) => bridge().dispatch({ type: "pin", data: { target: p.target, transcode: p.transcoded } });
   return (
     <div className="view-body downloads-body">
       <div className="downloads-main">
         {!list.length ? <EmptyState message={t("downloads.empty")} icon="download" action={<button type="button" className="btn" onClick={() => navigate({ view: "albums" })}>{t("nav.albums")}</button>} /> : (
           <section aria-labelledby="dl-count">
           <h2 className="dl-count" id="dl-count">{t(list.length === 1 ? "downloads.countOne" : "downloads.count", { count: list.length })}</h2>
-          {waiting ? <p className="small muted dl-waiting" data-testid="downloads-waiting"><Icon name={waiting === "offline" ? "offline" : "download"} size={16} />{t(waitLabel(waiting))}</p> : null}
           <table className="dl-table" data-testid="downloads-table">
             <thead><tr><th scope="col">{t("downloads.col.title")}</th><th scope="col">{t("downloads.col.downloaded")}</th><th scope="col" className="num">{t("downloads.col.size")}</th><th scope="col">{t("downloads.col.files")}</th><th scope="col"><span className="sr-only">{t("downloads.remove")}</span></th></tr></thead>
             <tbody>
               {list.map((p) => {
-                const done = p.downloadedCount >= p.trackCount;
                 return (
                   <tr key={JSON.stringify(p.target)} data-testid="pin-row">
                     <td>
@@ -81,8 +78,24 @@ function Pins() {
                       </div>
                     </td>
                     <td>
-                      {done ? <span className="dl-of">{t("downloads.of", { done: p.downloadedCount, total: p.trackCount })}</span> : (
-                        <div className="dl-progress"><span className="dl-of active">{t("downloads.of", { done: p.downloadedCount, total: p.trackCount })}</span><div className="dl-meter" role="progressbar" aria-label={p.label} aria-valuemin={0} aria-valuemax={p.trackCount} aria-valuenow={p.downloadedCount}><div style={{ width: `${(p.downloadedCount / Math.max(1, p.trackCount)) * 100}%` }} /></div></div>
+                      {p.state === "done" ? <span className="dl-of">{t("downloads.of", { done: p.downloadedCount, total: p.trackCount })}</span> : (
+                        <div className="dl-progress" data-state={p.state}>
+                          <span className={`dl-of ${p.state === "downloading" ? "active" : ""}`}>{t("downloads.of", { done: p.downloadedCount, total: p.trackCount })}</span>
+                          {p.state === "failed" ? null : <div className="dl-meter" role="progressbar" aria-label={p.label} aria-valuemin={0} aria-valuemax={p.trackCount} aria-valuenow={p.downloadedCount}><div style={{ width: `${(p.downloadedCount / Math.max(1, p.trackCount)) * 100}%` }} /></div>}
+                          {p.state === "waiting" && p.waiting ? <span className="small muted dl-waiting" data-testid="downloads-waiting"><Icon name={p.waiting === "offline" ? "offline" : "download"} size={16} />{t(waitLabel(p.waiting))}</span> : null}
+                          {p.state === "paused" ? (
+                            <span className="small muted dl-waiting" data-testid="downloads-paused">
+                              {t("downloads.paused")}
+                              <button type="button" className="btn sm text" onClick={() => retry(p)} aria-label={t("downloads.retryItem", { name: p.label })} data-testid="downloads-retry">{t("downloads.retry")}</button>
+                            </span>
+                          ) : null}
+                          {p.state === "failed" ? (
+                            <span className="small dl-failed" data-testid="downloads-failed">
+                              <Icon name="warn" size={16} />{p.failedCount === 1 ? t("downloads.failedOne") : t("downloads.failed", { count: p.failedCount })}
+                              <button type="button" className="btn sm text" onClick={() => retry(p)} aria-label={t("downloads.retryItem", { name: p.label })} data-testid="downloads-retry">{t("downloads.retry")}</button>
+                            </span>
+                          ) : null}
+                        </div>
                       )}
                     </td>
                     <td className="num">{fmtBytes(p.bytes)}</td>
@@ -143,7 +156,8 @@ function StorageCard() {
 }
 
 function AvailableOffline() {
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  // Where the account's track ids are valid (`ytm` for YouTube Music): what a context's `source` names.
+  const source = useApp((s) => s.account?.source ?? "");
   const playing = useApp((s) => s.nowPlaying?.track.id);
   const filter = useApp((s) => s.filters.find((f) => f.id === AVAILABLE_OFFLINE_FILTER_ID)) ?? AVAILABLE_OFFLINE_FILTER;
   const fetchPage = useCallback(async (offset: number, limit: number) => {
@@ -151,8 +165,8 @@ function AvailableOffline() {
     if (r.type !== "tracks") throw new Error("bad result");
     return { items: r.data.items, total: r.data.total };
   }, [filter.sort, filter.descending]);
-  const { rows, total, onNeedRange } = usePagedTracks(fetchPage, [serverId, "offline", filter.sort, filter.descending], TRACKS_DEPS);
-  const play = (startIndex: number) => bridge().dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "filter", data: { filter } }, label: t("downloads.tab.offline"), sort: filter.sort, tracks: [] }, startIndex, shuffle: false, saveOutgoing: true } } });
+  const { rows, total, onNeedRange } = usePagedTracks(fetchPage, [source, "offline", filter.sort, filter.descending], TRACKS_DEPS);
+  const play = (startIndex: number) => bridge().dispatch({ type: "playContext", data: { args: { context: { source, kind: { type: "filter", data: { filter } }, label: t("downloads.tab.offline"), sort: filter.sort, tracks: [] }, startIndex, shuffle: false, saveOutgoing: true } } });
   return (
     <div className="view-body no-pad" style={{ display: "flex", flexDirection: "column", overflow: "hidden" }} data-testid="available-offline">
       <div className="row offline-head">

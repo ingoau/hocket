@@ -20,7 +20,7 @@ const RECENT_ALBUMS = 60;
  * statistics), then Recently added as a grid. What's pinned lives in the sidebar, under the Library.
  */
 export function Library() {
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  const serverId = useApp((s) => s.account?.id ?? "");
   const navigate = useApp((s) => s.navigate);
   const recent = useQuery(() => ({ type: "albums", data: { server_id: "", artist_id: undefined, genre: undefined, sort: "dateAdded", descending: true, page: { offset: 0, limit: RECENT_ALBUMS } } }), "albums", [serverId]);
   // The Albums tile shows the covers of the three most played albums (this month, else this year).
@@ -66,7 +66,6 @@ export function Library() {
           {link("cached", t("downloads.tab.offline"), () => navigate({ view: "downloads", param: "offline" }), "library-offline", "pill")}
           {link("download", t("nav.downloads"), () => navigate({ view: "downloads" }), "library-downloads", "circle")}
           {link("stats", t("library.statistics"), () => navigate({ view: "stats" }), "library-stats", "squircle")}
-          {link("sleep", t("snooze.title"), () => navigate({ view: "snoozed" }), "library-snoozed", "pill")}
         </nav>
         <div className="lib-recent-head">
           <h2 className="section-heading">{t("library.recentlyAdded")}</h2>

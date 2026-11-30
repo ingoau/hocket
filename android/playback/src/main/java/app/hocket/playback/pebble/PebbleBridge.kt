@@ -15,7 +15,6 @@ import app.hocket.core.api.CommandAddToQueueInner
 import app.hocket.core.api.CommandPlayLaterInner
 import app.hocket.core.api.CommandPlayNextInner
 import app.hocket.core.api.CommandRestoreSavedQueueInner
-import app.hocket.core.api.CommandSnoozeInner
 import app.hocket.core.api.CommandStashAddInner
 import app.hocket.core.api.DeviceInfo
 import app.hocket.core.api.Event
@@ -39,7 +38,6 @@ import app.hocket.core.api.RepeatMode
 import app.hocket.core.api.ResumeOffer
 import app.hocket.core.api.SearchResults
 import app.hocket.core.api.Snapshot
-import app.hocket.core.api.SnoozeFor
 import app.hocket.core.api.SortOrder
 import app.hocket.core.api.TrackRef
 import app.hocket.core.api.TrackSummary
@@ -120,14 +118,8 @@ class PebbleBridge(
         private const val CAST_WAIT_MS = 2_000L
         /** How long Play on keeps an active Cast scan up after the watch asked for the list. */
         private const val CAST_SCAN_MS = 15_000L
-        /** Snooze rows, as the phone's song menu offers them. */
-        internal val SNOOZE = listOf(
-            "day" to SnoozeFor.Day, "threeDays" to SnoozeFor.ThreeDays, "week" to SnoozeFor.Week,
-            "month" to SnoozeFor.Month, "indefinite" to SnoozeFor.Indefinite,
-        )
         /** The core's built-in "Available offline" rule (the app's `availableOfflineFilter`). */
         private val AVAILABLE_OFFLINE = FilterNode.All(listOf(FilterNode.Rule(FilterRule(FilterField.AvailableOffline, FilterOp.IsTrue, FilterValue.Bool(true)))))
-        private val SNOOZE_LABEL = mapOf("day" to "1 day", "threeDays" to "3 days", "week" to "1 week", "month" to "1 month", "indefinite" to "Indefinitely")
     }
 
     private val senderLazy = lazy { DefaultPebbleSender(context) }
@@ -145,11 +137,11 @@ class PebbleBridge(
     private var clockOffsetMs = 0.0
     private var queue: QueueView? = null
     private var devices: List<DeviceInfo> = emptyList()
-    private var accounts: List<AccountInfo> = emptyList()
+    private var account: AccountInfo? = null
     private var network: NetworkState? = null
     /** The device holding the transport lease, and this one: offline, only songs played here are refused. */
     private var leaseOwner: String? = null
-    private var selfDeviceId = ""
+    private val selfDeviceId: String get() = devices.firstOrNull { it.isSelf }?.id.orEmpty()
     /** Queue entries sent to the watch by row id, so a row past the core's window still acts. */
     private val servedQueue = object : LinkedHashMap<String, QueueEntry>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, QueueEntry>?) = size > SERVED_QUEUE_MAX
@@ -158,7 +150,7 @@ class PebbleBridge(
     private val longTrackRows = object : LinkedHashMap<String, TrackRef>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TrackRef>?) = size > SERVED_QUEUE_MAX
     }
-    /** Sources seen in rows sent to the watch, besides the accounts': a track row's tag maps back to one. */
+    /** Sources seen in rows sent to the watch, besides the account's: a track row's tag maps back to one. */
     private val seenSources = HashSet<String>()
     private var castScanJob: Job? = null
     private var resumeOffer: ResumeOffer? = null
@@ -184,9 +176,8 @@ class PebbleBridge(
             is Event.QueueChanged -> { queue = event.data.queue; nowDirty = true; pushNowSoon() }
             is Event.DevicesChanged -> devices = event.data.devices
             is Event.TransportChanged -> { volumeKnown = event.data.transport.volumeDevice != null; leaseOwner = event.data.transport.lease.owner }
-            is Event.AccountsChanged -> accounts = event.data.accounts
+            is Event.AccountChanged -> account = event.data.account
             is Event.NetworkChanged -> network = event.data.network
-            is Event.IdentityChanged -> selfDeviceId = event.data.identity.deviceId
             is Event.ResumeOfferChanged -> { resumeOffer = event.data.offer; nowDirty = true; pushNowSoon() }
             is Event.ConnectionChanged -> clockOffsetMs = event.data.state.clockOffsetMs
             is Event.SettingChanged -> {
@@ -207,9 +198,8 @@ class PebbleBridge(
         resumeOffer = snapshot.resumeOffer
         volumeKnown = snapshot.transport.volumeDevice != null
         leaseOwner = snapshot.transport.lease.owner
-        accounts = snapshot.accounts
+        account = snapshot.account
         network = snapshot.network
-        selfDeviceId = snapshot.identity.deviceId
         snapshot.settings.forEach { settings[it.key] = it.value }
         settingsLoaded = true
         if (open) scope.launch { sendSettings() }
@@ -479,8 +469,7 @@ class PebbleBridge(
             "queue" -> queueEntry(item)?.let { dispatch(Commands.jumpToQueueItem(it.item.key)) }
             "devices" -> playOn(item)
             "queues" -> savedQueueId(item)?.let { dispatch(Command.RestoreSavedQueue(CommandRestoreSavedQueueInner(it))) }
-            "snooze" -> snooze(item)
-            // Each list names its own account: an album, playlist or artist is played from the one it is in.
+            // Each list names its item's source: an album, playlist or artist is played from its own `serverId`.
             "album" -> album(id)?.let { a -> playIn(Commands.albumContext(a.serverId, a.id, a.name), item) }
             "playlist" -> playlist(id)?.let { p -> playIn(Commands.playlistContext(p.serverId, p.id, p.name), item) }
             "artist" -> artist(id)?.let { a -> playIn(Commands.artistContext(a.serverId, a.id, a.name), item) }
@@ -516,14 +505,14 @@ class PebbleBridge(
         if (!item.startsWith("track:")) return null
         longTrackRows[item]?.let { return it }
         val (tag, id) = PebbleProtocol.parseTrackRow(item) ?: return null
-        val source = PebbleProtocol.trackRowSource(tag, accounts.map { it.source } + seenSources) ?: return null
+        val source = PebbleProtocol.trackRowSource(tag, listOfNotNull(account?.source) + seenSources) ?: return null
         return TrackRef(source, id)
     }
 
-    /** A pinned download's song: pins name the id only, so the first account's, as the phone's pins do. */
-    private fun defaultSource(): String = accounts.firstOrNull()?.source ?: serverId().orEmpty()
+    /** A pinned download's song: pins name the id only, so the account's, as the phone's pins do. */
+    private fun defaultSource(): String = account?.source ?: serverId().orEmpty()
 
-    /** The songs a held row stands for (Play next / Add to queue), each in its own account. */
+    /** The songs a held row stands for (Play next / Add to queue), each from its own source. */
     private suspend fun trackRefs(rawPath: String, item: String): List<TrackRef> {
         if (item.startsWith("track:")) return listOfNotNull(trackRef(item))
         if (item.startsWith("album:")) return albumTracks(item.removePrefix("album:")).map { TrackRef(it.serverId, it.id) }
@@ -538,7 +527,7 @@ class PebbleBridge(
         }
     }
 
-    /** Every track of a playlist, page by page (a Mixed playlist's come from several accounts). */
+    /** Every track of a playlist, page by page. */
     private suspend fun playlistTrackRefs(id: String): List<TrackRef> {
         val refs = mutableListOf<TrackRef>()
         while (true) {
@@ -548,15 +537,6 @@ class PebbleBridge(
             if (refs.size.toUInt() >= page.total) break
         }
         return refs
-    }
-
-    /** Snooze the playing song for one of [SNOOZE]'s spans, as the phone's song menu does. */
-    private suspend fun snooze(item: String) {
-        val m = session?.metadata
-        val ref = m?.trackId?.let { TrackRef(m.source.orEmpty(), it) } ?: return notice("Nothing playing")
-        val span = SNOOZE.firstOrNull { "snooze:${it.first}" == item } ?: return
-        dispatch(Command.Snooze(CommandSnoozeInner(listOf(ref), span.second)))
-        notice(if (span.second == SnoozeFor.Indefinite) "Snoozed" else "Snoozed for ${SNOOZE_LABEL[span.first]}")
     }
 
     /**
@@ -583,10 +563,6 @@ class PebbleBridge(
     private suspend fun savedQueueId(item: String): String? {
         val queues = (query(app.hocket.core.api.Query.SavedQueues) as? QueryResult.SavedQueues)?.data.orEmpty()
         return queues.firstOrNull { PebbleProtocol.fitRowId("sq:", it.id) == item }?.id
-    }
-
-    private suspend fun notice(text: String) {
-        send(mapOf(Key.TYPE to u8(Type.NOTICE), Key.NOTICE to str(text)))
     }
 
     // -- lists ---------------------------------------------------------------------------------------
@@ -621,7 +597,6 @@ class PebbleBridge(
             "queue" -> queuePage(offset)
             "lyrics" -> whole(lyricsRows())
             "devices" -> whole(deviceRows())
-            "snooze" -> whole(SNOOZE.map { (key, _) -> Row("snooze:$key", SNOOZE_LABEL.getValue(key)) })
             "library" -> whole(librarySections().map { section ->
                 if (section == "search") Row("search", "Search", flags = RowFlag.SEARCH) else Row(section, sectionTitle(section), flags = RowFlag.BROWSABLE)
             })

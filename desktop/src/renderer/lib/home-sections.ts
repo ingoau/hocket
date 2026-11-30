@@ -4,7 +4,7 @@
 // always comes first: it can be switched off but never moved.
 //
 // Beside the built-in sections, Home lists the shelves the core supplies (`Query::HomeShelves`:
-// each account's Recently added, Most played and Recently played, and Hocket's Continue
+// the account's Recently added, Most played and Recently played, and Hocket's Continue
 // listening), as sections named `shelf:<shelf id>`. They order and hide like the rest.
 import type { Album } from "@core/api";
 import { SK } from "@shared/settings-keys";
@@ -75,7 +75,7 @@ export function sectionDef(id: string): HomeSectionDef | undefined {
 /** The built-in sections' defaults. */
 export const DEFAULT_SECTIONS: readonly SectionPref[] = HOME_SECTIONS.map((s) => ({ id: s.id, on: s.defaultOn, style: s.defaultStyle }));
 
-/** The default list with the shelves: Continue listening after Spotlight, the accounts' shelves after the sections that are on. */
+/** The default list with the shelves: Continue listening after Spotlight, the account's shelves after the sections that are on. */
 export function defaultSections(): SectionPref[] {
   const pref = (d: HomeSectionDef): SectionPref => ({ id: d.id, on: d.defaultOn, style: d.defaultStyle });
   const shelfDefs = shelves.map((s) => sectionDef(shelfSectionId(s.id))).filter((d): d is HomeSectionDef => !!d);

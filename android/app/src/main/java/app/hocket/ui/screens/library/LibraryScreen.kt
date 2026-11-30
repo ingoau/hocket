@@ -1,8 +1,6 @@
 package app.hocket.ui.screens.library
 
 import app.hocket.ui.components.FastScrollbar
-import app.hocket.ui.components.SourceChips
-import app.hocket.ui.components.rememberLibrarySource
 import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.nav.ScrollToTopOnReselect
 import androidx.compose.foundation.layout.Box
@@ -367,7 +365,7 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
             if (generation < 0) return@produceState
             // One batch lookup, back in pin order.
             val ids = pinnedIds.take(PINNED_LIMIT)
-            val source = client.server.value?.id.orEmpty()
+            val source = client.account.value?.id.orEmpty()
             val refs = LibraryPins.parse(client.settings.value[app.hocket.core.SettingKeys.LIBRARY_PINS]?.value)
                 .filter { it.pinKind == PinKind.Track && it.id in ids }.map { it.trackRef(source) }
             val byId = (client.query(Queries.tracksByIds(refs)) as? QueryResult.TrackList)?.data.orEmpty().associateBy { it.id }
@@ -489,7 +487,7 @@ enum class LibraryList(@StringRes val title: Int) {
 @Composable
 fun LibraryListScreen(nav: NavHostController, list: LibraryList) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val serverId = server?.id ?: return
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     val (sort, setSort) = rememberListSort(list)
@@ -506,7 +504,14 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList) {
     }
     // A bottom-bar place of its own is top level; opened from the Library, it has a way back.
     val barItems = app.hocket.ui.nav.LocalShellNavigator.current?.items.orEmpty()
-    val fromLibrary = barItems.none { it.name == list.name }
+    val own = when (list) {
+        LibraryList.Albums -> NavItem.Albums
+        LibraryList.Artists -> NavItem.Artists
+        LibraryList.Playlists -> NavItem.Playlists
+        LibraryList.Songs -> NavItem.Songs
+        LibraryList.Genres -> NavItem.Genres
+    }
+    val fromLibrary = own !in barItems
     // Songs play where they are tapped: that list has nothing to show beside it.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val twoPane = list != LibraryList.Songs && maxWidth >= TwoPaneMinWidth
@@ -530,8 +535,6 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList) {
                 if (!twoPane && target != null) { paneTarget = null; push(target) }
             }
         }
-        val accounts by client.accounts.collectAsStateWithLifecycle()
-        val hasSourceChips = app.hocket.ui.components.SourceFilter.options(accounts, mixed = list == LibraryList.Playlists).isNotEmpty()
         Row(Modifier.fillMaxSize()) {
             Scaffold(
                 modifier = (if (twoPane) Modifier.width(ListPaneWidth).fillMaxHeight() else Modifier.fillMaxSize()).nestedScroll(scroll.nestedScrollConnection).testTag("libraryList.${list.name.lowercase()}"),
@@ -540,16 +543,13 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList) {
                         title = { Text(stringResource(list.title), style = app.hocket.ui.brand.brandTitleStyle(), maxLines = 1, modifier = Modifier.semantics { heading() }) },
                         navigationIcon = { if (fromLibrary) IconButton(onClick = { nav.popBackStack() }) { Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
                         actions = { AccountButton() },
-                        // No subtitle slot without chips to show (one account): an empty one still takes its
-                        // height and drops the title below where the other pages have it.
-                        subtitle = if (list == LibraryList.Genres || !hasSourceChips) null else ({ SourceChips(mixed = list == LibraryList.Playlists) }),
                         scrollBehavior = scroll,
                     ) }
                 },
             ) { padding ->
                 val top = padding.calculateTopPadding()
-                // The source chip's account ("" for all of them, the unified library).
-                val source = rememberLibrarySource(mixed = list == LibraryList.Playlists)
+                // No source filter ("").
+                val source = ""
                 Box(Modifier.fillMaxSize()) {
                     ShimmerHost {
                         when (list) {

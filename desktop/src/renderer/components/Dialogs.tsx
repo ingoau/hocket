@@ -1,4 +1,4 @@
-// Modal dialogs: prompt, confirm, add-to-playlist, sleep timer, snooze until, Connect picker, track info, Save to Coordinator.
+// Modal dialogs: prompt, confirm, add-to-playlist, sleep timer, Connect picker, track info, Save to Coordinator, sign in again.
 import { useEffect, useRef, useState } from "react";
 import type { Album, DeviceInfo, TrackRef } from "@core/api";
 import { t } from "@shared/strings";
@@ -8,13 +8,12 @@ import { bridge } from "../core/bridge";
 import { fmtDate, fmtDuration, fmtRelative, fmtTime } from "../lib/format";
 import { Artwork } from "./Artwork";
 import { Icon } from "./Icon";
-import { MIXED_SOURCE } from "../lib/sources";
 import { deviceIcon } from "./ConnectPill";
 import { Slider } from "./controls";
 import { useVolumeControl } from "../lib/volume";
 import { SongInfo } from "./SongInfo";
 import { ReportDialog } from "./ReportDialog";
-import { PairDeviceDialog, RemoveDeviceDialog } from "./PairDeviceDialog";
+import { SignInAgainDialog } from "./SignInAgain";
 import { trapTab, useReturnFocus } from "../lib/focus";
 import { usePresence } from "../lib/presence";
 
@@ -55,13 +54,11 @@ export function Dialogs() {
         {dialog.kind === "newPlaylist" ? <NewPlaylist tracks={dialog.tracks} initial={dialog.initial} /> : null}
         {dialog.kind === "confirm" ? <Confirm {...dialog} /> : null}
         {dialog.kind === "sleepTimer" ? <SleepTimerDialog /> : null}
-        {dialog.kind === "snoozeUntil" ? <SnoozeUntilDialog tracks={dialog.tracks} /> : null}
         {dialog.kind === "connect" ? <ConnectDialog /> : null}
         {dialog.kind === "trackInfo" ? <SongInfo track={dialog.track} /> : null}
         {dialog.kind === "albumInfo" ? <AlbumInfo albumId={dialog.albumId} /> : null}
         {dialog.kind === "report" ? <ReportDialog allDevices={dialog.allDevices} /> : null}
-        {dialog.kind === "pairDevice" ? <PairDeviceDialog /> : null}
-        {dialog.kind === "removeDevice" ? <RemoveDeviceDialog deviceId={dialog.deviceId} name={dialog.name} self={dialog.self} /> : null}
+        {dialog.kind === "signInAgain" ? <SignInAgainDialog /> : null}
       </div>
     </div>
   );
@@ -93,15 +90,12 @@ function Prompt({ title, label, initial, confirmLabel, onConfirm }: { title: str
 
 function NewPlaylist({ tracks, initial }: { tracks: TrackRef[]; initial?: string }) {
   const close = useApp((s) => s.closeDialog);
-  const accounts = useApp((s) => s.accounts);
+  const signedIn = useApp((s) => !!s.account);
   const [value, setValue] = useState(initial ?? "");
-  // The songs' own account when they share one, else the first account.
-  const sources = [...new Set(tracks.map((r) => r.source))];
-  const [account, setAccount] = useState(sources.length === 1 && accounts.some((a) => a.id === sources[0]) ? sources[0]! : sources.length > 1 ? MIXED_SOURCE : (accounts[0]?.id ?? ""));
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!value.trim() || !account) return;
-    bridge().dispatch({ type: "createPlaylist", data: { account_id: account, name: value.trim(), tracks } });
+    if (!value.trim() || !signedIn) return;
+    bridge().dispatch({ type: "createPlaylist", data: { name: value.trim(), tracks } });
     close();
   };
   return (
@@ -111,15 +105,6 @@ function NewPlaylist({ tracks, initial }: { tracks: TrackRef[]; initial?: string
         {t("dialog.playlistName")}
         <input className="input" value={value} onChange={(e) => setValue(e.target.value)} data-testid="prompt-input" />
       </label>
-      {accounts.length > 1 ? (
-        <label>
-          {t("dialog.playlistOn")}
-          <select className="input" value={account} onChange={(e) => setAccount(e.target.value)} data-testid="new-playlist-account">
-            {accounts.map((a) => <option key={a.id} value={a.id}>{a.name || a.url}</option>)}
-            <option value={MIXED_SOURCE}>{t("dialog.playlistMixed")}</option>
-          </select>
-        </label>
-      ) : null}
       <div className="buttons">
         <button type="button" className="btn" onClick={close}>{t("dialog.cancel")}</button>
         <button type="submit" className="btn primary" disabled={!value.trim()}>{t("dialog.ok")}</button>
@@ -164,44 +149,6 @@ function SleepTimerDialog() {
         <button type="button" className="btn" onClick={close}>{t("dialog.cancel")}</button>
       </div>
     </>
-  );
-}
-
-/** `<input type="datetime-local">`'s value for a moment, in local time. */
-export function localDateTimeValue(ms: number): string {
-  const d = new Date(ms);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-/** Snooze songs until a date and time, a week from now to start. */
-function SnoozeUntilDialog({ tracks }: { tracks: TrackRef[] }) {
-  const close = useApp((s) => s.closeDialog);
-  const [value, setValue] = useState(() => localDateTimeValue(Date.now() + 7 * 24 * 3600_000));
-  // A datetime-local value with no zone parses as local time.
-  const until = value ? new Date(value).getTime() : NaN;
-  const valid = Number.isFinite(until) && until > Date.now();
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!valid) return;
-    bridge().dispatch({ type: "snoozeUntil", data: { tracks, until } });
-    close();
-  };
-  return (
-    <form onSubmit={submit}>
-      <h2 className="dialog-title" id="dialog-title">{t("snooze.customTitle")}</h2>
-      <div className="dialog-field">
-        <label>
-          {t("snooze.customLabel")}
-          <input className="input" type="datetime-local" value={value} min={localDateTimeValue(Date.now())} onChange={(e) => setValue(e.target.value)} aria-invalid={!!value && !valid} data-testid="snooze-until-input" data-autofocus />
-        </label>
-        {value && !valid ? <div className="dialog-field-error" role="alert">{t("snooze.customPast")}</div> : null}
-      </div>
-      <div className="buttons">
-        <button type="button" className="btn" onClick={close}>{t("dialog.cancel")}</button>
-        <button type="submit" className="btn primary" disabled={!valid} data-testid="snooze-until-ok">{t("action.snooze")}</button>
-      </div>
-    </form>
   );
 }
 

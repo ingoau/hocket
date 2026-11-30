@@ -1,6 +1,6 @@
 //! Streams a remote renderer fetches itself from a provider that resolves
-//! them over the network (YouTube Music on a Cast device: `docs/providers.md`,
-//! Phase 5).
+//! them over the network (YouTube Music on a Cast device: `docs/providers.md`
+//! → *Cast for YouTube Music*).
 //!
 //! The receiver gets the direct googlevideo URL. Fetching one takes a
 //! network round trip, so the actor never blocks on it: a load or a

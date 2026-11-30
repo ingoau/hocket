@@ -219,11 +219,6 @@ pub enum QueueOp {
     /// failures ([`QueueOp::SkipUnavailable`]) stay marked. Local only, like
     /// [`QueueOp::SkipOffline`].
     ClearOfflineSkips,
-    /// Other copies of entries' songs (`QueueItem::alts`), from a device that
-    /// knows their dedup groups. Local only, like [`QueueOp::SkipOffline`].
-    SetAlternates {
-        alts: Vec<(QueueKey, Vec<TrackRef>)>,
-    },
     AppendAutoplay {
         items: Vec<AutoplayItem>,
     },
@@ -1038,14 +1033,6 @@ impl Reducer<'_, '_> {
                 set_offline_skipped(self.doc, &BTreeSet::new());
                 Ok(())
             }
-            QueueOp::SetAlternates { alts } => {
-                for (key, refs) in alts {
-                    if let Some(item) = self.q.list.iter_mut().find(|i| i.key == key) {
-                        item.alts = refs;
-                    }
-                }
-                Ok(())
-            }
             QueueOp::AppendAutoplay { items } => {
                 let at = self.q.len();
                 let count = items.len();
@@ -1064,7 +1051,6 @@ impl Reducer<'_, '_> {
                         added: false,
                         queued: false,
                         ordinal: 0,
-                        alts: vec![],
                     });
                 }
                 self.q.ordinals_at_end(at, count);
@@ -1174,7 +1160,6 @@ impl Reducer<'_, '_> {
             added,
             queued: false,
             ordinal: 0,
-            alts: vec![],
         }
     }
 

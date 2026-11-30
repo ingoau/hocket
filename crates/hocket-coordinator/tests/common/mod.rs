@@ -1,6 +1,6 @@
-//! Shared by the coordinator's integration tests: a served app, identities
-//! that claimed it or were invited, and devices that join their identity's
-//! room through the real handshake.
+//! Shared by the coordinator's integration tests: a served app and devices
+//! that join their account's room through the real handshake, with the
+//! coordinator's join key or a Navidrome login.
 
 #![allow(dead_code)]
 
@@ -13,9 +13,9 @@ use tokio_tungstenite::tungstenite::Message;
 use hocket_coordinator::{serve, App, Args};
 use hocket_core::api::{DeviceInfo, Platform};
 use hocket_core::connect::auth::{self, Role};
+use hocket_core::connect::auth::{JoinKey, COORDINATOR_ID};
 use hocket_core::connect::diagnostics::HELLO_FLAG;
 use hocket_core::connect::wire::{Msg, WireMessage, PROTOCOL, PROTOCOL_MIN};
-use hocket_core::identity::{testing, Identity, COORDINATOR_ID};
 
 pub type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -94,67 +94,85 @@ pub async fn until(ws: &mut Ws, stop: impl Fn(&Msg) -> bool) -> Vec<Msg> {
     got
 }
 
-/// A new identity (first device `device_id`) that claims the coordinator.
-pub async fn owner(app: &App, url: &str, device_id: &str) -> Identity {
-    let me = Identity::create(device_id, device_id, 1.0);
-    let claim = app.identities().issue_claim(app.now_ms(), 60_000).unwrap();
-    let got = exchange(
-        url,
-        vec![frame(Msg::CoordClaim {
-            code: claim.code,
-            sync: Box::new(me.sync()),
-        })],
-    )
-    .await;
-    assert!(
-        matches!(got.first(), Some(Msg::CoordAdmitted { owner: true, .. })),
-        "{got:?}"
-    );
-    me
+/// How a test device proves itself.
+#[derive(Debug, Clone)]
+pub enum Login {
+    /// It holds this join key (the coordinator's, or a wrong one).
+    Key(JoinKey),
+    /// A Navidrome login: the coordinator pings `--navidrome-url` with it.
+    Password { username: String, password: String },
 }
 
-/// A new identity admitted through an invite of `owner_identity`.
-pub async fn invited(app: &App, url: &str, owner_identity: &str, device_id: &str) -> Identity {
-    let me = Identity::create(device_id, device_id, 1.0);
-    let code = app
-        .identities()
-        .create_invite(owner_identity, app.now_ms())
+/// A test device: its account's room, its id and how it proves itself.
+#[derive(Debug, Clone)]
+pub struct Me {
+    pub scope: String,
+    pub device_id: String,
+    pub login: Login,
+}
+
+impl Me {
+    /// Another device of the same account.
+    pub fn device(&self, device_id: &str) -> Me {
+        Me {
+            device_id: device_id.into(),
+            ..self.clone()
+        }
+    }
+}
+
+/// A device holding `app`'s join key, in the room `scope`.
+pub fn keyed(app: &App, scope: &str, device_id: &str) -> Me {
+    Me {
+        scope: scope.into(),
+        device_id: device_id.into(),
+        login: Login::Key(app.join_key().clone()),
+    }
+}
+
+/// A device with a Navidrome login of `server` (the `--navidrome-url`).
+pub fn login(server: &str, username: &str, password: &str, device_id: &str) -> Me {
+    Me {
+        scope: hocket_core::connect::wire::scope_key(server, username),
+        device_id: device_id.into(),
+        login: Login::Password {
+            username: username.into(),
+            password: password.into(),
+        },
+    }
+}
+
+/// The handshake as `me`; `Ok` once welcomed, else what the coordinator
+/// said. A key holder checks the coordinator's proof.
+pub async fn try_join(url: &str, me: &Me, answers: bool) -> Result<Ws, Vec<Msg>> {
+    let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    try_join_on(ws, me, answers).await
+}
+
+/// A socket to the coordinator at `url` (`ws://127.0.0.1:…`) from the
+/// loopback address `from` (any of 127.0.0.0/8): another client address.
+pub async fn connect_from(url: &str, from: [u8; 4]) -> Ws {
+    let host = url
+        .strip_prefix("ws://")
+        .and_then(|r| r.split('/').next())
         .unwrap();
-    let got = exchange(
-        url,
-        vec![frame(Msg::CoordRedeem {
-            code,
-            sync: Box::new(me.sync()),
-        })],
-    )
-    .await;
-    assert!(
-        matches!(got.first(), Some(Msg::CoordAdmitted { owner: false, .. })),
-        "{got:?}"
-    );
-    me
+    let addr: std::net::SocketAddr = host.parse().unwrap();
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(std::net::SocketAddr::from((from, 0))).unwrap();
+    let stream = socket.connect(addr).await.unwrap();
+    let (ws, _) =
+        tokio_tungstenite::client_async(url, tokio_tungstenite::MaybeTlsStream::Plain(stream))
+            .await
+            .unwrap();
+    ws
 }
 
-/// Another device paired into `identity` (the coordinator learns of it
-/// from the device's own proof).
-pub fn pair(identity: &mut Identity, device_id: &str) -> Identity {
-    testing::pair(identity, device_id, 2.0)
-}
-
-/// The handshake as a device of `me`; `Ok` once welcomed, else what the
-/// coordinator said.
-pub async fn try_join(
-    app: &App,
-    url: &str,
-    me: &mut Identity,
-    answers: bool,
-) -> Result<Ws, Vec<Msg>> {
-    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+/// [`try_join`] on a socket already open.
+pub async fn try_join_on(mut ws: Ws, me: &Me, answers: bool) -> Result<Ws, Vec<Msg>> {
     let nonce = auth::new_nonce();
     ws.send(frame(Msg::Challenge {
         nonce: nonce.clone(),
-        identity: Some(me.id.clone()),
-        heads: me.heads(),
+        scope: Some(me.scope.clone()),
         eph: None,
     }))
     .await
@@ -164,33 +182,21 @@ pub async fn try_join(
     })
     .await;
     let mut theirs = None;
-    let mut leader_heads = vec![];
+    let mut coordinator_proven = false;
     for m in &got {
         match m {
-            Msg::Proof {
-                device_id,
-                sig,
-                heads,
-                sync,
-                ..
-            } => {
-                if let Some(s) = sync {
-                    me.merge((**s).clone(), f64::INFINITY).unwrap();
-                }
+            Msg::Proof { device_id, mac, .. } => {
                 assert_eq!(device_id, COORDINATOR_ID);
-                assert!(
-                    auth::verify_with_key(
-                        &app.identities().keys().sign,
+                if let (Login::Key(k), Some(mac)) = (&me.login, mac) {
+                    coordinator_proven = auth::verify(
+                        &auth::join_psk(k, &me.scope),
                         Role::Leader,
-                        &me.id,
+                        &me.scope,
                         &nonce,
                         device_id,
-                        heads,
-                        sig
-                    ),
-                    "the coordinator proves its key"
-                );
-                leader_heads = heads.clone();
+                        mac,
+                    );
+                }
             }
             Msg::Challenge { nonce, .. } => theirs = Some(nonce.clone()),
             _ => {}
@@ -199,19 +205,31 @@ pub async fn try_join(
     let Some(theirs) = theirs else {
         return Err(got);
     };
-    let heads = me.heads();
+    let (mac, credential) = match &me.login {
+        Login::Key(k) => {
+            if !coordinator_proven {
+                // A coordinator without our key: a device stops here.
+                return Err(got);
+            }
+            (
+                Some(auth::prove(
+                    &auth::join_psk(k, &me.scope),
+                    Role::Joiner,
+                    &me.scope,
+                    &theirs,
+                    &me.device_id,
+                )),
+                None,
+            )
+        }
+        Login::Password { username, password } => {
+            (None, Some(auth::mint_credential(username, password)))
+        }
+    };
     ws.send(frame(Msg::Proof {
         device_id: me.device_id.clone(),
-        sig: auth::prove(
-            me.secret(),
-            Role::Joiner,
-            &me.id,
-            &theirs,
-            &me.device_id,
-            &heads,
-        ),
-        heads,
-        sync: Some(Box::new(me.shared.sync_for(&leader_heads))),
+        mac,
+        credential,
         eph: None,
     }))
     .await
@@ -220,7 +238,7 @@ pub async fn try_join(
         device: device(&me.device_id),
         protocol_min: PROTOCOL_MIN,
         protocol_max: PROTOCOL,
-        scope: me.id.clone(),
+        scope: me.scope.clone(),
         session_id: None,
         session_revision: 0,
         held_epoch: None,
@@ -245,8 +263,48 @@ pub async fn try_join(
 }
 
 /// [`try_join`] that must succeed.
-pub async fn join(app: &App, url: &str, me: &mut Identity) -> Ws {
-    try_join(app, url, me, true)
+pub async fn join(url: &str, me: &Me) -> Ws {
+    try_join(url, me, true)
         .await
         .unwrap_or_else(|got| panic!("not admitted: {got:?}"))
+}
+
+/// A fake Subsonic server answering `ping` for one login (`ok` for that
+/// user and password, `failed` otherwise); its base URL and how many pings
+/// it got.
+pub async fn fake_navidrome(
+    username: &'static str,
+    password: &'static str,
+) -> (String, Arc<std::sync::atomic::AtomicU64>) {
+    use axum::extract::Query;
+    use std::collections::HashMap;
+    let pings = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let counter = pings.clone();
+    let app = axum::Router::new().route(
+        "/rest/ping.view",
+        axum::routing::get(move |Query(q): Query<HashMap<String, String>>| {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let salt = q.get("s").cloned().unwrap_or_default();
+                let ok = q.get("u").map(String::as_str) == Some(username)
+                    && q.get("t") == Some(&hocket_core::subsonic::auth::token(password, &salt))
+                    && q.get("p").is_none();
+                axum::Json(if ok {
+                    serde_json::json!({ "subsonic-response": { "status": "ok" } })
+                } else {
+                    serde_json::json!({ "subsonic-response": {
+                        "status": "failed",
+                        "error": { "code": 40, "message": "Wrong username or password" }
+                    } })
+                })
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}/"), pings)
 }

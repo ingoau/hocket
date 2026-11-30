@@ -4,7 +4,8 @@
 import { useMemo } from "react";
 import { create } from "zustand";
 import type { ActionTarget, Command, Event, MenuItem as LayoutItem, MenuScreen, Query, Setting, TrackRef } from "@core/api";
-import type { AppMeta, AppPrefs, CredentialStorage, WindowState } from "@shared/bridge-types";
+import type { AppMeta, AppPrefs, CredentialStorage, LoginProblem, WindowState } from "@shared/bridge-types";
+import type { CoordinatorJoinLink } from "@shared/deep-link";
 import { expectResult, snapshotOf, type ResultData } from "@shared/core-handle";
 import { bridge } from "../core/bridge";
 import { forgetArtwork } from "../components/Artwork";
@@ -18,7 +19,7 @@ import { SK } from "@shared/settings-keys";
 import type { MenuFacts } from "../lib/menu-model";
 import { LEAVE_OFFLINE_MODE_GRACE_MS, leavingOfflineMode, offlineReason, ownsPlayback, type OfflineReason } from "../lib/offline";
 
-export type ViewName = "home" | "library" | "albums" | "artists" | "playlists" | "songs" | "genres" | "downloads" | "filters" | "stats" | "settings" | "developer" | "album" | "artist" | "playlist" | "genre" | "filter" | "search" | "snoozed";
+export type ViewName = "home" | "library" | "albums" | "artists" | "playlists" | "songs" | "genres" | "downloads" | "filters" | "stats" | "settings" | "developer" | "album" | "artist" | "playlist" | "genre" | "filter" | "search";
 
 export interface Route {
   view: ViewName;
@@ -81,18 +82,14 @@ export type DialogState =
   | { kind: "prompt"; title: string; label: string; initial?: string; confirmLabel?: string; onConfirm: (value: string) => void }
   | { kind: "confirm"; title: string; message: string; confirmLabel?: string; destructive?: boolean; onConfirm: () => void }
   | { kind: "sleepTimer" }
-  /** Snooze songs until a chosen date and time (the Snooze submenu's Custom row). */
-  | { kind: "snoozeUntil"; tracks: TrackRef[] }
   | { kind: "connect" }
   | { kind: "trackInfo"; track: TrackRef }
-  /** Name a new playlist, and with several accounts pick where it lives (or Mixed). */
+  /** Name a new playlist (it goes to the account). */
   | { kind: "newPlaylist"; tracks: TrackRef[]; initial?: string }
   | { kind: "albumInfo"; albumId: string }
   /** Save to Coordinator; `allDevices` as the diagnostics page's bundle options. */
   | { kind: "report"; allDevices: boolean }
-  | { kind: "pairDevice" }
-  /** Remove a device from this identity (with the password-change prompt). */
-  | { kind: "removeDevice"; deviceId: string; name: string; self: boolean };
+  | { kind: "signInAgain" };
 
 /** The Add to playlist picker opened on its own (a "+" button, the shortcut), beside what opened it. */
 export interface PlaylistPickerState {
@@ -104,6 +101,8 @@ export interface PlaylistPickerState {
 export interface UiState {
   meta: AppMeta | undefined;
   credentialStorage: CredentialStorage | undefined;
+  /** The account's login has to be entered again (main watches for it). */
+  loginProblem: LoginProblem | undefined;
   windowState: WindowState;
   route: Route;
   history: Route[];
@@ -118,8 +117,8 @@ export interface UiState {
   contextMenu: ContextMenuState | undefined;
   playlistPicker: PlaylistPickerState | undefined;
   dialog: DialogState | undefined;
-  /** A pairing link (hocket://pair) opened from outside, for the setup screen to join with. */
-  pendingPair: string | undefined;
+  /** A coordinator join link opened before sign-in, asked about once the app shows. */
+  pendingCoordinatorJoin: CoordinatorJoinLink | undefined;
   selection: Selection;
   /** View id the selection belongs to; a route change clears it. */
   selectionScope: string;
@@ -153,9 +152,6 @@ export interface UiState {
    * ran out): an offline network is offline mode's, not "no connection" (`lib/offline`).
    */
   leavingOfflineMode: boolean;
-  /** The source filter chip: the account the library, search and playlists show ("" = all, `hocket` = Mixed playlists). */
-  librarySource: string;
-  setLibrarySource(source: string): void;
 }
 
 export interface AppStore extends CoreState, UiState {
@@ -177,7 +173,7 @@ export interface AppStore extends CoreState, UiState {
   closePlaylistPicker(): void;
   openDialog(dialog: DialogState): void;
   closeDialog(): void;
-  setPendingPair(link: string | undefined): void;
+  setPendingCoordinatorJoin(link: CoordinatorJoinLink | undefined): void;
   setSelection(selection: Selection, scope: string, kind?: SelectionKind, refs?: TrackRef[]): void;
   clearSelection(): void;
   setSearchQuery(q: string): void;
@@ -220,6 +216,7 @@ export const useApp = create<AppStore>((set, get) => ({
   ...initialCoreState,
   meta: undefined,
   credentialStorage: undefined,
+  loginProblem: undefined,
   windowState: { maximized: false, fullscreen: false, focused: true, visible: true, alwaysOnTop: false },
   route: { view: "home" },
   history: [],
@@ -232,7 +229,7 @@ export const useApp = create<AppStore>((set, get) => ({
   contextMenu: undefined,
   playlistPicker: undefined,
   dialog: undefined,
-  pendingPair: undefined,
+  pendingCoordinatorJoin: undefined,
   selection: EMPTY_SELECTION,
   selectionScope: "",
   selectionKind: undefined,
@@ -249,7 +246,6 @@ export const useApp = create<AppStore>((set, get) => ({
   editPinsFrom: undefined,
   queueDropReveal: false,
   leavingOfflineMode: false,
-  librarySource: "",
 
   dispatch(command) {
     if (command.type === "undo" || command.type === "undoEntry") noteUndo(command.type);
@@ -321,8 +317,8 @@ export const useApp = create<AppStore>((set, get) => ({
   closeDialog() {
     set({ dialog: undefined });
   },
-  setPendingPair(pendingPair) {
-    set({ pendingPair });
+  setPendingCoordinatorJoin(pendingCoordinatorJoin) {
+    set({ pendingCoordinatorJoin });
   },
   setSelection(selection, scope, kind, refs) {
     set({ selection, selectionScope: scope, selectionKind: kind, selectionRefs: refs });
@@ -362,9 +358,6 @@ export const useApp = create<AppStore>((set, get) => ({
   },
   setEditingPins(editingPins, from) {
     set({ editingPins, editPinsFrom: editingPins ? from : undefined });
-  },
-  setLibrarySource(librarySource) {
-    set({ librarySource });
   },
   setQueueDropReveal(queueDropReveal) {
     if (get().queueDropReveal === queueDropReveal) return;
@@ -465,9 +458,14 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
   const b = bridge();
   // The core emits LyricsChanged on every NowPlayingChanged; the snapshot on
   // (re)attach carries no lyrics, so ask once for whatever is already playing.
+  // Pushed lyrics (a LyricsChanged, or a LyricsCacheCleared that made what we hold stale) win over
+  // an answer that was already on its way.
+  let lyricsPushes = 0;
   const requestLyrics = (trackId: string | undefined) => {
     if (!trackId || kind === "mini") return;
+    const asked = lyricsPushes;
     void b.query({ type: "lyrics", data: { track_id: trackId } }).then((r) => {
+      if (asked !== lyricsPushes) return;
       if (r.type === "lyricsResult" && r.data) useApp.getState().applyEvent({ type: "lyricsChanged", data: { track_id: trackId, lyrics: r.data } });
     }).catch(() => undefined);
   };
@@ -476,15 +474,13 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
     void b.query({ type: "stash" }).then((r) => {
       if (r.type === "stashItems") useApp.getState().applyEvent({ type: "stashChanged", data: { items: r.data } });
     }).catch(() => undefined);
-    void b.query({ type: "snoozes" }).then((r) => {
-      if (r.type === "snoozeItems") useApp.getState().applyEvent({ type: "snoozesChanged", data: { items: r.data } });
-    }).catch(() => undefined);
   }
   // A report upload already running (resumed as the core started) has sent its events by now: ask.
   let reportEventSeen = false;
   const offEvent = b.onEvent((e) => {
     if (e.type === "reportUploadChanged") reportEventSeen = true;
-    if (e.type === "networkChanged" || e.type === "accountsChanged") forgetArtwork();
+    if (e.type === "lyricsChanged" || e.type === "lyricsCacheCleared") lyricsPushes++;
+    if (e.type === "networkChanged" || e.type === "accountChanged") forgetArtwork();
     const wasOfflineMode = offlineModeOn(useApp.getState());
     useApp.getState().applyEvent(e);
     if (e.type === "networkChanged") endLeavingOfflineMode();
@@ -497,6 +493,13 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
   const offState = b.window.onState((st) => useApp.getState().setWindowState(st));
   void b.meta().then((m) => useApp.getState().setMeta(m));
   void b.credentialStorage().then((credentialStorage) => useApp.setState({ credentialStorage }));
+  // Pushed changes win over the first answer: it only fills in while nothing was pushed yet.
+  let loginPushed = false;
+  const offLogin = b.login.onProblem((loginProblem) => {
+    loginPushed = true;
+    useApp.setState({ loginProblem });
+  });
+  void b.login.problem().then((loginProblem) => { if (!loginPushed) useApp.setState({ loginProblem }); }).catch(() => undefined);
   void b.prefs.get().then((prefs) => useApp.setState({ prefs }));
   void b.window.getState().then((st) => st && useApp.getState().setWindowState(st));
   const onVis = () => {
@@ -522,6 +525,7 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
   return () => {
     offEvent();
     offState();
+    offLogin();
     document.removeEventListener("visibilitychange", onVis);
     window.removeEventListener("online", onOnline);
     window.removeEventListener("offline", onOnline);
@@ -572,7 +576,7 @@ export function useOfflineReason(): OfflineReason | undefined {
 
 /** This device's id, as the transport lease names it. */
 export function selfDeviceId(s: CoreState): string | undefined {
-  return s.identity.deviceId || s.devices.find((d) => d.isSelf)?.id;
+  return s.devices.find((d) => d.isSelf)?.id;
 }
 
 /**

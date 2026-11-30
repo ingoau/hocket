@@ -85,8 +85,6 @@ export async function completeSetup(page: Page): Promise<void> {
   await page.getByTestId("setup-connect").click();
   // The summary of what was found, while the first sync runs; Continue goes in.
   await page.getByTestId("setup-continue").click({ timeout: 15_000 });
-  // "Add another source?": not now.
-  await page.getByTestId("setup-done").click({ timeout: 15_000 });
   await expect(page.getByTestId("app")).toBeVisible({ timeout: 15_000 });
 }
 
@@ -97,7 +95,7 @@ export async function setSettings(page: Page, values: Record<string, unknown>): 
   }, values);
 }
 
-/** Puts item menu rows that are hidden by default (Rating, Genius, Snooze, Lyrics timing) back in the menu. */
+/** Puts item menu rows that are hidden by default (Rating, Genius, Lyrics timing) back in the menu. */
 export async function showMenuRows(page: Page, ...ids: string[]): Promise<void> {
   await setSettings(page, { "menu.overrides": Object.fromEntries(ids.map((id) => [id, "shown"])) });
 }

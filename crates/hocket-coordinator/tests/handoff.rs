@@ -1,6 +1,7 @@
-//! Spins the coordinator on an ephemeral port, claims it with one
-//! identity, drives two real engines of that identity over real WebSockets
-//! (the same transport the apps use), and walks them through a handoff.
+//! Spins the coordinator on an ephemeral port, drives two real engines of
+//! one account over real WebSockets (the same transport the apps use; one
+//! admitted with the join key, the other with its Navidrome login), and
+//! walks them through a handoff.
 
 mod common;
 
@@ -9,11 +10,12 @@ use std::time::Duration;
 
 use hocket_coordinator::{serve, App, Args};
 use hocket_core::api::{DeviceInfo, Platform, PositionStamp};
+use hocket_core::connect::auth::{self, JoinKey};
 use hocket_core::connect::engine::{Engine, EngineConfig, Input, Output};
 use hocket_core::connect::session_adapter::RealReducer;
 use hocket_core::connect::transport::{connect_first, Connection, PeerIds, WsTransport};
 use hocket_core::connect::SessionOp;
-use hocket_core::identity::{CoordinatorPin, Identity};
+use hocket_core::connect::{ConnectAuth, CoordinatorLogin};
 use hocket_core::util::WallClock;
 
 /// The smallest actor: one engine, one upstream socket, a tick every 100 ms.
@@ -26,10 +28,7 @@ struct Host {
 }
 
 impl Host {
-    fn new(identity: Identity, ws_url: &str) -> Host {
-        let id = identity.device_id.clone();
-        let scope = identity.id.clone();
-        let (id, scope) = (id.as_str(), scope.as_str());
+    fn new(id: &str, scope: &str, auth: ConnectAuth, ws_url: &str) -> Host {
         let device = DeviceInfo {
             id: id.into(),
             name: id.into(),
@@ -41,7 +40,7 @@ impl Host {
             is_self: true,
         };
         let mut cfg = EngineConfig::new(device, scope);
-        cfg.identity = Some(Arc::new(parking_lot::Mutex::new(identity)));
+        cfg.auth = auth;
         cfg.coordinator_url = Some(ws_url.to_string());
         cfg.lan_enabled = false;
         let doc = hocket_core::session::new_document(scope, format!("session-{id}"), 0.0);
@@ -59,13 +58,20 @@ impl Host {
         let outs = self.engine.handle(input);
         for o in outs {
             match &o {
-                Output::Connect { candidates } => {
+                Output::Connect {
+                    attempt_id,
+                    candidates,
+                } => {
                     let peer = self.ids.next("up");
                     match connect_first(&self.transport, peer.clone(), candidates).await {
                         Ok(c) => {
                             let url = c.url.clone();
                             self.conn = Some(c);
-                            let outs = self.engine.handle(Input::Connected { peer, url });
+                            let outs = self.engine.handle(Input::Connected {
+                                attempt_id: *attempt_id,
+                                peer,
+                                url,
+                            });
                             self.outputs.extend(outs.clone());
                             for o in outs {
                                 self.perform(o);
@@ -73,6 +79,7 @@ impl Host {
                         }
                         Err(e) => {
                             let outs = self.engine.handle(Input::ConnectFailed {
+                                attempt_id: *attempt_id,
                                 error: e.to_string(),
                             });
                             self.outputs.extend(outs);
@@ -153,8 +160,10 @@ async fn two_engines_hand_off_through_the_coordinator() {
     std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
     std::env::set_var("no_proxy", "127.0.0.1,localhost");
     let dir = tempfile::tempdir().unwrap();
+    let (server_url, pings) = common::fake_navidrome("ann", "secret").await;
     let mut args = Args::for_tests();
     args.data_dir = Some(dir.path().to_path_buf());
+    args.navidrome_url = Some(server_url.clone());
     let app = App::new(args).unwrap();
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let (addr, server) = serve(app.clone(), "127.0.0.1:0".parse().unwrap(), async {
@@ -163,18 +172,22 @@ async fn two_engines_hand_off_through_the_coordinator() {
     .await
     .unwrap();
     let ws_url = format!("ws://{addr}/ws");
-    // The laptop claims the coordinator and pairs the phone.
-    let mut laptop = common::owner(&app, &ws_url, "laptop").await;
-    laptop.set_coordinator(
-        Some(CoordinatorPin {
-            url: ws_url.clone(),
-            keys: app.identities().keys(),
-            owner: true,
+    // One account: the laptop holds the join key, the phone only its login.
+    let scope = hocket_core::connect::wire::scope_key(&server_url, "ann");
+    let key = |k: &JoinKey| ConnectAuth {
+        lan_psk: None,
+        coordinator_psk: Some(auth::join_psk(k, &scope)),
+        login: None,
+    };
+    let laptop = key(app.join_key());
+    let phone = ConnectAuth {
+        lan_psk: None,
+        coordinator_psk: None,
+        login: Some(CoordinatorLogin {
+            username: "ann".into(),
+            password: hocket_core::api::Secret("secret".into()),
         }),
-        1.0,
-    );
-    let phone = common::pair(&mut laptop, "phone");
-    let scope = laptop.id.clone();
+    };
 
     // health
     let health: serde_json::Value = reqwest::get(format!("http://{addr}/health"))
@@ -189,16 +202,9 @@ async fn two_engines_hand_off_through_the_coordinator() {
         hocket_core::automix::ANALYSIS_VERSION
     );
 
-    // a device of the identity it was never paired into is not admitted
-    let mut forged = Identity::create_with(
-        &scope,
-        "bad",
-        "bad",
-        hocket_core::identity::crypto::DeviceSecret::generate(),
-        1.0,
-    );
-    forged.set_coordinator(laptop.shared.coordinator_pin().cloned(), 1.0);
-    let mut bad = Host::new(forged, &ws_url);
+    // a device with another join key is not admitted (nor is a login
+    // with the wrong password)
+    let mut bad = Host::new("bad", &scope, key(&JoinKey::generate()), &ws_url);
     bad.handle(Input::Tick).await;
     bad.run(1500).await;
     assert!(
@@ -206,9 +212,43 @@ async fn two_engines_hand_off_through_the_coordinator() {
         "a stranger must not be admitted"
     );
     assert!(!app.has_member(&scope, "bad"));
+    let wrong = ConnectAuth {
+        login: Some(CoordinatorLogin {
+            username: "ann".into(),
+            password: hocket_core::api::Secret("guess".into()),
+        }),
+        ..phone.clone()
+    };
+    let before = pings.load(std::sync::atomic::Ordering::Relaxed);
+    let mut bad = Host::new("bad2", &scope, wrong.clone(), &ws_url);
+    bad.handle(Input::Tick).await;
+    bad.run(1500).await;
+    assert!(!bad.engine.is_connected());
+    assert!(!app.has_member(&scope, "bad2"));
+    // Told it's a wrong password, it stops sending that login: not on a
+    // reconnect, nor when the same login is set again...
+    assert!(bad
+        .outputs
+        .iter()
+        .any(|o| matches!(o, Output::LoginRejected { .. })));
+    let pinged = |n: u64| pings.load(std::sync::atomic::Ordering::Relaxed) == before + n;
+    assert!(pinged(1));
+    bad.outputs.clear();
+    bad.handle(Input::SetAuth(wrong.clone())).await;
+    bad.handle(Input::ConnectCoordinator).await;
+    bad.run(1500).await;
+    assert!(pinged(1));
+    assert!(!bad
+        .outputs
+        .iter()
+        .any(|o| matches!(o, Output::Connect { .. })));
+    // ...until it is signed in again (or the login changes).
+    bad.handle(Input::RetryLogin).await;
+    bad.run(1500).await;
+    assert!(pinged(2));
 
-    let mut a = Host::new(laptop, &ws_url);
-    let mut b = Host::new(phone, &ws_url);
+    let mut a = Host::new("laptop", &scope, laptop, &ws_url);
+    let mut b = Host::new("phone", &scope, phone, &ws_url);
     a.handle(Input::Tick).await;
     b.handle(Input::Tick).await;
     a.run(800).await;

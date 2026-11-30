@@ -246,7 +246,7 @@ fun FilterBuilderScreen(nav: NavHostController, id: String?) {
     val client = LocalCoreClient.current
     val res = LocalContext.current.resources
     val context = LocalContext.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val saved by client.filters.collectAsStateWithLifecycle()
     val untitled = stringResource(R.string.filter_untitled)
     var filter by remember(id) {

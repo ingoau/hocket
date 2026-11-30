@@ -185,7 +185,7 @@ pub struct PlayQueueSave {
 /// The Subsonic surface the rest of the core uses. Object-safe (boxed
 /// futures) so it can be stored as `Arc<dyn SubsonicApi>` and faked.
 pub trait SubsonicApi: Send + Sync + 'static {
-    /// Server id this client is bound to (multi-server framework).
+    /// Server id this client is bound to.
     fn server_id(&self) -> &str;
     /// Authenticated username, when known.
     fn username(&self) -> Option<String>;

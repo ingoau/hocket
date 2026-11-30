@@ -49,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import app.hocket.core.api.Command
 import app.hocket.core.api.EventLibraryChangedInner
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -289,11 +290,20 @@ internal const val PRIME_DWELL_MS = 2_000L
 /** `LibraryChanged` for a refreshed cached top-songs answer; its ids are the artists'. */
 private const val TOP_SONGS = "artistTopSongs"
 
+/** `LibraryChanged` for refreshed cached artist or album notes; its ids are the artists' and albums'. */
+private const val EXTERNAL_INFO = "externalInfo"
+
 /**
- * Tables a detail page doesn't show: Home's live shelves, the play log (a play changes `tracks` too)
- * and top songs (an artist's page watches those itself).
+ * Tables a detail page doesn't show: Home's live shelves, the play log (a play changes `tracks` too),
+ * top songs and the notes (the pages watch those themselves, [rememberNotesGeneration]).
  */
-private val DETAIL_IGNORED = setOf("home", "play_history", TOP_SONGS)
+internal val DETAIL_IGNORED = setOf("home", "play_history", TOP_SONGS, EXTERNAL_INFO)
+
+/** Moves when the core refreshed [id]'s cached notes (artist biography, album notes) behind the page. */
+@Composable
+private fun rememberNotesGeneration(id: String): Int = rememberLibraryGeneration(id) { change ->
+    EXTERNAL_INFO in change.tables && (change.ids.isEmpty() || id in change.ids)
+}
 
 /**
  * Whether a `LibraryChanged` can change what a detail page shows. Tables in [ignored] never do. A
@@ -301,7 +311,7 @@ private val DETAIL_IGNORED = setOf("home", "play_history", TOP_SONGS)
  * stream-cache fill or eviction send, does only when [shown] holds one of them. Anything else,
  * "everything" (no tables) included, does.
  */
-private fun touches(change: EventLibraryChangedInner, ignored: Set<String>, shown: (String) -> Boolean): Boolean {
+internal fun touches(change: EventLibraryChangedInner, ignored: Set<String>, shown: (String) -> Boolean): Boolean {
     if (change.tables.isEmpty()) return true
     val tables = change.tables.filter { it !in ignored }
     if (tables.isEmpty()) return false
@@ -317,7 +327,7 @@ private fun touches(change: EventLibraryChangedInner, ignored: Set<String>, show
  * on return.
  */
 @Composable
-private fun rememberLibraryGeneration(key: Any?, relevant: (EventLibraryChangedInner) -> Boolean): Int {
+internal fun rememberLibraryGeneration(key: Any?, relevant: (EventLibraryChangedInner) -> Boolean): Int {
     val client = LocalCoreClient.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val keep by rememberUpdatedState(relevant)
@@ -374,7 +384,8 @@ fun AlbumDetailScreen(nav: NavHostController, id: String, embedded: Boolean = fa
     var more by rememberCachedState(listOf("detail.albumMore", id)) { emptyList<Album>() }
     // The album's notes (Last.fm, through the server), under Play and Shuffle.
     var notes by rememberCachedState<String?>(listOf("detail.albumNotes", id)) { null }
-    LaunchedEffect(id) { notes = (client.query(Queries.albumInfo(id)) as? QueryResult.ExternalInfo)?.data?.text?.takeIf { it.isNotBlank() } ?: notes }
+    val notesGen = rememberNotesGeneration(id)
+    LaunchedEffect(id, notesGen) { notes = (client.query(Queries.albumInfo(id)) as? QueryResult.ExternalInfo)?.data?.text?.takeIf { it.isNotBlank() } ?: notes }
     // Set once the core answered without the album, or couldn't answer: the page says so.
     var unavailable by remember(id) { mutableStateOf<DetailUnavailable?>(null) }
     var attempt by remember(id) { mutableIntStateOf(0) }
@@ -396,7 +407,12 @@ fun AlbumDetailScreen(nav: NavHostController, id: String, embedded: Boolean = fa
     val a = album
     if (a == null) {
         val why = unavailable
-        if (why != null) UnavailableDetail(nav, embedded, flyingCover, shareKey, immersive = true, why, R.string.album_missing_body, R.string.album_failed_title, onRetry = { unavailable = null; attempt++ })
+        if (why != null) UnavailableDetail(nav, embedded, flyingCover, shareKey, immersive = true, why, R.string.album_missing_body, R.string.album_failed_title, onRetry = {
+            unavailable = null
+            // A retry asks the server again, even moments after it failed.
+            client.dispatch(Command.RetryFailedFetches)
+            attempt++
+        })
         else DetailScaffold(nav, embedded, null, flyingCover, shareKey = shareKey, loading = true) {}
         return
     }
@@ -581,7 +597,7 @@ private val ArtistViewSaver = androidx.compose.runtime.saveable.Saver<ArtistView
 @Composable
 fun ArtistDetailScreen(nav: NavHostController, id: String, embedded: Boolean = false) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val shareKey = ArtworkShare.artist(id)
     val flyingCover = flyingCoverArt(shareKey)
     var artist by rememberCachedState<Artist?>(listOf("detail.artist", id)) { null }
@@ -602,7 +618,7 @@ fun ArtistDetailScreen(nav: NavHostController, id: String, embedded: Boolean = f
     // The top songs: their own refresh, any of them changing, and any play (with no server answer
     // the core ranks them by local plays).
     val topGen = rememberLibraryGeneration(id) { change ->
-        touches(change, setOf("home")) { item -> item == id || top?.any { it.id == item } != false }
+        touches(change, setOf("home", EXTERNAL_INFO)) { item -> item == id || top?.any { it.id == item } != false }
     }
     // The artist and its albums come from the local mirror: show them as soon as they are read.
     // They used to wait for the top songs too, which on a first visit means a server round trip.
@@ -623,7 +639,8 @@ fun ArtistDetailScreen(nav: NavHostController, id: String, embedded: Boolean = f
         top = t ?: top ?: emptyList()
     }
     // About: the server's biography (Last.fm), when the artist record has none of its own.
-    LaunchedEffect(id) { about = (client.query(Queries.artistInfo(id)) as? QueryResult.ExternalInfo)?.data?.text ?: about }
+    val aboutGen = rememberNotesGeneration(id)
+    LaunchedEffect(id, aboutGen) { about = (client.query(Queries.artistInfo(id)) as? QueryResult.ExternalInfo)?.data?.text ?: about }
     val ar = artist
     if (ar == null) {
         DetailScaffold(nav, embedded, null, flyingCover, roundArtwork = true, shareKey = shareKey, loading = !missing) {
@@ -922,6 +939,7 @@ fun PlaylistDetailScreen(nav: NavHostController, id: String, embedded: Boolean =
             unavailable = null
             // The part-list goes too: the retry shows the load from the start, not the same cut.
             if (incomplete) { incomplete = false; entries = null }
+            client.dispatch(Command.RetryFailedFetches)
             attempt++
         })
         else DetailScaffold(nav, embedded, null, flyingCover, immersive = false, shareKey = shareKey, loading = true, listState = listState) {}
@@ -1045,7 +1063,7 @@ private fun HeroBadge(text: String) {
 @Composable
 fun GenreDetailScreen(nav: NavHostController, name: String, embedded: Boolean = false) {
     val client = LocalCoreClient.current
-    val server by client.server.collectAsStateWithLifecycle()
+    val server by client.account.collectAsStateWithLifecycle()
     val serverId = server?.id ?: return
     var albums by rememberCachedState<List<Album>?>(listOf("detail.genreAlbums", serverId, name)) { null }
     var tracks by rememberCachedState<List<Track>?>(listOf("detail.genreTracks", serverId, name)) { null }

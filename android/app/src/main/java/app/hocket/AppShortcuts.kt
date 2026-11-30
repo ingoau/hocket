@@ -9,6 +9,7 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import app.hocket.core.QuickPlay
 import app.hocket.core.api.Command
+import app.hocket.ui.screens.settings.JoinLink
 import java.security.SecureRandom
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -123,7 +124,8 @@ object AppShortcuts {
 
 /**
  * In-app links that arrive from outside the composition (a launcher shortcut, Assistant's search
- * when other apps may not control playback): the shell navigates, the target screen consumes.
+ * when other apps may not control playback, a coordinator join link): the shell navigates or
+ * applies them, the target screen consumes.
  */
 object AppLinks {
     /** Open search, with [query] typed in when there is one. A new instance per request. */
@@ -136,19 +138,11 @@ object AppLinks {
 
     fun consume(link: SearchLink) { _search.compareAndSet(link, null) }
 
-    private val _pair = MutableStateFlow<String?>(null)
-    /** Another device's pairing link (hocket://pair), until setup pairs with it or the shell asks first. */
-    val pair: StateFlow<String?> = _pair.asStateFlow()
+    private val _coordinator = MutableStateFlow<JoinLink?>(null)
+    /** A coordinator join link (hocket://coordinator) opened from outside, until the shell applies it. */
+    val coordinator: StateFlow<JoinLink?> = _coordinator.asStateFlow()
 
-    fun openPair(link: String) { _pair.value = link }
+    fun openCoordinator(link: JoinLink) { _coordinator.value = link }
 
-    fun consumePair(link: String) { _pair.compareAndSet(link, null) }
-
-    private val _claim = MutableStateFlow<Pair<String, String>?>(null)
-    /** A coordinator claim link (hocket://claim), until the shell asks to claim it. */
-    val claim: StateFlow<Pair<String, String>?> = _claim.asStateFlow()
-
-    fun openClaim(link: Pair<String, String>) { _claim.value = link }
-
-    fun consumeClaim(link: Pair<String, String>) { _claim.compareAndSet(link, null) }
+    fun consumeCoordinator(link: JoinLink) { _coordinator.compareAndSet(link, null) }
 }

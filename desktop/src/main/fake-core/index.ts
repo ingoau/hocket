@@ -11,11 +11,12 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
-  TrackRef, IdentityInfo, CoordinatorInviteInfo, HomeShelf,
-  ActionTarget, Album, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
+  TrackRef, HomeShelf,
+  ActionTarget, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
 } from "@core/api";
 import type { CoreHandle } from "@shared/core-handle";
 import { accountIdFor } from "../account-id";
+import { coordinatorUrlCheck } from "./coordinator-url";
 import { DEFAULT_KEYMAP, canonicalActionId } from "@shared/keymap";
 import { coverPng } from "../png";
 import { describeActions, shortcutDefaults, DEFAULT_ORDERS } from "./actions";
@@ -120,16 +121,33 @@ export function safeArtworkId(id: string): string {
   return clean || "_";
 }
 
+/**
+ * YouTube Music, anonymous or signed in. The fake has no YouTube Music library (search, home
+ * and the catalogue are the real core's).
+ */
+function ytmAccount(signedIn: boolean): AccountInfo {
+  return {
+    id: signedIn ? "UCfakeChannel" : "ytm:anon",
+    kind: "youtubeMusic",
+    source: "ytm",
+    features: { librarySync: signedIn, search: true, browse: true, stream: true, download: false, transcode: false, coverArt: true, star: signedIn, rate: false, playlists: signedIn, smartPlaylists: false, reportPlay: signedIn, lyrics: true, radio: true, homeShelves: true, share: true, libraryEdit: signedIn },
+    url: "https://music.youtube.com",
+    username: signedIn ? "Test User" : "",
+    name: signedIn ? "YouTube Music (Test User)" : "YouTube Music",
+    capabilities: { serverVersion: undefined, openSubsonic: false, extensions: [], transcodeOffset: false, formPost: false, songLyrics: false, sonicSimilarity: false, apiKeyAuthentication: false, transcodingExtension: false, nativeApi: false, meetsFloor: false },
+    lastSync: undefined,
+    reachable: true,
+  };
+}
+
 export class FakeCore implements CoreHandle {
   readonly kind = "fake" as const;
   private listeners = new Set<(e: Event) => void>();
   private readonly config: CoreConfig;
   private readonly opts: Required<FakeOptions>;
   private lib: FakeLibrary | undefined;
-  private servers: AccountInfo[] = [];
-  private identity!: IdentityInfo;
-  private coordinatorInvites: CoordinatorInviteInfo[] = [];
-  private coordinatorYtm: string | undefined;
+  /** The one account this install is signed in to. */
+  private account: AccountInfo | undefined;
   private session: SessionState = { list: [], ptr: 0, shuffle: false, repeat: "off", autoplay: true, revision: 1 };
   private transport: TransportState = { lease: { owner: undefined, epoch: 0, expiresAt: 0 }, position: { positionMs: 0, takenAt: Date.now(), rate: 1, isPlaying: false }, buffering: false, playedMs: 0, volume: 0.8, muted: false, volumeDevice: undefined };
   /** Each device's own volume (Connect: the control drives the device playing). */
@@ -137,17 +155,13 @@ export class FakeCore implements CoreHandle {
   private savedQueues: SavedQueue[] = [];
   /** The song stash, in order (no sync here: one fake device). */
   private stash: { entryId: string; trackId: string; addedAt: number; removed: boolean }[] = [];
-  /** track id → when the snooze ends. Null means it doesn't. */
-  private snoozes = new Map<string, number | null>();
-  /** Resume points the album page reads. Tests can replace this. */
-  albumResumes: { albumId: string; trackId: string; trackIndex: number; positionMs: number; durationMs: number; updatedAt: number }[] = [];
   private savedQueueCap = 10;
   private undoStack: UndoRecord[] = [];
   private redoStack: UndoRecord[] = [];
   private jobs: Job[] = [];
   private problems: Problem[] = [];
   private devices: DeviceInfo[] = [];
-  private connection: ConnectionState = { tier: "local", connected: false, coordinatorUrl: undefined, clockOffsetMs: 0, roundTripMs: undefined, peerCount: 0, error: undefined };
+  private connection: ConnectionState = { tier: "local", connected: false, coordinatorUrl: undefined, joinKey: false, clockOffsetMs: 0, roundTripMs: undefined, peerCount: 0, error: undefined };
   private settings = new Map<string, Setting>();
   /** Each seeded setting's default (JSON), for setupSettings. */
   private settingDefaults = new Map<string, string>();
@@ -161,6 +175,8 @@ export class FakeCore implements CoreHandle {
   private shortcutOverrides = new Map<string, string | undefined>();
   private actionOrders = new Map<string, string[]>();
   private pins: Pin[] = [];
+  /** Changes not yet sent to the server (tests set it; the fake sends everything at once). */
+  unsentChanges = 0;
   private filters: Filter[] = [];
   private lyricsOffsets = new Map<string, number>();
   private externalLyrics = false;
@@ -195,7 +211,6 @@ export class FakeCore implements CoreHandle {
 
   constructor(config: CoreConfig, opts: FakeOptions = {}) {
     this.config = config;
-    this.identity = this.freshIdentity();
     this.opts = { timeScale: opts.timeScale ?? 1, seed: opts.seed ?? 7, trackCount: opts.trackCount ?? 3200 };
     this.audio = {
       replayGain: "auto",
@@ -214,8 +229,9 @@ export class FakeCore implements CoreHandle {
     void SEEK_STEP_MS;
     if (existsSync(stateFile) && process.env.HOCKET_FAKE_CORE_FRESH !== "1") {
       try {
-        const saved = JSON.parse(readFileSync(stateFile, "utf8")) as { server?: { url: string; username: string; name: string } };
+        const saved = JSON.parse(readFileSync(stateFile, "utf8")) as { server?: { url: string; username: string; name: string }; ytm?: { signedIn: boolean } };
         if (saved.server) this.addServer(saved.server.url, saved.server.username, saved.server.name, true);
+        else if (saved.ytm) this.account = ytmAccount(saved.ytm.signedIn);
       } catch {
         /* ignore corrupt state */
       }
@@ -278,7 +294,7 @@ export class FakeCore implements CoreHandle {
       case "requestSnapshot":
         this.emitSnapshot();
         // Like the core's attach: the state the snapshot doesn't carry follows as events.
-        this.emit({ type: "pinsChanged", data: { pins: this.pins } });
+        this.emit({ type: "pinsChanged", data: { pins: this.shownPins() } });
         this.emit({ type: "storageChanged", data: { storage: this.storage() } });
         this.emit({ type: "filtersChanged", data: { filters: this.filters } });
         this.emit({ type: "networkChanged", data: { network: this.network } });
@@ -289,43 +305,62 @@ export class FakeCore implements CoreHandle {
         this.applyNetwork();
         return;
       case "setVisibility":
+      case "retryFailedFetches":
         return;
       case "setPowerSave":
         this.powerSave = cmd.data.enabled;
         this.refreshSaver();
         return;
-      case "addAccount": {
-        if (cmd.data.setup.type === "youtubeMusic") {
-          this.addYoutubeMusic(!!cmd.data.setup.data.cookies);
+      case "signIn": {
+        const setup = cmd.data.setup;
+        if (setup.type === "youtubeMusic") {
+          const signedIn = !!setup.data.cookies;
+          if (!this.maySignIn("youtubeMusic", signedIn ? "UCfakeChannel" : "ytm:anon")) {
+            // Like the core: a Google sign-in's setup waits for its answer.
+            if (signedIn) this.emit({ type: "ytmSignInFailed", data: { message: "You're signed in to another account. Log out first." } });
+            return;
+          }
+          if (setup.data.cookies?.includes("SID=refused")) {
+            // Like the core: Google refused the cookies. A new sign-in's setup is told; an
+            // existing Google account's sign-in has expired.
+            this.later(300, () => {
+              const existing = this.account?.kind === "youtubeMusic" && this.account.id !== "ytm:anon" ? this.account.id : undefined;
+              const message = existing ? "Your YouTube Music sign-in expired. Sign in again." : "Google didn't accept that sign-in. Try signing in again.";
+              this.toast(message);
+              this.emit({ type: "ytmSignInFailed", data: { message } });
+              if (existing) this.emit({ type: "ytmSignInExpired", data: { account_id: existing } });
+            });
+            return;
+          }
+          this.addYoutubeMusic(signedIn);
           return;
         }
-        const a = cmd.data.setup.data;
+        const a = setup.data;
         const id = accountIdFor(a.url, a.username);
-        if (this.lib && this.servers.length && !this.servers.some((s) => s.id === id) && /^https?:\/\//.test(a.url)) {
-          // Another account beside the first (the source chip, the Mixed playlist choice). The
-          // fake keeps one library, the first account's; the new one lists nothing.
-          const first = this.servers[0]!;
-          this.servers = [...this.servers, { ...first, id, source: id, url: a.url, username: a.username, name: a.name ?? new URL(a.url).host, priority: this.servers.length, lastSync: undefined }];
-          this.emit({ type: "accountsChanged", data: { accounts: this.servers } });
+        if (!this.maySignIn("navidrome", id)) return;
+        if (this.account?.id === id && this.lib) {
+          // Re-authentication (a changed password): the data stays. Like the core, the account is
+          // installed with the new password at once and checked in the background; "wrong" is
+          // refused like a password the server doesn't take.
+          const account = this.account;
+          account.reachable = false;
+          this.emitAccount();
+          this.later(300, () => {
+            if (this.account !== account) return;
+            if (a.password === "wrong") {
+              const detail = "authentication failed: Wrong username or password";
+              this.toast(`Wrong username or password: ${detail}`);
+              this.emit({ type: "error", data: { kind: "auth", message: "Wrong username or password", detail, account_id: id } });
+            } else account.reachable = true;
+            this.emitAccount();
+          });
           return;
         }
         this.addServer(a.url, a.username, a.name ?? new URL(a.url).host, false);
         return;
       }
-      case "reorderAccounts": {
-        const order = cmd.data.account_ids;
-        this.servers = [...this.servers].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)).map((a, i) => ({ ...a, priority: i }));
-        this.emit({ type: "accountsChanged", data: { accounts: this.servers } });
-        return;
-      }
-      case "removeAccount":
-        this.servers = this.servers.filter((s) => s.id !== cmd.data.account_id);
-        this.lib = undefined;
-        // Like the core: its syncs must not read as the next server's.
-        this.jobs = this.jobs.filter((j) => j.kind !== "librarySync");
-        this.emitJobs();
-        this.emit({ type: "accountsChanged", data: { accounts: this.servers } });
-        this.persistServer(undefined);
+      case "signOut":
+        this.signOut();
         return;
       case "probeAccount":
       case "syncLibrary":
@@ -388,19 +423,27 @@ export class FakeCore implements CoreHandle {
         this.playContext(cmd.data.args.context, cmd.data.args.startIndex, cmd.data.args.shuffle, cmd.data.args.saveOutgoing);
         return;
       case "resumeAlbum": {
-        const p = this.albumResumes.find((x) => x.albumId === cmd.data.album_id);
-        const album = this.lib?.albums.find((x) => x.id === cmd.data.album_id);
-        const ctx: QueueContext = { source: this.servers[0]?.id ?? "", kind: { type: "album" as const, data: { id: cmd.data.album_id } }, label: album?.name ?? "", sort: "default" as const, tracks: [] };
-        if (!p) this.playContext(ctx, 0, false, true);
-        else {
-          this.playContext(ctx, p.trackIndex, false, true);
-          this.seek(p.positionMs);
+        const albumId = cmd.data.album_id;
+        if (this.playingAlbum() === albumId) {
+          this.setPlaying(true);
+          return;
         }
+        const q = this.resumesEnabled() ? this.resumeQueue(albumId) : undefined;
+        if (q) {
+          this.restoreSavedQueue(q.id);
+          this.setPlaying(true);
+          return;
+        }
+        const album = this.lib?.albums.find((x) => x.id === albumId);
+        const ctx: QueueContext = { source: this.account?.id ?? "", kind: { type: "album" as const, data: { id: albumId } }, label: album?.name ?? "", sort: "default" as const, tracks: [] };
+        this.playContext(ctx, 0, false, true);
         return;
       }
       case "clearAlbumResume":
-        this.albumResumes = this.albumResumes.filter((x) => x.albumId !== cmd.data.album_id);
-        this.emitAlbumResumes();
+        // Start over: the album's saved queues go, and with them its place.
+        this.savedQueues = this.savedQueues.filter((q) => !(q.context.kind.type === "album" && q.context.kind.data.id === cmd.data.album_id));
+        this.emitSavedQueues();
+        this.emitQueue();
         return;
       case "playTracks":
         this.playContext({ source: cmd.data.tracks[0]?.source ?? "", kind: { type: "adHoc", data: { label: cmd.data.label } }, label: cmd.data.label, sort: "default", tracks: cmd.data.tracks }, cmd.data.start_index, cmd.data.shuffle, true);
@@ -532,13 +575,7 @@ export class FakeCore implements CoreHandle {
       case "setLoved":
         this.setLoved(cmd.data.targets, cmd.data.loved);
         return;
-      case "linkTracks":
-      case "unlinkTrack":
-        // One library on one account: there is nothing to link.
-        return;
       case "setInLibrary":
-        return;
-      case "convertPlaylistToMixed":
         return;
       case "setArtistLoved": {
         const a = this.lib?.artists.find((x) => x.id === cmd.data.artist_id);
@@ -698,6 +735,12 @@ export class FakeCore implements CoreHandle {
       case "fetchLyrics":
         this.emitLyrics(cmd.data.track_id);
         return;
+      case "clearLyricsCache":
+        // Fake lyrics are made up on the spot (offsets are settings, kept): nothing cached to drop.
+        // Like the core: shells drop what they hold, then the playing track's arrive again.
+        this.emit({ type: "lyricsCacheCleared" });
+        if (this.cur()) this.emitLyrics(this.cur()!.track.id);
+        return;
       case "setSetting":
         // Like the core's validator: menu.overrides must be an object of tiers.
         if (cmd.data.key === "menu.overrides" && !overridesValid(parseOrUndefined(cmd.data.value))) return;
@@ -735,11 +778,36 @@ export class FakeCore implements CoreHandle {
       case "refreshOutputDevices":
         this.emit({ type: "outputDevicesChanged", data: { devices: this.outputDevices } });
         return;
-      case "setCoordinatorUrl":
-        this.connection.coordinatorUrl = cmd.data.url;
-        this.setSettingValue("connect.coordinatorUrl", JSON.stringify(cmd.data.url ?? null));
+      case "setCoordinatorUrl": {
+        // As the core: the setting's validator takes ws:// to any private host (the engine then
+        // decides whether to use it), and refuses the change with a toast otherwise.
+        const url = cmd.data.url || undefined;
+        const invalid = url === undefined ? undefined : coordinatorUrlCheck(url, true);
+        if (invalid) {
+          this.toast(`Couldn't change connect.coordinatorUrl: ${invalid}`);
+          return;
+        }
+        // A different address forgets the join key (it belonged to the old coordinator).
+        if (url !== this.connection.coordinatorUrl) this.connection.joinKey = false;
+        this.connection = { ...this.connection, coordinatorUrl: url };
+        this.setSettingValue("connect.coordinatorUrl", JSON.stringify(url ?? null));
         this.emit({ type: "connectionChanged", data: { state: this.connection } });
         return;
+      }
+      case "setCoordinatorJoin": {
+        // A join link: this coordinator and its key; no key keeps the address and forgets the key.
+        // As the core, an address it can't use is refused with a toast and changes nothing.
+        const url = cmd.data.url.trim();
+        const invalid = coordinatorUrlCheck(url, this.settings.get("connect.allowInsecureCoordinator")?.value === "true");
+        if (invalid) {
+          this.toast(`That coordinator address can't be used: ${invalid}`);
+          return;
+        }
+        this.connection = { ...this.connection, coordinatorUrl: url, joinKey: !!cmd.data.join_key };
+        this.setSettingValue("connect.coordinatorUrl", JSON.stringify(url));
+        this.emit({ type: "connectionChanged", data: { state: this.connection } });
+        return;
+      }
       case "connectCoordinator":
         // As the core: nothing to connect to without an address.
         if (!this.connection.coordinatorUrl) return;
@@ -869,79 +937,12 @@ export class FakeCore implements CoreHandle {
         if (changed) this.emitStash();
         return;
       }
-      case "snooze":
-        this.applySnooze(cmd.data.tracks.map((r) => r.id), cmd.data.duration);
-        return;
-      case "snoozeUntil":
-        this.applySnoozeUntil(cmd.data.tracks.map((r) => r.id), cmd.data.until);
-        return;
-      case "unsnooze":
-        this.clearSnooze(cmd.data.tracks.map((r) => r.id));
-        return;
       case "setTransitionSettings":
         this.transitions = cmd.data.settings;
         return;
       case "storeAnalysisRecord":
         return;
-      case "createPairingInvite":
-        this.emit({ type: "pairingInvite", data: { link: "hocket://pair?d=ZmFrZS1wYWlyaW5nLWludml0ZQ", expires_at: Date.now() + 600_000 } });
-        return;
-      case "pairWithInvite":
-        // e2e: an invite whose payload is "expired-fake-invite" fails, the same way every time.
-        if (/[?&]d=expired-fake-invite\b/.test(cmd.data.link)) this.emit({ type: "pairingFailed", data: { message: "This pairing link has expired." } });
-        else this.emit({ type: "pairingFinished", data: { accounts: [] } });
-        return;
-      case "removeDevice": {
-        const self = cmd.data.device_id === this.config.deviceId;
-        this.identity = self
-          ? this.freshIdentity()
-          : { ...this.identity, devices: this.identity.devices.filter((d) => d.id !== cmd.data.device_id) };
-        this.emit({ type: "identityChanged", data: { identity: this.identity } });
-        return;
-      }
-      case "resetIdentity":
-        this.identity = this.freshIdentity();
-        this.emit({ type: "identityChanged", data: { identity: this.identity } });
-        return;
-      case "setCredentialSync":
-        this.identity = { ...this.identity, credentialSync: cmd.data.on };
-        this.emit({ type: "identityChanged", data: { identity: this.identity } });
-        return;
-      case "claimCoordinator":
-      case "redeemCoordinatorInvite": {
-        const owner = cmd.type === "claimCoordinator";
-        const url = cmd.data.url || "wss://coordinator.example/ws";
-        this.identity = { ...this.identity, coordinator: { url, owner, holdsKey: this.identity.credentialSync } };
-        this.emit({ type: "identityChanged", data: { identity: this.identity } });
-        // As the core does: the pinned coordinator becomes the one to connect to, and it connects.
-        this.connection = { ...this.connection, coordinatorUrl: url, tier: "coordinator", connected: true, roundTripMs: 48, peerCount: this.devices.length - 1, error: undefined };
-        this.setSettingValue("connect.coordinatorUrl", JSON.stringify(url));
-        this.emit({ type: "connectionChanged", data: { state: this.connection } });
-        this.emit({ type: "coordinatorJoined", data: { url, owner } });
-        return;
-      }
-      case "createCoordinatorInvite": {
-        const code = `FAKE-${String(this.coordinatorInvites.length + 1).padStart(4, "0")}`;
-        this.coordinatorInvites.push({ code, createdAt: Date.now(), expiresAt: Date.now() + 7 * 86_400_000, redeemed: false });
-        this.emit({ type: "coordinatorInvites", data: { invites: this.coordinatorInvites, created: code } });
-        return;
-      }
-      case "revokeCoordinatorInvite":
-        this.coordinatorInvites = this.coordinatorInvites.filter((i) => i.code !== cmd.data.code);
-        this.emit({ type: "coordinatorInvites", data: { invites: this.coordinatorInvites, created: undefined } });
-        return;
-      case "listCoordinatorInvites":
-        this.emit({ type: "coordinatorInvites", data: { invites: this.coordinatorInvites, created: undefined } });
-        return;
       case "ytmJsAnswer":
-        return;
-      // A coordinator with YouTube Music analysis on: the sign-in is taken as given.
-      case "signCoordinatorInToYoutubeMusic":
-        this.coordinatorYtm = cmd.data.cookies ? "Test User" : undefined;
-        this.emit({ type: "coordinatorYtmStatus", data: { enabled: true, signed_in: !!this.coordinatorYtm, account: this.coordinatorYtm, error: undefined } });
-        return;
-      case "coordinatorYtmStatus":
-        this.emit({ type: "coordinatorYtmStatus", data: { enabled: true, signed_in: !!this.coordinatorYtm, account: this.coordinatorYtm, error: undefined } });
         return;
       default: {
         const never: never = cmd;
@@ -1093,21 +1094,9 @@ export class FakeCore implements CoreHandle {
     this.emit({ type: "started", data: { snapshot: s } });
   }
 
-  private freshIdentity(): IdentityInfo {
-    return {
-      id: "fake-identity",
-      deviceId: this.config.deviceId,
-      devices: [{ id: this.config.deviceId, name: this.config.deviceName, isSelf: true, lastSynced: Date.now() }],
-      removed: false,
-      credentialSync: false,
-      coordinator: undefined,
-    };
-  }
-
   private snapshot(): Snapshot {
     return {
-      identity: this.identity,
-      accounts: this.servers,
+      account: this.account,
       session: this.sessionDocument(),
       queue: this.queueView(),
       transport: this.transport,
@@ -1128,11 +1117,11 @@ export class FakeCore implements CoreHandle {
   }
 
   private sessionDocument(): SessionDocument | undefined {
-    if (!this.servers[0]) return undefined;
+    if (!this.account) return undefined;
     return {
       schemaVersion: 1,
       sessionId: "fake-session",
-      scope: `${this.servers[0].id}:${this.servers[0].username}`,
+      scope: `${this.account.id}:${this.account.username}`,
       revision: this.session.revision,
       updatedAt: Date.now(),
       context: this.session.context,
@@ -1148,28 +1137,56 @@ export class FakeCore implements CoreHandle {
   }
 
   // ---- Servers and sync ------------------------------------------------
+  private emitAccount(): void {
+    this.emit({ type: "accountChanged", data: { account: this.account } });
+  }
+
   /**
-   * YouTube Music, anonymous or signed in: an account of its own after any other. The fake has
-   * no YouTube Music library (search, home and the catalogue are the real core's).
+   * Like the core: while signed in, only the same account (re-authentication) may sign in, or
+   * anonymous YouTube Music may move to a Google account. Anything else is refused.
    */
+  private maySignIn(kind: AccountInfo["kind"], id: string): boolean {
+    const current = this.account;
+    if (!current || current.id === id) return true;
+    if (kind === "youtubeMusic" && current.kind === "youtubeMusic" && current.id === "ytm:anon") return true;
+    const message = `You're signed in to ${current.name}. Log out first to use another account.`;
+    this.toast(message);
+    this.emit({ type: "error", data: { kind: "auth", message, detail: undefined, account_id: id } });
+    return false;
+  }
+
+  /** Log out: everything account-scoped goes (the library, pins and downloads, the queue, history); device settings stay. */
+  private signOut(): void {
+    this.account = undefined;
+    this.lib = undefined;
+    this.cache = new FakeStreamCache();
+    this.pins = [];
+    this.filters = [];
+    this.playHistory = [];
+    this.savedQueues = [];
+    this.stash = [];
+    this.undoStack = [];
+    this.redoStack = [];
+    this.unsentChanges = 0;
+    this.session = { list: [], ptr: 0, shuffle: false, repeat: "off", autoplay: true, revision: this.session.revision + 1 };
+    this.transport = { ...this.transport, position: { positionMs: 0, takenAt: Date.now(), rate: 1, isPlaying: false }, playedMs: 0 };
+    this.resumeOffer = undefined;
+    this.jobs = [];
+    this.problems = [];
+    this.persistState({});
+    this.emit({ type: "snapshot", data: { snapshot: this.snapshot() } });
+    this.emitAccount();
+    this.emit({ type: "storageChanged", data: { storage: this.storage() } });
+  }
+
+  /** Signs in to YouTube Music (anonymous to Google keeps nothing here: the fake has no YouTube Music data). */
   private addYoutubeMusic(signedIn: boolean): void {
-    const id = signedIn ? "UCfakeChannel" : "ytm:anon";
     this.later(300, () => {
-      const account: AccountInfo = {
-        id,
-        kind: "youtubeMusic",
-        priority: this.servers.length,
-        source: "ytm",
-        features: { librarySync: signedIn, search: true, browse: true, stream: true, download: false, transcode: false, coverArt: true, star: signedIn, rate: false, playlists: signedIn, smartPlaylists: false, reportPlay: signedIn, lyrics: true, radio: true, homeShelves: true, share: true, libraryEdit: signedIn },
-        url: "https://music.youtube.com",
-        username: signedIn ? "Test User" : "",
-        name: signedIn ? "YouTube Music (Test User)" : "YouTube Music",
-        capabilities: { serverVersion: undefined, openSubsonic: false, extensions: [], transcodeOffset: false, formPost: false, songLyrics: false, sonicSimilarity: false, apiKeyAuthentication: false, transcodingExtension: false, nativeApi: false, meetsFloor: false },
-        lastSync: undefined,
-        reachable: true,
-      };
-      this.servers = [...this.servers.filter((s) => s.kind !== "youtubeMusic"), account];
-      this.emit({ type: "accountsChanged", data: { accounts: this.servers } });
+      this.account = ytmAccount(signedIn);
+      this.persistState({ ytm: { signedIn } });
+      this.emitAccount();
+      // Like the core: the answer tied to this sign-in, after its AccountChanged.
+      this.emit({ type: "ytmSignedIn", data: { account_id: this.account.id } });
     });
   }
 
@@ -1191,7 +1208,6 @@ export class FakeCore implements CoreHandle {
     const server: AccountInfo = {
       id,
       kind: "navidrome",
-      priority: 0,
       source: id,
       features: { librarySync: true, search: true, browse: true, stream: true, download: true, transcode: true, coverArt: true, star: true, rate: true, playlists: true, smartPlaylists: true, reportPlay: true, lyrics: true, radio: true, homeShelves: false, share: true },
       url,
@@ -1201,14 +1217,14 @@ export class FakeCore implements CoreHandle {
       lastSync: undefined,
       reachable: true,
     };
-    this.servers = [server];
+    this.account = server;
     this.lib = generateLibrary(id, this.opts.seed, this.opts.trackCount);
     this.cache = new FakeStreamCache(this.lib.tracks);
     // The seeded cache respects the budget, like one the core has been keeping.
     this.cache.evict(this.lib.tracksById, this.cacheBudget().bytes);
-    this.pins = this.lib.albums.filter((a) => a.offline === "downloaded").map((a) => ({ target: { type: "album", data: { id: a.id } }, label: `${a.artist} — ${a.name}`, coverArt: a.coverArt, trackCount: a.songCount, downloadedCount: a.songCount, bytes: a.durationMs * 120, createdAt: Date.now() - 86_400_000, transcoded: false }));
+    this.pins = this.lib.albums.filter((a) => a.offline === "downloaded").map((a) => ({ target: { type: "album", data: { id: a.id } }, label: `${a.artist} — ${a.name}`, coverArt: a.coverArt, trackCount: a.songCount, downloadedCount: a.songCount, bytes: a.durationMs * 120, createdAt: Date.now() - 86_400_000, transcoded: false, failedCount: 0, state: "done" as const }));
     const firstPl = this.lib.playlists[0];
-    if (firstPl) this.pins.push({ target: { type: "playlist", data: { id: firstPl.playlist.id } }, label: firstPl.playlist.name, coverArt: firstPl.playlist.coverArt, trackCount: firstPl.trackIds.length, downloadedCount: firstPl.trackIds.length, bytes: firstPl.playlist.durationMs * 100, createdAt: Date.now() - 3 * 86_400_000, transcoded: true });
+    if (firstPl) this.pins.push({ target: { type: "playlist", data: { id: firstPl.playlist.id } }, label: firstPl.playlist.name, coverArt: firstPl.playlist.coverArt, trackCount: firstPl.trackIds.length, downloadedCount: firstPl.trackIds.length, bytes: firstPl.playlist.durationMs * 100, createdAt: Date.now() - 3 * 86_400_000, transcoded: true, failedCount: 0, state: "done" });
     this.filters = [
       ...builtinFilters(),
       { id: "flt-1", name: "Loved, last 90 days", root: { type: "all", data: [{ type: "rule", data: { field: "loved", op: "isTrue", value: { type: "bool", data: true } } }, { type: "rule", data: { field: "lastPlayed", op: "inTheLast", value: { type: "days", data: 90 } } }] }, sort: "lastPlayed" as unknown as SortOrder, descending: true, limit: undefined },
@@ -1217,9 +1233,9 @@ export class FakeCore implements CoreHandle {
     this.filters.find((f) => f.id === "flt-1")!.sort = "playCount";
     this.playHistory = this.seedHistory();
     if (!silent) {
-      this.persistServer({ url, username, name });
+      this.persistState({ server: { url, username, name } });
       this.later(400, () => {
-        this.emit({ type: "accountsChanged", data: { accounts: this.servers } });
+        this.emitAccount();
         this.emit({ type: "filtersChanged", data: { filters: this.filters } });
         this.emit({ type: "storageChanged", data: { storage: this.storage() } });
         this.runSyncJob(true);
@@ -1232,16 +1248,17 @@ export class FakeCore implements CoreHandle {
     }
   }
 
-  private persistServer(server: { url: string; username: string; name: string } | undefined): void {
+  /** Remember the account across restarts, as the core's database does (never the password). */
+  private persistState(state: { server?: { url: string; username: string; name: string }; ytm?: { signedIn: boolean } }): void {
     try {
-      writeFileSync(join(this.config.dataDir, "fake-core-state.json"), JSON.stringify({ server }));
+      writeFileSync(join(this.config.dataDir, "fake-core-state.json"), JSON.stringify(state));
     } catch {
       /* best effort */
     }
   }
 
   private runSyncJob(full: boolean): void {
-    const server = this.servers[0];
+    const server = this.account;
     if (!server || !this.lib) return;
     const total = this.lib.tracks.length;
     const job: Job = { id: newId("job"), kind: "librarySync", label: full ? `Full library sync · ${server.name}` : `Library refresh · ${server.name}`, ...this.jobStart(this.serverWait()), done: 0, total, failed: 0, createdAt: Date.now(), updatedAt: Date.now(), cancellable: true };
@@ -1266,7 +1283,7 @@ export class FakeCore implements CoreHandle {
         server.lastSync = Date.now();
         server.lastSyncTracks = total;
         this.emit({ type: "syncProgress", data: { progress: { serverId: server.id, phase: "done", done: total, total, readyTables: phases, finished: true } } });
-        this.emit({ type: "accountsChanged", data: { accounts: this.servers } });
+        this.emitAccount();
         this.emit({ type: "libraryChanged", data: { server_id: server.id, tables: [], ids: [] } });
         this.emitJobs();
         return;
@@ -1279,7 +1296,7 @@ export class FakeCore implements CoreHandle {
   // ---- Queue -----------------------------------------------------------
   /** Track references for this (single-account) library's ids. */
   private refs(ids: string[]): TrackRef[] {
-    const source = this.servers[0]?.id ?? "";
+    const source = this.account?.id ?? "";
     return ids.map((id) => ({ source, id }));
   }
 
@@ -1314,14 +1331,12 @@ export class FakeCore implements CoreHandle {
   }
 
   private fresh(trackId: string, source: QueueSource, added: boolean): QueueItem {
-    return { key: newKey(), track: { source: this.servers[0]?.id ?? "", id: trackId }, source, unavailable: false, added, queued: false, ordinal: 0 };
+    return { key: newKey(), track: { source: this.account?.id ?? "", id: trackId }, source, unavailable: false, added, queued: false, ordinal: 0 };
   }
 
   private playContext(ctx: QueueContext, startIndex: number | undefined, shuffle: boolean, saveOutgoing: boolean): void {
     if (!this.lib) return;
-    const raw = this.contextTracks(ctx);
-    const { tracks, start: startIndexFiltered } = this.filterSnoozed(ctx.kind, raw, startIndex);
-    startIndex = startIndexFiltered;
+    const tracks = this.contextTracks(ctx);
     if (!tracks.length) return;
     const resolved: QueueContext = { ...ctx, tracks: this.refs(tracks) };
     const before = this.captureSession();
@@ -1343,7 +1358,7 @@ export class FakeCore implements CoreHandle {
     }
     this.session = { ...this.session, context: resolved, list, ptr, shuffle, revision: this.session.revision + 1 };
     this.loadCurrent(0, true);
-    this.noteAlbumResume();
+    this.albumMoved();
     this.pushUndo(`Play ${ctx.label}`, () => {
       this.restoreSession(before);
       this.seek(outgoingPos);
@@ -1374,7 +1389,7 @@ export class FakeCore implements CoreHandle {
   }
 
   private adhocContext(tracks: string[]): QueueContext {
-    return { source: this.session.context?.source ?? this.servers[0]?.id ?? "", kind: { type: "adHoc", data: { label: "Queue" } }, label: "Queue", sort: "default", tracks: this.refs(tracks) };
+    return { source: this.session.context?.source ?? this.account?.id ?? "", kind: { type: "adHoc", data: { label: "Queue" } }, label: "Queue", sort: "default", tracks: this.refs(tracks) };
   }
 
   /** Move the pointer onto an entry; the list is untouched. */
@@ -1482,30 +1497,91 @@ export class FakeCore implements CoreHandle {
     s.revision += 1;
     if (step.moved) this.loadCurrent(0, this.transport.position.isPlaying);
     else this.stop();
-    this.noteAlbumResume(!step.moved);
+    this.albumMoved();
     this.emitAll();
   }
 
-  /** The same rules as the core, so the album page can show Resume without a native addon. */
-  private noteAlbumResume(finished = false): void {
-    const ctx = this.session.context;
-    const albumId = ctx?.kind.type === "album" ? ctx.kind.data.id : undefined;
-    if (!albumId || this.session.shuffle) return;
-    const cur = this.cur();
-    const index = cur?.source.type === "context" ? cur.source.data.index : undefined;
-    const drop = finished || index === undefined || index === 0 || cur?.source.type === "autoplay";
-    if (drop || !this.resumeAlbumsEnabled()) {
-      if (drop) this.albumResumes = this.albumResumes.filter((x) => x.albumId !== albumId);
-      this.emitAlbumResumes();
-      return;
+  /**
+   * Where an album was left, read from its queue as the core's `album_resume::point` does: none when
+   * it isn't an album, autoplay took over, or the album's last track to come is (nearly) over.
+   */
+  private resumePoint(ctx: QueueContext | undefined, history: QueueItem[], cur: QueueItem | undefined, upcoming: QueueItem[], trackCount: number, positionMs: number, updatedAt: number): AlbumResumePoint | undefined {
+    if (ctx?.kind.type !== "album" || !cur || cur.source.type === "autoplay") return undefined;
+    let index = 0;
+    if (cur.source.type === "context") index = cur.source.data.index;
+    else {
+      for (let i = history.length - 1; i >= 0; i--) {
+        const src = history[i]!.source;
+        if (src.type === "context") {
+          index = src.data.index;
+          break;
+        }
+      }
     }
-    const track = this.lib?.tracksById.get(cur!.track.id);
-    const point = { albumId, trackId: cur!.track.id, trackIndex: index, positionMs: Math.round(this.positionNow()), durationMs: track?.durationMs ?? 0, updatedAt: Date.now() };
-    this.albumResumes = [...this.albumResumes.filter((x) => x.albumId !== albumId), point];
-    this.emitAlbumResumes();
+    const durationMs = this.lib?.tracksById.get(cur.track.id)?.durationMs ?? 0;
+    const more = upcoming.some((i) => i.source.type === "context");
+    const kept = history.length > 0 || upcoming.length > 0;
+    const last = !more && (kept || index + 1 >= trackCount);
+    if (cur.source.type === "context") {
+      if (last && durationMs > 0 && positionMs + 5_000 >= durationMs) return undefined;
+    } else if (last && history.some((i) => i.source.type === "context")) {
+      // Songs added after the album's last track: the album itself is done.
+      return undefined;
+    }
+    return { source: ctx.source, albumId: ctx.kind.data.id, trackId: cur.track.id, trackIndex: index, positionMs, durationMs, updatedAt };
   }
 
-  private resumeAlbumsEnabled(): boolean {
+  private savedPoint(q: SavedQueue): AlbumResumePoint | undefined {
+    return this.resumePoint(q.context, q.history, q.current, q.upcoming, q.trackCount, q.positionMs, q.lastInteractedAt);
+  }
+
+  private livePoint(): AlbumResumePoint | undefined {
+    const s = this.session;
+    return this.resumePoint(s.context, s.list.slice(0, s.ptr), Q.currentItem(s), s.list.slice(s.ptr + 1), s.context?.tracks?.length ?? 0, Math.round(this.positionNow()), Date.now());
+  }
+
+  private playingAlbum(): string | undefined {
+    const ctx = this.session.context;
+    return ctx?.kind.type === "album" ? ctx.kind.data.id : undefined;
+  }
+
+  /** The saved queue an album resumes from: its most recently left one with something to resume. */
+  private resumeQueue(albumId: string): SavedQueue | undefined {
+    return this.savedQueues
+      .filter((q) => q.context.kind.type === "album" && q.context.kind.data.id === albumId && this.savedPoint(q))
+      .sort((a, b) => b.lastInteractedAt - a.lastInteractedAt)[0];
+  }
+
+  private albumResumePoint(albumId: string): AlbumResumePoint | undefined {
+    if (!this.resumesEnabled()) return undefined;
+    if (this.playingAlbum() === albumId) return this.livePoint();
+    const q = this.resumeQueue(albumId);
+    return q && this.savedPoint(q);
+  }
+
+  /** Every album the saved queues (and the playing album) can resume, most recently left first. */
+  private albumResumePoints(): AlbumResumePoint[] {
+    if (!this.resumesEnabled()) return [];
+    const out = new Map<string, AlbumResumePoint>();
+    for (const q of this.savedQueues) {
+      const p = this.savedPoint(q);
+      const had = p && out.get(p.albumId);
+      if (p && (!had || had.updatedAt < p.updatedAt)) out.set(p.albumId, p);
+    }
+    // The playing album is read from the playing queue, even when it has nothing left to resume.
+    const playing = this.playingAlbum();
+    if (playing) out.delete(playing);
+    const live = this.livePoint();
+    if (live) out.set(live.albumId, live);
+    return [...out.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  /** The playing album moved on, paused or ended: where it would resume changed. */
+  private albumMoved(): void {
+    if (this.playingAlbum()) this.emitAlbumResumes();
+  }
+
+  private resumesEnabled(): boolean {
     const raw = this.settings.get("playback.resumeAlbums")?.value;
     return raw === undefined || raw === "true";
   }
@@ -1608,7 +1684,7 @@ export class FakeCore implements CoreHandle {
     const pos = this.positionNow();
     this.transport.position = { positionMs: pos, takenAt: Date.now(), rate: 1, isPlaying: playing };
     if (!this.transport.lease.owner) this.transport.lease = { owner: this.config.deviceId, epoch: this.transport.lease.epoch + 1, expiresAt: Date.now() + 20_000 };
-    if (!playing) this.noteAlbumResume();
+    if (!playing) this.albumMoved();
     this.emitTransport();
   }
 
@@ -1623,7 +1699,7 @@ export class FakeCore implements CoreHandle {
     const max = cur?.durationMs ?? 0;
     const pos = Math.max(0, Math.min(max, Math.round(ms)));
     this.transport.position = { ...this.transport.position, positionMs: pos, takenAt: Date.now() };
-    this.noteAlbumResume();
+    if (!this.transport.position.isPlaying) this.albumMoved();
     this.emitTransport();
   }
 
@@ -1924,87 +2000,12 @@ export class FakeCore implements CoreHandle {
     return out;
   }
 
-  private filterSnoozed(kind: QueueContext["kind"], tracks: string[], start: number | undefined): { tracks: string[]; start: number | undefined } {
-    const leaves = kind.type === "playlist" || kind.type === "artist" || kind.type === "genre" || kind.type === "filter" || kind.type === "autoplay";
-    if (!leaves || this.snoozes.size === 0) return { tracks, start };
-    const keep = start !== undefined && start >= 0 && start < tracks.length ? start : undefined;
-    const filtered = tracks.filter((id, i) => i === keep || !this.snoozes.has(id));
-    if (!filtered.length) return { tracks, start };
-    if (keep === undefined) return { tracks: filtered, start: undefined };
-    // Count what stays ahead of the picked song, as the core does: an earlier copy of it isn't it.
-    const at = tracks.slice(0, keep).filter((id) => !this.snoozes.has(id)).length;
-    return { tracks: filtered, start: at };
-  }
-
-  private snoozeItems(): import("@core/api").SnoozeItem[] {
-    const out: import("@core/api").SnoozeItem[] = [];
-    for (const [trackId, until] of this.snoozes) {
-      const track = this.lib?.tracksById.get(trackId);
-      if (track) out.push({ trackRef: { source: track.serverId, id: trackId }, until: until ?? undefined, track });
-    }
-    return out;
-  }
-
-  private emitSnoozes(): void {
-    this.emit({ type: "snoozesChanged", data: { items: this.snoozeItems() } });
-  }
-
-  private untilFor(duration: import("@core/api").SnoozeFor): number | null {
-    const day = 86_400_000;
-    const now = Date.now();
-    switch (duration) {
-      case "day": return now + day;
-      case "threeDays": return now + 3 * day;
-      case "week": return now + 7 * day;
-      case "month": return now + 30 * day;
-      case "indefinite": return null;
-    }
-  }
-
-  private applySnooze(trackIds: string[], duration: import("@core/api").SnoozeFor): void {
-    const until = this.untilFor(duration);
-    let n = 0;
-    for (const id of trackIds) {
-      if (!this.lib?.tracksById.has(id)) continue;
-      this.snoozes.set(id, until);
-      n++;
-    }
-    if (!n) return;
-    this.emitSnoozes();
-    const length = duration === "day" ? "1 day" : duration === "threeDays" ? "3 days" : duration === "week" ? "1 week" : duration === "month" ? "1 month" : "indefinitely";
-    this.toast(duration === "indefinite" ? (n === 1 ? "Snoozed indefinitely" : `Snoozed ${n} songs indefinitely`) : (n === 1 ? `Snoozed for ${length}` : `Snoozed ${n} songs for ${length}`));
-  }
-
-  private applySnoozeUntil(trackIds: string[], until: number): void {
-    if (until <= Date.now()) {
-      this.toast("Pick a time in the future to snooze until");
-      return;
-    }
-    let n = 0;
-    for (const id of trackIds) {
-      if (!this.lib?.tracksById.has(id)) continue;
-      this.snoozes.set(id, until);
-      n++;
-    }
-    if (!n) return;
-    this.emitSnoozes();
-    this.toast(n === 1 ? "Snoozed" : `Snoozed ${n} songs`);
-  }
-
-  private clearSnooze(trackIds: string[]): void {
-    let n = 0;
-    for (const id of trackIds) if (this.snoozes.delete(id)) n++;
-    if (!n) return;
-    this.emitSnoozes();
-    this.toast(n === 1 ? "Unsnoozed" : `Unsnoozed ${n} songs`);
-  }
-
   private emitStash(): void {
     this.emit({ type: "stashChanged", data: { items: this.stashItems() } });
   }
 
   private emitAlbumResumes(): void {
-    this.emit({ type: "albumResumesChanged", data: { points: this.albumResumes } });
+    this.emit({ type: "albumResumesChanged", data: { points: this.albumResumePoints() } });
   }
 
   private stashAdd(trackIds: string[]): void {
@@ -2203,9 +2204,9 @@ export class FakeCore implements CoreHandle {
     const ids = this.pinTrackIds(target);
     const label = this.pinLabel(target);
     if (this.pins.some((p) => JSON.stringify(p.target) === JSON.stringify(target))) return;
-    const pin: Pin = { target, label, coverArt: this.lib.tracksById.get(ids[0] ?? "")?.coverArt, trackCount: ids.length, downloadedCount: 0, bytes: 0, createdAt: Date.now(), transcoded: transcode };
+    const pin: Pin = { target, label, coverArt: this.lib.tracksById.get(ids[0] ?? "")?.coverArt, trackCount: ids.length, downloadedCount: 0, bytes: 0, createdAt: Date.now(), transcoded: transcode, failedCount: 0, state: "downloading" };
     this.pins.push(pin);
-    this.emit({ type: "pinsChanged", data: { pins: this.pins } });
+    this.emit({ type: "pinsChanged", data: { pins: this.shownPins() } });
     // Like the core: a pinned track reports downloading at once (over cached, which still plays).
     for (const id of ids) {
       const t = this.lib.tracksById.get(id);
@@ -2237,11 +2238,27 @@ export class FakeCore implements CoreHandle {
         this.libraryChanged("tracks", ids);
       }
       this.emitJobs();
-      this.emit({ type: "pinsChanged", data: { pins: this.pins } });
+      this.emit({ type: "pinsChanged", data: { pins: this.shownPins() } });
       this.emit({ type: "storageChanged", data: { storage: this.storage() } });
       if (job.state === "running") this.later(120, step);
     };
     this.later(120, step);
+  }
+
+  /**
+   * Like the core (`Pin::settle_state`): where each pin stands, with what holds downloads back. The
+   * fake's jobs fetch every track not done, failed or paused.
+   */
+  private shownPins(): Pin[] {
+    const wait = this.downloadWait();
+    return this.pins.map((p): Pin => {
+      const paused = p.pausedCount ?? 0;
+      const coming = p.comingCount ?? p.trackCount - p.downloadedCount - p.failedCount - paused;
+      if (p.trackCount === 0) return { ...p, state: "done", waiting: undefined };
+      if (coming > 0) return wait ? { ...p, state: "waiting", waiting: wait } : { ...p, state: "downloading", waiting: undefined };
+      if (paused > 0) return { ...p, state: "paused", waiting: undefined };
+      return { ...p, state: p.failedCount > 0 ? "failed" : "done", waiting: undefined };
+    });
   }
 
   private unpin(target: Pin["target"]): void {
@@ -2252,7 +2269,7 @@ export class FakeCore implements CoreHandle {
       const t = this.lib?.tracksById.get(id);
       if (t && (t.offline === "downloaded" || t.offline === "downloading")) t.offline = this.cache.isComplete(t.id) ? "cached" : "none";
     }
-    this.emit({ type: "pinsChanged", data: { pins: this.pins } });
+    this.emit({ type: "pinsChanged", data: { pins: this.shownPins() } });
     this.emit({ type: "storageChanged", data: { storage: this.storage() } });
     this.libraryChanged("tracks", ids);
   }
@@ -2318,6 +2335,8 @@ export class FakeCore implements CoreHandle {
     const changed = JSON.stringify(this.network) !== JSON.stringify(next);
     this.network = next;
     if (changed) this.emit({ type: "networkChanged", data: { network: this.network } });
+    // Unfinished pins say whether they wait, and why.
+    if (changed && this.pins.some((p) => p.downloadedCount < p.trackCount)) this.emit({ type: "pinsChanged", data: { pins: this.shownPins() } });
     if (wasOffline && !this.isOffline()) {
       this.offlineSkips = 0;
       if (this.playerNotice && OFFLINE_NOTICE_CODES.includes(this.playerNotice)) this.setNotice(undefined);
@@ -2477,6 +2496,7 @@ export class FakeCore implements CoreHandle {
       ["connect.headphone_handoff", false, "deviceLocal"],
       ["sync.enabled", true, "deviceLocal"],
       ["connect.coordinatorUrl", null, "deviceLocal"],
+      ["connect.allowInsecureCoordinator", false, "deviceLocal"],
       ["connect.lanDiscovery", true, "deviceLocal"],
       ["storage.warnThresholdBytes", 4 * 1024 ** 3, "deviceLocal"],
       // null: an automatic budget; any number (2 GiB included) is the user's.
@@ -2549,6 +2569,7 @@ export class FakeCore implements CoreHandle {
       this.emitSavedQueues();
     }
     this.emit({ type: "settingChanged", data: { setting } });
+    if (key === "playback.resumeAlbums") this.emitAlbumResumes();
     if (key === "menu.overrides") this.emit({ type: "actionsChanged", data: { surface: "contextMenu" } });
     if (key.startsWith("battery.")) this.refreshSaver();
   }
@@ -2575,9 +2596,9 @@ export class FakeCore implements CoreHandle {
       settings: [...this.settings.values()],
       filters: this.filters,
       shortcuts: this.shortcuts().filter((s) => s.shortcut !== s.defaultShortcut),
-      servers: this.servers,
+      servers: this.account ? [this.account] : [],
       // Like the core (settings/config.rs): opaque keystore references that main resolves.
-      secrets: includeSecrets ? Object.fromEntries(this.servers.map((s) => [`server:${s.id}:password`, `keystore://hocket/server/${s.id}/password`])) : undefined,
+      secrets: includeSecrets && this.account ? { [`server:${this.account.id}:password`]: `keystore://hocket/server/${this.account.id}/password` } : undefined,
       audio: this.audio,
       autoplay: this.autoplaySettings,
     };
@@ -2843,12 +2864,6 @@ export class FakeCore implements CoreHandle {
       case "stash":
         this.stashAdd(trackIds);
         return;
-      case "snooze":
-        this.applySnooze(trackIds, "week");
-        return;
-      case "unsnooze":
-        this.clearSnooze(trackIds);
-        return;
       case "clearStash":
         this.handle({ type: "stashClear" });
         return;
@@ -2998,6 +3013,8 @@ export class FakeCore implements CoreHandle {
   private emitQueue(): void {
     this.emit({ type: "queueChanged", data: { queue: this.queueView() } });
     this.emitMediaSession();
+    // A queue change can move, start or end the playing album's place.
+    this.emitAlbumResumes();
   }
 
   private emitNowPlaying(): void {
@@ -3030,6 +3047,7 @@ export class FakeCore implements CoreHandle {
 
   private emitSavedQueues(): void {
     this.emit({ type: "savedQueuesChanged", data: { queues: this.savedQueues } });
+    this.emitAlbumResumes();
   }
 
   private emitUndo(): void {
@@ -3081,15 +3099,19 @@ export class FakeCore implements CoreHandle {
   }
 
   private answer(q: Query): QueryResult {
-    // A list query naming an account other than the library's (the source filter chip) lists
-    // nothing: the fake core keeps one library, on the first account.
+    // A list query naming a source other than the library's lists nothing: the fake core keeps
+    // one library, on its account.
     const elsewhere = (sid: string | undefined) => !!sid && sid !== this.lib?.serverId;
     const lib = "data" in q && q.data && typeof q.data === "object" && "server_id" in q.data && elsewhere((q.data as { server_id?: string }).server_id) && q.type !== "playlistMembership" ? undefined : this.lib;
     switch (q.type) {
       case "snapshot":
         return { type: "snapshotResult", data: this.snapshot() };
-      case "accounts":
-        return { type: "accounts", data: this.servers };
+      case "account":
+        return { type: "account", data: this.account };
+      case "signOutPreview": {
+        const done = this.pins.filter((p) => p.state === "done");
+        return { type: "signOutPreview", data: { unsentChanges: this.unsentChanges, downloadedTracks: done.reduce((n, p) => n + p.downloadedCount, 0), downloadedBytes: done.reduce((n, p) => n + p.bytes, 0) } };
+      }
       case "tracks": {
         const all = this.sortTracks(q.data.filter ? this.evaluateNode(q.data.filter) : (lib?.tracks ?? []), q.data.sort, q.data.descending);
         return { type: "tracks", data: { items: all.slice(q.data.page.offset, q.data.page.offset + q.data.page.limit), offset: q.data.page.offset, total: all.length } };
@@ -3100,15 +3122,6 @@ export class FakeCore implements CoreHandle {
         return { type: "trackDetail", data: lib?.tracksById.get(q.data.track.id) };
       case "tracksByIds":
         return { type: "trackList", data: q.data.tracks.map((r) => lib?.tracksById.get(r.id)).filter((t): t is Track => !!t) };
-      case "trackSources": {
-        const tr = lib?.tracksById.get(q.data.track.id);
-        const account = this.servers.find((s) => s.id === tr?.serverId);
-        return { type: "trackSources", data: tr ? [{ track: tr, accountId: tr.serverId, accountName: account?.name ?? "", available: true, manual: false, preferred: true }] : [] };
-      }
-      case "linkCandidates": {
-        // One library: nothing on another account to link to.
-        return { type: "trackList", data: [] };
-      }
       case "homeShelves":
         return { type: "homeShelves", data: this.homeShelves() };
       case "albums": {
@@ -3225,7 +3238,7 @@ export class FakeCore implements CoreHandle {
       case "problems":
         return { type: "problems", data: this.problems };
       case "pins":
-        return { type: "pins", data: this.pins };
+        return { type: "pins", data: this.shownPins() };
       case "storage":
         return { type: "storage", data: this.storage() };
       case "filters":
@@ -3275,7 +3288,7 @@ export class FakeCore implements CoreHandle {
         return { type: "path", data: this.artworkPath(q.data.id, q.data.size) };
       case "mediaSource": {
         const t = lib?.tracksById.get(q.data.track_id);
-        return { type: "source", data: t ? { key: this.cur()?.key ?? "", track: summary(t), url: `${this.servers[0]?.url ?? "https://fake"}/rest/stream?id=${t.id}`, headers: {}, mimeType: t.contentType, gainDb: 0, transcoded: false } : undefined };
+        return { type: "source", data: t ? { key: this.cur()?.key ?? "", track: summary(t), url: `${this.account?.url ?? "https://fake"}/rest/stream?id=${t.id}`, headers: {}, mimeType: t.contentType, gainDb: 0, transcoded: false } : undefined };
       }
       case "diagnostics":
         return { type: "text", data: this.diagnostics() };
@@ -3299,12 +3312,8 @@ export class FakeCore implements CoreHandle {
         return { type: "reportUpload", data: this.reportUpload?.status };
       case "stash":
         return { type: "stashItems", data: this.stashItems() };
-      case "snoozes":
-        return { type: "snoozeItems", data: this.snoozeItems() };
       case "albumResume":
-        return { type: "albumResumeState", data: this.albumResumes.find((x) => x.albumId === q.data.id) };
-      case "identity":
-        return { type: "identity", data: this.identity };
+        return { type: "albumResumeState", data: this.albumResumePoint(q.data.id) };
       case "ytmJsHostScript":
         // The fake never sends ytmJsRequest.
         return { type: "text", data: "" };
@@ -3381,9 +3390,7 @@ export class FakeCore implements CoreHandle {
   private homeShelves(): HomeShelf[] {
     const lib = this.lib;
     if (!lib) return [];
-    const account = this.servers.find((s) => s.id === lib.serverId);
-    const several = this.servers.length > 1;
-    const title = (base: string) => (several && account?.name ? `${base} \u00b7 ${account.name}` : base);
+    const title = (base: string) => base;
     const recent: Album[] = [];
     for (const h of this.playHistory) {
       const a = lib.albums.find((x) => x.id === lib.tracksById.get(h.track.id)?.albumId);
@@ -3400,7 +3407,7 @@ export class FakeCore implements CoreHandle {
     ];
   }
 
-  /** `lib` is undefined when the search names another account. */
+  /** `lib` is undefined when the search names another source. */
   private search(lib: FakeLibrary | undefined, query: string, limit: number, requestId: string, includeServer: boolean): SearchResults {
     const q = query.trim().toLowerCase();
     const empty: SearchResults = { requestId, query, tracks: [], albums: [], artists: [], playlists: [], fromServer: false, lyrics: [] };
@@ -3420,7 +3427,7 @@ export class FakeCore implements CoreHandle {
       this.later(450, () => {
         const extraTracks = tracks.slice(limit, limit + Math.max(3, Math.floor(limit / 2)));
         const extraAlbums = albums.slice(limit, limit + 3);
-        this.emit({ type: "searchResults", data: { results: { requestId, query, tracks: extraTracks.map(summary), albums: extraAlbums, artists: artists.slice(limit, limit + 3), playlists: [], fromServer: true, lyrics: [] } } });
+        this.emit({ type: "searchResults", data: { results: { requestId, query, tracks: extraTracks.map(summary), albums: extraAlbums, artists: artists.slice(limit, limit + 3), playlists: [], fromServer: true, lyrics: [], serverAnswered: true } } });
       });
     }
     return local;
@@ -3531,7 +3538,7 @@ export class FakeCore implements CoreHandle {
       `device: ${this.config.deviceName} (${this.config.deviceId})`,
       `dataDir: ${this.config.dataDir}`,
       `cacheDir: ${this.config.cacheDir}`,
-      `servers: ${this.servers.map((s) => `${s.name} ${s.url} v${s.capabilities.serverVersion}`).join(", ") || "none"}`,
+      `account: ${this.account ? `${this.account.name} ${this.account.url} v${this.account.capabilities.serverVersion}` : "none"}`,
       `tracks: ${this.lib?.tracks.length ?? 0}`,
       `jobs: ${this.jobs.length}, problems: ${this.problems.length}`,
       `undo depth: ${this.undoStack.length}`,

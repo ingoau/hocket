@@ -6,7 +6,7 @@ import android.net.NetworkCapabilities
 import java.net.URI
 
 /**
- * What a receiver failure means, per session (docs/providers.md, Phase 5).
+ * What a receiver failure means, per session (docs/providers.md → *Cast for YouTube Music*).
  *
  * - Navidrome: a failure before anything has played means the server is out of the receiver's
  *   reach, and ends the session ([Action.Unreachable]); later ones go to the core, which retries

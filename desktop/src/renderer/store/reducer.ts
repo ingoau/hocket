@@ -1,7 +1,7 @@
 // Pure event reducer: mirrors the pieces of the snapshot the UI renders.
 // No business logic — the core owns the truth; this is view state.
 import type {
-  AudioSettings, BatterySaver, ConnectionState, DeviceInfo, Event, Filter, Job, Lyrics, MediaSessionState, OutputDevice, Pin, PreviewState, Problem, QueueEntry, QueueView, ReportUploadStatus, ResumeOffer, RoomDiagnosticsStatus, SavedQueue, AccountInfo, StashItem, SessionDocument, Setting, Shortcut, SleepTimer, Snapshot, StorageSummary, SyncProgress, Toast, TransportState, UndoState, NetworkState, SearchResults, LibraryItemState, AlbumResumePoint, SnoozeItem, SaverFeature, IdentityInfo, PairingAccount, CoordinatorInviteInfo,
+  AudioSettings, BatterySaver, ConnectionState, DeviceInfo, Event, Filter, Job, Lyrics, MediaSessionState, OutputDevice, Pin, PreviewState, Problem, QueueEntry, QueueView, ReportUploadStatus, ResumeOffer, RoomDiagnosticsStatus, SavedQueue, AccountInfo, StashItem, SessionDocument, Setting, Shortcut, SleepTimer, Snapshot, StorageSummary, SyncProgress, Toast, TransportState, UndoState, NetworkState, SearchResults, LibraryItemState, AlbumResumePoint, SaverFeature,
 } from "@core/api";
 import { snapshotOf } from "@shared/core-handle";
 import { isPositionTick } from "@shared/transport";
@@ -18,7 +18,8 @@ export const saverEngaged = (saver: BatterySaver): boolean => saver.features.len
 
 export interface CoreState {
   ready: boolean;
-  accounts: AccountInfo[];
+  /** The one account this install is signed in to; undefined until setup (or after logging out). */
+  account: AccountInfo | undefined;
   session: SessionDocument | undefined;
   queue: QueueView;
   transport: TransportState;
@@ -44,8 +45,6 @@ export interface CoreState {
   savedQueues: SavedQueue[];
   /** The song stash, in order (core's `StashChanged`). */
   stash: StashItem[];
-  /** Songs snoozed right now (core's `SnoozesChanged`). */
-  snoozes: SnoozeItem[];
   /** Albums that offer resume (core's `AlbumResumesChanged`). */
   albumResumes: AlbumResumePoint[];
   pins: Pin[];
@@ -63,6 +62,10 @@ export interface CoreState {
   actionsVersion: number;
   lastServerSearch: SearchResults | undefined;
   lastError: { kind: string; message: string; detail?: string; at: number } | undefined;
+  /** The last Google sign-in to YouTube Music that didn't go through (YtmSignInFailed): what to show where it waits. */
+  ytmSignInFailed: { message: string; at: number } | undefined;
+  /** The last YouTube Music sign-in the core checked and took (YtmSignedIn): the answer tied to that sign-in. */
+  ytmSignedIn: { accountId: string; at: number } | undefined;
   /** Undo entry ids already announced with a toast (the core only emits UndoChanged for a fresh mutation). */
   announcedUndo: string[];
   /** Undo entry ids whose action replaced or cleared the queue: the only ones that get toasts. */
@@ -72,34 +75,7 @@ export interface CoreState {
   roomDiagnostics: RoomDiagnosticsStatus | undefined;
   /** The Save to Coordinator upload, for the bar across the top of the window. */
   reportUpload: ReportUploadStatus | undefined;
-  /** This device's Hocket identity: its devices, credential sync, the coordinator. */
-  identity: IdentityInfo;
-  /** Pairing: the invite this device shows, and how the last exchange ended. */
-  pairing: PairingState;
-  /** The coordinator's invites (owner only), and how the last claim or request ended. */
-  coordinator: {
-    invites: CoordinatorInviteInfo[];
-    created: string | undefined;
-    joined: { url: string; owner: boolean } | undefined;
-    error: string | undefined;
-    /** Its YouTube Music analysis (`coordinatorYtmStatus`), once asked. */
-    ytm: { enabled: boolean; signedIn: boolean; account: string | undefined; error: string | undefined } | undefined;
-  };
 }
-
-export interface PairingState {
-  invite: { link: string; expiresAt: number } | undefined;
-  /** A device that just joined through this device's invite. */
-  paired: { deviceId: string; name: string } | undefined;
-  /** This device joined another's identity: the accounts it still needs passwords for. */
-  finished: PairingAccount[] | undefined;
-  error: string | undefined;
-  /** How many pairings have failed so far (never reset): the same error twice is still news. */
-  failures: number;
-}
-
-export const EMPTY_IDENTITY: IdentityInfo = { id: "", deviceId: "", devices: [], removed: false, credentialSync: false, coordinator: undefined };
-export const EMPTY_PAIRING: PairingState = { invite: undefined, paired: undefined, finished: undefined, error: undefined, failures: 0 };
 
 export const EMPTY_QUEUE: QueueView = { contextLabel: undefined, entries: [], windowStart: 0, total: 0, historyCount: 0, currentIndex: undefined, groupCount: 0, totalUpcoming: 0, current: undefined, shuffle: false, repeat: "off", autoplay: false };
 
@@ -107,7 +83,7 @@ export const EMPTY_TRANSPORT: TransportState = { lease: { owner: undefined, epoc
 
 export const initialCoreState: CoreState = {
   ready: false,
-  accounts: [],
+  account: undefined,
   session: undefined,
   queue: EMPTY_QUEUE,
   transport: EMPTY_TRANSPORT,
@@ -130,7 +106,6 @@ export const initialCoreState: CoreState = {
   syncProgress: undefined,
   savedQueues: [],
   stash: [],
-  snoozes: [],
   albumResumes: [],
   pins: [],
   storage: undefined,
@@ -143,12 +118,11 @@ export const initialCoreState: CoreState = {
   actionsVersion: 0,
   lastServerSearch: undefined,
   lastError: undefined,
+  ytmSignInFailed: undefined,
+  ytmSignedIn: undefined,
   exported: undefined,
   roomDiagnostics: undefined,
   reportUpload: undefined,
-  identity: EMPTY_IDENTITY,
-  pairing: EMPTY_PAIRING,
-  coordinator: { invites: [], created: undefined, joined: undefined, error: undefined, ytm: undefined },
   announcedUndo: [],
   queueReplacingUndo: [],
 };
@@ -158,8 +132,7 @@ export function applySnapshot(state: CoreState, s: Snapshot): CoreState {
   return {
     ...state,
     ready: true,
-    accounts: s.accounts,
-    identity: s.identity ?? state.identity,
+    account: s.account,
     session: s.session,
     queue: s.queue,
     transport: s.transport,
@@ -192,31 +165,8 @@ export function reduce(state: CoreState, e: Event): CoreState {
     case "snapshot":
       // Handled above (snapshotOf); kept so the exhaustiveness check below stays.
       return applySnapshot(state, e.data.snapshot);
-    case "accountsChanged":
-      return { ...state, accounts: e.data.accounts };
-    case "identityChanged":
-      return { ...state, identity: e.data.identity };
-    case "pairingInvite":
-      return { ...state, pairing: { ...EMPTY_PAIRING, failures: state.pairing.failures, invite: { link: e.data.link, expiresAt: e.data.expires_at } } };
-    case "devicePaired":
-      return { ...state, pairing: { ...state.pairing, invite: undefined, paired: { deviceId: e.data.device_id, name: e.data.name } } };
-    case "pairingFinished":
-      return { ...state, pairing: { ...EMPTY_PAIRING, failures: state.pairing.failures, finished: e.data.accounts } };
-    case "pairingFailed":
-      return { ...state, pairing: { ...state.pairing, error: e.data.message, failures: state.pairing.failures + 1 } };
-    case "credentialsSynced": // main stores them
-      return state;
-    case "coordinatorJoined":
-      return { ...state, coordinator: { ...state.coordinator, joined: { url: e.data.url, owner: e.data.owner }, error: undefined } };
-    case "coordinatorFailed":
-      return { ...state, coordinator: { ...state.coordinator, error: e.data.message } };
-    case "coordinatorYtmStatus":
-      return {
-        ...state,
-        coordinator: { ...state.coordinator, ytm: { enabled: e.data.enabled, signedIn: e.data.signed_in, account: e.data.account ?? undefined, error: e.data.error ?? undefined } },
-      };
-    case "coordinatorInvites":
-      return { ...state, coordinator: { ...state.coordinator, invites: e.data.invites, created: e.data.created ?? undefined, error: undefined } };
+    case "accountChanged":
+      return { ...state, account: e.data.account };
     case "syncProgress":
       // A finished sync is followed by a LibraryChanged for everything; views refetch on that.
       return { ...state, syncProgress: e.data.progress };
@@ -251,8 +201,6 @@ export function reduce(state: CoreState, e: Event): CoreState {
       return { ...state, savedQueues: e.data.queues };
     case "stashChanged":
       return { ...state, stash: e.data.items };
-    case "snoozesChanged":
-      return { ...state, snoozes: e.data.items };
     case "albumResumesChanged":
       return { ...state, albumResumes: e.data.points };
     case "undoChanged": {
@@ -296,6 +244,9 @@ export function reduce(state: CoreState, e: Event): CoreState {
       return { ...state, resumeOffer: e.data.offer };
     case "lyricsChanged":
       return { ...state, lyrics: { trackId: e.data.track_id, lyrics: e.data.lyrics } };
+    case "lyricsCacheCleared":
+      // What we hold is stale; the playing track's follow in a lyricsChanged.
+      return { ...state, lyrics: undefined };
     case "pinsChanged":
       return { ...state, pins: e.data.pins };
     case "storageChanged":
@@ -332,6 +283,10 @@ export function reduce(state: CoreState, e: Event): CoreState {
     case "mediaSession":
       // OS media session is owned by the main process; the renderer uses transport / nowPlaying.
       return state;
+    case "ytmSignInFailed":
+      return { ...state, ytmSignInFailed: { message: e.data.message, at: Date.now() } };
+    case "ytmSignedIn":
+      return { ...state, ytmSignedIn: { accountId: e.data.account_id, at: Date.now() } };
     case "error":
       return { ...state, lastError: { kind: e.data.kind, message: e.data.message, detail: e.data.detail, at: Date.now() } };
     case "log":

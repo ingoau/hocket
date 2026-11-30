@@ -27,7 +27,6 @@ import { Icon } from "./Icon";
 import { Artwork } from "./Artwork";
 import { PlaylistSubmenu } from "./PlaylistSubmenu";
 import { MenuFlyout, MOUSE_BACK } from "./MenuFlyout";
-import { SnoozeSubmenu } from "./SnoozeSubmenu";
 import { ShareSubmenu } from "./ShareSubmenu";
 import { handOnFocus } from "../lib/focus";
 import { usePresence } from "../lib/presence";
@@ -665,9 +664,6 @@ export function ContextMenu() {
       <div style={{ display: "contents" }} onMouseMove={cancelPendingSub}>
         {shownSub?.id === "addToPlaylist" && facts?.trackRefs?.length ? (
           <PlaylistSubmenu key={`addToPlaylist-${shownSub.n}`} tracks={facts.trackRefs} anchor={shownSub} closing={subMotion === "closing"} motion={subMotion} exitProps={subPresence.exitProps} onBack={closeSub} onClose={finish} />
-        ) : null}
-        {shownSub?.id === "snooze" && facts?.trackRefs?.length ? (
-          <SnoozeSubmenu key={`snooze-${shownSub.n}`} tracks={facts.trackRefs} anchor={shownSub} motion={subMotion} exitProps={subPresence.exitProps} onBack={closeSub} onClose={finish} />
         ) : null}
         {shownSub?.id === "goToArtist" && facts?.artists?.length ? (
           <MenuFlyout

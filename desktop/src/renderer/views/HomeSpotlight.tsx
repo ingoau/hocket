@@ -58,13 +58,16 @@ function useSlideAccents(slides: SpotlightSlide[]): Record<string, string | unde
  * under the pointer.
  */
 export function HomeSpotlight({ stats, statsReady, dynamic, onAccent, onEmpty }: { stats?: ListeningStats; statsReady: boolean; dynamic: boolean; onAccent: (accent: string | undefined) => void; onEmpty: (empty: boolean) => void }) {
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  const serverId = useApp((s) => s.account?.id ?? "");
   const navigate = useApp((s) => s.navigate);
   const resumes = useApp((s) => s.albumResumes);
+  const playingAlbum = useApp((s) => s.nowPlaying?.track.albumId);
   // Resume points can arrive after Home does; that's worth a reload, any later change isn't (playback
-  // saves and clears them as songs change). A latch: once seen, it stays seen for this visit.
-  const [resumesSeen, setResumesSeen] = useState(resumes.length > 0);
-  if (resumes.length > 0 && !resumesSeen) setResumesSeen(true);
+  // saves and clears them as songs change). A latch: once seen, it stays seen for this visit. The
+  // playing album's own point never makes a slide.
+  const offerable = resumes.some((r) => r.albumId !== playingAlbum);
+  const [resumesSeen, setResumesSeen] = useState(offerable);
+  if (offerable && !resumesSeen) setResumesSeen(true);
   const statsRef = useRef(stats);
   statsRef.current = stats;
   const theme = useResolvedTheme();

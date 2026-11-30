@@ -53,9 +53,8 @@ test("context menu and add to playlist", async () => {
       // Two playlists pinned, so the submenu shows all three groups.
       await setSetting(page, "library.pins", [{ kind: "playlist", id: "pl-2", tap: "open" }, { kind: "playlist", id: "pl-1", tap: "open" }]);
       // A few more playlists (they become Recent), one with a name long enough to truncate.
-      await page.evaluate(async () => {
-        const servers = (await window.hocket.query({ type: "accounts" })) as { data: { id: string }[] };
-        for (const name of ["Road trip 2024 (the extended summer edition)", "Run club", "Focus"]) window.hocket.dispatch({ type: "createPlaylist", data: { account_id: servers.data[0]!.id, name, tracks: [] } });
+      await page.evaluate(() => {
+        for (const name of ["Road trip 2024 (the extended summer edition)", "Run club", "Focus"]) window.hocket.dispatch({ type: "createPlaylist", data: { name, tracks: [] } });
       });
       await openPlaylist(page, "Slow Sundays");
       // The new playlists toast for 5s; wait them out so they don't sit on the menu.
@@ -147,8 +146,8 @@ test("context menu and add to playlist", async () => {
 
       // Edit pins (the phone's pin edit mode): from a pin's menu, a chip cycled, a tile picked up, one unpinned.
       const genres = (await page.evaluate(async () => {
-        const s = (await window.hocket.query({ type: "accounts" })) as { data: { id: string }[] };
-        return window.hocket.query({ type: "genres", data: { server_id: s.data[0]!.id } });
+        const s = (await window.hocket.query({ type: "account" })) as { data: { id: string } };
+        return window.hocket.query({ type: "genres", data: { server_id: s.data.id } });
       })) as { data?: { name: string }[] };
       await setSetting(page, "library.pins", [
         { kind: "album", id: "al-2", tap: "play" },

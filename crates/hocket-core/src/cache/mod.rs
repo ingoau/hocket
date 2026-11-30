@@ -148,7 +148,6 @@ fn store_lyrics_in(
 }
 
 struct Inner {
-    db: Db,
     clock: Arc<dyn Clock>,
     cache_dir: PathBuf,
     image_budget: RwLock<f64>,
@@ -186,13 +185,26 @@ type ArtFetch = futures::future::BoxFuture<'static, Result<Option<PathBuf>, Arc<
 #[derive(Clone)]
 pub struct Caches {
     inner: Arc<Inner>,
+    /// The database, or an account-scoped handle on it
+    /// ([`Caches::account_scoped`]).
+    db: Db,
 }
 
 impl Caches {
+    /// These caches for work on the account signed in now (a fetch off the
+    /// loop): after the next logout their writes fail with
+    /// [`crate::db::DbError::AccountChanged`] ([`Db::account_scoped`]).
+    pub fn account_scoped(&self) -> Caches {
+        Caches {
+            inner: self.inner.clone(),
+            db: self.db.account_scoped(),
+        }
+    }
+
     pub fn new(db: Db, clock: Arc<dyn Clock>, cache_dir: &Path) -> Self {
         Caches {
+            db,
             inner: Arc::new(Inner {
-                db,
                 clock,
                 cache_dir: cache_dir.to_path_buf(),
                 image_budget: RwLock::new(DEFAULT_IMAGE_BUDGET),
@@ -220,6 +232,24 @@ impl Caches {
     }
 
     // -- images -------------------------------------------------------------
+
+    /// Logout: every cached image file goes (the rows go with the
+    /// database wipe), and what this session learned about images.
+    pub fn remove_all_images(&self) {
+        let mut image_bytes = self.inner.image_bytes.lock();
+        let _ = crate::downloads::remove_dir_logged(&self.inner.cache_dir.join("images"));
+        *image_bytes = None;
+        *self.inner.kept_bytes.lock() = None;
+        self.inner.image_missing.lock().clear();
+        // A fetch still running writes nothing (the account epoch moved
+        // on); asked again, a cover is fetched anew.
+        self.inner.image_inflight.lock().clear();
+    }
+
+    /// At start: image folders of accounts other than `keep` go.
+    pub fn remove_foreign_images(&self, keep: &[&str]) {
+        crate::downloads::remove_foreign_dirs(&self.inner.cache_dir.join("images"), keep);
+    }
 
     pub fn images_dir(&self, server_id: &str) -> PathBuf {
         self.inner.cache_dir.join("images").join(server_id)
@@ -250,7 +280,7 @@ impl Caches {
     ) -> DbResult<Option<PathBuf>> {
         let size = snap_size(size);
         let now = self.now();
-        let path: Option<String> = self.inner.db.with_conn(|c| {
+        let path: Option<String> = self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT path FROM image_cache WHERE server_id = ?1 AND image_id = ?2 AND size = ?3",
                 params![server_id, image_id, size],
@@ -261,7 +291,7 @@ impl Caches {
         let Some(path) = path else { return Ok(None) };
         let p = PathBuf::from(&path);
         if !p.exists() {
-            self.inner.db.with_conn(|c| {
+            self.db.with_conn(|c| {
                 c.execute(
                     "DELETE FROM image_cache WHERE server_id = ?1 AND image_id = ?2 AND size = ?3",
                     params![server_id, image_id, size],
@@ -270,7 +300,7 @@ impl Caches {
             })?;
             return Ok(None);
         }
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             c.execute("UPDATE image_cache SET last_used_at = ?4 WHERE server_id = ?1 AND image_id = ?2 AND size = ?3", params![server_id, image_id, size, now])?;
             Ok(())
         })?;
@@ -309,9 +339,11 @@ impl Caches {
                     inflight.retain(|_, w| w.upgrade().is_some());
                     let caches = self.clone();
                     let k = key.clone();
+                    // Its row and file are the account's signed in now.
+                    let epoch = self.db.account_epoch();
                     let f = async move {
                         let out = caches
-                            .fetch_artwork(provider.as_ref(), &k.1, k.2)
+                            .fetch_artwork(provider.as_ref(), &k.1, k.2, epoch)
                             .await
                             .map_err(Arc::new);
                         caches.inner.image_inflight.lock().remove(&k);
@@ -329,11 +361,15 @@ impl Caches {
         fetch.await.map_err(CacheError::Shared)
     }
 
+    /// Fetch one cover into the cache, for the account of `epoch`
+    /// ([`crate::db::Db::account_epoch`]): logged out meanwhile, the file
+    /// goes again and nothing is recorded.
     async fn fetch_artwork(
         &self,
         provider: &dyn Provider,
         image_id: &str,
         size: u32,
+        epoch: u64,
     ) -> Result<Option<PathBuf>, CacheError> {
         let server_id = provider.source();
         // Another fetch may have landed between the caller's look and now.
@@ -348,21 +384,31 @@ impl Caches {
         let out = match provider.download_image_to_file(url, &dest).await {
             Ok(o) => o,
             Err(SubsonicError::NotFound(_)) => {
-                self.inner.image_missing.lock().insert(missing);
+                if self.db.account_epoch() == epoch {
+                    self.inner.image_missing.lock().insert(missing);
+                }
                 return Ok(None);
             }
             Err(e) => return Err(e.into()),
         };
         let now = self.now();
         let mut image_bytes = self.inner.image_bytes.lock();
-        self.inner.db.with_conn(|c| {
+        let recorded = self.db.in_account_epoch(epoch).with_conn(|c| {
             c.execute(
                 "INSERT INTO image_cache(server_id, image_id, size, path, bytes, content_type, fetched_at, last_used_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
                  ON CONFLICT(server_id, image_id, size) DO UPDATE SET path = excluded.path, bytes = excluded.bytes, content_type = excluded.content_type, fetched_at = excluded.fetched_at, last_used_at = excluded.last_used_at",
                 params![server_id, image_id, size, dest.to_string_lossy().as_ref(), out.bytes as f64, out.content_type, now],
             )?;
             Ok(())
-        })?;
+        });
+        if let Err(crate::db::DbError::AccountChanged) = recorded {
+            // Logged out while it downloaded: the logout removed the
+            // images before this file landed, or removes it now.
+            drop(image_bytes);
+            let _ = std::fs::remove_file(&dest);
+            return Ok(None);
+        }
+        recorded?;
         // A row replaced counts twice: high, which is safe.
         if let Some(total) = image_bytes.as_mut() {
             *total += out.bytes as f64;
@@ -422,7 +468,7 @@ impl Caches {
     /// track, its album (album views ask for the album's cover, which can
     /// differ from the song's) and each pin. The image budget never evicts them.
     pub fn kept_covers(&self) -> DbResult<std::collections::HashSet<(String, String)>> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             let mut st = c.prepare_cached(
                 "SELECT DISTINCT t.server_id, t.cover_art FROM pin_tracks pt
                    JOIN tracks t ON t.server_id = pt.server_id AND t.id = pt.track_id
@@ -563,7 +609,7 @@ impl Caches {
 
     /// Downloaded tracks of [source] with no lyrics entry at all.
     fn missing_download_lyrics(&self, source: &str) -> DbResult<Vec<String>> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             let mut st = c.prepare_cached(
                 "SELECT pt.track_id FROM pin_tracks pt
                   WHERE pt.server_id = ?1 AND pt.state = 'done'
@@ -585,7 +631,7 @@ impl Caches {
             .filter(|(s, _)| s == source)
             .map(|(_, id)| id)
             .collect();
-        let have: std::collections::HashSet<(String, u32)> = self.inner.db.with_conn(|c| {
+        let have: std::collections::HashSet<(String, u32)> = self.db.with_conn(|c| {
             let mut st =
                 c.prepare_cached("SELECT image_id, size FROM image_cache WHERE server_id = ?1")?;
             let rows = st.query_map(params![source], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -603,7 +649,7 @@ impl Caches {
     }
 
     pub fn images_bytes(&self) -> DbResult<f64> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             Ok(
                 c.query_row("SELECT COALESCE(SUM(bytes), 0) FROM image_cache", [], |r| {
                     r.get(0)
@@ -632,7 +678,7 @@ impl Caches {
             }
         }
         let kept = self.kept_covers()?;
-        let victims: Vec<(String, String, i64, String, f64)> = self.inner.db.with_conn(|c| {
+        let victims: Vec<(String, String, i64, String, f64)> = self.db.with_conn(|c| {
             let mut st = c.prepare_cached("SELECT server_id, image_id, size, path, bytes FROM image_cache ORDER BY last_used_at ASC, rowid ASC")?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -655,7 +701,7 @@ impl Caches {
                     continue;
                 }
             }
-            self.inner.db.with_conn(|c| {
+            self.db.with_conn(|c| {
                 c.execute(
                     "DELETE FROM image_cache WHERE server_id = ?1 AND image_id = ?2 AND size = ?3",
                     params![sid, iid, size],
@@ -676,14 +722,14 @@ impl Caches {
         // Counted again on the next fetch.
         *image_bytes = None;
         let kept = self.kept_covers()?;
-        let rows: Vec<(String, String, i64, String)> = self.inner.db.with_conn(|c| {
+        let rows: Vec<(String, String, i64, String)> = self.db.with_conn(|c| {
             let mut st =
                 c.prepare_cached("SELECT server_id, image_id, size, path FROM image_cache")?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })?;
         let mut n = 0;
-        self.inner.db.with_tx(|tx| {
+        self.db.with_tx(|tx| {
             for (sid, iid, size, path) in &rows {
                 if kept.contains(&(sid.clone(), iid.clone())) {
                     continue;
@@ -712,8 +758,20 @@ impl Caches {
         track_id: &str,
         source: LyricsSource,
     ) -> Result<Option<Option<Lyrics>>, CacheError> {
+        Ok(self
+            .lyrics_entry(server_id, track_id, source)?
+            .map(|e| e.map(|(l, _)| l)))
+    }
+
+    /// [`Caches::lyrics_get`] with when a positive entry was fetched.
+    pub fn lyrics_entry(
+        &self,
+        server_id: &str,
+        track_id: &str,
+        source: LyricsSource,
+    ) -> Result<Option<Option<(Lyrics, f64)>>, CacheError> {
         let now = self.now();
-        let row: Option<(String, f64)> = self.inner.db.with_conn(|c| {
+        let row: Option<(String, f64)> = self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT json, fetched_at FROM lyrics_cache WHERE server_id = ?1 AND track_id = ?2 AND source = ?3",
                 params![server_id, track_id, source_name(source)],
@@ -726,7 +784,7 @@ impl Caches {
         };
         if json.is_empty() {
             if now - fetched_at > LYRICS_NEGATIVE_TTL_MS {
-                self.inner.db.with_conn(|c| {
+                self.db.with_conn(|c| {
                     c.execute("DELETE FROM lyrics_cache WHERE server_id = ?1 AND track_id = ?2 AND source = ?3", params![server_id, track_id, source_name(source)])?;
                     Ok(())
                 })?;
@@ -734,14 +792,14 @@ impl Caches {
             }
             return Ok(Some(None));
         }
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             c.execute(
                 "UPDATE lyrics_cache SET last_used_at = ?4 WHERE server_id = ?1 AND track_id = ?2 AND source = ?3",
                 params![server_id, track_id, source_name(source), now],
             )?;
             Ok(())
         })?;
-        Ok(Some(Some(serde_json::from_str(&json)?)))
+        Ok(Some(Some((serde_json::from_str(&json)?, fetched_at))))
     }
 
     /// Any cached lyrics for the track, server first.
@@ -750,13 +808,22 @@ impl Caches {
         server_id: &str,
         track_id: &str,
     ) -> Result<Option<Lyrics>, CacheError> {
+        Ok(self.lyrics_entry_any(server_id, track_id)?.map(|(l, _)| l))
+    }
+
+    /// [`Caches::lyrics_get_any`] with when it was fetched.
+    pub fn lyrics_entry_any(
+        &self,
+        server_id: &str,
+        track_id: &str,
+    ) -> Result<Option<(Lyrics, f64)>, CacheError> {
         for s in [
             LyricsSource::Server,
             LyricsSource::Embedded,
             LyricsSource::External,
         ] {
-            if let Some(Some(l)) = self.lyrics_get(server_id, track_id, s)? {
-                return Ok(Some(l));
+            if let Some(Some(e)) = self.lyrics_entry(server_id, track_id, s)? {
+                return Ok(Some(e));
             }
         }
         Ok(None)
@@ -772,7 +839,7 @@ impl Caches {
         // One transaction, so a failed index write cannot leave the old text
         // searchable next to the new copy.
         let now = self.now();
-        self.inner.db.with_tx(|tx| {
+        self.db.with_tx(|tx| {
             store_lyrics_in(tx, server_id, track_id, lyrics.source, &json, now)?;
             crate::db::queries::index_lyrics_in(
                 tx,
@@ -782,9 +849,7 @@ impl Caches {
                 lyrics,
             )
         })?;
-        self.inner
-            .db
-            .set_track_has_lyrics(server_id, track_id, true)?;
+        self.db.set_track_has_lyrics(server_id, track_id, true)?;
         self.enforce_lyrics_budget()?;
         Ok(())
     }
@@ -807,18 +872,31 @@ impl Caches {
         json: &str,
     ) -> DbResult<()> {
         let now = self.now();
-        self.inner
-            .db
+        self.db
             .with_conn(|c| store_lyrics_in(c, server_id, track_id, source, json, now))
     }
 
     pub fn lyrics_invalidate(&self, server_id: &str, track_id: &str) -> DbResult<usize> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             Ok(c.execute(
                 "DELETE FROM lyrics_cache WHERE server_id = ?1 AND track_id = ?2",
                 params![server_id, track_id],
             )?)
         })
+    }
+
+    /// Whether the track is known to have lyrics (smart filters).
+    pub fn set_has_lyrics(&self, server_id: &str, track_id: &str, has: bool) -> DbResult<()> {
+        self.db.set_track_has_lyrics(server_id, track_id, has)?;
+        Ok(())
+    }
+
+    /// Forget every cached lyric, downloads' included, and the "none"
+    /// answers (the search index follows by trigger). `tracks.has_lyrics`
+    /// stays: the track still has them.
+    pub fn clear_lyrics(&self) -> DbResult<usize> {
+        self.db
+            .with_conn(|c| Ok(c.execute("DELETE FROM lyrics_cache", [])?))
     }
 
     /// Keep at most `lyrics_max` positive entries (LRU). Lyrics of
@@ -827,7 +905,7 @@ impl Caches {
         let max = *self.inner.lyrics_max.read() as i64;
         const EVICTABLE: &str = "json != '' AND NOT EXISTS (SELECT 1 FROM pin_tracks pt
             WHERE pt.server_id = lyrics_cache.server_id AND pt.track_id = lyrics_cache.track_id AND pt.state = 'done')";
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             let n: i64 = c.query_row(
                 &format!("SELECT count(*) FROM lyrics_cache WHERE {EVICTABLE}"),
                 [],
@@ -844,7 +922,7 @@ impl Caches {
     }
 
     pub fn lyrics_bytes(&self) -> DbResult<f64> {
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT COALESCE(SUM(bytes), 0) FROM lyrics_cache",
                 [],
@@ -862,7 +940,7 @@ impl Caches {
         key: &str,
     ) -> Result<Option<T>, CacheError> {
         let now = self.now();
-        let row: Option<(String, f64)> = self.inner.db.with_conn(|c| {
+        let row: Option<(String, f64)> = self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT json, expires_at FROM metadata_cache WHERE server_id = ?1 AND key = ?2",
                 params![server_id, key],
@@ -873,7 +951,7 @@ impl Caches {
         match row {
             Some((json, expires)) if expires > now => Ok(Some(serde_json::from_str(&json)?)),
             Some(_) => {
-                self.inner.db.with_conn(|c| {
+                self.db.with_conn(|c| {
                     c.execute(
                         "DELETE FROM metadata_cache WHERE server_id = ?1 AND key = ?2",
                         params![server_id, key],
@@ -896,7 +974,7 @@ impl Caches {
         let json = serde_json::to_string(value)?;
         let now = self.now();
         let expires = now + ttl_ms.unwrap_or(DEFAULT_META_TTL_MS);
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             c.execute(
                 "INSERT INTO metadata_cache(server_id, key, json, fetched_at, expires_at, bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(server_id, key) DO UPDATE SET json = excluded.json, fetched_at = excluded.fetched_at, expires_at = excluded.expires_at, bytes = excluded.bytes",
@@ -910,7 +988,7 @@ impl Caches {
     /// Drop expired metadata (housekeeping).
     pub fn meta_prune(&self) -> DbResult<usize> {
         let now = self.now();
-        self.inner.db.with_conn(|c| {
+        self.db.with_conn(|c| {
             Ok(c.execute("DELETE FROM metadata_cache WHERE expires_at <= ?1", [now])?)
         })
     }
@@ -922,7 +1000,7 @@ impl Caches {
         server_id: &str,
         key: &str,
     ) -> Result<Option<(T, f64)>, CacheError> {
-        let row: Option<(String, f64)> = self.inner.db.with_conn(|c| {
+        let row: Option<(String, f64)> = self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT json, fetched_at FROM metadata_cache WHERE server_id = ?1 AND key = ?2",
                 params![server_id, key],
@@ -1490,6 +1568,87 @@ mod tests {
             .unwrap()
             .is_some());
         assert_eq!(caches.lyrics_invalidate("srv", "x2").unwrap(), 1);
+    }
+
+    fn lyrics_search_rows(db: &Db, track: &str) -> i64 {
+        db.with_conn(|c| {
+            Ok(c.query_row(
+                "SELECT count(*) FROM lyrics_search WHERE track_id = ?1",
+                [track],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+    }
+
+    /// The LRU never takes a downloaded song's lyrics, nor their search
+    /// row: they are what that song has offline.
+    #[test]
+    fn downloaded_tracks_lyrics_outlast_the_budget() {
+        let (_dir, db, caches, clock, _server) = fixture();
+        db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO pin_tracks(server_id, target_kind, target_id, track_id, state) VALUES ('srv', 'track', 't', 't', 'done')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        caches
+            .lyrics_put("srv", "t", &lyrics("t", LyricsSource::Server))
+            .unwrap();
+        caches.set_lyrics_max_entries(1);
+        for i in 0..3 {
+            *clock.0.lock() += 1.0;
+            let id = format!("x{i}");
+            caches
+                .lyrics_put("srv", &id, &lyrics(&id, LyricsSource::Server))
+                .unwrap();
+        }
+        assert!(
+            caches
+                .lyrics_get("srv", "t", LyricsSource::Server)
+                .unwrap()
+                .is_some(),
+            "the downloaded song's lyrics stay"
+        );
+        assert_eq!(lyrics_search_rows(&db, "t"), 1, "and stay searchable");
+        assert!(caches
+            .lyrics_get("srv", "x0", LyricsSource::Server)
+            .unwrap()
+            .is_none());
+        assert_eq!(lyrics_search_rows(&db, "x0"), 0);
+        assert!(caches
+            .lyrics_get("srv", "x2", LyricsSource::Server)
+            .unwrap()
+            .is_some());
+    }
+
+    /// After a download job, the downloaded songs without lyrics get them
+    /// from the server, so they show offline.
+    #[tokio::test]
+    async fn downloads_keep_their_lyrics() {
+        let (_dir, db, caches, _clock, server) = fixture();
+        server
+            .set_lyrics_json(
+                "t",
+                include_str!("../subsonic/fixtures/lyrics_enhanced.json"),
+            )
+            .unwrap();
+        db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO pin_tracks(server_id, target_kind, target_id, track_id, state) VALUES ('srv', 'album', 'al', 't', 'done')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let provider: Arc<dyn Provider> = Arc::new(server.provider());
+        assert_eq!(caches.keep_download_lyrics(provider.clone()).await, 1);
+        assert!(caches.lyrics_get_any("srv", "t").unwrap().is_some());
+        assert!(lyrics_search_rows(&db, "t") > 0);
+        // Kept already: nothing more to fetch.
+        assert_eq!(caches.keep_download_lyrics(provider).await, 0);
     }
 
     #[test]

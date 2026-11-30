@@ -16,7 +16,7 @@ beforeEach(() => {
     { dataDir: join(dir, "data"), cacheDir: join(dir, "cache"), deviceId: "dev-test", deviceName: "Test", platform: "linux", appVersion: "0.0.0", audio: "native" } as never,
     { trackCount: 300 },
   );
-  core.dispatch({ type: "addAccount", data: { setup: { type: "navidrome", data: { url: "https://music.test", username: "me", password: "x" } } } } as unknown as Command);
+  core.dispatch({ type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://music.test", username: "me", password: "x" } } } } as unknown as Command);
 });
 
 afterEach(async () => {
@@ -153,5 +153,21 @@ describe("FakeCore queue", () => {
     const v = await view();
     expect(v.current?.item.track.id).toBe(lib.tracks[2]!.id);
     expect(v.historyCount).toBe(2);
+  });
+});
+
+describe("FakeCore lyrics", () => {
+  it("clearing the lyrics cache tells shells, then sends the playing track's lyrics again", () => {
+    const lib = (core as unknown as { lib: { tracks: { id: string }[] } }).lib;
+    const id = lib.tracks[0]!.id;
+    core.dispatch({ type: "playTracks", data: { tracks: refs([id]), start_index: 0, label: "A", shuffle: false } });
+    const seen: string[] = [];
+    const off = core.onEvent((e) => {
+      if (e.type === "lyricsCacheCleared") seen.push(e.type);
+      if (e.type === "lyricsChanged") seen.push(`${e.type}:${e.data.track_id}`);
+    });
+    core.dispatch({ type: "clearLyricsCache" });
+    off();
+    expect(seen).toEqual(["lyricsCacheCleared", `lyricsChanged:${id}`]);
   });
 });

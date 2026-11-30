@@ -15,12 +15,11 @@ use crate::api::{
 };
 use crate::lyrics::search::{self, IndexedLyrics};
 
-use super::links::{hidden_copy, LinkKind};
 use super::{Db, DbResult};
 
 /// A raw SQL fragment over `tracks` with positional parameters. Built by the
 /// filters module; the query layer only ever wraps it in parentheses and
-/// ANDs it with `server_id = ?` (an empty server id: every account).
+/// ANDs it with `server_id = ?` (an empty server id: every source).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WhereClause {
     pub sql: String,
@@ -79,17 +78,6 @@ pub fn offline_to_i64(s: OfflineState) -> i64 {
 }
 
 /// Column list for `SELECT ... FROM tracks`, in the order [`track_from_row`] reads.
-/// Orders rows of several accounts by the user's account order (an
-/// unknown account last).
-pub const PRIORITY: &str =
-    "COALESCE((SELECT priority FROM accounts WHERE accounts.id = server_id), 1000000)";
-
-/// The account an album id (`?1`) belongs to: the highest-priority one with
-/// such an album; any account when none has the album row.
-const ALBUM_OWNER: &str = "COALESCE((SELECT a.server_id FROM albums a WHERE a.id = ?1 ORDER BY COALESCE((SELECT priority FROM accounts WHERE accounts.id = a.server_id), 1000000) LIMIT 1), server_id)";
-/// As [`ALBUM_OWNER`], for an artist id.
-const ARTIST_OWNER: &str = "COALESCE((SELECT a.server_id FROM artists a WHERE a.id = ?1 ORDER BY COALESCE((SELECT priority FROM accounts WHERE accounts.id = a.server_id), 1000000) LIMIT 1), server_id)";
-
 pub const TRACK_COLUMNS: &str = "id, server_id, title, album_id, album, artist_id, artist, album_artist, track_number, disc_number, year, genre, duration_ms, bit_rate, sample_rate, bit_depth, channels, suffix, content_type, size_bytes, path, cover_art, rating, loved, play_count, last_played, created, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, bpm, key, energy, mood, danceability, valence, offline, music_brainz_id, explicit, comment, artists, isrc";
 
 fn opt_u32(row: &Row, idx: usize) -> rusqlite::Result<Option<u32>> {
@@ -505,14 +493,12 @@ impl Db {
         })
     }
 
-    /// A track by bare id: the highest-priority account's copy when several
-    /// accounts have one. Prefer [`Db::track_ref`] wherever the source is known.
+    /// A track by bare id. Prefer [`Db::track_ref`] wherever the source is
+    /// known.
     pub fn track(&self, id: &str) -> DbResult<Option<Track>> {
         self.with_conn(|c| {
             Ok(c.query_row(
-                &format!(
-                    "SELECT {TRACK_COLUMNS} FROM tracks WHERE id = ?1 ORDER BY {PRIORITY} LIMIT 1"
-                ),
+                &format!("SELECT {TRACK_COLUMNS} FROM tracks WHERE id = ?1 LIMIT 1"),
                 [id],
                 track_from_row,
             )
@@ -537,8 +523,7 @@ impl Db {
         }
     }
 
-    /// The reference for a bare id from a UI target: the highest-priority
-    /// account whose mirror has it.
+    /// The reference for a bare id from a UI target: the mirror row's.
     pub fn ref_for_id(&self, id: &str) -> DbResult<Option<api::TrackRef>> {
         Ok(self
             .track(id)?
@@ -559,16 +544,14 @@ impl Db {
         })
     }
 
-    /// The account a cover art id belongs to (the highest-priority one
-    /// whose albums, playlists, artists or tracks use it).
+    /// The source a cover art id belongs to (whose albums, playlists,
+    /// artists or tracks use it).
     pub fn cover_source(&self, cover_id: &str) -> DbResult<Option<String>> {
         self.with_conn(|c| {
             for table in ["albums", "playlists", "artists", "tracks"] {
                 let found: Option<String> = c
                     .query_row(
-                        &format!(
-                            "SELECT server_id FROM {table} WHERE cover_art = ?1 ORDER BY {PRIORITY} LIMIT 1"
-                        ),
+                        &format!("SELECT server_id FROM {table} WHERE cover_art = ?1 LIMIT 1"),
                         [cover_id],
                         |r| r.get(0),
                     )
@@ -644,7 +627,7 @@ impl Db {
                 let marks = vec!["?"; chunk.len()].join(",");
                 // Not cached: chunk sizes vary and would churn the cache.
                 let mut st = c.prepare(&format!(
-                    "SELECT {TRACK_COLUMNS} FROM tracks WHERE id IN ({marks}) ORDER BY {PRIORITY}"
+                    "SELECT {TRACK_COLUMNS} FROM tracks WHERE id IN ({marks})"
                 ))?;
                 let rows = st.query_map(params_from_iter(chunk), track_from_row)?;
                 for t in rows {
@@ -664,96 +647,26 @@ impl Db {
             .collect())
     }
 
-    /// An album's songs: the representative copy's, then any song only a
-    /// linked copy of the album (another account's) has, each song once.
+    /// An album's songs.
     pub fn album_tracks(&self, album_id: &str) -> DbResult<Vec<Track>> {
-        let mut rows = self.with_conn(|c| {
+        self.with_conn(|c| {
             let mut st = c.prepare_cached(&format!(
-                "SELECT {TRACK_COLUMNS} FROM tracks WHERE album_id = ?1 AND server_id = {ALBUM_OWNER} ORDER BY disc_number ASC, track_number ASC, title COLLATE NOCASE ASC"
+                "SELECT {TRACK_COLUMNS} FROM tracks WHERE album_id = ?1 ORDER BY disc_number ASC, track_number ASC, title COLLATE NOCASE ASC"
             ))?;
             let rows = st.query_map([album_id], track_from_row)?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
-        })?;
-        for (src, id) in self.linked_ids(LinkKind::Album, album_id)? {
-            if rows.first().is_some_and(|t| t.server_id == src) {
-                continue;
-            }
-            rows.extend(self.with_conn(|c| {
-                let mut st = c.prepare_cached(&format!(
-                    "SELECT {TRACK_COLUMNS} FROM tracks WHERE album_id = ?2 AND server_id = ?1 ORDER BY disc_number ASC, track_number ASC, title COLLATE NOCASE ASC"
-                ))?;
-                let rows = st.query_map([&src, &id], track_from_row)?;
-                Ok(rows.collect::<Result<Vec<_>, _>>()?)
-            })?);
-        }
-        self.one_per_song(rows)
+        })
     }
 
-    /// An artist's songs, with those of linked copies of the artist (other
-    /// accounts'), each song once.
+    /// An artist's songs.
     pub fn artist_tracks(&self, artist_id: &str) -> DbResult<Vec<Track>> {
-        let mut rows = self.with_conn(|c| {
+        self.with_conn(|c| {
             let mut st = c.prepare_cached(&format!(
-                "SELECT {TRACK_COLUMNS} FROM tracks WHERE artist_id = ?1 AND server_id = {ARTIST_OWNER} ORDER BY year ASC, album COLLATE NOCASE ASC, disc_number ASC, track_number ASC"
+                "SELECT {TRACK_COLUMNS} FROM tracks WHERE artist_id = ?1 ORDER BY year ASC, album COLLATE NOCASE ASC, disc_number ASC, track_number ASC"
             ))?;
             let rows = st.query_map([artist_id], track_from_row)?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
-        })?;
-        for (src, id) in self.linked_ids(LinkKind::Artist, artist_id)? {
-            if rows.first().is_some_and(|t| t.server_id == src) {
-                continue;
-            }
-            rows.extend(self.with_conn(|c| {
-                let mut st = c.prepare_cached(&format!(
-                    "SELECT {TRACK_COLUMNS} FROM tracks WHERE artist_id = ?2 AND server_id = ?1 ORDER BY year ASC, album COLLATE NOCASE ASC, disc_number ASC, track_number ASC"
-                ))?;
-                let rows = st.query_map([&src, &id], track_from_row)?;
-                Ok(rows.collect::<Result<Vec<_>, _>>()?)
-            })?);
-        }
-        self.one_per_song(rows)
-    }
-
-    /// Every copy (source, id) linked with an album or artist of this id,
-    /// on any account, representative first; empty when it is in no group.
-    pub fn linked_ids(&self, kind: LinkKind, id: &str) -> DbResult<Vec<(String, String)>> {
-        let owner: Option<String> = self.with_conn(|c| {
-            Ok(c.query_row(
-                "SELECT source FROM links WHERE kind = ?1 AND id = ?2 ORDER BY rep DESC LIMIT 1",
-                [kind.as_str(), id],
-                |r| r.get(0),
-            )
-            .optional()?)
-        })?;
-        match owner {
-            Some(src) => self.entity_members(kind, &src, id),
-            None => Ok(vec![]),
-        }
-    }
-
-    /// `tracks` with later copies of a song already listed (linked) left
-    /// out.
-    fn one_per_song(&self, tracks: Vec<Track>) -> DbResult<Vec<Track>> {
-        if tracks.iter().all(|t| t.server_id == tracks[0].server_id) {
-            return Ok(tracks);
-        }
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::with_capacity(tracks.len());
-        for t in tracks {
-            let group: Option<String> = self.with_conn(|c| {
-                Ok(c.query_row(
-                    "SELECT group_id FROM links WHERE kind = 'track' AND source = ?1 AND id = ?2",
-                    [&t.server_id, &t.id],
-                    |r| r.get(0),
-                )
-                .optional()?)
-            })?;
-            let key = group.unwrap_or_else(|| format!("{}\u{1}{}", t.server_id, t.id));
-            if seen.insert(key) {
-                out.push(t);
-            }
-        }
-        Ok(out)
+        })
     }
 
     pub fn genre_tracks(&self, server_id: &str, genre: &str) -> DbResult<Vec<Track>> {
@@ -869,9 +782,8 @@ impl Db {
 
     pub fn albums(&self, q: &AlbumQuery) -> DbResult<Vec<Album>> {
         let seed = self.random_seed();
-        let artists = self.artist_copies(q)?;
         self.with_conn(|c| {
-            let (where_sql, params) = album_where(q, &artists);
+            let (where_sql, params) = album_where(q);
             let sql = format!(
                 "SELECT {ALBUM_COLUMNS} FROM albums WHERE {where_sql} ORDER BY {}{}",
                 album_order(q.sort, q.descending, seed),
@@ -881,13 +793,6 @@ impl Db {
             let rows = st.query_map(params_from_iter(params.iter()), album_from_row)?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
-    }
-
-    fn artist_copies(&self, q: &AlbumQuery) -> DbResult<Vec<(String, String)>> {
-        match &q.artist_id {
-            Some(a) => self.linked_ids(LinkKind::Artist, a),
-            None => Ok(vec![]),
-        }
     }
 
     pub fn album_page(&self, q: &AlbumQuery) -> DbResult<api::AlbumPage> {
@@ -901,9 +806,8 @@ impl Db {
     }
 
     pub fn album_count(&self, q: &AlbumQuery) -> DbResult<u32> {
-        let artists = self.artist_copies(q)?;
         self.with_conn(|c| {
-            let (where_sql, params) = album_where(q, &artists);
+            let (where_sql, params) = album_where(q);
             let n: i64 = c.query_row(
                 &format!("SELECT count(*) FROM albums WHERE {where_sql}"),
                 params_from_iter(params.iter()),
@@ -916,9 +820,7 @@ impl Db {
     pub fn album(&self, id: &str) -> DbResult<Option<Album>> {
         self.with_conn(|c| {
             Ok(c.query_row(
-                &format!(
-                    "SELECT {ALBUM_COLUMNS} FROM albums WHERE id = ?1 ORDER BY {PRIORITY} LIMIT 1"
-                ),
+                &format!("SELECT {ALBUM_COLUMNS} FROM albums WHERE id = ?1 LIMIT 1"),
                 [id],
                 album_from_row,
             )
@@ -942,15 +844,13 @@ impl Db {
 
     /// The albums of the tracks `q` matches, in the order of each album's first matching track,
     /// at most `limit` of them (`q.page` is ignored); `total` counts them all. Each album is the
-    /// one on its track's account; albums missing from that account's mirror are left out, and so
-    /// are hidden copies in the unified library (`server_id` "").
+    /// one on its track's account; albums missing from that account's mirror are left out.
     pub fn albums_of_tracks(&self, q: &TrackQuery, limit: u32) -> DbResult<api::AlbumPage> {
         let seed = self.random_seed();
         self.with_conn(|c| {
             let (where_sql, params) = track_where(&q.server_id, &q.filter);
             let sql = format!(
-                "SELECT server_id, album_id FROM tracks WHERE ({where_sql}) AND album_id IN (SELECT al.id FROM albums al WHERE al.server_id = tracks.server_id AND (?1 != '' OR NOT {})) ORDER BY {}",
-                hidden_copy(LinkKind::Album, "al"),
+                "SELECT server_id, album_id FROM tracks WHERE ({where_sql}) AND album_id IN (SELECT al.id FROM albums al WHERE al.server_id = tracks.server_id) ORDER BY {}",
                 track_order(q.sort, q.descending, seed),
             );
             let mut st = c.prepare_cached(&sql)?;
@@ -1008,8 +908,7 @@ impl Db {
         let seed = self.random_seed();
         self.with_conn(|c| {
             let sql = format!(
-                "SELECT {ARTIST_COLUMNS} FROM artists WHERE (server_id = ?1 OR (?1 = '' AND NOT {})) ORDER BY {}{}",
-                hidden_copy(LinkKind::Artist, "artists"),
+                "SELECT {ARTIST_COLUMNS} FROM artists WHERE (server_id = ?1 OR ?1 = '') ORDER BY {}{}",
                 artist_order(sort, descending, seed),
                 page_sql(&page)
             );
@@ -1042,10 +941,7 @@ impl Db {
     pub fn artist_count(&self, server_id: &str) -> DbResult<u32> {
         self.with_conn(|c| {
             let n: i64 = c.query_row(
-                &format!(
-                    "SELECT count(*) FROM artists WHERE (server_id = ?1 OR (?1 = '' AND NOT {}))",
-                    hidden_copy(LinkKind::Artist, "artists")
-                ),
+                "SELECT count(*) FROM artists WHERE (server_id = ?1 OR ?1 = '')",
                 [server_id],
                 |r| r.get(0),
             )?;
@@ -1056,7 +952,7 @@ impl Db {
     pub fn artist(&self, id: &str) -> DbResult<Option<Artist>> {
         self.with_conn(|c| {
             Ok(c.query_row(
-                &format!("SELECT {ARTIST_COLUMNS} FROM artists WHERE id = ?1 ORDER BY {PRIORITY} LIMIT 1"),
+                &format!("SELECT {ARTIST_COLUMNS} FROM artists WHERE id = ?1 LIMIT 1"),
                 [id],
                 artist_from_row,
             )
@@ -1067,8 +963,7 @@ impl Db {
     /// [`Db::artist`], or for an artist the server lists no row for (Navidrome's `getArtists`
     /// names album artists only, so one who is only ever a track artist, a guest, has none) a
     /// stand-in made from the tracks that credit them: their name and song count. `None` when
-    /// no track credits them either. `server_id`: only that server's tracks (the active one), so
-    /// the same library mirrored from two servers is counted once.
+    /// no track credits them either. `server_id`: only that account's tracks.
     pub fn artist_or_credited(
         &self,
         id: &str,
@@ -1189,7 +1084,7 @@ impl Db {
     pub fn playlist(&self, id: &str) -> DbResult<Option<Playlist>> {
         self.with_conn(|c| {
             Ok(c.query_row(
-                &format!("SELECT {PLAYLIST_COLUMNS} FROM playlists WHERE id = ?1 ORDER BY {PRIORITY} LIMIT 1"),
+                &format!("SELECT {PLAYLIST_COLUMNS} FROM playlists WHERE id = ?1 LIMIT 1"),
                 [id],
                 playlist_from_row,
             )
@@ -1210,13 +1105,12 @@ impl Db {
 
     /// A playlist's songs in order: every entry, so an index here is an
     /// index into the playlist (what remove and move name). A song the
-    /// mirror doesn't have (another account's, one swept, one from the
-    /// catalogue) comes from the catalogue, or as a bare entry with its id.
+    /// mirror doesn't have (one swept, one from the catalogue) comes from the catalogue, or as a bare entry with its id.
     /// Track ids of a playlist's songs from `source`, in position order.
     pub fn playlist_track_ids_on(&self, playlist_id: &str, source: &str) -> DbResult<Vec<String>> {
         self.with_conn(|c| {
             let mut st = c.prepare_cached(
-                "SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 AND COALESCE(track_source, server_id) = ?2 ORDER BY position ASC",
+                "SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 AND server_id = ?2 ORDER BY position ASC",
             )?;
             let rows = st.query_map([playlist_id, source], |r| r.get::<_, String>(0))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1225,7 +1119,7 @@ impl Db {
 
     pub fn playlist_tracks(&self, playlist_id: &str, page: Option<Page>) -> DbResult<Vec<Track>> {
         let sql = format!(
-            "SELECT pt.track_id, COALESCE(pt.track_source, pt.server_id), {} FROM playlist_tracks pt LEFT JOIN tracks t ON t.id = pt.track_id AND t.server_id = COALESCE(pt.track_source, pt.server_id) WHERE pt.playlist_id = ?1 ORDER BY pt.position ASC{}",
+            "SELECT pt.track_id, pt.server_id, {} FROM playlist_tracks pt LEFT JOIN tracks t ON t.id = pt.track_id AND t.server_id = pt.server_id WHERE pt.playlist_id = ?1 ORDER BY pt.position ASC{}",
             TRACK_COLUMNS
                 .split(", ")
                 .map(|col| format!("t.{col}"))
@@ -1297,7 +1191,7 @@ impl Db {
         if !wanted.is_empty() {
             self.with_conn(|c| {
                 let mut st = c.prepare_cached(
-                    "SELECT playlist_id, track_id, ROW_NUMBER() OVER (PARTITION BY playlist_id ORDER BY position) - 1, COALESCE(track_source, server_id) \
+                    "SELECT playlist_id, track_id, ROW_NUMBER() OVER (PARTITION BY playlist_id ORDER BY position) - 1, server_id \
                      FROM playlist_tracks WHERE (?1 = '' OR server_id = ?1)",
                 )?;
                 let rows = st.query_map([server_id], |r| {
@@ -1421,26 +1315,23 @@ impl Db {
         };
         let lim = limit.max(1) as i64;
         self.with_conn(|c| {
-            let hidden_t = hidden_copy(LinkKind::Track, "t");
-            let hidden_al = hidden_copy(LinkKind::Album, "a");
-            let hidden_ar = hidden_copy(LinkKind::Artist, "a");
             let track_cols = TRACK_COLUMNS.split(", ").map(|col| format!("t.{col}")).collect::<Vec<_>>().join(", ");
             let mut st = c.prepare_cached(&format!(
-                "SELECT {track_cols} FROM tracks_fts f JOIN tracks t ON t.rowid = f.rowid WHERE tracks_fts MATCH ?1 AND (t.server_id = ?2 OR (?2 = '' AND NOT {hidden_t})) ORDER BY bm25(tracks_fts, 3.0, 1.0, 2.0), t.title COLLATE NOCASE LIMIT ?3"
+                "SELECT {track_cols} FROM tracks_fts f JOIN tracks t ON t.rowid = f.rowid WHERE tracks_fts MATCH ?1 AND (t.server_id = ?2 OR ?2 = '') ORDER BY bm25(tracks_fts, 3.0, 1.0, 2.0), t.title COLLATE NOCASE LIMIT ?3"
             ))?;
             let rows = st.query_map(params![match_expr, server_id, lim], track_from_row)?;
             results.tracks = rows.collect::<Result<Vec<_>, _>>()?.iter().map(crate::subsonic::convert::summary_of).collect();
 
             let album_cols = ALBUM_COLUMNS.split(", ").map(|col| format!("a.{col}")).collect::<Vec<_>>().join(", ");
             let mut st = c.prepare_cached(&format!(
-                "SELECT {album_cols} FROM albums_fts f JOIN albums a ON a.rowid = f.rowid WHERE albums_fts MATCH ?1 AND (a.server_id = ?2 OR (?2 = '' AND NOT {hidden_al})) ORDER BY bm25(albums_fts, 3.0, 1.0), a.name COLLATE NOCASE LIMIT ?3"
+                "SELECT {album_cols} FROM albums_fts f JOIN albums a ON a.rowid = f.rowid WHERE albums_fts MATCH ?1 AND (a.server_id = ?2 OR ?2 = '') ORDER BY bm25(albums_fts, 3.0, 1.0), a.name COLLATE NOCASE LIMIT ?3"
             ))?;
             let rows = st.query_map(params![match_expr, server_id, lim], album_from_row)?;
             results.albums = rows.collect::<Result<Vec<_>, _>>()?;
 
             let artist_cols = ARTIST_COLUMNS.split(", ").map(|col| format!("a.{col}")).collect::<Vec<_>>().join(", ");
             let mut st = c.prepare_cached(&format!(
-                "SELECT {artist_cols} FROM artists_fts f JOIN artists a ON a.rowid = f.rowid WHERE artists_fts MATCH ?1 AND (a.server_id = ?2 OR (?2 = '' AND NOT {hidden_ar})) ORDER BY bm25(artists_fts), a.name COLLATE NOCASE LIMIT ?3"
+                "SELECT {artist_cols} FROM artists_fts f JOIN artists a ON a.rowid = f.rowid WHERE artists_fts MATCH ?1 AND (a.server_id = ?2 OR ?2 = '') ORDER BY bm25(artists_fts), a.name COLLATE NOCASE LIMIT ?3"
             ))?;
             let rows = st.query_map(params![match_expr, server_id, lim], artist_from_row)?;
             results.artists = rows.collect::<Result<Vec<_>, _>>()?;
@@ -1604,13 +1495,13 @@ impl Db {
         let features = serde_json::to_string(&info.features)?;
         self.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO accounts(id, kind, url, username, name, last_sync, priority, server_capabilities, capabilities, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                "INSERT INTO accounts(id, kind, url, username, name, last_sync, server_capabilities, capabilities, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, url = excluded.url, username = excluded.username,
                    name = excluded.name, last_sync = COALESCE(excluded.last_sync, accounts.last_sync),
-                   priority = excluded.priority, server_capabilities = excluded.server_capabilities,
+                   server_capabilities = excluded.server_capabilities,
                    capabilities = excluded.capabilities",
-                params![info.id, info.kind.as_str(), info.url, info.username, info.name, info.last_sync, info.priority, caps, features, created_at],
+                params![info.id, info.kind.as_str(), info.url, info.username, info.name, info.last_sync, caps, features, created_at],
             )?;
             tx.execute("DELETE FROM capabilities WHERE server_id = ?1", [&info.id])?;
             let mut st = tx.prepare_cached("INSERT INTO capabilities(server_id, name, enabled) VALUES (?1, ?2, ?3)")?;
@@ -1632,17 +1523,18 @@ impl Db {
         })
     }
 
-    /// Every account, highest priority first.
-    pub fn accounts(&self) -> DbResult<Vec<api::AccountInfo>> {
+    /// The install's account (a version-10 restore may have written
+    /// several: the first Navidrome one wins, as migration 20 picks).
+    pub fn account(&self) -> DbResult<Option<api::AccountInfo>> {
         self.with_conn(|c| {
             let mut st = c.prepare_cached(
-                "SELECT id, kind, url, username, name, last_sync, priority, server_capabilities, capabilities
-                 FROM accounts ORDER BY priority ASC, created_at ASC",
+                "SELECT id, kind, url, username, name, last_sync, server_capabilities, capabilities
+                 FROM accounts ORDER BY (kind = 'navidrome') DESC, priority ASC, created_at ASC LIMIT 1",
             )?;
-            let rows = st.query_map([], |r| {
+            let mut rows = st.query_map([], |r| {
                 let kind: String = r.get(1)?;
-                let caps: String = r.get(7)?;
-                let features: String = r.get(8)?;
+                let caps: String = r.get(6)?;
+                let features: String = r.get(7)?;
                 let id: String = r.get(0)?;
                 let kind = api::AccountKind::parse(&kind).unwrap_or_default();
                 Ok(api::AccountInfo {
@@ -1653,24 +1545,25 @@ impl Db {
                     username: r.get(3)?,
                     name: r.get(4)?,
                     last_sync: r.get(5)?,
-                    priority: r.get(6)?,
                     capabilities: serde_json::from_str(&caps).unwrap_or_default(),
                     features: serde_json::from_str(&features).unwrap_or_default(),
                     last_sync_tracks: None,
                     reachable: false,
                 })
             })?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            Ok(rows.next().transpose()?)
         })
     }
 
-    /// Priorities 0..n in the given order.
-    pub fn set_account_priorities(&self, ids: &[String]) -> DbResult<()> {
+    /// Forget every account row but `account_id`'s (anonymous YouTube
+    /// Music signing in to Google: the `ytm` data stays for the new account).
+    pub fn keep_only_account(&self, account_id: &str) -> DbResult<()> {
         self.with_tx(|tx| {
-            let mut st = tx.prepare_cached("UPDATE accounts SET priority = ?2 WHERE id = ?1")?;
-            for (i, id) in ids.iter().enumerate() {
-                st.execute(params![id, i as i64])?;
-            }
+            tx.execute("DELETE FROM accounts WHERE id != ?1", [account_id])?;
+            tx.execute(
+                "DELETE FROM capabilities WHERE server_id != ?1",
+                [account_id],
+            )?;
             Ok(())
         })
     }
@@ -1681,24 +1574,6 @@ impl Db {
                 "UPDATE accounts SET last_sync = ?2 WHERE id = ?1",
                 params![account_id, at],
             )?;
-            Ok(())
-        })
-    }
-
-    pub fn delete_account(&self, account_id: &str) -> DbResult<()> {
-        self.clear_mirror(account_id)?;
-        self.with_tx(|tx| {
-            tx.execute(
-                "DELETE FROM play_relays WHERE history_id IN (SELECT id FROM play_history WHERE server_id = ?1)",
-                [account_id],
-            )?;
-            for t in ["pins", "pin_tracks", "outbox", "play_history"] {
-                tx.execute(
-                    &format!("DELETE FROM {t} WHERE server_id = ?1"),
-                    [account_id],
-                )?;
-            }
-            tx.execute("DELETE FROM accounts WHERE id = ?1", [account_id])?;
             Ok(())
         })
     }
@@ -1733,11 +1608,7 @@ pub(crate) fn replace_genres(
 
 fn track_where(server_id: &str, filter: &Option<WhereClause>) -> (String, Vec<Value>) {
     let mut params = vec![Value::Text(server_id.to_string())];
-    // The unified library lists one copy of a song on several accounts.
-    let mut sql = format!(
-        "(server_id = ?1 OR (?1 = '' AND NOT {}))",
-        hidden_copy(LinkKind::Track, "tracks")
-    );
+    let mut sql = "(server_id = ?1 OR ?1 = '')".to_string();
     if let Some(f) = filter {
         if !f.is_empty() {
             // Renumber: filter params are appended after server_id, so its `?` must be positional-unnumbered.
@@ -1750,28 +1621,12 @@ fn track_where(server_id: &str, filter: &Option<WhereClause>) -> (String, Vec<Va
     (sql, params)
 }
 
-/// `artists`: the copies of `q.artist_id` on other accounts
-/// ([`Db::linked_ids`]).
-fn album_where(q: &AlbumQuery, artists: &[(String, String)]) -> (String, Vec<Value>) {
+fn album_where(q: &AlbumQuery) -> (String, Vec<Value>) {
     let mut params = vec![Value::Text(q.server_id.clone())];
-    let mut sql = format!(
-        "(server_id = ?1 OR (?1 = '' AND NOT {}))",
-        hidden_copy(LinkKind::Album, "albums")
-    );
+    let mut sql = "(server_id = ?1 OR ?1 = '')".to_string();
     if let Some(a) = &q.artist_id {
         params.push(Value::Text(a.clone()));
-        sql.push_str(&format!(" AND (artist_id = ?{}", params.len()));
-        // The artist's albums on every account it is linked across.
-        for (src, id) in artists {
-            params.push(Value::Text(src.clone()));
-            params.push(Value::Text(id.clone()));
-            sql.push_str(&format!(
-                " OR (server_id = ?{} AND artist_id = ?{})",
-                params.len() - 1,
-                params.len()
-            ));
-        }
-        sql.push(')');
+        sql.push_str(&format!(" AND artist_id = ?{}", params.len()));
     }
     if let Some(g) = &q.genre {
         params.push(Value::Text(g.clone()));
@@ -2023,6 +1878,49 @@ pub(crate) fn sweep(
     Ok(n)
 }
 
+/// One chunk of a mark-and-sweep: delete at most `limit` of `server_id`'s
+/// rows in `table` that the sync generation `sync_gen` did not see. Returns
+/// how many went (fewer than `limit`: the sweep of `table` is done).
+pub(crate) fn sweep_chunk(
+    tx: &Connection,
+    table: &str,
+    server_id: &str,
+    sync_gen: i64,
+    limit: usize,
+) -> DbResult<usize> {
+    Ok(tx.execute(
+        &format!(
+            "DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE server_id = ?1 AND sync_gen < ?2 LIMIT ?3)"
+        ),
+        params![server_id, sync_gen, limit as i64],
+    )?)
+}
+
+/// Artists' and albums' derived song counts, from one grouped pass over
+/// `server_id`'s tracks. Only rows whose count changes are written; an
+/// album keeps a count the server gave it.
+pub(crate) fn update_song_counts(tx: &Connection, server_id: &str) -> DbResult<()> {
+    tx.execute(
+        "UPDATE artists SET song_count = c.n
+         FROM (SELECT artist_id AS id, count(*) AS n FROM tracks WHERE server_id = ?1 AND artist_id IS NOT NULL GROUP BY artist_id) AS c
+         WHERE artists.server_id = ?1 AND artists.id = c.id AND artists.song_count IS NOT c.n",
+        [server_id],
+    )?;
+    tx.execute(
+        "UPDATE artists SET song_count = 0
+         WHERE server_id = ?1 AND song_count IS NOT 0
+           AND id NOT IN (SELECT artist_id FROM tracks WHERE server_id = ?1 AND artist_id IS NOT NULL)",
+        [server_id],
+    )?;
+    tx.execute(
+        "UPDATE albums SET song_count = c.n
+         FROM (SELECT album_id AS id, count(*) AS n FROM tracks WHERE server_id = ?1 AND album_id IS NOT NULL GROUP BY album_id) AS c
+         WHERE albums.server_id = ?1 AND albums.id = c.id AND albums.song_count = 0",
+        [server_id],
+    )?;
+    Ok(())
+}
+
 impl From<Vec<Value>> for WhereClause {
     fn from(params: Vec<Value>) -> Self {
         WhereClause {
@@ -2121,7 +2019,7 @@ fn bump_local_plays(
 }
 
 /// Plays read from a room's shared log (`log_id`): each one of a source in
-/// `sources` (the accounts this device has; a play's source is its
+/// `sources` (the sources this device has; a play's source is its
 /// account id, the same on every device) that this device has no row for is
 /// recorded as `remote` (never as scrobbled: whether the server has it is
 /// the recording device's business, and a flag here would stop this device
@@ -2160,7 +2058,7 @@ pub fn import_plays_in(
     Ok(added)
 }
 
-/// Plays since `since` (epoch ms), of every account, that the log `log_id`
+/// Plays since `since` (epoch ms), of every source, that the log `log_id`
 /// is not known to hold, oldest recorded first, at most `limit`:
 /// `(row id, play)`.
 pub fn unrelayed_plays_in(
@@ -3584,7 +3482,7 @@ mod tests {
         db.with_tx(|tx| prune_play_relays_in(tx, 250.0)).unwrap();
         assert_eq!(to("L1").len(), 2, "relay notes of old plays are forgotten");
 
-        db.delete_account("s").unwrap();
+        db.wipe_account_data().unwrap();
         let left: i64 = db
             .with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM play_relays", [], |r| r.get(0))?))
             .unwrap();
@@ -3610,11 +3508,10 @@ mod tests {
         };
         db.upsert_account(&info, 1.0).unwrap();
         db.set_account_last_sync("s", 42.0).unwrap();
-        let s = db.accounts().unwrap();
-        assert_eq!(s.len(), 1);
-        assert!(s[0].capabilities.sonic_similarity && s[0].capabilities.native_api);
-        assert_eq!(s[0].last_sync, Some(42.0));
-        assert!(!s[0].reachable, "reachability is runtime state, not stored");
+        let s = db.account().unwrap().unwrap();
+        assert!(s.capabilities.sonic_similarity && s.capabilities.native_api);
+        assert_eq!(s.last_sync, Some(42.0));
+        assert!(!s.reachable, "reachability is runtime state, not stored");
         let n: i64 = db
             .with_conn(|c| {
                 Ok(c.query_row(
@@ -3625,8 +3522,20 @@ mod tests {
             })
             .unwrap();
         assert_eq!(n, 2);
-        db.delete_account("s").unwrap();
-        assert!(db.accounts().unwrap().is_empty());
+        // A second account row (anonymous YouTube Music before its Google
+        // sign-in) goes once the new one is the install's.
+        db.upsert_account(
+            &api::AccountInfo {
+                id: "t".into(),
+                ..info.clone()
+            },
+            2.0,
+        )
+        .unwrap();
+        db.keep_only_account("t").unwrap();
+        assert_eq!(db.account().unwrap().unwrap().id, "t");
+        db.wipe_account_data().unwrap();
+        assert!(db.account().unwrap().is_none());
         assert_eq!(db.track_count("s", &None).unwrap(), 0);
     }
 
@@ -3693,7 +3602,7 @@ mod tests {
         let ids: Vec<_> = page.items.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["al-high", "al-low"]);
         assert_eq!(page.total, 2);
-        // The unified library: every account's albums, by the account each track is on.
+        // No source filter: every source's albums, by the source each track is on.
         let all = db
             .albums_of_tracks(
                 &TrackQuery {
@@ -3712,5 +3621,152 @@ mod tests {
         let one = db.albums_of_tracks(&q, 1).unwrap();
         assert_eq!(one.items.len(), 1);
         assert_eq!(one.total, 2);
+    }
+
+    // -- chunked writes (sweep, account purge), the local saved list --
+
+    use crate::api::TrackRef;
+
+    fn count(db: &Db, sql: &str) -> i64 {
+        db.with_conn(|c| Ok(c.query_row(sql, [], |r| r.get(0))?))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_sweep_goes_in_chunks_and_recounts_songs_in_one_pass() {
+        let db = Db::open_in_memory().unwrap();
+        let stale: Vec<Track> = (0..super::super::CHUNK_ROWS * 2 + 200)
+            .map(|i| t(&format!("old{i}"), "Old", "Gone", "A"))
+            .collect();
+        db.upsert_tracks(&stale, &[], 1).unwrap();
+        let kept: Vec<Track> = (0..3)
+            .map(|i| t(&format!("new{i}"), "New", "Kept", "A"))
+            .collect();
+        db.upsert_tracks(&kept, &[], 2).unwrap();
+        let artist = |id: &str| Artist {
+            id: id.into(),
+            server_id: "s".into(),
+            name: id.into(),
+            song_count: 99,
+            ..Default::default()
+        };
+        db.upsert_artists(&[artist("ar-A"), artist("ar-Nobody")], 2)
+            .unwrap();
+        let mut chunks = vec![];
+        loop {
+            let n = db
+                .with_tx(|tx| sweep_chunk(tx, "tracks", "s", 2, super::super::CHUNK_ROWS))
+                .unwrap();
+            chunks.push(n);
+            if n < super::super::CHUNK_ROWS {
+                break;
+            }
+        }
+        assert_eq!(chunks, vec![500, 500, 200]);
+        assert_eq!(db.track_count("s", &None).unwrap(), 3);
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM tracks_fts"),
+            3,
+            "the index followed"
+        );
+        db.with_tx(|tx| update_song_counts(tx, "s")).unwrap();
+        assert_eq!(db.artist("ar-A").unwrap().unwrap().song_count, 3);
+        assert_eq!(db.artist("ar-Nobody").unwrap().unwrap().song_count, 0);
+    }
+
+    #[test]
+    fn logout_empties_every_table_but_keeps_settings_and_device_state() {
+        let db = seeded();
+        db.record_play("s", "1", 1.0, 1000, false, "dev").unwrap();
+        db.with_conn(|c| {
+            c.execute(
+                "INSERT INTO play_relays(history_id, log_id) SELECT id, 'L' FROM play_history",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO lyrics_cache(server_id, track_id, source, json, fetched_at, last_used_at) VALUES ('s', '1', 'server', '', 0, 0)",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO settings(key, value, scope, updated_at) VALUES ('ui.theme', '\"dark\"', 'deviceLocal', 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        for key in ["settings", "volumeSlider", "session:ident", "sync:s"] {
+            db.saved_state_set_raw(key, "1", &WallClock).unwrap();
+        }
+        db.wipe_account_data().unwrap();
+        for table in [
+            "tracks",
+            "tracks_fts",
+            "albums",
+            "artists",
+            "play_history",
+            "play_relays",
+            "lyrics_cache",
+        ] {
+            assert_eq!(
+                count(&db, &format!("SELECT count(*) FROM {table}")),
+                0,
+                "{table}"
+            );
+        }
+        assert_eq!(db.track_count("s", &None).unwrap(), 0);
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM settings WHERE key = 'ui.theme'"),
+            1
+        );
+        assert!(db.saved_state_get_raw("settings").unwrap().is_some());
+        assert!(db.saved_state_get_raw("volumeSlider").unwrap().is_some());
+        assert!(db.saved_state_get_raw("session:ident").unwrap().is_none());
+        assert!(db.saved_state_get_raw("sync:s").unwrap().is_none());
+        assert_eq!(db.schema_version().unwrap(), super::super::SCHEMA_VERSION);
+        // Usable as before.
+        db.upsert_tracks(&[t("2", "Again", "Al", "Ar")], &[], 1)
+            .unwrap();
+        assert_eq!(db.track_count("s", &None).unwrap(), 1);
+    }
+
+    #[test]
+    fn the_local_saved_list_lives_on_the_mirror() {
+        let db = seeded();
+        let r = |id: &str| TrackRef::new("s", id);
+        let sources: std::collections::HashSet<String> = ["s".to_string()].into();
+        let snap = t("9", "Snapshot Only", "Somewhere", "Someone");
+        // Starred: loved on its row. Added, without a row: listed from its snapshot.
+        assert_eq!(
+            db.local_saved_set(&r("1"), Some(true), None, None, 1.0)
+                .unwrap(),
+            1
+        );
+        assert!(db.track("1").unwrap().unwrap().loved);
+        db.local_saved_set(&r("9"), None, Some(true), Some(&snap), 2.0)
+            .unwrap();
+        let listed = db.track("9").unwrap().unwrap();
+        assert_eq!(listed.title, "Snapshot Only");
+        assert!(!listed.loved);
+        assert_eq!(db.local_saved().unwrap().len(), 2);
+        // Applying the whole list again changes nothing, except unloving
+        // a loved song of a local source that isn't starred here ("2").
+        db.with_conn(|c| {
+            c.execute("UPDATE tracks SET loved = 1 WHERE id = '2'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(db.apply_local_saved(&sources).unwrap(), 1);
+        assert!(!db.track("2").unwrap().unwrap().loved);
+        assert_eq!(db.apply_local_saved(&sources).unwrap(), 0);
+        // No longer added: the row only its snapshot put there goes.
+        db.local_saved_set(&r("9"), None, Some(false), None, 3.0)
+            .unwrap();
+        assert!(db.track("9").unwrap().is_none());
+        assert_eq!(db.local_saved().unwrap().len(), 1);
+        // Unstarred: unloved, and out of the list.
+        db.local_saved_set(&r("1"), Some(false), None, None, 4.0)
+            .unwrap();
+        assert!(!db.track("1").unwrap().unwrap().loved);
+        assert!(db.local_saved().unwrap().is_empty());
     }
 }

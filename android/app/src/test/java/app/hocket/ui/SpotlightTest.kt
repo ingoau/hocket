@@ -58,13 +58,14 @@ class SpotlightTest {
         val playing = lib.tracks[3]
         val resumed = lib.albums.first { it.id != playing.albumId && it.artistId != playing.artistId }
         val track = lib.albumTracks(resumed.id)[1]
-        core.fake.albumResumes[resumed.id] = AlbumResumePoint(source = "fake-server", albumId = resumed.id, track.id, 1u, track.durationMs / 3u, track.durationMs, 1.0)
-        // The playing album's own point is never offered: it's what's on.
-        playing.albumId?.let { id -> core.fake.albumResumes[id] = AlbumResumePoint(source = "fake-server", albumId = id, playing.id, 0u, 1000u, playing.durationMs, 2.0) }
+        val resumes = listOfNotNull(
+            AlbumResumePoint(source = "fake-server", albumId = resumed.id, track.id, 1u, track.durationMs / 3u, track.durationMs, 1.0),
+            // The playing album's own point is never offered: it's what's on.
+            playing.albumId?.let { id -> AlbumResumePoint(source = "fake-server", albumId = id, playing.id, 0u, 1000u, playing.durationMs, 2.0) },
+        )
         core.start()
-        val serverId = core.client.server.value!!.id
+        val serverId = core.client.account.value!!.id
         val stats = (core.client.query(Queries.stats(365)) as? QueryResult.Stats)?.data
-        val resumes = core.fake.albumResumes.values.toList()
         for (seed in 0 until 20) {
             val slides = loadSpotlight(core.client, serverId, resumes, playing.toSummary(), stats, seed)
             assertTrue("seed $seed: ${slides.size} slides", slides.size in 2..SPOTLIGHT_MAX)
@@ -99,7 +100,7 @@ class SpotlightTest {
         val playing = lib.tracks[3]
         val resumed = lib.albums.first { it.id != playing.albumId && it.artistId != playing.artistId }
         val track = lib.albumTracks(resumed.id)[3]
-        core.fake.albumResumes[resumed.id] = AlbumResumePoint(source = "fake-server", albumId = resumed.id, track.id, 3u, track.durationMs / 3u, track.durationMs, 1.0)
+        core.fake.saveAlbumQueue(resumed.id, 3, track.durationMs / 3u, 1.0)
         // A different painted cover per album; the resumed one nearly white, to show a pale cover
         // keeps the slide dark in the dark theme.
         val covers = Cover.entries.associateWith { coverFile(it) }

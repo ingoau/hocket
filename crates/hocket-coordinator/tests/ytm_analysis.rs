@@ -1,9 +1,9 @@
-//! YouTube Music analysis on the coordinator (docs/providers.md, Phase 4
-//! follow-up): misses are queued by video id, the worker resolves its own
+//! YouTube Music analysis on the coordinator (docs/providers.md →
+//! *The coordinator's YouTube Music analysis*): misses are queued by video id, the worker resolves its own
 //! googlevideo URL (never a device's), analyses itag 140 and stores the
-//! record under `AnalysisKey::ytm`; the owner can sign it in with a session
-//! sealed to its key, nobody else can. InnerTube and googlevideo are a fake
-//! transport answering from recorded fixtures; no network.
+//! record under `AnalysisKey::ytm`; `--analysis-ytm-cookies` signs it in.
+//! InnerTube and googlevideo are a fake transport answering from recorded
+//! fixtures; no network.
 
 mod common;
 
@@ -13,10 +13,9 @@ use parking_lot::Mutex;
 
 use common::*;
 use hocket_coordinator::analysis::AnalysisStore;
-use hocket_coordinator::ytm::{YtmAnalysis, SESSION_FILE};
+use hocket_coordinator::ytm::{read_cookie_file, YtmAnalysis};
 use hocket_coordinator::{serve, App, Args};
-use hocket_core::connect::wire::{AnalysisKey, Msg, COORD_YTM_CONTEXT};
-use hocket_core::identity::crypto::{envelope, DeviceSecret};
+use hocket_core::connect::wire::{AnalysisKey, Msg};
 use hocket_core::ytm::fake::{fake, fx};
 use hocket_core::ytm::http::{FakeYtmHttp, HttpRequest, HttpResponse};
 
@@ -216,129 +215,6 @@ async fn start_with(
     (app, format!("ws://{addr}/ws"), stop_tx)
 }
 
-fn status(got: &[Msg]) -> Option<(bool, bool, Option<String>, Option<String>)> {
-    got.iter().find_map(|m| match m {
-        Msg::CoordYtmStatus {
-            enabled,
-            signed_in,
-            account,
-            error,
-        } => Some((*enabled, *signed_in, account.clone(), error.clone())),
-        _ => None,
-    })
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_owner_signs_it_in_with_a_sealed_session_and_nobody_else_can() {
-    let dir = tempfile::tempdir().unwrap();
-    let (http, _) = transport(click_wav(1.0));
-    let mut args = Args::for_tests();
-    args.data_dir = Some(dir.path().to_path_buf());
-    args.analysis_ytm = true;
-    let (app, url, _stop) = start_with(args, http.clone()).await;
-    let kx = app.identities().keys().kx;
-    let mut owner = owner(&app, &url, "o1").await;
-    let mut ws = join(&app, &url, &mut owner).await;
-    let is_status = |m: &Msg| matches!(m, Msg::CoordYtmStatus { .. });
-
-    // Anonymous to begin with.
-    ws_send(&mut ws, Msg::CoordYtmQuery).await;
-    assert_eq!(
-        status(&until(&mut ws, is_status).await),
-        Some((true, false, None, None))
-    );
-
-    // A session sealed for another key is refused, and nothing changes.
-    let wrong = envelope(
-        &DeviceSecret::generate().public().kx,
-        COORD_YTM_CONTEXT,
-        b"SAPISID=abc; SID=x",
-    )
-    .unwrap();
-    ws_send(
-        &mut ws,
-        Msg::CoordYtmSignIn {
-            envelope: Some(wrong),
-        },
-    )
-    .await;
-    let (_, signed_in, _, error) = status(&until(&mut ws, is_status).await).unwrap();
-    assert!(!signed_in && error.is_some());
-
-    // Sealed to the coordinator: checked against the account menu, kept privately.
-    let sealed = envelope(
-        &kx,
-        COORD_YTM_CONTEXT,
-        b"SAPISID=abc; __Secure-3PAPISID=abc; SID=x",
-    )
-    .unwrap();
-    ws_send(
-        &mut ws,
-        Msg::CoordYtmSignIn {
-            envelope: Some(sealed),
-        },
-    )
-    .await;
-    assert_eq!(
-        status(&until(&mut ws, is_status).await),
-        Some((true, true, Some("Test User".into()), None))
-    );
-    assert!(http.endpoints().iter().any(|e| e == "account/account_menu"));
-    let path = dir.path().join(SESSION_FILE);
-    assert!(std::fs::read_to_string(&path)
-        .unwrap()
-        .contains("SAPISID=abc"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
-    // It survives a restart.
-    let again = YtmAnalysis::open(
-        Arc::new(http.clone()),
-        Arc::new(hocket_core::util::WallClock),
-        Some(dir.path()),
-    );
-    assert!(again.status().signed_in);
-
-    // Another identity the owner invited gets no answer at all.
-    let mut guest = invited(&app, &url, &owner.id.clone(), "g1").await;
-    let mut gws = join(&app, &url, &mut guest).await;
-    let sealed = envelope(&kx, COORD_YTM_CONTEXT, b"SAPISID=evil").unwrap();
-    ws_send(
-        &mut gws,
-        Msg::CoordYtmSignIn {
-            envelope: Some(sealed),
-        },
-    )
-    .await;
-    ws_send(&mut gws, Msg::CoordYtmQuery).await;
-    assert_eq!(status(&until(&mut gws, is_status).await), None);
-    assert!(app.ytm().unwrap().status().signed_in);
-
-    // Signing out forgets the session.
-    ws_send(&mut ws, Msg::CoordYtmSignIn { envelope: None }).await;
-    assert_eq!(
-        status(&until(&mut ws, is_status).await),
-        Some((true, false, None, None))
-    );
-    assert!(!path.exists());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn without_analysis_ytm_the_owner_is_told_it_is_off() {
-    let (http, _) = transport(click_wav(1.0));
-    let (app, url, _stop) = start_with(Args::for_tests(), http).await;
-    let mut owner = owner(&app, &url, "o1").await;
-    let mut ws = join(&app, &url, &mut owner).await;
-    ws_send(&mut ws, Msg::CoordYtmQuery).await;
-    let got = until(&mut ws, |m| matches!(m, Msg::CoordYtmStatus { .. })).await;
-    assert_eq!(status(&got), Some((false, false, None, None)));
-}
-
 async fn ws_send(ws: &mut Ws, m: Msg) {
     use futures::SinkExt;
     ws.send(frame(m)).await.unwrap();
@@ -350,8 +226,8 @@ async fn a_members_youtube_music_miss_is_queued_by_video_id() {
     let mut args = Args::for_tests();
     args.analysis_ytm = true;
     let (app, url, _stop) = start_with(args, http.clone()).await;
-    let mut owner = owner(&app, &url, "o1").await;
-    let mut ws = join(&app, &url, &mut owner).await;
+    let me = keyed(&app, "ytm|UCo1", "o1");
+    let mut ws = join(&url, &me).await;
     ws_send(
         &mut ws,
         Msg::AnalysisFetch {
@@ -368,19 +244,17 @@ async fn a_members_youtube_music_miss_is_queued_by_video_id() {
     assert!(!http.endpoints().iter().any(|e| e == "player"));
 }
 
-/// The coordinator signed in, its session in `ytm-session.json`, its
-/// puzzles solved by the embedded EJS over [`PREPROCESSED`].
+/// The coordinator signed in with a cookie file (`--analysis-ytm-cookies`),
+/// its puzzles solved by the embedded EJS over [`PREPROCESSED`].
 fn signed_in(http: &FakeYtmHttp, dir: &std::path::Path) -> YtmAnalysis {
-    std::fs::write(
-        dir.join(SESSION_FILE),
-        r#"{"cookies":"SAPISID=abc; SID=x","channel":"UCme","name":"Test User"}"#,
-    )
-    .unwrap();
+    let file = dir.join("cookies.txt");
+    std::fs::write(&file, "Cookie: SAPISID=abc; SID=x\n").unwrap();
+    let cookies = read_cookie_file(&file).unwrap();
     let http: Arc<dyn hocket_core::ytm::http::YtmHttp> = Arc::new(http.clone());
     let clock: Arc<dyn hocket_core::util::Clock> = Arc::new(hocket_core::util::WallClock);
     let js = hocket_coordinator::ytm_js::EmbeddedJsHost::new(http.clone(), clock.clone())
         .with_preprocessed("fakeplay", 20_500, PREPROCESSED);
-    YtmAnalysis::open_with_js(http, clock, Some(dir), Arc::new(js))
+    YtmAnalysis::open_with_js(http, clock, Some(cookies), Arc::new(js))
 }
 
 fn player_calls(http: &FakeYtmHttp) -> Vec<HttpRequest> {
@@ -397,7 +271,7 @@ async fn signed_in_the_worker_streams_with_its_session_through_the_tv_app() {
     let (http, fetched) = transport_tv(click_wav(6.0), false);
     let dir = tempfile::tempdir().unwrap();
     let ytm = signed_in(&http, dir.path());
-    assert!(ytm.status().signed_in);
+    assert!(ytm.signed_in());
     let store = AnalysisStore::in_memory().unwrap();
     let tmp = tempfile::tempdir().unwrap();
     ytm.analyse_one(&mut None, &store, VIDEO, tmp.path())
@@ -453,4 +327,48 @@ async fn signed_in_the_worker_falls_back_to_the_anonymous_chain_when_the_tv_app_
     assert_eq!(clients, ["TVHTML5", "VISIONOS"]);
     assert!(player_calls(&http)[1].header("Cookie").is_none());
     assert!(fetched.lock().iter().all(|u| u.contains("c=VISIONOS")));
+}
+
+/// `--analysis-ytm` alone is anonymous; `--analysis-ytm-cookies` reads the
+/// file at start and signs it in; a file that isn't a signed-in cookie
+/// header stops the coordinator from starting; the flag needs
+/// `--analysis-ytm`.
+#[test]
+fn the_cookie_file_signs_the_analysis_in() {
+    use clap::Parser;
+    let http = || -> Option<Arc<dyn hocket_core::ytm::http::YtmHttp>> {
+        Some(Arc::new(FakeYtmHttp::new(|_| None)))
+    };
+    let clock = || -> hocket_coordinator::Clock { Arc::new(|| 0) };
+    let mut args = Args::for_tests();
+    args.analysis_ytm = true;
+    let app = App::with_ytm_http(args.clone(), clock(), http()).unwrap();
+    assert!(!app.ytm().unwrap().signed_in(), "anonymous by default");
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cookies.txt");
+    std::fs::write(&file, "SID=x; SAPISID=abc\n").unwrap();
+    args.analysis_ytm_cookies = Some(file.clone());
+    let app = App::with_ytm_http(args.clone(), clock(), http()).unwrap();
+    assert!(app.ytm().unwrap().signed_in());
+
+    std::fs::write(&file, "PREF=f6=8; YSC=abc").unwrap();
+    let err = App::with_ytm_http(args.clone(), clock(), http())
+        .err()
+        .expect("refused")
+        .to_string();
+    assert!(err.contains("SAPISID"), "{err}");
+    args.analysis_ytm_cookies = Some(dir.path().join("missing"));
+    assert!(App::with_ytm_http(args, clock(), http()).is_err());
+
+    let f = file.to_str().unwrap();
+    assert!(Args::try_parse_from(["hocket-coordinator", "--analysis-ytm-cookies", f]).is_err());
+    let parsed = Args::try_parse_from([
+        "hocket-coordinator",
+        "--analysis-ytm",
+        "--analysis-ytm-cookies",
+        f,
+    ])
+    .unwrap();
+    assert_eq!(parsed.analysis_ytm_cookies.as_deref(), Some(file.as_path()));
 }

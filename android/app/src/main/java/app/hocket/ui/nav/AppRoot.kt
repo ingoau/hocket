@@ -134,6 +134,7 @@ import app.hocket.ui.screens.settings.PebbleSettingsScreen
 import app.hocket.ui.screens.settings.PlaybackSettingsScreen
 import app.hocket.ui.screens.settings.AudioSettingsScreen
 import app.hocket.ui.screens.settings.ConnectSettingsScreen
+import app.hocket.ui.screens.settings.CoordinatorLinkCollector
 import app.hocket.ui.screens.settings.CustomiseSettingsScreen
 import app.hocket.ui.screens.settings.SettingsScreen
 import app.hocket.ui.screens.settings.TranscodingSettingsScreen
@@ -166,7 +167,7 @@ fun AppRoot(
     if (client == null) { LoadingScreen(); return }
     CompositionLocalProvider(LocalCoreClient provides client, LocalNavBarPrefs provides rememberShellNavBarPrefs(client), LocalPageChrome provides remember { PageChrome() }) {
         val started by client.started.collectAsStateWithLifecycle()
-        val servers by client.accounts.collectAsStateWithLifecycle()
+        val server by client.account.collectAsStateWithLifecycle()
         // The fake core has nothing to replay; the native core waits for the keystore replay first.
         val replayed by credentialsReady.collectAsStateWithLifecycle()
         val ready = replayed || client.kind == CoreKind.Fake
@@ -178,18 +179,14 @@ fun AppRoot(
         val snackbarScope = rememberCoroutineScope()
         val appSnackbar = remember(snackbar, snackbarScope) { app.hocket.ui.components.AppSnackbar(snackbar, snackbarScope) }
         ToastCollector(snackbar)
-        // Adding an account from Settings: setup over the app, about the newest account.
-        val addingAccount by app.hocket.ui.screens.setup.SetupRequests.adding.collectAsStateWithLifecycle()
-        val first = servers.firstOrNull()
-        val firstHasLogin = first != null && (client.kind == CoreKind.Fake || CoreHost.hasLogin(first, loginKeys))
+        CoordinatorLinkCollector(snackbar)
         val fakeBanner = BuildConfig.DEBUG && client.kind == CoreKind.Fake && LocalFakeCoreBanner.current
         // Set when the setup form signs in: setup stays up for the server's summary until Continue.
         var holdSetup by rememberSaveable { mutableStateOf(false) }
-        val inShell = started && ready && first != null && firstHasLogin && CoreHost.meetsFloor(first) && !holdSetup && !addingAccount
-        // Setup is about the account being set up: the newest while one is being added.
-        val server = if (holdSetup || addingAccount) servers.lastOrNull() else first
-        val hasLogin = server != null && (client.kind == CoreKind.Fake || CoreHost.hasLogin(server, loginKeys))
-        val needsRelogin = server != null && CoreHost.needsRelogin(server, unreadable)
+        val hasLogin = server?.let { client.kind == CoreKind.Fake || CoreHost.hasLogin(it, loginKeys) } == true
+        val needsRelogin = server?.let { CoreHost.needsRelogin(it, unreadable) } == true
+        // Logged out (or never set up): setup, "Where's your music?".
+        val inShell = started && ready && server?.let { hasLogin && CoreHost.meetsFloor(it) } == true && !holdSetup
         CompositionLocalProvider(app.hocket.ui.components.LocalAppSnackbar provides appSnackbar) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             // The debug banner is laid out in flow above the app (never over its top bars): it takes
@@ -204,7 +201,7 @@ fun AppRoot(
                     if (started && ready) SideEffect(onFirstScreen)
                     when {
                         !started || !ready -> LoadingScreen()
-                        !inShell -> ServerSetupScreen(existing = server, summary = server != null && !needsRelogin && (hasLogin || !CoreHost.meetsFloor(server)), needsRelogin = needsRelogin, adding = addingAccount, onConnecting = { holdSetup = true }, onContinue = { holdSetup = false; app.hocket.ui.screens.setup.SetupRequests.done() })
+                        !inShell -> ServerSetupScreen(existing = server, summary = server?.let { !needsRelogin && (hasLogin || !CoreHost.meetsFloor(it)) } == true, needsRelogin = needsRelogin, onConnecting = { holdSetup = true }, onContinue = { holdSetup = false })
                         else -> MainShell(snackbar)
                     }
                 }
@@ -478,8 +475,6 @@ private fun MainShell(snackbar: SnackbarHostState) {
     val client = LocalCoreClient.current
     val nowPlaying = client.nowPlaying.collectAsStateWithLifecycle()
     val playerVisible by remember { derivedStateOf { nowPlaying.value != null } }
-    // Another device's pairing link or a coordinator claim, opened while this one is set up: asked first.
-    IdentityLinkPrompts(snackbar)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // The phone's bar: the compact floating pill, or the standard full-width bar.
         val floatingBar = setting(SettingKeys.DISPLAY_FLOATING_NAV_BAR).bool ?: true
@@ -549,7 +544,6 @@ private fun MainShell(snackbar: SnackbarHostState) {
             var accountOpen by rememberSaveable { mutableStateOf(false) }
             var editorOpen by rememberSaveable { mutableStateOf(false) }
             var devicesOpen by rememberSaveable { mutableStateOf(false) }
-            var setUpDeviceOpen by rememberSaveable { mutableStateOf(false) }
             // The phone navigation bar's height (including the edge-to-edge navigation-bar inset), so
             // the content column ends above it and the sheet's collapsed anchor sits on it. Known from
             // the first frame (fixed height + inset); the measurement only corrects it when it differs.
@@ -595,6 +589,8 @@ private fun MainShell(snackbar: SnackbarHostState) {
             val currentItems by rememberUpdatedState(items)
             val go: (NavItem) -> Unit = remember(nav) {
                 go@{ item ->
+                    // Devices opens its sheet over whatever shows, the side panel's page included.
+                    if (item == NavItem.Devices) { devicesOpen = true; return@go }
                     // A place in the bar hands the main screen back from the panel's lyrics or queue.
                     sheet.panelPage = null
                     if (item.route() == null) { openQueues(); return@go }
@@ -655,7 +651,9 @@ private fun MainShell(snackbar: SnackbarHostState) {
                 if (wasPanel && !shellLayout.panel && sheet.isExpanded && !sheet.fullScreen) sheet.collapse()
                 wasPanel = shellLayout.panel
             }
-            CompositionLocalProvider(LocalShellNavigator provides shell, LocalTabReselected provides reselected, LocalBottomBarInset provides bottomInset) {
+            // The bar's pins, looked up once for the bar, the rail, the editor and the preview.
+            val barPins = rememberBarPins(remember(items) { items.filterIsInstance<NavItem.Pinned>() })
+            CompositionLocalProvider(LocalShellNavigator provides shell, LocalTabReselected provides reselected, LocalBottomBarInset provides bottomInset, LocalBarPins provides barPins) {
             // As the full player rises, the page behind it recedes: it shrinks a little into rounded
             // corners over black, as a card pushed back under the sheet (read in the draw phase, so
             // dragging the sheet never recomposes the page).
@@ -712,8 +710,8 @@ private fun MainShell(snackbar: SnackbarHostState) {
                                 WideNavigationRailItem(
                                     selected = isSelected,
                                     onClick = { tap(item) },
-                                    icon = { Icon(item.icon(isSelected), null) },
-                                    label = { Text(item.label()) },
+                                    icon = { NavItemIcon(item, isSelected) },
+                                    label = { Text(item.label(), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                                     railExpanded = railState.targetValue == WideNavigationRailValue.Expanded,
                                     modifier = Modifier.testTag("navRail." + item.id),
                                 )
@@ -873,7 +871,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
                         items.forEach { item ->
                             val isSelected = item == selected
                             ShortNavigationBarItem(
-                                selected = isSelected, onClick = { tap(item) }, icon = { Icon(item.icon(isSelected), null) }, label = { Text(item.barLabel(), maxLines = 1) },
+                                selected = isSelected, onClick = { tap(item) }, icon = { NavItemIcon(item, isSelected) }, label = { Text(item.barLabel(), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                                 modifier = Modifier.testTag("navBar." + item.id),
                             )
                         }
@@ -932,10 +930,10 @@ private fun MainShell(snackbar: SnackbarHostState) {
             if (accountOpen) {
                 AccountSheet(
                     barItems = items,
-                    onSettings = { accountOpen = false; nav.navigate(Route.Settings) { launchSingleTop = true } },
+                    // Settings in the bar: the account sheet's row switches to it, as the bar would.
+                    onSettings = { accountOpen = false; if (NavItem.Settings in items) go(NavItem.Settings) else nav.navigate(Route.Settings) { launchSingleTop = true } },
                     onStats = { accountOpen = false; go(NavItem.Stats) },
                     onDevices = { accountOpen = false; devicesOpen = true },
-                    onSetUpDevice = { accountOpen = false; setUpDeviceOpen = true },
                     onPlace = { accountOpen = false; go(it) },
                     onEditBar = { accountOpen = false; editorOpen = true },
                     onDismiss = { accountOpen = false },
@@ -943,7 +941,6 @@ private fun MainShell(snackbar: SnackbarHostState) {
             }
             if (editorOpen) BottomBarEditorSheet(onDismiss = { editorOpen = false })
             if (devicesOpen) app.hocket.ui.player.HandoffSheet(onDismiss = { devicesOpen = false })
-            if (setUpDeviceOpen) PairDeviceSheet(onDismiss = { setUpDeviceOpen = false })
             }
         }
     }
@@ -1037,7 +1034,6 @@ private fun AppNavHost(nav: NavHostController, transitions: ShellTransitionInfo,
         screen<Route.Artists>(transitions) { app.hocket.ui.screens.library.LibraryListScreen(nav, app.hocket.ui.screens.library.LibraryList.Artists) }
         screen<Route.Playlists>(transitions) { app.hocket.ui.screens.library.LibraryListScreen(nav, app.hocket.ui.screens.library.LibraryList.Playlists) }
         screen<Route.Songs>(transitions) { app.hocket.ui.screens.library.LibraryListScreen(nav, app.hocket.ui.screens.library.LibraryList.Songs) }
-        screen<Route.Snoozed>(transitions) { app.hocket.ui.screens.library.SnoozedScreen(nav) }
         screen<Route.Genres>(transitions) { app.hocket.ui.screens.library.LibraryListScreen(nav, app.hocket.ui.screens.library.LibraryList.Genres) }
         screen<Route.AvailableOffline>(transitions) { app.hocket.ui.screens.library.AvailableOfflineScreen(nav) }
         screen<Route.Filters>(transitions) { FiltersScreen(nav) }

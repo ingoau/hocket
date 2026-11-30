@@ -1,7 +1,10 @@
 //! `Query` → `QueryResult`, answered from real state. Answers that need the
 //! network (artwork fetch, related tracks) are produced by a spawned task
-//! that owns the reply channel; the loop never waits.
+//! that owns the reply channel; the loop never waits. Answers that need
+//! only the database run on a read connection off the loop
+//! ([`Actor::answer_read`]): a long write never holds up a library page.
 
+use futures::FutureExt;
 use tokio::sync::oneshot;
 
 use crate::actions::Surface;
@@ -13,13 +16,37 @@ use crate::core::{ActorMsg, Internal};
 use crate::db::queries::{AlbumQuery, TrackQuery, WhereClause};
 use crate::stats::StatsOptions;
 
+/// What a query answered off the loop ([`Actor::answer_read`]) found.
+pub(crate) enum ReadAnswer {
+    Done(QueryResult),
+    /// Not in the library: the catalogue's, if `id` is one of its;
+    /// otherwise `fallback`.
+    Catalogue {
+        id: String,
+        want: CatalogueWant,
+        fallback: QueryResult,
+    },
+}
+
+impl ReadAnswer {
+    fn catalogue(id: String, want: CatalogueWant, fallback: QueryResult) -> ReadAnswer {
+        ReadAnswer::Catalogue { id, want, fallback }
+    }
+}
+
+impl From<QueryResult> for ReadAnswer {
+    fn from(answer: QueryResult) -> ReadAnswer {
+        ReadAnswer::Done(answer)
+    }
+}
+
 impl Actor {
     pub(crate) fn answer_query(&mut self, query: Query, reply: oneshot::Sender<QueryResult>) {
         let answer = match query {
             Query::Snapshot => QueryResult::SnapshotResult(self.snapshot()),
-            Query::Accounts => QueryResult::Accounts(self.account_infos()),
+            Query::Account => QueryResult::Account(self.account_info()),
+            Query::SignOutPreview => QueryResult::SignOutPreview(self.sign_out_preview()),
             Query::YtmJsHostScript => QueryResult::Text(crate::ytm::js_host_script()),
-            Query::Identity => QueryResult::Identity(self.identity_info()),
             Query::Tracks {
                 server_id,
                 filter,
@@ -27,45 +54,49 @@ impl Actor {
                 descending,
                 page,
             } => {
-                let filter = self.where_for(filter.as_ref());
                 let q = TrackQuery {
                     server_id: self.library_scope(server_id),
-                    filter,
+                    filter: self.where_for(filter.as_ref()),
                     sort,
                     descending,
                     page: Some(page.clone()),
                 };
-                QueryResult::Tracks(self.db.track_page(&q).unwrap_or(TrackPage {
-                    items: vec![],
-                    offset: page.offset,
-                    total: 0,
-                }))
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Tracks(db.track_page(&q).unwrap_or(TrackPage {
+                        items: vec![],
+                        offset: page.offset,
+                        total: 0,
+                    }))
+                    .into()
+                });
             }
             Query::TrackCount { server_id, filter } => {
                 let filter = self.where_for(filter.as_ref());
                 let server_id = self.library_scope(server_id);
-                QueryResult::Count(self.db.track_count(&server_id, &filter).unwrap_or(0))
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Count(db.track_count(&server_id, &filter).unwrap_or(0)).into()
+                });
             }
             Query::Track { track } => {
-                QueryResult::TrackDetail(self.db.track_ref(&track).ok().flatten())
+                return self.answer_read(reply, move |db| {
+                    QueryResult::TrackDetail(db.track_ref(&track).ok().flatten()).into()
+                });
             }
             Query::TracksByIds { tracks } => {
-                let found = self.db.tracks_by_refs(&tracks).unwrap_or_default();
-                // In the order asked for.
-                let list = tracks
-                    .iter()
-                    .filter_map(|r| {
-                        found
-                            .iter()
-                            .find(|t| t.server_id == r.source && t.id == r.id)
-                            .cloned()
-                    })
-                    .collect();
-                QueryResult::TrackList(list)
-            }
-            Query::TrackSources { track } => QueryResult::TrackSources(self.track_sources(&track)),
-            Query::LinkCandidates { track, query } => {
-                QueryResult::TrackList(self.link_candidates(&track, &query))
+                return self.answer_read(reply, move |db| {
+                    let found = db.tracks_by_refs(&tracks).unwrap_or_default();
+                    // In the order asked for.
+                    let list = tracks
+                        .iter()
+                        .filter_map(|r| {
+                            found
+                                .iter()
+                                .find(|t| t.server_id == r.source && t.id == r.id)
+                                .cloned()
+                        })
+                        .collect();
+                    QueryResult::TrackList(list).into()
+                });
             }
             Query::HomeShelves => QueryResult::HomeShelves(self.home_shelves()),
             Query::Albums {
@@ -85,19 +116,20 @@ impl Actor {
                     descending,
                     page: Some(page.clone()),
                 };
-                let found = self.db.album_page(&q).unwrap_or(AlbumPage {
-                    items: vec![],
-                    offset: page.offset,
-                    total: 0,
+                return self.answer_read(reply, move |db| {
+                    let found = db.album_page(&q).unwrap_or(AlbumPage {
+                        items: vec![],
+                        offset: page.offset,
+                        total: 0,
+                    });
+                    let empty = found.total == 0 && page.offset == 0;
+                    let answer = QueryResult::Albums(found);
+                    match artist.filter(|_| empty) {
+                        // Maybe a catalogue artist's albums (none of them in the library).
+                        Some(id) => ReadAnswer::catalogue(id, CatalogueWant::ArtistAlbums, answer),
+                        None => answer.into(),
+                    }
                 });
-                // A catalogue artist's albums (none of them in the library).
-                if let Some(a) = artist
-                    .filter(|a| found.total == 0 && page.offset == 0 && self.is_catalogue_id(a))
-                {
-                    self.catalogue_query(a, CatalogueWant::ArtistAlbums, 0, reply);
-                    return;
-                }
-                QueryResult::Albums(found)
             }
             Query::AlbumCount {
                 server_id,
@@ -110,23 +142,32 @@ impl Actor {
                     genre,
                     ..Default::default()
                 };
-                QueryResult::Count(self.db.album_count(&q).unwrap_or(0))
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Count(db.album_count(&q).unwrap_or(0)).into()
+                });
             }
-            Query::Album { id } => match self.db.album(&id).ok().flatten() {
-                Some(a) => QueryResult::AlbumDetail(Some(a)),
-                None if self.is_catalogue_id(&id) => {
-                    self.catalogue_query(id, CatalogueWant::AlbumDetail, 0, reply);
-                    return;
-                }
-                None => QueryResult::AlbumDetail(None),
-            },
+            Query::Album { id } => {
+                return self.answer_read(reply, move |db| match db.album(&id).ok().flatten() {
+                    Some(a) => QueryResult::AlbumDetail(Some(a)).into(),
+                    None => ReadAnswer::catalogue(
+                        id,
+                        CatalogueWant::AlbumDetail,
+                        QueryResult::AlbumDetail(None),
+                    ),
+                });
+            }
             Query::AlbumTracks { id } => {
-                let tracks = self.db.album_tracks(&id).unwrap_or_default();
-                if tracks.is_empty() && self.is_catalogue_id(&id) {
-                    self.catalogue_query(id, CatalogueWant::AlbumTracks, 0, reply);
-                    return;
-                }
-                QueryResult::TrackList(tracks)
+                return self.answer_read(reply, move |db| {
+                    let tracks = db.album_tracks(&id).unwrap_or_default();
+                    if tracks.is_empty() {
+                        return ReadAnswer::catalogue(
+                            id,
+                            CatalogueWant::AlbumTracks,
+                            QueryResult::TrackList(tracks),
+                        );
+                    }
+                    QueryResult::TrackList(tracks).into()
+                });
             }
             Query::AlbumsOfTracks {
                 server_id,
@@ -135,54 +176,63 @@ impl Actor {
                 descending,
                 limit,
             } => {
-                let filter = self.where_for(filter.as_ref());
                 let q = TrackQuery {
                     server_id,
-                    filter,
+                    filter: self.where_for(filter.as_ref()),
                     sort,
                     descending,
                     page: None,
                 };
-                QueryResult::Albums(self.db.albums_of_tracks(&q, limit).unwrap_or(AlbumPage {
-                    items: vec![],
-                    offset: 0,
-                    total: 0,
-                }))
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Albums(db.albums_of_tracks(&q, limit).unwrap_or(AlbumPage {
+                        items: vec![],
+                        offset: 0,
+                        total: 0,
+                    }))
+                    .into()
+                });
             }
             Query::Artists {
                 server_id,
                 page,
                 sort,
                 descending,
-            } => QueryResult::Artists(
-                self.db
-                    .artist_page_sorted(
-                        &self.library_scope(server_id),
-                        page.clone(),
-                        sort,
-                        descending,
+            } => {
+                let server_id = self.library_scope(server_id);
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Artists(
+                        db.artist_page_sorted(&server_id, page.clone(), sort, descending)
+                            .unwrap_or(ArtistPage {
+                                items: vec![],
+                                offset: page.offset,
+                                total: 0,
+                            }),
                     )
-                    .unwrap_or(ArtistPage {
-                        items: vec![],
-                        offset: page.offset,
-                        total: 0,
-                    }),
-            ),
-            Query::Artist { id } => match self.db.artist_or_credited(&id, None).ok().flatten() {
-                Some(a) => QueryResult::ArtistDetail(Some(a)),
-                None if self.is_catalogue_id(&id) => {
-                    self.catalogue_query(id, CatalogueWant::ArtistDetail, 0, reply);
-                    return;
-                }
-                None => QueryResult::ArtistDetail(None),
-            },
+                    .into()
+                });
+            }
+            Query::Artist { id } => {
+                return self.answer_read(reply, move |db| {
+                    match db.artist_or_credited(&id, None).ok().flatten() {
+                        Some(a) => QueryResult::ArtistDetail(Some(a)).into(),
+                        None => ReadAnswer::catalogue(
+                            id,
+                            CatalogueWant::ArtistDetail,
+                            QueryResult::ArtistDetail(None),
+                        ),
+                    }
+                });
+            }
             Query::ArtistAppearsOn { id } => {
-                let items = self.db.artist_appears_on(&id, None).unwrap_or_default();
-                QueryResult::Albums(AlbumPage {
-                    total: items.len() as u32,
-                    items,
-                    offset: 0,
-                })
+                return self.answer_read(reply, move |db| {
+                    let items = db.artist_appears_on(&id, None).unwrap_or_default();
+                    QueryResult::Albums(AlbumPage {
+                        total: items.len() as u32,
+                        items,
+                        offset: 0,
+                    })
+                    .into()
+                });
             }
             Query::ArtistTopSongs { id, count } => {
                 if self
@@ -209,38 +259,44 @@ impl Actor {
             }
             Query::Genres { server_id } => {
                 let server_id = self.library_scope(server_id);
-                QueryResult::Genres(self.db.genres(&server_id).unwrap_or_default())
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Genres(db.genres(&server_id).unwrap_or_default()).into()
+                });
             }
             Query::Playlists { server_id } => {
                 let server_id = self.library_scope(server_id);
-                QueryResult::Playlists(self.db.playlists(&server_id).unwrap_or_default())
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Playlists(db.playlists(&server_id).unwrap_or_default()).into()
+                });
             }
             Query::Playlist { id } => {
-                QueryResult::PlaylistDetail(self.db.playlist(&id).ok().flatten())
+                return self.answer_read(reply, move |db| {
+                    QueryResult::PlaylistDetail(db.playlist(&id).ok().flatten()).into()
+                });
             }
             Query::PlaylistTracks { id, page } => {
-                QueryResult::Tracks(self.db.playlist_track_page(&id, page.clone()).unwrap_or(
-                    TrackPage {
-                        items: vec![],
-                        offset: page.offset,
-                        total: 0,
-                    },
-                ))
+                return self.answer_read(reply, move |db| {
+                    QueryResult::Tracks(db.playlist_track_page(&id, page.clone()).unwrap_or(
+                        TrackPage {
+                            items: vec![],
+                            offset: page.offset,
+                            total: 0,
+                        },
+                    ))
+                    .into()
+                });
             }
             Query::PlaylistMembership { server_id, tracks } => {
-                let wanted: Vec<(TrackRef, String)> = tracks
-                    .iter()
-                    .flat_map(|t| {
-                        self.copies_of(t)
-                            .into_iter()
-                            .map(move |c| (c, t.id.clone()))
-                    })
-                    .collect();
-                QueryResult::Membership(
-                    self.db
-                        .playlist_membership(&self.library_scope(server_id), &wanted)
-                        .unwrap_or_default(),
-                )
+                let server_id = self.library_scope(server_id);
+                return self.answer_read(reply, move |db| {
+                    let wanted: Vec<(TrackRef, String)> =
+                        tracks.iter().map(|t| (t.clone(), t.id.clone())).collect();
+                    QueryResult::Membership(
+                        db.playlist_membership(&server_id, &wanted)
+                            .unwrap_or_default(),
+                    )
+                    .into()
+                });
             }
             Query::Search {
                 server_id,
@@ -261,7 +317,6 @@ impl Actor {
             }
             Query::SavedQueues => QueryResult::SavedQueues(self.visible_saved_queues()),
             Query::Stash => QueryResult::StashItems(self.stash_items()),
-            Query::Snoozes => QueryResult::SnoozeItems(self.snooze_items()),
             Query::AlbumResume { id } => {
                 QueryResult::AlbumResumeState(self.album_resume_point(&id))
             }
@@ -269,6 +324,8 @@ impl Actor {
                 let cached = self.cached_lyrics(&track_id);
                 if cached.is_none() {
                     self.fetch_lyrics(track_id, false);
+                } else {
+                    self.refresh_lyrics(track_id);
                 }
                 QueryResult::LyricsResult(cached)
             }
@@ -287,7 +344,9 @@ impl Actor {
                 QueryResult::Stats(crate::stats::listening_stats(&rows, &opts, now))
             }
             Query::RecentlyPlayed { limit } => {
-                QueryResult::History(self.db.recently_played(limit).unwrap_or_default())
+                return self.answer_read(reply, move |db| {
+                    QueryResult::History(db.recently_played(limit).unwrap_or_default()).into()
+                });
             }
             Query::Jobs => QueryResult::Jobs(self.jobs.jobs().unwrap_or_default()),
             Query::Problems => QueryResult::Problems(self.jobs.problems().unwrap_or_default()),
@@ -385,6 +444,49 @@ impl Actor {
             }
         };
         let _ = reply.send(answer);
+    }
+
+    /// Answer from the database alone, off the actor loop: `read` runs on
+    /// the blocking pool against a read connection, so neither the loop nor
+    /// a writer holds it up. What this loop committed before the query is
+    /// what it sees. A miss that may be the live catalogue's comes back to
+    /// the loop ([`ReadAnswer::Catalogue`]).
+    fn answer_read(
+        &self,
+        reply: oneshot::Sender<QueryResult>,
+        read: impl FnOnce(&crate::db::Db) -> ReadAnswer + Send + 'static,
+    ) {
+        let db = self.db.reader();
+        let tx = self.tx.clone();
+        self.rt.spawn_blocking(move || match read(&db) {
+            ReadAnswer::Done(answer) => {
+                let _ = reply.send(answer);
+            }
+            ReadAnswer::Catalogue { id, want, fallback } => {
+                let _ = tx.send(ActorMsg::Internal(Internal::CatalogueFallback {
+                    id,
+                    want,
+                    fallback,
+                    reply,
+                }));
+            }
+        });
+    }
+
+    /// `Internal::CatalogueFallback`: the library has no such album or
+    /// artist; ask the catalogue when the id is one of its.
+    pub(crate) fn on_catalogue_fallback(
+        &mut self,
+        id: String,
+        want: CatalogueWant,
+        fallback: QueryResult,
+        reply: oneshot::Sender<QueryResult>,
+    ) {
+        if self.is_catalogue_id(&id) {
+            self.catalogue_query(id, want, 0, reply);
+        } else {
+            let _ = reply.send(fallback);
+        }
     }
 
     fn where_for(&self, node: Option<&FilterNode>) -> Option<WhereClause> {
@@ -531,9 +633,17 @@ impl Actor {
             })));
             return;
         }
+        // Not when the server can't answer now (or failed moments ago): no file, at once.
+        let fetch_key = format!("export/{}", dest.display());
+        if self.server_unreachable(&track.server_id) || self.net_fetches.failed_recently(&fetch_key)
+        {
+            let _ = reply.send(QueryResult::AudioFile(None));
+            return;
+        }
         let id = track.id.clone();
-        self.spawn(async move {
-            let path = async {
+        // Two exports of one track share the download (they would write the same file).
+        let fetch = self.net_fetches.join(&fetch_key, move || {
+            async move {
                 if let Some(parent) = dest.parent() {
                     tokio::fs::create_dir_all(parent).await.ok()?;
                 }
@@ -552,9 +662,20 @@ impl Actor {
                     variant: String::new(),
                 };
                 api.download_to_file(&stream, &dest).await.ok()?;
-                Some(dest.to_string_lossy().into_owned())
+                Some(QueryResult::Path(Some(dest.to_string_lossy().into_owned())))
             }
-            .await;
+            .boxed()
+        });
+        let mut reply = reply;
+        self.spawn(async move {
+            let path = tokio::select! {
+                _ = reply.closed() => return,
+                answer = fetch => answer,
+            };
+            let path = match path {
+                Some(QueryResult::Path(p)) => p,
+                _ => None,
+            };
             let _ = reply.send(QueryResult::AudioFile(path.map(|path| ExportedAudio {
                 path,
                 file_name,
@@ -598,7 +719,7 @@ impl Actor {
         // No server to ask: the nearest size cached (a download's cover is
         // kept at a few), or nothing, at once rather than after a timeout.
         // The shell asks again on a network change.
-        if self.artwork_unreachable(&sid) {
+        if self.server_unreachable(&sid) {
             let p = self
                 .caches
                 .artwork_cached_any(&sid, &id, size)
@@ -638,6 +759,11 @@ impl Actor {
     fn related(&mut self, track_id: String, count: u32, reply: oneshot::Sender<QueryResult>) {
         // Autoplay stays within the seed's account.
         let seed = self.track_ref_of(&track_id);
+        // Similar songs are the server's: none at once when it can't answer now.
+        if self.server_unreachable(&seed.source) {
+            let _ = reply.send(QueryResult::Related(vec![]));
+            return;
+        }
         let api = self.subsonic_for(&seed.source);
         let Some(provider) = self.provider_for(&seed.source) else {
             let _ = reply.send(QueryResult::Related(vec![]));
@@ -647,7 +773,8 @@ impl Actor {
         let source = DbAutoplaySource {
             api,
             provider,
-            db: self.db.clone(),
+            // Logged out meanwhile: what it fetches writes nothing.
+            db: self.db.account_scoped(),
             server_id: seed.source.clone(),
             now: self.now(),
             filters: self.filters(),
@@ -687,8 +814,12 @@ impl Actor {
             let tracks = with_mirror_state(&self.db, cached.tracks.clone());
             let _ = reply.send(QueryResult::TrackList(tracks));
             if let Some(api) = api {
-                if cached.is_stale(self.now()) && self.top_songs_refreshing.insert(id.clone()) {
-                    let caches = self.caches.clone();
+                if cached.is_stale(self.now())
+                    && !self.server_unreachable(&sid)
+                    && self.top_songs_refreshing.insert(id.clone())
+                {
+                    // Logged out meanwhile: the answer isn't kept.
+                    let caches = self.caches.account_scoped();
                     let tx = self.tx.clone();
                     let requested = cached.requested.max(count);
                     self.spawn(async move {
@@ -714,31 +845,59 @@ impl Actor {
             }
             return;
         }
+        // A first visit asks the server, unless it can't answer now (offline, unreachable, or
+        // it failed moments ago): the most played tracks at once then.
+        let fetch_key = format!("topSongs/{sid}/{id}/{count}");
+        let api = api.filter(|_| {
+            !self.server_unreachable(&sid) && !self.net_fetches.failed_recently(&fetch_key)
+        });
         let Some(api) = api else {
             let _ = reply.send(QueryResult::TrackList(most_played(&self.db, &id, count)));
             return;
         };
-        let db = self.db.clone();
-        let caches = self.caches.clone();
-        self.spawn(async move {
-            let list = match api.top_songs(&artist.name, count).await {
-                Ok(children) => {
-                    let tracks = tracks_of(&sid, &children);
-                    if let Err(e) = caches.top_songs_put(&sid, &id, count, &tracks) {
-                        tracing::debug!(target: "hocket_core", error = %e, "top songs cache");
+        // Logged out meanwhile: the answer isn't kept.
+        let caches = self.caches.account_scoped();
+        let artist_id = id.clone();
+        let fetch = self.net_fetches.join(&fetch_key, move || {
+            async move {
+                match api.top_songs(&artist.name, count).await {
+                    Ok(children) => {
+                        let tracks = tracks_of(&sid, &children);
+                        if let Err(e) = caches.top_songs_put(&sid, &artist_id, count, &tracks) {
+                            tracing::debug!(target: "hocket_core", error = %e, "top songs cache");
+                        }
+                        Some(QueryResult::TrackList(tracks))
                     }
-                    with_mirror_state(&db, tracks)
+                    // Not cached, so a visit after the failure memory asks again.
+                    Err(e) => {
+                        tracing::debug!(target: "hocket_core", error = %e, "top songs");
+                        None
+                    }
                 }
-                // Not cached, so the next visit asks again.
-                Err(_) => most_played(&db, &id, count),
+            }
+            .boxed()
+        });
+        let db = self.db.clone();
+        let mut reply = reply;
+        self.spawn(async move {
+            let answer = tokio::select! {
+                _ = reply.closed() => return,
+                answer = fetch => answer,
+            };
+            let list = match answer {
+                Some(QueryResult::TrackList(tracks)) => with_mirror_state(&db, tracks),
+                _ => most_played(&db, &id, count),
             };
             let _ = reply.send(QueryResult::TrackList(list));
         });
     }
 
-    /// [`Query::ArtistInfo`] / [`Query::AlbumInfo`]: a cached answer when one is fresh,
-    /// otherwise the server, falling back to an older cached answer when the server can't be
-    /// reached. An empty answer is cached too (most servers without a Last.fm key), for a day.
+    /// [`Query::ArtistInfo`] / [`Query::AlbumInfo`]: a cached answer at once, fresh or not; a
+    /// stale one is refreshed in the background and a `LibraryChanged` (table `externalInfo`, the
+    /// artist's or album's id) tells UIs when it changed. Only a first ask waits for the server,
+    /// and not when it can't answer now (offline, unreachable, or it failed moments ago): that is
+    /// `None` at once. Askers of the same notes share one fetch. An empty answer is cached too
+    /// (most servers without a Last.fm key), for a day.
     fn external_info(&mut self, of: InfoOf, id: String, reply: oneshot::Sender<QueryResult>) {
         let owner = match of {
             InfoOf::Artist => self
@@ -764,63 +923,110 @@ impl Actor {
             .meta_get_stale::<CachedExternalInfo>(&sid, &key)
             .ok()
             .flatten();
-        if let Some((entry, fetched_at)) = &cached {
-            if fetched_at + entry.fresh_ms > self.now() {
-                let _ = reply.send(QueryResult::ExternalInfo(entry.info.clone()));
+        let fresh = cached
+            .as_ref()
+            .is_some_and(|(entry, fetched_at)| fetched_at + entry.fresh_ms > self.now());
+        let stale = cached.map(|(entry, _)| entry.info);
+        let mut reply = Some(reply);
+        if let Some(info) = &stale {
+            if let Some(r) = reply.take() {
+                let _ = r.send(QueryResult::ExternalInfo(info.clone()));
+            }
+            if fresh {
                 return;
             }
         }
-        let stale = cached.and_then(|(entry, _)| entry.info);
-        let Some(api) = self.subsonic_for(&sid) else {
-            let _ = reply.send(QueryResult::ExternalInfo(stale));
+        let fetch_key = format!("{sid}/{key}");
+        let api = self.subsonic_for(&sid);
+        let Some(api) = api.filter(|_| {
+            !self.server_unreachable(&sid) && !self.net_fetches.failed_recently(&fetch_key)
+        }) else {
+            if let Some(r) = reply {
+                let _ = r.send(QueryResult::ExternalInfo(None));
+            }
             return;
         };
-        let db = self.db.clone();
-        let caches = self.caches.clone();
-        self.spawn(async move {
-            let mut reply = reply;
-            let fetch = async {
-                match of {
+        // Logged out meanwhile: the answer isn't kept.
+        let db = self.db.account_scoped();
+        let caches = self.caches.account_scoped();
+        let info_id = id.clone();
+        let server_id = sid.clone();
+        let fetch = self.net_fetches.join(&fetch_key, move || {
+            async move {
+                let fetched = match of {
                     InfoOf::Artist => api
-                        .artist_info2(&id, 10, false)
+                        .artist_info2(&info_id, 10, false)
                         .await
                         .map(|a| artist_info(&db, &a)),
-                    InfoOf::Album => api.album_info2(&id).await.map(|a| album_info(&a)),
-                }
-            };
-            let fetched = tokio::select! {
-                _ = reply.closed() => return,
-                fetched = fetch => fetched,
-            };
-            let answer = match fetched {
-                Ok(info) => {
-                    let info = (!info.is_empty()).then_some(info);
-                    if let (InfoOf::Artist, Some(text)) =
-                        (of, info.as_ref().and_then(|i| i.text.as_deref()))
-                    {
-                        let _ = db.set_artist_biography(&id, Some(text));
+                    InfoOf::Album => api.album_info2(&info_id).await.map(|a| album_info(&a)),
+                };
+                match fetched {
+                    Ok(info) => {
+                        let info = (!info.is_empty()).then_some(info);
+                        if let (InfoOf::Artist, Some(text)) =
+                            (of, info.as_ref().and_then(|i| i.text.as_deref()))
+                        {
+                            let _ = db.set_artist_biography(&info_id, Some(text));
+                        }
+                        let fresh_ms = if info.is_some() {
+                            EXTERNAL_INFO_TTL_MS
+                        } else {
+                            crate::cache::DEFAULT_META_TTL_MS
+                        };
+                        let entry = CachedExternalInfo {
+                            info: info.clone(),
+                            fresh_ms,
+                        };
+                        if let Err(e) =
+                            caches.meta_put(&sid, &key, &entry, Some(EXTERNAL_INFO_KEEP_MS))
+                        {
+                            tracing::debug!(target: "hocket_core", error = %e, "external info cache");
+                        }
+                        Some(QueryResult::ExternalInfo(info))
                     }
-                    let fresh_ms = if info.is_some() {
-                        EXTERNAL_INFO_TTL_MS
-                    } else {
-                        crate::cache::DEFAULT_META_TTL_MS
-                    };
-                    let entry = CachedExternalInfo {
-                        info: info.clone(),
-                        fresh_ms,
-                    };
-                    if let Err(e) = caches.meta_put(&sid, &key, &entry, Some(EXTERNAL_INFO_KEEP_MS))
-                    {
-                        tracing::debug!(target: "hocket_core", error = %e, "external info cache");
+                    Err(e) => {
+                        tracing::debug!(target: "hocket_core", error = %e, "external info");
+                        None
                     }
-                    info
                 }
-                Err(e) => {
-                    tracing::debug!(target: "hocket_core", error = %e, "external info");
-                    stale
-                }
-            };
-            let _ = reply.send(QueryResult::ExternalInfo(answer));
+            }
+            .boxed()
+        });
+        match (stale, reply) {
+            // Answered already: the refresh runs to its end whoever waits, and says when the
+            // notes changed.
+            (Some(old), _) => {
+                let tx = self.tx.clone();
+                self.spawn(async move {
+                    if let Some(QueryResult::ExternalInfo(new)) = fetch.await {
+                        if new != old {
+                            let _ = tx.send(ActorMsg::Internal(Internal::ExternalInfoRefreshed {
+                                server_id,
+                                id,
+                            }));
+                        }
+                    }
+                });
+            }
+            (None, None) => {}
+            (None, Some(mut reply)) => {
+                self.spawn(async move {
+                    // Nobody waiting any more (the page went): drop our share of the fetch.
+                    let answer = tokio::select! {
+                        _ = reply.closed() => return,
+                        answer = fetch => answer,
+                    };
+                    let _ = reply.send(answer.unwrap_or(QueryResult::ExternalInfo(None)));
+                });
+            }
+        }
+    }
+
+    pub(crate) fn on_external_info_refreshed(&mut self, server_id: ServerId, id: String) {
+        self.emit(Event::LibraryChanged {
+            server_id,
+            tables: vec![EXTERNAL_INFO_TABLE.into()],
+            ids: vec![id],
         });
     }
 
@@ -881,7 +1087,7 @@ impl Actor {
                 r.restored, r.skipped, r.errors
             ));
         }
-        for s in self.account_infos() {
+        if let Some(s) = self.account_info() {
             out.push_str(&format!(
                 "server: {} {} user={} reachable={} version={:?} extensions={:?} floor={}\n",
                 s.name,
@@ -938,6 +1144,9 @@ impl Actor {
 
 /// The `LibraryChanged.tables` entry for a refreshed top songs list.
 pub(crate) const TOP_SONGS_TABLE: &str = "artistTopSongs";
+/// The `LibraryChanged.tables` entry for refreshed artist or album notes (the ids are the
+/// artists' and albums').
+pub(crate) const EXTERNAL_INFO_TABLE: &str = "externalInfo";
 
 #[derive(Clone, Copy)]
 enum InfoOf {

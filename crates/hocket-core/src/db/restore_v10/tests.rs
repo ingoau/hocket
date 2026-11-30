@@ -73,7 +73,6 @@ fn downgrade(v: &mut Value) {
             if let Some(Value::Object(t)) = o.remove("track") {
                 o.insert("trackId".into(), t["id"].clone());
             }
-            o.remove("alts");
             if o.contains_key("kind") && o.contains_key("sort") {
                 if let Some(s) = o.remove("source") {
                     o.insert("serverId".into(), s);
@@ -103,7 +102,6 @@ fn item(key: &str, track: &str, index: u32) -> QueueItem {
         added: false,
         queued: false,
         ordinal: index,
-        alts: vec![],
     }
 }
 
@@ -219,19 +217,6 @@ fn fixture() -> Fixture {
         &format!("stash:{}", scope_a()),
         &json!([{"entryId": "e1", "trackId": "t2", "serverId": a(), "sortKey": 1.0,
                  "addedAt": 5.0, "updatedAt": 5.0, "title": "Track 2"}]),
-        5.0,
-    );
-    state(
-        &c,
-        &format!("snooze:{}", scope_b()),
-        &json!([{"trackId": "x9", "until": null, "updatedAt": 5.0}]),
-        5.0,
-    );
-    state(
-        &c,
-        &format!("album-resume:{}", scope_a()),
-        &json!([{"albumId": "al0", "trackId": "t2", "trackIndex": 2, "positionMs": 1000,
-                 "durationMs": 180000, "updatedAt": 5.0}]),
         5.0,
     );
 
@@ -357,15 +342,13 @@ fn a_v10_database_is_restored_once() {
     assert_eq!(r.skipped["outbox"], 1, "the finished row");
     assert!(db.saved_state_get_raw(DONE_KEY).unwrap().is_some());
 
-    // Accounts: same ids, the last-used session's first, awaiting logins.
-    let accounts = db.accounts().unwrap();
-    assert_eq!(
-        accounts.iter().map(|x| x.id.clone()).collect::<Vec<_>>(),
-        vec![a(), b()]
-    );
-    assert_eq!(accounts[0].source, a());
-    assert!(accounts[0].capabilities.meets_floor);
-    assert_eq!(accounts[1].name, "NAS");
+    // Accounts: same ids, awaiting logins; one install keeps one account
+    // (migration 20): the last-used session's.
+    let account = db.account().unwrap().unwrap();
+    assert_eq!(account.id, a());
+    assert_eq!(account.source, a());
+    assert!(account.capabilities.meets_floor);
+    assert_eq!(count(&db, "SELECT count(*) FROM accounts"), 1);
     assert_eq!(
         count(&db, "SELECT count(*) FROM tracks"),
         0,
@@ -391,9 +374,10 @@ fn a_v10_database_is_restored_once() {
     // Durable rows.
     assert_eq!(count(&db, "SELECT count(*) FROM pin_tracks"), 3);
     assert_eq!(count(&db, "SELECT count(*) FROM cache_entries"), 1);
+    // Play 8 was the other account's, which migration 20 drops.
     assert_eq!(
         count(&db, "SELECT count(*) FROM play_history WHERE id IN (7, 8)"),
-        2
+        1
     );
     assert_eq!(count(&db, "SELECT count(*) FROM filters"), 1);
     assert_eq!(
@@ -445,7 +429,7 @@ fn a_v10_database_is_restored_once() {
 
     // Scope-keyed state waits for the identity, then lands once.
     assert!(db.saved_state_get_raw(PENDING_KEY).unwrap().is_some());
-    assert!(finish(&db, "ident", &WallClock) >= 5);
+    assert!(finish(&db, "ident", &WallClock) >= 3);
     assert_eq!(finish(&db, "ident", &WallClock), 0, "only once");
     let doc =
         crate::session::load(&db.saved_state_get_raw("session:ident").unwrap().unwrap()).unwrap();
@@ -460,10 +444,6 @@ fn a_v10_database_is_restored_once() {
     assert_eq!(pos["positionMs"], 42_000);
     let stash: Vec<StashEntry> = db.saved_state_get("stash:ident").unwrap().unwrap();
     assert_eq!(stash[0].track, TrackRef::new(a(), "t2"));
-    let snoozes: Vec<Snooze> = db.saved_state_get("snooze:ident").unwrap().unwrap();
-    assert_eq!(snoozes[0].track, TrackRef::new(b(), "x9"));
-    let resumes: Vec<AlbumResumeEntry> = db.album_resumes_get("ident").unwrap();
-    assert_eq!(resumes[0].source, a());
     drop(downloads);
     drop(db);
 
@@ -471,7 +451,7 @@ fn a_v10_database_is_restored_once() {
     let db = f.open();
     assert_eq!(db.open_report().from_version, SCHEMA_VERSION);
     assert!(db.open_report().restore.is_none());
-    assert_eq!(count(&db, "SELECT count(*) FROM accounts"), 2);
+    assert_eq!(count(&db, "SELECT count(*) FROM accounts"), 1);
     assert_eq!(count(&db, "SELECT count(*) FROM pins"), 1);
     assert_eq!(finish(&db, "other", &WallClock), 0);
 }
@@ -516,7 +496,7 @@ fn a_partial_backup_restores_what_it_has() {
     assert_eq!(r.restored["accounts"], 1);
     assert_eq!(r.skipped["filters"], 1);
     assert_eq!(r.skipped["deferred"], 1, "the session that doesn't parse");
-    assert_eq!(db.accounts().unwrap().len(), 1);
+    assert!(db.account().unwrap().is_some());
     assert_eq!(
         db.saved_state_get::<f64>("volumeSlider").unwrap(),
         Some(0.25)
@@ -644,7 +624,7 @@ fn a_database_that_never_was_version_10_restores_nothing() {
         assert!(db.open_report().restore.is_none());
         assert!(db.saved_state_get_raw(DONE_KEY).unwrap().is_some());
         assert!(db.saved_state_get_raw(RETRY_KEY).unwrap().is_none());
-        assert!(db.accounts().unwrap().is_empty());
+        assert!(db.account().unwrap().is_none());
     }
 }
 
@@ -691,7 +671,7 @@ fn a_restore_sqlite_rolled_back_is_retried_on_the_next_open() {
     let r = db.open_report().restore.clone().expect("retried");
     assert!(r.errors.is_empty(), "{r:?}");
     assert_eq!(r.skipped["outbox"], 2, "the unsent rows");
-    assert_eq!(count(&db, "SELECT count(*) FROM accounts"), 2);
+    assert_eq!(count(&db, "SELECT count(*) FROM accounts"), 1);
     assert_eq!(count(&db, "SELECT count(*) FROM pin_tracks"), 3);
     assert_eq!(count(&db, "SELECT count(*) FROM outbox"), 0);
     assert!(db.saved_state_get_raw(DONE_KEY).unwrap().is_some());
@@ -764,10 +744,9 @@ async fn the_core_starts_where_the_old_build_left_off() {
         crate::api::QueryResult::StashItems(items) => assert_eq!(items.len(), 1),
         other => panic!("{other:?}"),
     }
-    match t.query(crate::api::Query::Accounts).await {
-        crate::api::QueryResult::Accounts(list) => {
-            assert_eq!(list.len(), 2);
-            assert_eq!(list[0].id, a());
+    match t.query(crate::api::Query::Account).await {
+        crate::api::QueryResult::Account(account) => {
+            assert_eq!(account.map(|a| a.id), Some(a()));
         }
         other => panic!("{other:?}"),
     }
@@ -827,22 +806,25 @@ async fn a_sync_does_not_restart_a_cancelled_download() {
                 [&sid],
             )?;
             c.execute(
-                "INSERT INTO pin_tracks(server_id, target_kind, target_id, track_id, state) VALUES (?1, 'album', 'al0', 't1', 'wanted')",
-                [&sid],
-            )?;
-            c.execute(
-                "INSERT INTO jobs(id, kind, label, state, payload, total, created_at, updated_at) VALUES ('cx', 'download', 'Download Album 0', 'cancelled', ?1, 1, 1.0, 1.0)",
+                "INSERT INTO jobs(id, kind, label, state, payload, total, created_at, updated_at) VALUES ('cx', 'download', 'Download Album 0', 'cancelled', ?1, 4, 1.0, 1.0)",
                 [payload.to_string()],
             )?;
-            c.execute("INSERT INTO job_items(job_id, seq, item, state) VALUES ('cx', 0, 't1', 'cancelled')", [])?;
+            // The album's songs (al0 is t0..t3), all left wanted by the
+            // cancelled job.
+            for (seq, track) in ["t0", "t1", "t2", "t3"].iter().enumerate() {
+                c.execute(
+                    "INSERT INTO pin_tracks(server_id, target_kind, target_id, track_id, state) VALUES (?1, 'album', 'al0', ?2, 'wanted')",
+                    [&sid, *track],
+                )?;
+                c.execute(
+                    "INSERT INTO job_items(job_id, seq, item, state) VALUES ('cx', ?1, ?2, 'cancelled')",
+                    rusqlite::params![seq as i64, track],
+                )?;
+            }
             Ok(())
         })
         .unwrap();
-    t.run(crate::api::Command::SyncLibrary {
-        account_id: sid.clone(),
-        full: true,
-    })
-    .await;
+    t.run(crate::api::Command::SyncLibrary { full: true }).await;
     t.run_for(5_000.0).await;
     let db = t.open_db();
     assert!(

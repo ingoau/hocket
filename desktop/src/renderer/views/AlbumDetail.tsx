@@ -29,7 +29,7 @@ function resumeFraction(list: Track[], resume: AlbumResumePoint): number {
 const ALBUM_PAGE: ActionContext = { screen: "albumPage" };
 
 export function AlbumDetail({ id }: { id: string }) {
-  const serverId = useApp((s) => s.accounts[0]?.id ?? "");
+  const serverId = useApp((s) => s.account?.id ?? "");
   const navigate = useApp((s) => s.navigate);
   const playing = useApp((s) => s.nowPlaying?.track.id);
   const isPlaying = useApp((s) => s.transport.position.isPlaying);

@@ -1,5 +1,6 @@
 //! AutoMix analysis of YouTube Music tracks on the coordinator
-//! (`docs/providers.md`, Phase 4 follow-up). Off unless `--analysis-ytm`.
+//! (`docs/providers.md` → *The coordinator's YouTube Music analysis*). Off
+//! unless `--analysis-ytm`.
 //!
 //! - **On demand only.** There's no library to walk: tracks clients asked
 //!   the store for and missed (`AnalysisKey::ytm(videoId, 140)`) are queued,
@@ -8,11 +9,9 @@
 //!   resolved them, so the worker resolves every stream itself (the visionOS
 //!   client and the rest of the chain, as a device does) and never takes one
 //!   from a device: a request names only the video id.
-//! - **Anonymous by default.** The owner identity's devices can sign it in
-//!   with a session of its own (`Msg::CoordYtmSignIn`): the `Cookie:`
-//!   header arrives sealed to the coordinator's key (the Phase 2 envelope),
-//!   is checked against the account menu, and is kept in
-//!   `<data-dir>/ytm-session.json` (owner-only permissions).
+//! - **Anonymous by default.** `--analysis-ytm-cookies FILE` signs it in:
+//!   the file holds a `Cookie:` header for `music.youtube.com` (one with
+//!   `SAPISID`), read once at start ([`read_cookie_file`]).
 //! - **Streams with the account.** Signed in, the worker resolves through
 //!   the TV app first, with the session (cookies, `SAPISIDHASH`), its
 //!   signature and `n` solved by yt-dlp's EJS in an embedded QuickJS
@@ -28,16 +27,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use parking_lot::{Mutex, RwLock};
-use serde::{Deserialize, Serialize};
+use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use hocket_core::api::{AnalysisProducer, SourceFingerprint};
 use hocket_core::automix::analysis::Analyser;
 use hocket_core::automix::record::compact;
-use hocket_core::connect::wire::{AnalysisKey, COORD_YTM_CONTEXT};
-use hocket_core::identity::crypto::{DeviceSecret, Envelope};
+use hocket_core::connect::wire::AnalysisKey;
 use hocket_core::provider::{Provider, StreamRequest};
 use hocket_core::util::Clock;
 use hocket_core::ytm::auth::Cookies;
@@ -50,8 +47,6 @@ use crate::analysis::AnalysisStore;
 
 /// The analysis store's provider key for YouTube Music.
 pub const PROVIDER: &str = "ytm";
-/// Where the coordinator's own session is kept.
-pub const SESSION_FILE: &str = "ytm-session.json";
 /// Video ids the queue holds; past it the oldest are dropped.
 pub const QUEUE_MAX: usize = 256;
 /// Failed video ids remembered; past it the oldest are forgotten.
@@ -116,44 +111,31 @@ impl Failed {
 /// The longest stream the worker downloads.
 pub const MAX_BYTES: u64 = 200 << 20;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-struct Session {
-    cookies: String,
-    channel: String,
-    name: String,
-}
-
-/// What `Msg::CoordYtmStatus` says.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Status {
-    pub signed_in: bool,
-    pub account: Option<String>,
+/// The cookie header in `path` (`--analysis-ytm-cookies`): `name=value; …`
+/// as a browser sends it, optionally after `Cookie:`. An error when it
+/// can't be read or lacks `SAPISID` (it wouldn't be signed in).
+pub fn read_cookie_file(path: &Path) -> anyhow::Result<Cookies> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| anyhow::anyhow!("--analysis-ytm-cookies {}: {e}", path.display()))?;
+    let text = text.trim();
+    let header = match text.split_once(':') {
+        Some((name, rest)) if name.trim().eq_ignore_ascii_case("cookie") => rest,
+        _ => text,
+    };
+    Cookies::parse(header.trim()).ok_or_else(|| {
+        anyhow::anyhow!(
+            "--analysis-ytm-cookies {}: no SAPISID cookie (not a signed-in music.youtube.com cookie header)",
+            path.display()
+        )
+    })
 }
 
 pub struct YtmAnalysis {
-    http: Arc<dyn YtmHttp>,
     clock: Arc<dyn Clock>,
-    js: Arc<dyn JsHost>,
-    dir: Option<PathBuf>,
-    session: Mutex<Option<Session>>,
-    provider: RwLock<Arc<YtmProvider>>,
+    signed_in: bool,
+    provider: Arc<YtmProvider>,
     queue: Mutex<(VecDeque<String>, Failed)>,
     wake: tokio::sync::Notify,
-}
-
-fn provider_for(
-    http: &Arc<dyn YtmHttp>,
-    clock: &Arc<dyn Clock>,
-    js: &Arc<dyn JsHost>,
-    session: Option<&Session>,
-) -> Arc<YtmProvider> {
-    let cookies = session.and_then(|s| Cookies::parse(&s.cookies));
-    let id = session.map_or_else(|| "ytm:coordinator".to_string(), |s| s.channel.clone());
-    let it = Arc::new(InnerTube::new(http.clone(), clock.clone(), cookies));
-    let p = YtmProvider::new(id, it, clock.clone());
-    p.set_js_host(Some(js.clone()));
-    Arc::new(p)
 }
 
 /// A YouTube Music video id as clients send it (11 URL-safe characters).
@@ -165,48 +147,43 @@ fn video_id_ok(id: &str) -> bool {
 }
 
 impl YtmAnalysis {
-    /// Anonymous, or signed in with the session kept in `dir`; the TV app's
-    /// puzzles solved by the embedded EJS ([`crate::ytm_js`]).
-    pub fn open(http: Arc<dyn YtmHttp>, clock: Arc<dyn Clock>, dir: Option<&Path>) -> YtmAnalysis {
+    /// Anonymous, or signed in with `cookies`; the TV app's puzzles solved
+    /// by the embedded EJS ([`crate::ytm_js`]).
+    pub fn open(
+        http: Arc<dyn YtmHttp>,
+        clock: Arc<dyn Clock>,
+        cookies: Option<Cookies>,
+    ) -> YtmAnalysis {
         let js = Arc::new(crate::ytm_js::EmbeddedJsHost::new(
             http.clone(),
             clock.clone(),
         ));
-        YtmAnalysis::open_with_js(http, clock, dir, js)
+        YtmAnalysis::open_with_js(http, clock, cookies, js)
     }
 
     /// [`YtmAnalysis::open`] with another JS host (tests).
     pub fn open_with_js(
         http: Arc<dyn YtmHttp>,
         clock: Arc<dyn Clock>,
-        dir: Option<&Path>,
+        cookies: Option<Cookies>,
         js: Arc<dyn JsHost>,
     ) -> YtmAnalysis {
-        let session = dir.and_then(|d| {
-            let text = std::fs::read_to_string(d.join(SESSION_FILE)).ok()?;
-            serde_json::from_str::<Session>(&text)
-                .map_err(|e| warn!(error = %e, "ytm-session.json unreadable; anonymous"))
-                .ok()
-        });
-        let provider = provider_for(&http, &clock, &js, session.as_ref());
+        let signed_in = cookies.is_some();
+        let it = Arc::new(InnerTube::new(http, clock.clone(), cookies));
+        let provider = YtmProvider::new("ytm:coordinator".to_string(), it, clock.clone());
+        provider.set_js_host(Some(js));
         YtmAnalysis {
-            http,
             clock,
-            js,
-            dir: dir.map(Path::to_path_buf),
-            session: Mutex::new(session),
-            provider: RwLock::new(provider),
+            signed_in,
+            provider: Arc::new(provider),
             queue: Mutex::default(),
             wake: tokio::sync::Notify::new(),
         }
     }
 
-    pub fn status(&self) -> Status {
-        let s = self.session.lock();
-        Status {
-            signed_in: s.is_some(),
-            account: s.as_ref().map(|s| s.name.clone()),
-        }
+    /// Whether it streams with a session (`--analysis-ytm-cookies`).
+    pub fn signed_in(&self) -> bool {
+        self.signed_in
     }
 
     /// Queue the video ids of these YouTube Music keys (a client missed them).
@@ -251,57 +228,6 @@ impl YtmAnalysis {
         self.queue.lock().1.note(id, failure, now);
     }
 
-    /// Sign in with the session in `envelope` (sealed to `secret`'s key), or
-    /// out (`None`). The session is checked against the account menu first.
-    pub async fn sign_in(
-        &self,
-        secret: &DeviceSecret,
-        envelope: Option<&Envelope>,
-    ) -> Result<Status, String> {
-        let Some(envelope) = envelope else {
-            self.set_session(None)?;
-            info!("YouTube Music analysis signed out: anonymous");
-            return Ok(self.status());
-        };
-        let plain = secret
-            .open_envelope(COORD_YTM_CONTEXT, envelope)
-            .ok_or("the session wasn't sealed for this coordinator")?;
-        let header = String::from_utf8(plain).map_err(|_| "the session isn't text")?;
-        let cookies = Cookies::parse(&header).ok_or("that isn't a signed-in YouTube session")?;
-        let it = InnerTube::new(self.http.clone(), self.clock.clone(), Some(cookies));
-        let menu = it
-            .account_menu()
-            .await
-            .map_err(|e| format!("YouTube Music refused the session: {e}"))?;
-        let (channel, name) = hocket_core::ytm::parse::parse_account(&menu)
-            .ok_or("YouTube Music didn't name the account")?;
-        self.set_session(Some(Session {
-            cookies: header,
-            channel,
-            name: name.clone(),
-        }))?;
-        info!(account = %name, "YouTube Music analysis signed in");
-        Ok(self.status())
-    }
-
-    fn set_session(&self, session: Option<Session>) -> Result<(), String> {
-        if let Some(dir) = &self.dir {
-            let path = dir.join(SESSION_FILE);
-            match &session {
-                Some(s) => write_private(&path, &serde_json::to_vec(s).expect("serialises"))
-                    .map_err(|e| format!("couldn't keep the session: {e}"))?,
-                None => {
-                    let _ = std::fs::remove_file(&path);
-                }
-            }
-        }
-        *self.provider.write() = provider_for(&self.http, &self.clock, &self.js, session.as_ref());
-        *self.session.lock() = session;
-        // Another account may stream what this one couldn't.
-        self.queue.lock().1 = Failed::default();
-        Ok(())
-    }
-
     /// Resolve, download, analyse and store one video's itag 140 record.
     pub async fn analyse_one(
         &self,
@@ -311,7 +237,7 @@ impl YtmAnalysis {
         tmp_dir: &Path,
     ) -> Result<(), Failure> {
         use Failure::{Permanent, Transient};
-        let provider = self.provider.read().clone();
+        let provider = &self.provider;
         // Resolved here, for this address: never a device's URL.
         let stream = provider
             .resolve_stream(video_id, &StreamRequest::default())
@@ -394,11 +320,6 @@ impl YtmAnalysis {
     }
 }
 
-/// Write `bytes` readable by this user only.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    crate::identities::write_atomic(path, bytes)
-}
-
 /// The worker on its own thread at a lowered priority, as the Navidrome one.
 pub fn spawn(
     ytm: Arc<YtmAnalysis>,
@@ -408,7 +329,7 @@ pub fn spawn(
     cancel: CancellationToken,
 ) -> anyhow::Result<std::thread::JoinHandle<()>> {
     info!(
-        signed_in = ytm.status().signed_in,
+        signed_in = ytm.signed_in(),
         "YouTube Music analysis starting"
     );
     Ok(std::thread::Builder::new()
@@ -446,9 +367,9 @@ mod tests {
     }
 
     /// A failure that may pass is retried after a backoff that grows; one
-    /// that won't is not; signing in forgets both.
+    /// that won't never is.
     #[test]
-    fn failures_back_off_expire_and_clear_on_sign_in() {
+    fn failures_back_off_and_expire() {
         let clock = Arc::new(FixedClock::new(1_000_000.0));
         let y = ytm(clock.clone());
         assert_eq!(y.push([&key(V)]), 1);
@@ -465,12 +386,29 @@ mod tests {
         clock.advance(RETRY_BASE_MS as f64);
         assert_eq!(y.push([&key(V)]), 1);
         assert_eq!(y.pop().as_deref(), Some(V));
-        // Permanent: never again, until a sign-in.
+        // Permanent: never again.
         y.mark_failed(V, &Failure::Permanent("stream too large".into()));
         clock.advance(RETRY_MAX_MS as f64 * 10.0);
         assert_eq!(y.push([&key(V)]), 0);
-        y.set_session(None).unwrap();
-        assert_eq!(y.push([&key(V)]), 1);
+    }
+
+    #[test]
+    fn the_cookie_file_is_a_cookie_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("c");
+        for text in [
+            "SID=x; SAPISID=abc\n",
+            "Cookie: SID=x; SAPISID=abc",
+            "  cookie:SAPISID=abc;SID=x  \r\n",
+        ] {
+            std::fs::write(&f, text).unwrap();
+            let c = read_cookie_file(&f).unwrap();
+            assert_eq!(c.get("SAPISID"), Some("abc"), "{text:?}");
+            assert_eq!(c.get("SID"), Some("x"), "{text:?}");
+        }
+        std::fs::write(&f, "SID=x; YSC=y").unwrap();
+        assert!(read_cookie_file(&f).is_err(), "not signed in");
+        assert!(read_cookie_file(&dir.path().join("missing")).is_err());
     }
 
     #[test]

@@ -28,12 +28,11 @@ use serde_json::Value;
 use typeshare::typeshare;
 
 use crate::api::{
-    AlbumResumeEntry, AnalysisRecord, AutoplayProvider, Command, DeviceId, DeviceInfo,
-    DeviceVolume, EpochMs, LibraryItemState, Ms, PlayContextArgs, Playlist, PlaylistId,
-    PositionStamp, QueueKey, RepeatMode, SavedQueue, SessionDocument, SessionId, Setting, Snooze,
-    StashEntry, TrackId, TrackRef, TransportLease, UndoEntry,
+    AnalysisRecord, AutoplayProvider, Command, DeviceId, DeviceInfo, DeviceVolume, EpochMs,
+    LibraryItemState, Ms, PlayContextArgs, Playlist, PlaylistId, PositionStamp, QueueKey,
+    RepeatMode, SavedQueue, SessionDocument, SessionId, Setting, StashEntry, TrackId, TrackRef,
+    TransportLease, UndoEntry,
 };
-use crate::library::LibraryRecord;
 
 /// Highest protocol version this build speaks.
 ///
@@ -54,9 +53,13 @@ use crate::library::LibraryRecord;
 /// 6 = the LAN channel: the handshake exchanges ephemeral X25519 keys bound
 /// into both proofs, and every LAN frame after it is [`Msg::Sealed`]
 /// ([`crate::connect::channel`]). Version 5 peers would talk in the clear.
-pub const PROTOCOL: u32 = 6;
+/// 7 = account rooms: rooms are keyed by the account again (no identities),
+/// and the handshake is a mutual HMAC over the nonces keyed by the room's
+/// pre-shared key ([`crate::connect::auth`]); a Navidrome device may answer
+/// the hosted coordinator with a [`Credential`] instead.
+pub const PROTOCOL: u32 = 7;
 /// Hard floor. The handshake refuses anything older.
-pub const PROTOCOL_MIN: u32 = 6;
+pub const PROTOCOL_MIN: u32 = 7;
 
 /// Extra fields preserved verbatim. Typeshare never sees it.
 pub type Extra = HashMap<String, Value>;
@@ -174,6 +177,47 @@ pub fn server_key(server_url: &str) -> String {
     format!("{}{path}", head.to_ascii_lowercase())
 }
 
+/// A Subsonic login for the hosted coordinator's `ping` check
+/// ([`crate::connect::auth::mint_credential`]): the token for one fresh
+/// salt, never the password. Anyone who reads it can replay it against the
+/// server, so it is only ever sent to the coordinator over `wss://` (or
+/// `ws://` to loopback, [`crate::connect::auth::credential_url_ok`]), never
+/// on the LAN.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Credential {
+    pub username: String,
+    /// `md5(password + salt)`, hex.
+    pub token: String,
+    pub salt: String,
+}
+
+/// Never prints the token or salt: this type travels inside `Msg`, which
+/// gets logged.
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credential")
+            .field("username", &self.username)
+            .field("token", &"<redacted>")
+            .field("salt", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Credential {
+    /// Query parameters for a Subsonic `ping` (`f=json` included).
+    pub fn ping_params(&self, client: &str) -> Vec<(String, String)> {
+        vec![
+            ("u".into(), self.username.clone()),
+            ("t".into(), self.token.clone()),
+            ("s".into(), self.salt.clone()),
+            ("c".into(), client.into()),
+            ("v".into(), "1.16.1".into()),
+            ("f".into(), "json".into()),
+        ]
+    }
+}
+
 /// Most track ids one [`Msg::AnalysisFetch`] may name; the coordinator drops
 /// the rest.
 pub const ANALYSIS_FETCH_MAX: usize = 64;
@@ -181,20 +225,17 @@ pub const ANALYSIS_FETCH_MAX: usize = 64;
 /// carries; the coordinator drops the rest of an upload.
 pub const ANALYSIS_BATCH_MAX: usize = 16;
 
-/// Where an analysis record is valid, independent of accounts and
-/// identities: the provider instance (`navidrome:<server>`, later `ytm`) and
-/// a fingerprint of the audio within it (for Navidrome the track id, file
-/// size and suffix). The coordinator's store is keyed by it, so every
-/// identity using the same server shares records.
+/// Where an analysis record is valid, independent of accounts: the
+/// provider instance (`navidrome:<server>`, `ytm`) and a fingerprint of the
+/// audio within it (for Navidrome the track id, file size and suffix). The
+/// coordinator's store is keyed by it, so every account using the same
+/// server shares records.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalysisKey {
     pub provider: String,
     pub fingerprint: String,
 }
-
-/// The envelope context a coordinator's YouTube Music session is sealed under.
-pub const COORD_YTM_CONTEXT: &[u8] = b"hocket-coordinator-ytm-v1";
 
 /// The longest provider or fingerprint the coordinator keeps.
 pub const ANALYSIS_KEY_MAX: usize = 512;
@@ -267,20 +308,6 @@ pub struct ReplicaState {
     /// (`crate::stash`).
     #[serde(default)]
     pub stash: Vec<StashEntry>,
-    /// The account's snoozes: LWW set keyed on track id, tombstones included
-    /// (`crate::snooze`).
-    #[serde(default)]
-    pub snoozes: Vec<Snooze>,
-    /// Where albums were left off: LWW set keyed on album id, tombstones included
-    /// (`crate::album_resume`).
-    #[serde(default)]
-    pub album_resumes: Vec<AlbumResumeEntry>,
-    /// The identity's library: manual dedup links, Mixed playlists and the
-    /// Hocket library. LWW set keyed on record key, tombstones included
-    /// (`crate::library`).
-    #[serde(default)]
-    #[typeshare(skip)]
-    pub library_records: Vec<LibraryRecord>,
     /// Per-device last seen.
     #[serde(default)]
     pub devices: Vec<DeviceLease>,
@@ -393,6 +420,9 @@ pub enum RefuseReason {
     Full,
     ShuttingDown,
     Duplicate,
+    /// The account's server said the login (a Navidrome username and
+    /// password) is wrong: it isn't sent again until it changes.
+    LoginRejected,
 }
 
 #[typeshare]
@@ -904,38 +934,33 @@ pub struct ReportGrant {
 #[serde(rename_all = "camelCase", tag = "type", content = "data")]
 pub enum Msg {
     // -- handshake ------------------------------------------------------
-    /// Either direction. "Prove you are a member of this identity": answer
-    /// with [`Msg::Proof`] over this nonce. The joiner sends one first (before
-    /// anything else, naming the identity and its member-list heads); the
-    /// room answers with its own proof and its own challenge. See
-    /// [`crate::connect::auth`].
+    /// Either direction. "Prove you know this room's key": answer with
+    /// [`Msg::Proof`] over this nonce. The joiner sends one first (before
+    /// anything else); the room answers with its own proof and its own
+    /// challenge. See [`crate::connect::auth`].
     Challenge {
         /// 32 random bytes, hex.
         nonce: String,
-        /// The identity the joiner wants (the first challenge only).
+        /// The room the joiner wants (the first challenge to the
+        /// coordinator only; a LAN joiner leaves it out, as the frame is in
+        /// clear and the scope names the account).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        identity: Option<String>,
-        /// The sender's member-list heads, so the other side can send the
-        /// ops it lacks.
-        #[serde(default)]
-        heads: Vec<String>,
+        scope: Option<String>,
         /// A LAN joiner's ephemeral X25519 key (hex): the room answers with
         /// its own in its proof, and frames after the handshake are sealed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         eph: Option<String>,
     },
-    /// Either direction. `sig` is the device's ed25519 signature over
-    /// [`crate::identity::proof_bytes`] (role, identity, the other side's
-    /// nonce, its own device id and the digest of `heads`). `sync` carries
-    /// what the other side's heads showed it lacks; the receiver merges it
-    /// before checking the proof.
+    /// Either direction. `mac` is [`crate::connect::auth::prove`] over the
+    /// other side's nonce (role, scope, nonce, the prover's device id) with
+    /// the room's key. A joiner without the hosted coordinator's join key
+    /// sends `credential` instead (the coordinator only).
     Proof {
         device_id: DeviceId,
-        sig: String,
-        #[serde(default)]
-        heads: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        sync: Option<Box<crate::identity::IdentitySync>>,
+        mac: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<Credential>,
         /// A LAN room's ephemeral X25519 key (hex), answering the joiner's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         eph: Option<String>,
@@ -954,7 +979,7 @@ pub enum Msg {
         device: DeviceInfo,
         protocol_min: u32,
         protocol_max: u32,
-        /// The identity id.
+        /// The room's scope (the account, [`crate::connect::auth`]).
         scope: String,
         session_id: Option<SessionId>,
         session_revision: u32,
@@ -1217,21 +1242,6 @@ pub enum Msg {
     StashSync {
         entries: Vec<StashEntry>,
     },
-    /// Either direction. Snoozes, merged LWW on `updatedAt` per track id
-    /// (`crate::snooze::merge`). Older builds drop it.
-    SnoozeSync {
-        entries: Vec<Snooze>,
-    },
-    /// Either direction. Album resume points, merged LWW per album id
-    /// (`crate::album_resume::merge`). Older builds drop it.
-    AlbumResumeSync {
-        entries: Vec<AlbumResumeEntry>,
-    },
-    /// Either direction. The identity's library records, merged LWW per key
-    /// (`crate::library::merge`).
-    LibraryRecordsSync {
-        records: Vec<LibraryRecord>,
-    },
 
     // -- undo -----------------------------------------------------------
     /// Either direction. A session-tier undo entry shared with the session,
@@ -1353,111 +1363,9 @@ pub enum Msg {
         records: Vec<AnalysisEntry>,
     },
 
-    // -- identity -------------------------------------------------------
-    /// Either direction, members only. The identity's shared state (member
-    /// list, key grants, credential blob, records); the receiver merges it
-    /// and a room passes on what changed.
-    IdentitySync {
-        sync: Box<crate::identity::IdentitySync>,
-    },
-    /// → room (a new device's first frame), relayed to the member that
-    /// offered the invite with `relay` set to the new device's socket. See
-    /// [`crate::identity::pairing`].
-    PairJoin {
-        identity: String,
-        join: crate::identity::pairing::PairJoin,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        relay: Option<String>,
-    },
-    /// The inviter's answer: → room with `relay`, which hands it to that
-    /// socket and closes it; or straight to the new device on the LAN.
-    PairAccept {
-        accept: Box<crate::identity::pairing::PairAccept>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        relay: Option<String>,
-    },
-    /// → room, a member's refusal of a relayed join: the room passes it to
-    /// the new device as a `Refuse` and closes it.
-    PairRefuse {
-        relay: String,
-        message: String,
-    },
-    /// → room, members only: joins for this invite go to me until it
-    /// expires.
-    PairOffer {
-        invite_id: String,
-        expires_at: EpochMs,
-    },
-
-    // -- coordinator ownership -----------------------------------------
-    /// → hosted coordinator, a socket's first frame: claim it with the code
-    /// `hocket-coordinator pair` printed. The identity becomes its owner.
-    CoordClaim {
-        code: String,
-        sync: Box<crate::identity::IdentitySync>,
-    },
-    /// → hosted coordinator, a socket's first frame: join it with an invite
-    /// its owner made.
-    CoordRedeem {
-        code: String,
-        sync: Box<crate::identity::IdentitySync>,
-    },
-    /// → client. The claim or redemption worked: pin these keys.
-    CoordAdmitted {
-        keys: crate::identity::crypto::PublicKeys,
-        owner: bool,
-    },
-    /// → hosted coordinator, the owner identity's members only.
-    CoordInviteCreate,
-    CoordInviteRevoke {
-        code: String,
-    },
-    CoordInviteList,
-    /// → client. The owner's invites (after any of the three above).
-    CoordInvites {
-        invites: Vec<CoordInvite>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        created: Option<String>,
-    },
-    /// → hosted coordinator, the owner identity's members only: sign the
-    /// coordinator's own YouTube Music analysis in with a session of its
-    /// own (`envelope`: the `Cookie:` header, sealed to the coordinator's
-    /// key under [`COORD_YTM_CONTEXT`]), or out (`None`). Answered with
-    /// [`Msg::CoordYtmStatus`].
-    CoordYtmSignIn {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        envelope: Option<crate::identity::crypto::Envelope>,
-    },
-    /// → hosted coordinator, the owner identity's members only: answer with
-    /// [`Msg::CoordYtmStatus`].
-    CoordYtmQuery,
-    /// → client. The coordinator's YouTube Music analysis: `enabled` with
-    /// `--analysis-ytm`; signed in as `account`, or anonymous; `error` when
-    /// the last sign-in was refused.
-    CoordYtmStatus {
-        enabled: bool,
-        signed_in: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        account: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-
     /// Anything this build does not know. Ignored.
     #[serde(other)]
     Unknown,
-}
-
-/// An invite to a hosted coordinator, as its owner sees it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CoordInvite {
-    pub code: String,
-    pub created_at: EpochMs,
-    pub expires_at: EpochMs,
-    /// The identity that used it, once used.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub redeemed_by: Option<String>,
 }
 
 impl Msg {
@@ -1501,9 +1409,6 @@ impl Msg {
         "savedQueuesSync",
         "settingsSync",
         "stashSync",
-        "snoozeSync",
-        "albumResumeSync",
-        "libraryRecordsSync",
         "undoEntryShared",
         "libraryEdited",
         "playsPush",
@@ -1515,21 +1420,6 @@ impl Msg {
         "analysisFetch",
         "analysisRecords",
         "analysisUpload",
-        "identitySync",
-        "pairJoin",
-        "pairAccept",
-        "pairOffer",
-        "pairRefuse",
-        "coordClaim",
-        "coordRedeem",
-        "coordAdmitted",
-        "coordInviteCreate",
-        "coordInviteRevoke",
-        "coordInviteList",
-        "coordInvites",
-        "coordYtmSignIn",
-        "coordYtmQuery",
-        "coordYtmStatus",
         "unknown",
     ];
 
@@ -1579,9 +1469,6 @@ impl Msg {
             Msg::SavedQueuesSync { .. } => "savedQueuesSync",
             Msg::SettingsSync { .. } => "settingsSync",
             Msg::StashSync { .. } => "stashSync",
-            Msg::SnoozeSync { .. } => "snoozeSync",
-            Msg::AlbumResumeSync { .. } => "albumResumeSync",
-            Msg::LibraryRecordsSync { .. } => "libraryRecordsSync",
             Msg::UndoEntryShared { .. } => "undoEntryShared",
             Msg::LibraryEdited { .. } => "libraryEdited",
             Msg::PlaysPush { .. } => "playsPush",
@@ -1593,21 +1480,6 @@ impl Msg {
             Msg::AnalysisFetch { .. } => "analysisFetch",
             Msg::AnalysisRecords { .. } => "analysisRecords",
             Msg::AnalysisUpload { .. } => "analysisUpload",
-            Msg::IdentitySync { .. } => "identitySync",
-            Msg::PairJoin { .. } => "pairJoin",
-            Msg::PairAccept { .. } => "pairAccept",
-            Msg::PairOffer { .. } => "pairOffer",
-            Msg::PairRefuse { .. } => "pairRefuse",
-            Msg::CoordClaim { .. } => "coordClaim",
-            Msg::CoordRedeem { .. } => "coordRedeem",
-            Msg::CoordAdmitted { .. } => "coordAdmitted",
-            Msg::CoordInviteCreate => "coordInviteCreate",
-            Msg::CoordInviteRevoke { .. } => "coordInviteRevoke",
-            Msg::CoordInviteList => "coordInviteList",
-            Msg::CoordInvites { .. } => "coordInvites",
-            Msg::CoordYtmSignIn { .. } => "coordYtmSignIn",
-            Msg::CoordYtmQuery => "coordYtmQuery",
-            Msg::CoordYtmStatus { .. } => "coordYtmStatus",
             Msg::Unknown => "unknown",
         }
     }
@@ -1812,6 +1684,7 @@ mod tests {
             items: vec![LibraryItemState {
                 kind: LibraryItemKind::Track,
                 id: "t1".into(),
+                server_id: "s".into(),
                 rating: 4,
                 loved: true,
             }],
@@ -1878,8 +1751,6 @@ mod tests {
             Msg::SavedQueuesSync { queues: vec![] },
             Msg::SettingsSync { settings: vec![] },
             Msg::StashSync { entries: vec![] },
-            Msg::AlbumResumeSync { entries: vec![] },
-            Msg::LibraryRecordsSync { records: vec![] },
             Msg::LibraryEdited {
                 device_id: "a".into(),
                 items: vec![],
@@ -1943,9 +1814,6 @@ mod tests {
             saved_queues: vec![],
             settings: vec![],
             stash: vec![],
-            snoozes: vec![],
-            album_resumes: vec![],
-            library_records: vec![],
             devices: vec![],
             transport_lease: TransportLease::default(),
             last_stamp: None,

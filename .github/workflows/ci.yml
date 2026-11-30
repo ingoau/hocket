@@ -28,6 +28,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-features -- -D warnings
       - run: cargo test --workspace --all-features
+      # Benches aren't built by test or clippy; type-check them so they don't rot (reuses the clippy cache).
+      - run: cargo check -p hocket-core --all-features --benches
 
   desktop:
     name: Desktop

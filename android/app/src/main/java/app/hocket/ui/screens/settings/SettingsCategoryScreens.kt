@@ -1,5 +1,9 @@
 package app.hocket.ui.screens.settings
 
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import app.hocket.core.api.AccountInfo
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.layout.Row
@@ -92,45 +96,83 @@ import kotlin.math.roundToInt
 internal fun Chevron() = Icon(HocketIcons.Filled.ChevronRight, null)
 
 /**
- * Accounts: every account in priority order (the first plays first and holds the session), each
- * with its server, sync now / full sync, move up / down and remove; Add account; then the
- * settings-sync master switch.
+ * Account: the one account this install is signed in to (its server, sync now / full sync, Log
+ * out), then the settings-sync master switch. Logging out asks first ([LogOutDialog]); once the
+ * core has no account the app is back at setup.
  */
 @Composable
 fun AccountSettingsScreen(nav: NavHostController) {
     val client = LocalCoreClient.current
-    val accounts by client.accounts.collectAsStateWithLifecycle()
+    val account by client.account.collectAsStateWithLifecycle()
     val sync = setting(SettingKeys.SYNC_ENABLED)
-    var signOut by remember { mutableStateOf<AccountInfo?>(null) }
-    fun move(from: Int, to: Int) {
-        if (to !in accounts.indices) return
-        val ids = accounts.map { it.id }.toMutableList()
-        ids.add(to, ids.removeAt(from))
-        client.dispatch(Commands.reorderAccounts(ids))
-    }
+    var loggingOut by remember { mutableStateOf<AccountInfo?>(null) }
     SubScreen(nav, stringResource(R.string.settings_category_account)) {
-        if (accounts.size > 1) Text(stringResource(R.string.settings_accounts_order_hint), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        accounts.forEachIndexed { i, s ->
-            // The first account keeps the tags tests and the settings search know.
-            val tag = { t: String -> if (i == 0) t else "$t.$i" }
-            SettingsSection(s.name, tag = tag("server.section"))
+        account?.let { s ->
+            SettingsSection(s.name, tag = "server.section")
             // The login is kept on this device only (the keystore).
-            SettingRow(stringResource(R.string.settings_server_body, s.url, s.username), s.lastSync?.let { stringResource(R.string.settings_last_sync, formatAgoPhrase(it)) } ?: stringResource(R.string.settings_never_synced), scope = SettingScope.DeviceLocal, tag = tag("server.info")) {
-                if (accounts.size > 1) Row {
-                    IconButton(onClick = { move(i, i - 1) }, enabled = i > 0, modifier = Modifier.testTag("account.up.$i")) { Icon(HocketIcons.Filled.ArrowUpward, stringResource(R.string.settings_accounts_up, s.name)) }
-                    IconButton(onClick = { move(i, i + 1) }, enabled = i < accounts.size - 1, modifier = Modifier.testTag("account.down.$i")) { Icon(HocketIcons.Filled.ArrowDownward, stringResource(R.string.settings_accounts_down, s.name)) }
-                }
-            }
-            SettingRow(stringResource(R.string.settings_sync_now), onClick = { client.dispatch(Commands.syncLibrary(s.id, full = false)) }, tag = tag("server.syncNow"))
-            SettingRow(stringResource(R.string.settings_full_sync), onClick = { client.dispatch(Commands.syncLibrary(s.id, full = true)) }, tag = tag("server.fullSync"))
-            SettingRow(stringResource(R.string.settings_remove_server), onClick = { signOut = s }, tag = tag("server.remove"), destructive = true) { Icon(HocketIcons.AutoMirrored.Filled.Logout, null, tint = MaterialTheme.colorScheme.error) }
+            SettingRow(if (s.username.isNotBlank()) stringResource(R.string.settings_server_body, s.url, s.username) else s.url,
+                s.lastSync?.let { stringResource(R.string.settings_last_sync, formatAgoPhrase(it)) } ?: stringResource(R.string.settings_never_synced), scope = SettingScope.DeviceLocal, tag = "server.info")
+            SettingRow(stringResource(R.string.settings_sync_now), onClick = { client.dispatch(Commands.syncLibrary(full = false)) }, tag = "server.syncNow")
+            SettingRow(stringResource(R.string.settings_full_sync), onClick = { client.dispatch(Commands.syncLibrary(full = true)) }, tag = "server.fullSync")
+            SettingRow(stringResource(R.string.settings_log_out), onClick = { loggingOut = s }, tag = "account.logOut", destructive = true) { Icon(HocketIcons.AutoMirrored.Filled.Logout, null, tint = MaterialTheme.colorScheme.error) }
         }
-        SettingRow(stringResource(R.string.settings_accounts_add), onClick = { app.hocket.ui.screens.setup.SetupRequests.addAccount() }, tag = "account.add") { Icon(HocketIcons.Filled.Add, null) }
         SwitchRow(stringResource(R.string.settings_sync_master), sync.bool ?: true, { client.dispatch(Commands.setSettingsSync(it)) }, stringResource(R.string.settings_sync_master_body), scope = sync.scope ?: SettingScope.DeviceLocal, tag = "sync.master")
     }
-    // Removal goes through CoreHost.removeAccount: the stored login is removed before RemoveAccount,
-    // so nothing can replay it and resurrect the account.
-    signOut?.let { s -> ConfirmDialog(stringResource(R.string.settings_remove_server_confirm, s.name), stringResource(R.string.settings_remove_server), onConfirm = { CoreHost.removeAccount(client::dispatch, s) }, onDismiss = { signOut = null }) }
+    loggingOut?.let { s -> LogOutDialog(s, onDismiss = { loggingOut = null }) }
+}
+
+/** What [LogOutDialog] knows of what would be lost: still asking, the core's count, or nothing (the query failed). */
+private sealed interface LogOutLoss {
+    data object Checking : LogOutLoss
+    data class Known(val preview: app.hocket.core.api.SignOutPreview) : LogOutLoss
+    data object Unknown : LogOutLoss
+}
+
+/**
+ * Asks before logging out of [account]: what goes (downloads, by count and size, and any changes
+ * not yet sent to the server), from the core's `SignOutPreview`; when the core can't say, it warns
+ * that downloads and any unsent changes go, whatever there is. Log out goes through
+ * [CoreHost.signOut]: the stored logins go before `SignOut`, so nothing can sign the account back
+ * in. [onLoggedOut] runs once it has, before [onDismiss]. Every log out (Settings, setup) asks here.
+ */
+@Composable
+internal fun LogOutDialog(account: AccountInfo, onDismiss: () -> Unit, onLoggedOut: () -> Unit = {}) {
+    val client = LocalCoreClient.current
+    // Logging out waits for the answer, so the warning is never skipped.
+    val loss by androidx.compose.runtime.produceState<LogOutLoss>(LogOutLoss.Checking, client) {
+        value = (client.query(app.hocket.core.Queries.signOutPreview) as? app.hocket.core.api.QueryResult.SignOutPreview)?.data
+            ?.let { LogOutLoss.Known(it) } ?: LogOutLoss.Unknown
+    }
+    val ready = loss != LogOutLoss.Checking
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(HocketIcons.AutoMirrored.Filled.Logout, null) },
+        title = { Text(stringResource(R.string.settings_log_out_title, account.name)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.testTag("logOut.text")) {
+                Text(stringResource(R.string.settings_log_out_body))
+                when (val l = loss) {
+                    LogOutLoss.Checking -> Text(stringResource(R.string.settings_log_out_checking), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // Not known: assume the worst rather than say nothing.
+                    LogOutLoss.Unknown -> Text(stringResource(R.string.settings_log_out_unknown), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("logOut.unknown"))
+                    is LogOutLoss.Known -> {
+                        val p = l.preview
+                        val downloads = p.downloadedTracks.toInt()
+                        if (downloads > 0) Text(pluralStringResource(R.plurals.settings_log_out_downloads, downloads, downloads, formatBytes(p.downloadedBytes)), modifier = Modifier.testTag("logOut.downloads"))
+                        val unsent = p.unsentChanges.toInt()
+                        if (unsent > 0) Text(pluralStringResource(R.plurals.settings_log_out_unsent, unsent, unsent), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("logOut.unsent"))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { CoreHost.signOut(client::dispatch); onLoggedOut(); onDismiss() }, enabled = ready, modifier = Modifier.testTag("confirm.ok")) {
+                Text(stringResource(R.string.settings_log_out), color = if (ready) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.testTag("confirm.cancel")) { Text(stringResource(R.string.action_cancel)) } },
+        modifier = Modifier.testTag("logOut.dialog"),
+    )
 }
 
 /** Appearance: theme, accent colour, colour from the artwork, animated background, immersive artwork. */
@@ -359,6 +401,11 @@ fun DownloadsSettingsScreen(nav: NavHostController) {
         SettingRow(stringResource(R.string.downloads_clear_cache), formatBytes(storage.cacheBytes), onClick = { clearing = true }, tag = "storage.clearCache")
         if (clearing) app.hocket.ui.components.ConfirmDialog(stringResource(R.string.downloads_clear_cache_confirm, formatBytes(storage.cacheBytes)), stringResource(R.string.downloads_clear_cache_action),
             onConfirm = { client.dispatch(Command.ClearStreamCache) }, onDismiss = { clearing = false })
+        // Downloaded songs' lyrics too: the core fetches them again when needed.
+        var clearingLyrics by remember { mutableStateOf(false) }
+        SettingRow(stringResource(R.string.settings_clear_lyrics_cache), stringResource(R.string.settings_clear_lyrics_cache_body), onClick = { clearingLyrics = true }, tag = "storage.clearLyricsCache")
+        if (clearingLyrics) app.hocket.ui.components.ConfirmDialog(stringResource(R.string.settings_clear_lyrics_cache_confirm), stringResource(R.string.downloads_clear_cache_action),
+            onConfirm = { client.dispatch(Commands.clearLyricsCache()) }, onDismiss = { clearingLyrics = false })
     }
 }
 

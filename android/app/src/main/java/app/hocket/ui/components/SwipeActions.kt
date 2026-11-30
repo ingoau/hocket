@@ -119,7 +119,6 @@ fun swipeLook(id: String, loved: Boolean = false): SwipeLook? {
         ActionIds.STASH -> SwipeLook(HocketIcons.Filled.Inventory2, scheme.tertiaryContainer, scheme.onTertiaryContainer)
         ActionIds.PREVIEW -> SwipeLook(HocketIcons.Filled.Headphones, scheme.primaryContainer, scheme.onPrimaryContainer)
         ActionIds.DOWNLOAD -> SwipeLook(HocketIcons.Filled.Download, scheme.primaryContainer, scheme.onPrimaryContainer)
-        ActionIds.SNOOZE, ActionIds.UNSNOOZE -> SwipeLook(HocketIcons.Filled.Snooze, scheme.secondaryContainer, scheme.onSecondaryContainer)
         else -> null
     }
 }
