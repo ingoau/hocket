@@ -207,7 +207,7 @@ pub(crate) struct Actor {
     pub connect_ids_used: u64,
     pub discovery: Option<Box<dyn Discovery>>,
     /// The LAN adverts seen and not lost, for a session opened later (a
-    /// pairing moved this device to another identity).
+    /// sign-in moved this device to its account's scope).
     pub lan_adverts: HashMap<DeviceId, crate::connect::discovery::PeerAdvert>,
     pub lyrics_http: Option<Arc<dyn crate::lyrics::LyricsHttp>>,
 
@@ -224,13 +224,12 @@ pub(crate) struct Actor {
     pub ytm_js_pending:
         HashMap<String, tokio::sync::oneshot::Sender<Result<crate::api::YtmJsAnswer, String>>>,
     pub engine: Option<Engine>,
-    /// The session's scope: the identity id while a session is open.
+    /// The session's scope (the account's) while a session is open.
     pub scope: Option<String>,
-    /// This device's identity (shared with the engine; persisted on change).
-    pub identity: crate::identity::SharedIdentity,
-    /// The coordinator the identity pinned when last looked at: when the pin
-    /// goes away, so does the coordinator address it set.
-    pub pinned_coordinator: Option<String>,
+    /// The hosted coordinator's join key, with the address it is for.
+    pub join_key: Option<crate::core::handlers::connect_auth::StoredJoinKey>,
+    /// The LAN key derived last: scope, SHA-256 of the password, key.
+    pub lan_psk_cache: Option<(String, [u8; 32], crate::connect::auth::Psk)>,
     pub queued_inputs: VecDeque<Input>,
     /// Effects the reducer reported for the local op being submitted.
     pub pending_effects: Option<Vec<crate::session::Effect>>,
@@ -374,22 +373,6 @@ impl Actor {
             .map_err(|e| CoreError::Other(format!("open database: {e}")))?;
         let open_report = db.open_report().clone();
         let clock = deps.clock.clone();
-        let identity = Arc::new(Mutex::new(crate::core::handlers::identity::load_identity(
-            &db,
-            &cfg.device_id,
-            &cfg.device_name,
-            clock.now_ms(),
-            deps.identity.clone(),
-        )));
-        // State a version-10 database kept per session scope now belongs to
-        // the identity's session: write it there, once.
-        let scope = identity.lock().id.clone();
-        let pinned_coordinator = identity
-            .lock()
-            .shared
-            .coordinator_pin()
-            .map(|p| p.url.clone());
-        crate::db::restore_v10::finish(&db, &scope, clock.as_ref());
         let settings_store = DbSettingsStore {
             db: db.clone(),
             clock: clock.clone(),
@@ -607,8 +590,8 @@ impl Actor {
             live_home_fetching: Arc::default(),
             engine: None,
             scope: None,
-            identity,
-            pinned_coordinator,
+            join_key: None,
+            lan_psk_cache: None,
             queued_inputs: VecDeque::new(),
             pending_effects: None,
             last_doc: None,
@@ -822,7 +805,6 @@ impl Actor {
                     self.engine_input(Input::PeerLost { device_id });
                 }
             },
-            Internal::Exchange(r) => self.on_exchange(r),
             Internal::Autoplay {
                 engine,
                 picks,
@@ -1013,6 +995,30 @@ impl Actor {
             self.caches.remove_foreign_images(&keep);
             // A logout's files, moved aside, that weren't deleted yet.
             self.sweep_trash();
+        }
+        self.load_join_key();
+        // State kept per session scope by older versions (a version-10
+        // database, the identity system) belongs to the account's session:
+        // move it there, once, and carry the coordinator over.
+        let scope = self
+            .account
+            .as_ref()
+            .map(|a| crate::core::handlers::connect_auth::account_scope(&a.info));
+        if let Some(scope) = &scope {
+            crate::db::restore_v10::finish(&self.db, scope, self.clock.as_ref());
+        }
+        let pinned = crate::core::handlers::connect_auth::migrate_identity_state(
+            &self.db,
+            scope.as_deref(),
+            self.clock.as_ref(),
+        );
+        let key = crate::settings::keys::CONNECT_COORDINATOR_URL;
+        if let (Some(url), None) = (pinned, self.settings.get_string(key)) {
+            self.log(
+                "info",
+                "carried the coordinator address over from the old identity",
+            );
+            self.set_setting_value(key, serde_json::Value::String(url));
         }
         if self.engine.is_none() {
             self.open_session();
@@ -1522,14 +1528,11 @@ impl Actor {
         });
     }
 
-    /// The account the session is scoped to when it is a Navidrome one.
-    /// Session-wide state (the document, the stash, snoozes, album resume
-    /// points, shared analysis) lives under it.
+    /// The source of the account the session is scoped to (`None` signed
+    /// out): what library rows, contexts and pins of the session name when
+    /// nothing more specific does.
     pub(crate) fn scope_account(&self) -> Option<String> {
-        self.account
-            .as_ref()
-            .filter(|a| a.info.kind == AccountKind::Navidrome)
-            .map(|s| s.info.id.clone())
+        self.account_source()
     }
 
     /// The account, when its id is `id` (an answer for an account that has
@@ -1626,7 +1629,6 @@ impl Actor {
             sleep_timer: self.sleep.state(),
             network: self.network.clone(),
             battery_saver: self.battery_saver.clone(),
-            identity: self.identity_info(),
             sync_progress: self.sync_progress.clone(),
         }
     }

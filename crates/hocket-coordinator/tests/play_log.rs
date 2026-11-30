@@ -52,10 +52,10 @@ async fn the_play_log_is_persisted_and_read_back_from_a_mark() {
     let mut args = Args::for_tests();
     args.data_dir = Some(dir.path().to_path_buf());
     let (app, url, _stop) = start(args).await;
-    let mut a = owner(&app, &url, "a").await;
+    let a = keyed(&app, "ytm|alice", "a");
     let now = app.now_ms() as f64;
 
-    let mut ws = join(&app, &url, &mut a).await;
+    let mut ws = join(&url, &a).await;
     ws.send(frame(Msg::PlaysPush {
         batch: 1,
         plays: vec![play("t1", now - 60_000.0), play("t2", now - 30_000.0)],
@@ -78,7 +78,7 @@ async fn the_play_log_is_persisted_and_read_back_from_a_mark() {
     assert_eq!(app.room_count(), 0, "the room was unloaded");
 
     let ask = |marks: Vec<PlayLogMark>| frame(Msg::PlaysRequest { marks });
-    let mut ws = join(&app, &url, &mut a).await;
+    let mut ws = join(&url, &a).await;
     ws.send(ask(vec![])).await.unwrap();
     let got = until(&mut ws, |m| matches!(m, Msg::PlaysLog { .. })).await;
     assert_eq!(

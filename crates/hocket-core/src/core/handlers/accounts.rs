@@ -268,11 +268,11 @@ impl Actor {
         self.last_doc = None;
     }
 
-    /// The session belongs to the identity: when the identity changed (a
-    /// pairing joined another, or a reset made a new one), close the old
+    /// The session belongs to the account: when it changed (signed in,
+    /// anonymous YouTube Music moving to a Google account), close the old
     /// session and open the new one's.
     pub(crate) fn rescope_session(&mut self) {
-        let want = Some(self.identity.lock().id.clone());
+        let want = Some(self.session_scope());
         let open = self.scope.clone().filter(|_| self.engine.is_some());
         if open.is_some() && open != want {
             self.close_session(true);
@@ -362,7 +362,7 @@ impl Actor {
             .unwrap_or_default();
         self.account = Some(state);
         self.providers_changed();
-        self.credentials_changed();
+        self.connect_auth_changed();
         self.emit_account();
         if self.started {
             self.register_job_runners();
@@ -426,7 +426,6 @@ impl Actor {
             self.error(ErrorKind::Storage, "log out", Some(e.to_string()));
         }
         self.forget_account_memory();
-        self.credentials_changed();
         if self.started {
             self.open_session();
         }

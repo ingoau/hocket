@@ -173,23 +173,22 @@ pub fn device_info(id: &str) -> DeviceInfo {
 }
 
 impl SimDevice {
-    /// `identity` is the device's (its id is the session scope); it
-    /// outlives the device across restarts, like the app's database.
+    /// `auth` is the device's keys for the world scope; they outlive the
+    /// device across restarts, like the app's database.
     pub fn new(
         id: &str,
-        identity: crate::identity::SharedIdentity,
+        auth: crate::connect::ConnectAuth,
         clock: Arc<DeviceClock>,
         library: Arc<Library>,
         coordinator_url: Option<String>,
         lan: bool,
         persisted: Option<Persisted>,
     ) -> Self {
-        let scope = identity.lock().id.clone();
-        let scope = scope.as_str();
+        let scope = crate::sim::world::SIM_SCOPE;
         let mut cfg = EngineConfig::new(device_info(id), scope);
         cfg.coordinator_url = coordinator_url;
         cfg.lan_enabled = lan;
-        cfg.identity = Some(identity);
+        cfg.auth = auth;
         let now = clock.now_ms();
         let (doc, sync_base, saved, stash, snoozes, outbox, known) = match persisted {
             Some(p) => (
@@ -436,12 +435,6 @@ impl SimDevice {
             Output::StartListener => self.effects.push(DeviceEffect::StartListener),
             Output::StopListener => self.effects.push(DeviceEffect::StopListener),
             Output::Advertise(a) => self.effects.push(DeviceEffect::Advertise(a)),
-            Output::IdentityChanged => self.note("identity changed".into()),
-            Output::Paired { device_id, name } => self.note(format!("paired {name} ({device_id})")),
-            Output::PairFailed { message } => self.note(format!("pairing refused: {message}")),
-            Output::CoordinatorInvites { .. }
-            | Output::CoordinatorYtm { .. }
-            | Output::CoordinatorUnreachable => {}
             Output::DocumentChanged {
                 document,
                 cause,

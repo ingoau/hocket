@@ -43,30 +43,6 @@ impl Actor {
             Command::SignIn { setup } => self.sign_in(setup),
             Command::SignOut => self.sign_out(),
             Command::ProbeAccount => self.probe_account(),
-            Command::CreatePairingInvite => self.create_pairing_invite(),
-            Command::PairWithInvite { link } => self.pair_with_invite(link),
-            Command::RemoveDevice { device_id } => self.remove_device(device_id),
-            Command::SetCredentialSync { on } => self.set_credential_sync(on),
-            Command::ResetIdentity => self.reset_identity(),
-            Command::ClaimCoordinator { url, code } => self.join_coordinator(url, code, true),
-            Command::RedeemCoordinatorInvite { url, code } => {
-                self.join_coordinator(url, code, false)
-            }
-            Command::CreateCoordinatorInvite => {
-                self.coordinator_request(crate::connect::wire::Msg::CoordInviteCreate)
-            }
-            Command::RevokeCoordinatorInvite { code } => {
-                self.coordinator_request(crate::connect::wire::Msg::CoordInviteRevoke { code })
-            }
-            Command::ListCoordinatorInvites => {
-                self.coordinator_request(crate::connect::wire::Msg::CoordInviteList)
-            }
-            Command::SignCoordinatorInToYoutubeMusic { cookies } => {
-                self.sign_coordinator_in_to_ytm(cookies)
-            }
-            Command::CoordinatorYtmStatus => {
-                self.coordinator_request(crate::connect::wire::Msg::CoordYtmQuery)
-            }
             Command::SyncLibrary { full } => self.maybe_start_sync(full, true),
             Command::SetTranscodingProfile {
                 network_id,
@@ -323,6 +299,9 @@ impl Actor {
                     _ => serde_json::Value::Null,
                 };
                 self.set_setting_value(crate::settings::keys::CONNECT_COORDINATOR_URL, v);
+            }
+            Command::SetCoordinatorJoin { url, join_key } => {
+                self.set_coordinator_join(url, join_key)
             }
             Command::ConnectCoordinator => self.engine_input(Input::ConnectCoordinator),
             Command::DisconnectCoordinator => self.engine_input(Input::DisconnectCoordinator),

@@ -31,7 +31,7 @@ use crate::api::{
     LibraryItemState, Ms, PositionStamp, QueueKey, SavedQueue, SessionDocument, Setting, Snooze,
     StashEntry, TrackRef, TransportLease, TransportState, UndoEntry,
 };
-use crate::connect::auth::{self, Role};
+use crate::connect::auth::{self, Psk, Role};
 use crate::connect::channel::{self, Channel, End, Ephemeral};
 use crate::connect::clock::{extrapolate, resume_position, ClockSample, OffsetEstimator};
 use crate::connect::diagnostics::{self, ReplyPart};
@@ -50,7 +50,6 @@ use crate::connect::{
     apply_op, doc_is_trivial, op_context, same_session_state, PeerId, ReducerHandle, SessionOp,
     SyncPoint, LOOPBACK,
 };
-use crate::identity::SharedIdentity;
 use crate::util::Clock;
 
 /// Default pre-buffer fan-out cap.
@@ -148,7 +147,8 @@ pub type SyncBase = SyncPoint;
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
     pub device: DeviceInfo,
-    /// The identity id.
+    /// The account the session belongs to: the room's scope
+    /// ([`crate::connect::auth`]).
     pub scope: String,
     pub coordinator_url: Option<String>,
     /// `ConnectCoordinator` / `DisconnectCoordinator`.
@@ -161,11 +161,8 @@ pub struct EngineConfig {
     pub shared_scrobble_grace_ms: f64,
     pub upstream_idle_ms: f64,
     pub backoff: Backoff,
-    /// This device's identity, shared with the actor (which persists it).
-    /// Rooms are served and followed only with one: `None` means this
-    /// device never serves or follows peers (it advertises nothing and
-    /// refuses inbound sockets). Its id must be [`EngineConfig::scope`].
-    pub identity: Option<SharedIdentity>,
+    /// How this device proves itself to rooms (and checks them).
+    pub auth: ConnectAuth,
     /// Use a `ws://` coordinator on a private (non-loopback) host: the
     /// `connect.allowInsecureCoordinator` setting.
     /// A `ws://` coordinator on a public host is never used.
@@ -194,7 +191,7 @@ impl EngineConfig {
             shared_scrobble_grace_ms: DEFAULT_SHARED_SCROBBLE_GRACE_MS,
             upstream_idle_ms: DEFAULT_UPSTREAM_IDLE_MS,
             backoff: Backoff::default(),
-            identity: None,
+            auth: ConnectAuth::default(),
             allow_insecure_coordinator: false,
             slow_sync: false,
             network_online: true,
@@ -202,13 +199,51 @@ impl EngineConfig {
     }
 
     fn room_auth(&self) -> RoomAuth {
-        match &self.identity {
-            Some(id) => RoomAuth::Identity {
+        match &self.auth.lan_psk {
+            Some(psk) => RoomAuth::Psk {
                 device_id: self.device.id.clone(),
-                secret: id.lock().secret().clone(),
+                psk: psk.clone(),
             },
             None => RoomAuth::Closed,
         }
+    }
+}
+
+/// How a device authenticates in its account's rooms ([`crate::connect::auth`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConnectAuth {
+    /// The LAN room's key: [`auth::derive_lan_key`] of the Navidrome
+    /// password, or [`auth::join_psk`] of the join key for YouTube Music.
+    /// `None`: this device neither serves nor follows LAN peers (it
+    /// advertises nothing and refuses inbound sockets).
+    pub lan_psk: Option<Psk>,
+    /// The hosted coordinator's room key, from its join key
+    /// ([`auth::join_psk`]). The coordinator proves it knows it too.
+    pub coordinator_psk: Option<Psk>,
+    /// A Navidrome login for the coordinator's `ping` check, used when
+    /// there is no join key.
+    pub login: Option<CoordinatorLogin>,
+}
+
+impl ConnectAuth {
+    /// Whether the hosted coordinator could admit this device.
+    pub fn coordinator_ready(&self) -> bool {
+        self.coordinator_psk.is_some() || self.login.is_some()
+    }
+}
+
+/// The account's Navidrome login, for [`auth::mint_credential`]. Never printed.
+#[derive(Clone, PartialEq)]
+pub struct CoordinatorLogin {
+    pub username: String,
+    pub password: crate::api::Secret,
+}
+
+impl std::fmt::Debug for CoordinatorLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CoordinatorLogin")
+            .field("username", &self.username)
+            .finish_non_exhaustive()
     }
 }
 
@@ -241,12 +276,9 @@ pub enum Input {
     ConnectCoordinator,
     DisconnectCoordinator,
     SetLanDiscovery(bool),
-    /// The actor changed the shared identity (an invite, a removal,
-    /// credential sync, the coordinator): pass it on.
-    IdentityChanged,
-    /// A request for the hosted coordinator (its invites); answered with
-    /// [`Output::CoordinatorInvites`], or [`Output::CoordinatorUnreachable`].
-    ToCoordinator(Msg),
+    /// The keys or the login changed (a join key set or forgotten, the
+    /// password entered again): rooms that proved the old ones are left.
+    SetAuth(ConnectAuth),
     /// The `connect.allowInsecureCoordinator` setting changed.
     SetAllowInsecureCoordinator(bool),
     /// Battery saver `SlowSync`: ping and heartbeat every
@@ -463,32 +495,6 @@ pub enum Output {
     StopListener,
     /// Publish (or withdraw) our mDNS record.
     Advertise(Option<PeerAdvert>),
-    /// The shared identity changed from a peer's sync, a pairing or a
-    /// device seen: persist it (and refresh the UI).
-    IdentityChanged,
-    /// A device joined the identity through an invite of ours.
-    Paired {
-        device_id: DeviceId,
-        name: String,
-    },
-    /// The hosted coordinator's answer to an invite request.
-    CoordinatorInvites {
-        invites: Vec<crate::connect::wire::CoordInvite>,
-        created: Option<String>,
-    },
-    /// The hosted coordinator's YouTube Music analysis (`Msg::CoordYtmStatus`).
-    CoordinatorYtm {
-        enabled: bool,
-        signed_in: bool,
-        account: Option<String>,
-        error: Option<String>,
-    },
-    /// [`Input::ToCoordinator`] while not attached to the coordinator.
-    CoordinatorUnreachable,
-    /// A pairing request for an invite we don't hold, or a broken one.
-    PairFailed {
-        message: String,
-    },
 
     DocumentChanged {
         document: SessionDocument,
@@ -657,8 +663,6 @@ struct LanHandshake {
     our_nonce: String,
     /// The leader answered it correctly.
     leader_proven: bool,
-    /// The heads its proof named (we answer with what they lack).
-    leader_heads: Vec<String>,
     /// The nonce the leader challenged us with.
     their_nonce: Option<String>,
     /// Our proof and Hello went out.
@@ -884,8 +888,6 @@ pub struct Engine {
     /// waited for before a lone leader judges scrobbles: an advert alone
     /// (a rogue's, say) earns no such patience.
     lan_proven: BTreeSet<DeviceId>,
-    /// The identity's members as last seen (to tell newly paired ones).
-    known_members: BTreeSet<DeviceId>,
     last_known_lan: HashMap<DeviceId, String>,
     last_advert: Option<PeerAdvert>,
     last_advert_at: EpochMs,
@@ -945,15 +947,7 @@ impl Engine {
         // Our room is reached on the LAN only, over plain ws://.
         room_cfg.require_channel = true;
         room_cfg.session_id = Some(document.session_id.clone());
-        let known_members: BTreeSet<DeviceId> = cfg
-            .identity
-            .as_ref()
-            .map(|i| i.lock().member_state().members.keys().cloned().collect())
-            .unwrap_or_default();
-        let mut room = Room::new(room_cfg, clock.clone(), reducer.clone(), None);
-        if let Some(id) = &cfg.identity {
-            let _ = room.set_identity(id.lock().shared.clone());
-        }
+        let room = Room::new(room_cfg, clock.clone(), reducer.clone(), None);
         let mut e = Engine {
             cfg,
             clock,
@@ -1027,7 +1021,6 @@ impl Engine {
             lan_deferred: false,
             lan_settle_until: now + LAN_SETTLE_MS,
             lan_proven: BTreeSet::new(),
-            known_members,
             last_known_lan: HashMap::new(),
             last_advert: None,
             last_advert_at: 0.0,
@@ -1355,6 +1348,7 @@ impl Engine {
             tier,
             connected: self.is_connected() || self.is_serving(),
             coordinator_url: self.cfg.coordinator_url.clone(),
+            join_key: self.cfg.auth.coordinator_psk.is_some(),
             clock_offset_ms: self.offset_ms(),
             round_trip_ms: if self.is_connected() {
                 self.offset.round_trip_ms()
@@ -1395,9 +1389,7 @@ impl Engine {
     /// key: without one nobody could join us).
     pub fn advert(&self) -> Option<PeerAdvert> {
         let port = self.listener_port?;
-        if !self.cfg.identity.as_ref()?.lock().is_member() {
-            return None;
-        }
+        self.cfg.auth.lan_psk.as_ref()?;
         Some(PeerAdvert {
             device_id: self.cfg.device.id.clone(),
             device_name: self.cfg.device.name.clone(),
@@ -1440,22 +1432,7 @@ impl Engine {
                 }
                 self.reevaluate();
             }
-            Input::IdentityChanged => self.on_identity_changed(),
-            Input::ToCoordinator(msg) => {
-                let attached = matches!(
-                    self.remote,
-                    Some(Remote {
-                        tier: ConnectionTier::Coordinator,
-                        state: RemoteState::Attached { .. },
-                        ..
-                    })
-                );
-                if attached {
-                    self.upstream_send(msg);
-                } else {
-                    self.out.push(Output::CoordinatorUnreachable);
-                }
-            }
+            Input::SetAuth(auth) => self.on_set_auth(auth),
             Input::SetAllowInsecureCoordinator(allow) => {
                 self.cfg.allow_insecure_coordinator = allow;
                 self.coordinator_failures = 0;
@@ -1757,7 +1734,7 @@ impl Engine {
         // from one recently. Members all silent, or all gone a moment ago,
         // means we may be the one who is cut off.
         let now = self.now_local_ms();
-        if self.cfg.lan_enabled && self.cfg.identity.is_some() && now < self.lan_settle_until {
+        if self.cfg.lan_enabled && self.cfg.auth.lan_psk.is_some() && now < self.lan_settle_until {
             return false; // nobody around yet may just mean not heard yet
         }
         if !self.inbound.is_empty() {
@@ -1921,8 +1898,17 @@ impl Engine {
                         self.out.push(Output::Disconnect { peer });
                     }
                 }
-                RoomOutput::IdentityChanged => self.on_room_identity_changed(),
-                RoomOutput::PairJoin { peer, join } => self.on_pair_join(Some(peer), None, join),
+                // Our room never takes credentials (only the coordinator's do).
+                RoomOutput::Verify {
+                    peer, device_id, ..
+                } => {
+                    let outs = self.room.handle(RoomInput::Verified {
+                        peer,
+                        device_id,
+                        ok: false,
+                    });
+                    self.process_room_outputs(outs);
+                }
                 RoomOutput::ReplicaChanged => {
                     let replica = self.room.replica_without_plays();
                     self.out.push(Output::ReplicaChanged(replica))
@@ -2103,6 +2089,9 @@ impl Engine {
         if !self.cfg.coordinator_enabled || !self.cfg.network_online {
             return None;
         }
+        if !self.cfg.auth.coordinator_ready() {
+            return None;
+        }
         let url = self.cfg.coordinator_url.clone()?;
         auth::coordinator_url_check(&url, self.cfg.allow_insecure_coordinator)
             .ok()
@@ -2110,7 +2099,7 @@ impl Engine {
     }
 
     fn elect_lan_leader(&self) -> Option<DeviceId> {
-        if !self.cfg.lan_enabled || self.cfg.identity.is_none() || self.lan_peers.is_empty() {
+        if !self.cfg.lan_enabled || self.cfg.auth.lan_psk.is_none() || self.lan_peers.is_empty() {
             return None;
         }
         let now = self.now_local_ms();
@@ -2453,15 +2442,19 @@ impl Engine {
         }
         let tier = r.tier;
         self.last_upstream_msg_at = now;
-        // Say nothing but a nonce (and our member-list heads) until the
-        // room proves it is a member (or the coordinator we pinned). The
-        // Hello follows its proof.
-        let Some(heads) = self.cfg.identity.as_ref().map(|i| i.lock().heads()) else {
+        // Say nothing but a nonce until the room proves it knows the key
+        // (or, for the coordinator without a join key, TLS vouches for it).
+        // The Hello follows its proof.
+        let keyed = match tier {
+            ConnectionTier::Coordinator => self.cfg.auth.coordinator_ready(),
+            _ => self.cfg.auth.lan_psk.is_some(),
+        };
+        if !keyed {
             self.out.push(Output::Disconnect { peer });
-            self.drop_remote(Some("no identity".into()));
+            self.drop_remote(Some("no key for this room".into()));
             self.emit_connection();
             return;
-        };
+        }
         let eph = (tier == ConnectionTier::Lan).then(Ephemeral::new);
         let nonce = auth::new_nonce();
         let our_eph = eph.as_ref().map(|e| e.public.clone());
@@ -2470,7 +2463,6 @@ impl Engine {
             r.handshake = Some(LanHandshake {
                 our_nonce: nonce.clone(),
                 leader_proven: false,
-                leader_heads: vec![],
                 their_nonce: None,
                 hello_sent: false,
                 eph,
@@ -2481,8 +2473,7 @@ impl Engine {
             peer,
             msg: WireMessage::new(Msg::Challenge {
                 nonce,
-                identity: Some(self.cfg.scope.clone()),
-                heads,
+                scope: Some(self.cfg.scope.clone()),
                 eph: our_eph,
             }),
         });
@@ -2570,9 +2561,6 @@ impl Engine {
         let peer = peer.clone();
         let leader = leader.clone();
         let mut h = h.clone();
-        let Some(identity) = self.cfg.identity.clone() else {
-            return false;
-        };
         let reject = |e: &mut Engine, why: &str| {
             if lan {
                 e.reject_lan_leader(why);
@@ -2585,80 +2573,63 @@ impl Engine {
         match msg {
             Msg::Proof {
                 device_id,
-                sig,
-                heads,
-                sync,
+                mac,
                 eph,
+                ..
             } => {
-                // Ops self-authenticate, so a peer with an older list than the
-                // leader's checks the proof against its list plus the ops it
-                // sent; nothing is taken until the proof checks out.
-                let ok = {
-                    let id = identity.lock();
-                    let scope = id.id.clone();
-                    if h.leader_proven || heads.len() > 64 {
-                        false
-                    } else if lan {
-                        // The leader must answer our channel key with its
-                        // own, bound into its proof.
-                        let (Some(ours), Some(theirs)) = (&h.eph, eph) else {
-                            drop(id);
-                            reject(self, "it didn't set up a sealed channel");
-                            return true;
-                        };
-                        if !channel::valid_key(theirs) {
-                            drop(id);
-                            reject(self, "it sent a bad channel key");
-                            return true;
-                        }
-                        h.leader_eph = Some(theirs.clone());
-                        let signed = auth::bind_nonce(
-                            &h.our_nonce,
-                            &channel::leader_binding(&ours.public, theirs, &h.our_nonce, device_id),
-                        );
-                        Some(device_id) == leader.as_ref()
-                            && auth::verify_member_with_sync(
-                                &id.shared.log,
-                                sync.as_ref().map(|s| &s.log),
-                                Role::Leader,
-                                &scope,
-                                &signed,
-                                device_id,
-                                heads,
-                                sig,
-                            )
-                    } else {
-                        device_id == crate::identity::COORDINATOR_ID
-                            && id.shared.coordinator_pin().is_some_and(|pin| {
-                                auth::verify_with_key(
-                                    &pin.keys.sign,
-                                    Role::Leader,
-                                    &scope,
-                                    &h.our_nonce,
-                                    device_id,
-                                    heads,
-                                    sig,
-                                )
-                            })
-                    }
-                };
-                if !ok {
-                    reject(self, "its proof did not check out");
-                    return true;
-                }
-                if let Some(sync) = sync {
-                    self.merge_identity((**sync).clone());
-                    // What that changed may have moved us elsewhere.
-                    let same = matches!(
-                        &self.remote,
-                        Some(Remote { state: RemoteState::Handshaking { peer: p, .. }, .. }) if *p == peer
-                    );
-                    if !same {
+                let scope = self.cfg.scope.clone();
+                let ok = if h.leader_proven {
+                    false
+                } else if lan {
+                    // The leader must answer our channel key with its own,
+                    // bound into its proof.
+                    let (Some(ours), Some(theirs)) = (&h.eph, eph) else {
+                        reject(self, "it didn't set up a sealed channel");
+                        return true;
+                    };
+                    if !channel::valid_key(theirs) {
+                        reject(self, "it sent a bad channel key");
                         return true;
                     }
+                    h.leader_eph = Some(theirs.clone());
+                    let signed = auth::bind_nonce(
+                        &h.our_nonce,
+                        &channel::leader_binding(&ours.public, theirs, &h.our_nonce, device_id),
+                    );
+                    Some(device_id) == leader.as_ref()
+                        && match (&self.cfg.auth.lan_psk, mac) {
+                            (Some(psk), Some(mac)) => {
+                                auth::verify(psk, Role::Leader, &scope, &signed, device_id, mac)
+                            }
+                            _ => false,
+                        }
+                } else {
+                    // With the join key the coordinator proves it holds it
+                    // too; with only a login, TLS vouches for it.
+                    device_id == auth::COORDINATOR_ID
+                        && match (&self.cfg.auth.coordinator_psk, mac) {
+                            (Some(psk), Some(mac)) => auth::verify(
+                                psk,
+                                Role::Leader,
+                                &scope,
+                                &h.our_nonce,
+                                device_id,
+                                mac,
+                            ),
+                            (Some(_), None) => false,
+                            (None, _) => true,
+                        }
+                };
+                if !ok {
+                    let why = if !lan && self.cfg.auth.coordinator_psk.is_some() {
+                        "it doesn't hold our join key (scan its join link again)"
+                    } else {
+                        "its proof did not check out"
+                    };
+                    reject(self, why);
+                    return true;
                 }
                 h.leader_proven = true;
-                h.leader_heads = heads.clone();
             }
             Msg::Challenge { nonce, .. } => {
                 if !auth::nonce_valid(nonce) || h.their_nonce.is_some() {
@@ -2672,7 +2643,7 @@ impl Engine {
                 message,
             } if lan => {
                 // Refused before we said anything but a nonce: it has no
-                // identity, or not ours.
+                // key, or not ours.
                 let _ = message;
                 self.reject_lan_leader("it refused our challenge");
                 return true;
@@ -2715,22 +2686,31 @@ impl Engine {
                         return true;
                     }
                 }
-                let (sig, heads, sync) = {
-                    let id = identity.lock();
-                    let heads = id.heads();
-                    (
-                        auth::prove(id.secret(), Role::Joiner, &id.id, &signed, &me, &heads),
-                        heads,
-                        id.shared.sync_for(&h.leader_heads),
-                    )
+                let scope = self.cfg.scope.clone();
+                let a = &self.cfg.auth;
+                let (mac, credential) = match (lan, &a.lan_psk, &a.coordinator_psk, &a.login) {
+                    (true, Some(psk), _, _) | (false, _, Some(psk), _) => (
+                        Some(auth::prove(psk, Role::Joiner, &scope, &signed, &me)),
+                        None,
+                    ),
+                    (false, _, None, Some(login)) => (
+                        None,
+                        Some(auth::mint_credential(
+                            &login.username,
+                            login.password.expose(),
+                        )),
+                    ),
+                    _ => {
+                        reject(self, "no key for this room");
+                        return true;
+                    }
                 };
                 self.out.push(Output::WireOut {
                     peer: peer.clone(),
                     msg: WireMessage::new(Msg::Proof {
                         device_id: me,
-                        sig,
-                        heads,
-                        sync: Some(Box::new(sync)),
+                        mac,
+                        credential,
                         eph: None,
                     }),
                 });
@@ -2753,71 +2733,41 @@ impl Engine {
         true
     }
 
-    // -- identity -----------------------------------------------------------
+    // -- keys ---------------------------------------------------------------
 
-    /// Merge a peer's identity state into ours; tell the actor, our room and
-    /// our upstream what changed.
-    fn merge_identity(&mut self, sync: crate::identity::IdentitySync) {
-        let Some(identity) = self.cfg.identity.clone() else {
+    /// New keys or login: rooms that proved the old ones are left (and the
+    /// LAN room closes to everyone who proved the old key).
+    fn on_set_auth(&mut self, auth: ConnectAuth) {
+        if auth == self.cfg.auth {
             return;
+        }
+        let lan_changed = auth.lan_psk != self.cfg.auth.lan_psk;
+        let coordinator_changed = auth.coordinator_psk != self.cfg.auth.coordinator_psk
+            || auth.login != self.cfg.auth.login;
+        self.cfg.auth = auth;
+        let tier = self.remote.as_ref().map(|r| r.tier);
+        let leave = match tier {
+            Some(ConnectionTier::Coordinator) => coordinator_changed,
+            Some(ConnectionTier::Lan) => lan_changed,
+            _ => false,
         };
-        let now = self.clock.now_ms();
-        let changed = match identity.lock().merge(sync, now) {
-            Ok(ch) => ch.any(),
-            Err(e) => {
-                self.log("debug", format!("identity sync refused: {e}"));
-                false
+        if leave {
+            if let Some(p) = self.upstream_peer() {
+                self.out.push(Output::Disconnect { peer: p });
             }
-        };
-        if changed {
-            self.identity_changed(true);
+            self.drop_remote(Some("this device's keys changed".into()));
         }
-    }
-
-    /// Our identity changed: persist, refresh our room (which passes it to
-    /// its members and drops removed ones), and send it upstream.
-    fn identity_changed(&mut self, from_peer: bool) {
-        let Some(identity) = self.cfg.identity.clone() else {
-            return;
-        };
-        let shared = identity.lock().shared.clone();
-        if from_peer {
-            self.out.push(Output::IdentityChanged);
+        if coordinator_changed {
+            self.coordinator_failures = 0;
         }
-        let outs = self.room.set_identity(shared.clone());
-        self.process_room_outputs(outs);
-        // Never mid-handshake: until the room proved itself we send nothing.
-        let attached = matches!(
-            self.remote,
-            Some(Remote {
-                state: RemoteState::Attached { .. },
-                ..
-            })
-        );
-        if attached {
-            self.upstream_send(Msg::IdentitySync {
-                sync: Box::new(shared),
-            });
-        }
-        let (member, state) = {
-            let mut id = identity.lock();
-            (id.is_member(), id.state().clone())
-        };
-        if !member {
-            // Removed: stop following anyone and close our room.
-            if self.remote.is_some() {
-                if let Some(p) = self.upstream_peer() {
-                    self.out.push(Output::Disconnect { peer: p });
-                }
-                self.drop_remote(Some("this device was removed from the identity".into()));
-            }
-            self.room.set_auth(RoomAuth::Closed);
+        if lan_changed {
+            self.room.set_auth(self.cfg.room_auth());
             let inbound: Vec<PeerId> = std::mem::take(&mut self.inbound);
             for p in inbound {
                 let bye = self.room.seal_for(
                     &p,
                     WireMessage::new(Msg::Bye {
-                        reason: "this device was removed from the identity".into(),
+                        reason: "this room's key changed".into(),
                     }),
                 );
                 self.out.push(Output::WireOut {
@@ -2828,159 +2778,16 @@ impl Engine {
                 let outs = self.room.handle(RoomInput::Disconnected(p));
                 self.process_room_outputs(outs);
             }
-            self.lan_peers.clear();
+            // Devices turned away under the old key get another chance.
+            self.lan_blocklist.clear();
+            self.lan_strikes.clear();
+            if self.cfg.auth.lan_psk.is_none() {
+                self.lan_peers.clear();
+            }
             self.maybe_advertise(true);
-            self.emit_connection();
-            return;
         }
-        // A LAN leader the list no longer has: leave it.
-        let leader_gone = matches!(
-            &self.remote,
-            Some(Remote {
-                tier: ConnectionTier::Lan,
-                leader: Some(l),
-                state: RemoteState::Attached { .. },
-                ..
-            }) if state.removed.contains(l)
-        );
-        if leader_gone {
-            if let Some(p) = self.upstream_peer() {
-                self.out.push(Output::Disconnect { peer: p });
-            }
-            self.reject_lan_leader("it was removed from the identity");
-        }
-        self.lan_peers
-            .retain(|p| state.is_member(&p.device_id) || !state.removed.contains(&p.device_id));
-        // A device we turned away may have been paired since: give members
-        // another chance (the handshake still checks them).
-        let newly: Vec<DeviceId> = state
-            .members
-            .keys()
-            .filter(|d| !self.known_members.contains(*d))
-            .cloned()
-            .collect();
-        self.known_members = state.members.keys().cloned().collect();
-        let blocked = self.lan_blocklist.len();
-        self.lan_blocklist.retain(|d, _| !newly.contains(d));
-        if self.lan_blocklist.len() != blocked {
-            self.reevaluate();
-        }
-    }
-
-    fn on_identity_changed(&mut self) {
-        self.identity_changed(false);
-        self.send_pair_offers();
-    }
-
-    /// Our room merged something from a member or joiner.
-    fn on_room_identity_changed(&mut self) {
-        if let Some(shared) = self.room.identity().cloned() {
-            self.merge_identity(shared);
-        }
-    }
-
-    /// Tell the upstream room about our open invites, so a new device that
-    /// reaches it is relayed to us.
-    fn send_pair_offers(&mut self) {
-        let Some(identity) = self.cfg.identity.clone() else {
-            return;
-        };
-        if !matches!(
-            self.remote,
-            Some(Remote {
-                state: RemoteState::Attached { .. },
-                ..
-            })
-        ) {
-            return;
-        }
-        let now = self.clock.now_ms();
-        let offers: Vec<(String, EpochMs)> = {
-            let mut id = identity.lock();
-            id.expire_invites(now);
-            id.invites
-                .iter()
-                .map(|i| (i.invite_id.clone(), i.expires_at))
-                .collect()
-        };
-        for (invite_id, expires_at) in offers {
-            self.upstream_send(Msg::PairOffer {
-                invite_id,
-                expires_at,
-            });
-        }
-    }
-
-    /// A new device asks to pair: straight to us (`direct`, an inbound
-    /// socket of our listener) or relayed by a room (`relay`).
-    fn on_pair_join(
-        &mut self,
-        direct: Option<PeerId>,
-        relay: Option<String>,
-        join: crate::identity::pairing::PairJoin,
-    ) {
-        let Some(identity) = self.cfg.identity.clone() else {
-            return;
-        };
-        let now = self.clock.now_ms();
-        let result = identity.lock().accept_join(&join, now);
-        match result {
-            Ok(accept) => {
-                self.log(
-                    "info",
-                    format!("paired {} ({})", join.device.name, join.device.id),
-                );
-                // Everyone (our room, the upstream) learns of the new member
-                // before it tries to join.
-                self.identity_changed(true);
-                self.out.push(Output::Paired {
-                    device_id: join.device.id.clone(),
-                    name: join.device.name.clone(),
-                });
-                let msg = Msg::PairAccept {
-                    accept: Box::new(accept),
-                    relay: relay.clone(),
-                };
-                match direct {
-                    Some(peer) => {
-                        self.out.push(Output::WireOut {
-                            peer: peer.clone(),
-                            msg: WireMessage::new(msg),
-                        });
-                        self.inbound.retain(|p| p != &peer);
-                        let outs = self.room.handle(RoomInput::Disconnected(peer.clone()));
-                        self.process_room_outputs(outs);
-                        self.out.push(Output::Disconnect { peer });
-                    }
-                    None => self.upstream_send(msg),
-                }
-            }
-            Err(message) => {
-                self.log("info", format!("pairing request refused: {message}"));
-                self.out.push(Output::PairFailed {
-                    message: message.clone(),
-                });
-                if let Some(relay) = relay {
-                    self.upstream_send(Msg::PairRefuse {
-                        relay,
-                        message: message.clone(),
-                    });
-                }
-                if let Some(peer) = direct {
-                    self.out.push(Output::WireOut {
-                        peer: peer.clone(),
-                        msg: WireMessage::new(Msg::Refuse {
-                            reason: RefuseReason::Unauthorised,
-                            message,
-                        }),
-                    });
-                    self.inbound.retain(|p| p != &peer);
-                    let outs = self.room.handle(RoomInput::Disconnected(peer.clone()));
-                    self.process_room_outputs(outs);
-                    self.out.push(Output::Disconnect { peer });
-                }
-            }
-        }
+        self.reevaluate();
+        self.emit_connection();
     }
 
     fn on_disconnected(&mut self, peer: PeerId) {
@@ -3096,7 +2903,7 @@ impl Engine {
         {
             return;
         }
-        if advert.protocol < PROTOCOL_MIN || self.cfg.identity.is_none() {
+        if advert.protocol < PROTOCOL_MIN || self.cfg.auth.lan_psk.is_none() {
             return;
         }
         match self
@@ -3612,47 +3419,10 @@ impl Engine {
                     }));
                 }
             }
-            Msg::IdentitySync { sync } => self.merge_identity(*sync),
-            Msg::CoordInvites { invites, created } if !from_loopback => {
-                self.out
-                    .push(Output::CoordinatorInvites { invites, created });
-            }
-            Msg::CoordYtmStatus {
-                enabled,
-                signed_in,
-                account,
-                error,
-            } if !from_loopback => {
-                self.out.push(Output::CoordinatorYtm {
-                    enabled,
-                    signed_in,
-                    account,
-                    error,
-                });
-            }
-            Msg::PairJoin {
-                join,
-                relay: Some(relay),
-                ..
-            } => self.on_pair_join(None, Some(relay), join),
             Msg::Hello { .. }
             | Msg::Challenge { .. }
             | Msg::Sealed { .. }
             | Msg::Proof { .. }
-            | Msg::PairJoin { .. }
-            | Msg::PairAccept { .. }
-            | Msg::PairOffer { .. }
-            | Msg::PairRefuse { .. }
-            | Msg::CoordClaim { .. }
-            | Msg::CoordRedeem { .. }
-            | Msg::CoordAdmitted { .. }
-            | Msg::CoordInviteCreate
-            | Msg::CoordInviteRevoke { .. }
-            | Msg::CoordInviteList
-            | Msg::CoordInvites { .. }
-            | Msg::CoordYtmSignIn { .. }
-            | Msg::CoordYtmQuery
-            | Msg::CoordYtmStatus { .. }
             | Msg::Op { .. }
             | Msg::SyncRequest
             | Msg::LeaseHeartbeat { .. }
@@ -3771,10 +3541,6 @@ impl Engine {
         }
         self.upstream_ready = true;
         self.last_error = None;
-        if remote {
-            // Invites we hold: joins reaching this room come to us.
-            self.send_pair_offers();
-        }
         if via_coordinator {
             // Only the coordinator itself clears its failure count: a LAN
             // welcome must not make the next election try it again at once
@@ -5611,47 +5377,26 @@ mod tests {
         }
     }
 
-    /// Devices of the test identity (whose id is "scope").
-    const MEMBERS: &[&str] = &[
-        "a", "b", "c", "m", "owner", "honest", "q", "r", "s", "y", "z",
-    ];
-
     fn test_key() -> crate::connect::wire::AnalysisKey {
         crate::connect::wire::AnalysisKey::navidrome("https://nd", "t1", None, None)
     }
 
-    fn coordinator_secret() -> crate::identity::crypto::DeviceSecret {
-        crate::identity::crypto::DeviceSecret::from_seed(b"test-coordinator")
+    /// The test scope's LAN key.
+    pub(crate) fn lan_key() -> Psk {
+        Psk::test("scope-lan")
     }
 
-    /// `me`'s copy of the test identity: every [`MEMBERS`] device, and the
-    /// coordinator at `wss://c/` pinned.
-    pub(crate) fn test_identity(me: &str) -> crate::identity::Identity {
-        use crate::identity::{testing, CoordinatorPin, Identity};
-        // One root for every test: a new identity draws a new group key.
-        static ROOT: std::sync::OnceLock<Identity> = std::sync::OnceLock::new();
-        let root = ROOT.get_or_init(|| {
-            let (_, root_secret) = testing::device("root");
-            let mut root = Identity::create_with("scope", "root", "root", root_secret, 0.0);
-            for m in MEMBERS {
-                testing::pair(&mut root, m, 0.0);
-            }
-            root.set_coordinator(
-                Some(CoordinatorPin {
-                    url: "wss://c/".into(),
-                    keys: coordinator_secret().public(),
-                    owner: true,
-                }),
-                0.0,
-            );
-            root
-        });
-        let (_, secret) = testing::device(me);
-        Identity::joined(me, secret, root.sync()).expect("a member")
+    /// The test coordinator's key for the scope (from its join key).
+    pub(crate) fn coordinator_key() -> Psk {
+        Psk::test("scope-coordinator")
     }
 
-    fn shared_identity(me: &str) -> SharedIdentity {
-        Arc::new(parking_lot::Mutex::new(test_identity(me)))
+    pub(crate) fn test_auth() -> ConnectAuth {
+        ConnectAuth {
+            lan_psk: Some(lan_key()),
+            coordinator_psk: Some(coordinator_key()),
+            login: None,
+        }
     }
 
     /// The connect attempt the engine waits on (0, which it never hands out,
@@ -5680,23 +5425,21 @@ mod tests {
             // is off): it dropped it.
             return outs;
         };
-        let sig = auth::prove(
-            &coordinator_secret(),
+        let mac = auth::prove(
+            &coordinator_key(),
             Role::Leader,
             "scope",
             &nonce,
-            crate::identity::COORDINATOR_ID,
-            &[],
+            auth::COORDINATOR_ID,
         );
         lan_in(
             e,
             Input::WireIn {
                 peer: peer.into(),
                 msg: WireMessage::new(Msg::Proof {
-                    device_id: crate::identity::COORDINATOR_ID.into(),
-                    sig,
-                    heads: vec![],
-                    sync: None,
+                    device_id: auth::COORDINATOR_ID.into(),
+                    mac: Some(mac),
+                    credential: None,
                     eph: None,
                 }),
             },
@@ -5707,22 +5450,19 @@ mod tests {
                 peer: peer.into(),
                 msg: WireMessage::new(Msg::Challenge {
                     nonce: auth::new_nonce(),
-                    identity: None,
-                    heads: vec![],
+                    scope: None,
                     eph: None,
                 }),
             },
         )
     }
 
-    /// A joiner's proof for our room's challenge `nonce`, as member `id`.
+    /// A joiner's proof for our room's challenge `nonce`, as device `id`.
     fn member_proof(id: &str, nonce: &str) -> WireMessage {
-        let me = test_identity(id);
         WireMessage::new(Msg::Proof {
             device_id: id.into(),
-            sig: auth::prove(me.secret(), Role::Joiner, "scope", nonce, id, &me.heads()),
-            heads: me.heads(),
-            sync: None,
+            mac: Some(auth::prove(&lan_key(), Role::Joiner, "scope", nonce, id)),
+            credential: None,
             eph: None,
         })
     }
@@ -5731,7 +5471,7 @@ mod tests {
         let clock = Arc::new(TestClock(AtomicU64::new(10_000)));
         let mut cfg = EngineConfig::new(dev(id), "scope");
         cfg.lan_enabled = false;
-        cfg.identity = Some(shared_identity(id));
+        cfg.auth = test_auth();
         let doc = crate::session::new_document("scope", format!("sid-{id}"), 0.0);
         let e = Engine::new(cfg, clock.clone(), RealReducer::shared(), doc, None);
         (e, clock)
@@ -5771,10 +5511,9 @@ mod tests {
             } => (nonce.clone(), k.clone()),
             other => panic!("expected a challenge with a channel key, got {other:?}"),
         };
-        let l = test_identity(leader);
         let ours = Ephemeral::new();
-        let sig = auth::prove(
-            l.secret(),
+        let mac = auth::prove(
+            &lan_key(),
             Role::Leader,
             "scope",
             &auth::bind_nonce(
@@ -5782,7 +5521,6 @@ mod tests {
                 &channel::leader_binding(&joiner_eph, &ours.public, &nonce, leader),
             ),
             leader,
-            &l.heads(),
         );
         let outs = lan_in(
             e,
@@ -5790,9 +5528,8 @@ mod tests {
                 peer: peer.into(),
                 msg: WireMessage::new(Msg::Proof {
                     device_id: leader.into(),
-                    sig,
-                    heads: l.heads(),
-                    sync: None,
+                    mac: Some(mac),
+                    credential: None,
                     eph: Some(ours.public.clone()),
                 }),
             },
@@ -5814,27 +5551,20 @@ mod tests {
             peer: peer.into(),
             msg: WireMessage::new(Msg::Challenge {
                 nonce: leader_nonce.clone(),
-                identity: None,
-                heads: vec![],
+                scope: None,
                 eph: None,
             }),
         });
         // Its proof binds the transcript; everything after it is sealed.
         let w = wire_outs(&outs);
         match &w[0].1 {
-            Msg::Proof {
-                device_id,
-                sig,
-                heads,
-                ..
-            } => assert!(auth::verify_member(
-                &l.member_state(),
+            Msg::Proof { device_id, mac, .. } => assert!(auth::verify(
+                &lan_key(),
                 Role::Joiner,
                 "scope",
                 &auth::bind_nonce(&leader_nonce, &t),
                 device_id,
-                heads,
-                sig,
+                mac.as_deref().unwrap(),
             )),
             other => panic!("expected a proof, got {other:?}"),
         }
@@ -8872,16 +8602,21 @@ mod tests {
             Msg::Challenge { nonce, .. } => nonce.clone(),
             other => panic!("{other:?}"),
         };
-        let wrong = crate::identity::crypto::DeviceSecret::from_seed(b"rogue2");
+        let wrong = Psk::test("rogue2");
         let outs = lan_in(
             &mut e,
             Input::WireIn {
                 peer: "up2".into(),
                 msg: WireMessage::new(Msg::Proof {
                     device_id: "rogue2".into(),
-                    sig: auth::prove(&wrong, Role::Leader, "scope", &nonce2, "rogue2", &[]),
-                    heads: vec![],
-                    sync: None,
+                    mac: Some(auth::prove(
+                        &wrong,
+                        Role::Leader,
+                        "scope",
+                        &nonce2,
+                        "rogue2",
+                    )),
+                    credential: None,
                     eph: None,
                 }),
             },
@@ -8892,8 +8627,8 @@ mod tests {
         assert!(e.lan_blocklist.contains_key("rogue2"));
         assert_eq!(e.remote.as_ref().unwrap().leader.as_deref(), Some("honest"));
         let _ = nonce;
-        // a proof for the right key but another identity (a relayed honest
-        // device's) is no better: it must name the leader we elected
+        // a proof with the right key but another device's id (a relayed
+        // honest device's) is no better: it must name the leader we elected
         e.handle(Input::PeerLost {
             device_id: "rogue2".into(),
         });
@@ -8914,16 +8649,14 @@ mod tests {
                 peer: "up3".into(),
                 msg: WireMessage::new(Msg::Proof {
                     device_id: "honest".into(),
-                    sig: auth::prove(
-                        test_identity("honest").secret(),
+                    mac: Some(auth::prove(
+                        &lan_key(),
                         Role::Leader,
                         "scope",
                         &nonce3,
                         "honest",
-                        &test_identity("honest").heads(),
-                    ),
-                    heads: test_identity("honest").heads(),
-                    sync: None,
+                    )),
+                    credential: None,
                     eph: None,
                 }),
             },
@@ -9006,7 +8739,7 @@ mod tests {
     }
 
     #[test]
-    fn without_an_identity_the_lan_is_closed() {
+    fn without_a_lan_key_the_lan_is_closed() {
         let clock = Arc::new(TestClock(AtomicU64::new(10_000)));
         let cfg = EngineConfig::new(dev("m"), "scope");
         let doc = crate::session::new_document("scope", "sid-m".into(), 0.0);
@@ -9024,8 +8757,7 @@ mod tests {
                 peer: "in1".into(),
                 msg: WireMessage::new(Msg::Challenge {
                     nonce: auth::new_nonce(),
-                    identity: Some("scope".into()),
-                    heads: vec![],
+                    scope: Some("scope".into()),
                     eph: None,
                 }),
             },
@@ -9278,8 +9010,7 @@ mod tests {
                 peer: peer.into(),
                 msg: WireMessage::new(Msg::Challenge {
                     nonce: nonce.clone(),
-                    identity: Some("scope".into()),
-                    heads: vec![],
+                    scope: Some("scope".into()),
                     eph: Some(ours.public.clone()),
                 }),
             },
@@ -9289,13 +9020,12 @@ mod tests {
         let leader_eph = match &w[0].1 {
             Msg::Proof {
                 device_id,
-                sig,
-                heads,
+                mac,
                 eph: Some(k),
                 ..
             } => {
-                assert!(auth::verify_member(
-                    &test_identity(&leader).member_state(),
+                assert!(auth::verify(
+                    &lan_key(),
                     Role::Leader,
                     "scope",
                     &auth::bind_nonce(
@@ -9303,8 +9033,7 @@ mod tests {
                         &channel::leader_binding(&ours.public, k, &nonce, &leader)
                     ),
                     device_id,
-                    heads,
-                    sig,
+                    mac.as_deref().unwrap(),
                 ));
                 k.clone()
             }
@@ -9354,8 +9083,7 @@ mod tests {
             peer: "in0".into(),
             msg: WireMessage::new(Msg::Challenge {
                 nonce: auth::new_nonce(),
-                identity: Some("scope".into()),
-                heads: vec![],
+                scope: Some("scope".into()),
                 eph: None,
             }),
         });
@@ -9437,13 +9165,12 @@ mod tests {
                 } => (nonce.clone(), k.clone()),
                 other => panic!("{other:?}"),
             };
-            let l = test_identity("z");
             let relay = Ephemeral::new();
             let leader = Ephemeral::new();
             // The leader signs what it saw: the relay's key in place of ours.
             let seen = if swap { relay.public.clone() } else { ej };
-            let sig = auth::prove(
-                l.secret(),
+            let mac = auth::prove(
+                &lan_key(),
                 Role::Leader,
                 "scope",
                 &auth::bind_nonce(
@@ -9451,15 +9178,13 @@ mod tests {
                     &channel::leader_binding(&seen, &leader.public, &nonce, "z"),
                 ),
                 "z",
-                &l.heads(),
             );
             let outs = e.handle(Input::WireIn {
                 peer: "up".into(),
                 msg: WireMessage::new(Msg::Proof {
                     device_id: "z".into(),
-                    sig,
-                    heads: l.heads(),
-                    sync: None,
+                    mac: Some(mac),
+                    credential: None,
                     eph: if swap {
                         Some(leader.public.clone())
                     } else {
@@ -10507,7 +10232,7 @@ mod tests {
         let clock = Arc::new(TestClock(AtomicU64::new(10_000)));
         let mut cfg = EngineConfig::new(dev("a"), "scope");
         cfg.lan_enabled = false;
-        cfg.identity = Some(shared_identity("a"));
+        cfg.auth = test_auth();
         cfg.slow_sync = true;
         let doc = crate::session::new_document("scope", "sid-a".into(), 0.0);
         let mut e = Engine::new(cfg, clock.clone(), RealReducer::shared(), doc, None);
@@ -10661,5 +10386,169 @@ mod tests {
         let late: Vec<_> = wakes.iter().filter(|(t, ..)| *t >= 20_000).collect();
         assert!(late.len() >= 8, "{wakes:?}");
         assert!(late.iter().all(|(_, hb, ping)| *hb && *ping), "{wakes:?}");
+    }
+
+    /// Connect `e` to the coordinator at `wss://c/` and hand it the
+    /// coordinator's proof (`mac`) and challenge; the engine's answer.
+    fn answer_coordinator(e: &mut Engine, mac: Option<String>) -> Vec<Output> {
+        let outs = e.handle(Input::SetCoordinatorUrl(Some("wss://c/".into())));
+        assert!(
+            outs.iter().any(|o| matches!(o, Output::Connect { .. })),
+            "dials the coordinator: {outs:?}"
+        );
+        let outs = e.handle(Input::Connected {
+            attempt_id: in_flight(e),
+            peer: "up".into(),
+            url: "wss://c/".into(),
+        });
+        let nonce = wire_outs(&outs)
+            .into_iter()
+            .find_map(|(_, m)| match m {
+                Msg::Challenge { nonce, scope, .. } => {
+                    assert_eq!(scope.as_deref(), Some("scope"));
+                    Some(nonce)
+                }
+                _ => None,
+            })
+            .expect("a challenge first");
+        let mac = mac.map(|m| {
+            if m.is_empty() {
+                auth::prove(
+                    &coordinator_key(),
+                    Role::Leader,
+                    "scope",
+                    &nonce,
+                    auth::COORDINATOR_ID,
+                )
+            } else {
+                m
+            }
+        });
+        e.handle(Input::WireIn {
+            peer: "up".into(),
+            msg: WireMessage::new(Msg::Proof {
+                device_id: auth::COORDINATOR_ID.into(),
+                mac,
+                credential: None,
+                eph: None,
+            }),
+        });
+        e.handle(Input::WireIn {
+            peer: "up".into(),
+            msg: WireMessage::new(Msg::Challenge {
+                nonce: auth::new_nonce(),
+                scope: None,
+                eph: None,
+            }),
+        })
+    }
+
+    fn login() -> CoordinatorLogin {
+        CoordinatorLogin {
+            username: "ann".into(),
+            password: crate::api::Secret("pw".into()),
+        }
+    }
+
+    #[test]
+    fn with_only_a_login_the_coordinator_gets_a_credential() {
+        let (mut e, _) = engine("a");
+        e.cfg.auth = ConnectAuth {
+            lan_psk: None,
+            coordinator_psk: None,
+            login: Some(login()),
+        };
+        // It can't check the coordinator's proof without the key: TLS vouches.
+        let outs = answer_coordinator(&mut e, None);
+        let w = wire_outs(&outs);
+        let Some(Msg::Proof {
+            device_id,
+            mac: None,
+            credential: Some(c),
+            ..
+        }) = w.first().map(|(_, m)| m)
+        else {
+            panic!("a credential: {w:?}")
+        };
+        assert_eq!(device_id, "a");
+        assert_eq!(c.username, "ann");
+        assert_eq!(c.token, crate::subsonic::auth::token("pw", &c.salt));
+        assert!(matches!(w.get(1).map(|(_, m)| m), Some(Msg::Hello { .. })));
+        assert!(!e.connection_state().join_key);
+    }
+
+    #[test]
+    fn with_a_join_key_the_coordinator_must_prove_it_too() {
+        // The right key: a MAC, never the login.
+        let (mut e, _) = engine("a");
+        e.cfg.auth.login = Some(login());
+        let outs = answer_coordinator(&mut e, Some(String::new()));
+        let w = wire_outs(&outs);
+        assert!(
+            matches!(
+                w.first().map(|(_, m)| m),
+                Some(Msg::Proof {
+                    mac: Some(_),
+                    credential: None,
+                    ..
+                })
+            ),
+            "{w:?}"
+        );
+        assert!(e.connection_state().join_key);
+        // A coordinator without our key (or that sends no proof): we stop.
+        for mac in [
+            Some(auth::prove(
+                &Psk::test("other"),
+                Role::Leader,
+                "scope",
+                &auth::new_nonce(),
+                auth::COORDINATOR_ID,
+            )),
+            None,
+        ] {
+            let (mut e, _) = engine("a");
+            let outs = answer_coordinator(&mut e, mac);
+            assert!(
+                !wire_outs(&outs)
+                    .iter()
+                    .any(|(_, m)| matches!(m, Msg::Proof { .. } | Msg::Hello { .. })),
+                "{outs:?}"
+            );
+            assert!(e.connection_state().error.is_some());
+        }
+    }
+
+    #[test]
+    fn without_a_key_or_login_the_coordinator_is_never_dialled() {
+        let (mut e, _) = engine("a");
+        e.cfg.auth = ConnectAuth::default();
+        let outs = e.handle(Input::SetCoordinatorUrl(Some("wss://c/".into())));
+        assert!(!outs.iter().any(|o| matches!(o, Output::Connect { .. })));
+        // A join key arriving later dials it.
+        let outs = e.handle(Input::SetAuth(ConnectAuth {
+            coordinator_psk: Some(coordinator_key()),
+            ..ConnectAuth::default()
+        }));
+        assert!(
+            outs.iter().any(|o| matches!(o, Output::Connect { .. })),
+            "{outs:?}"
+        );
+    }
+
+    /// A new LAN key closes the room to everyone who proved the old one.
+    #[test]
+    fn a_new_lan_key_drops_the_peers_that_proved_the_old_one() {
+        let (mut e, _) = engine("m");
+        admit_inbound(&mut e, "in1", "q");
+        assert!(e.inbound.contains(&"in1".to_string()));
+        let outs = e.handle(Input::SetAuth(ConnectAuth {
+            lan_psk: Some(Psk::test("new")),
+            ..test_auth()
+        }));
+        assert!(outs
+            .iter()
+            .any(|o| matches!(o, Output::Disconnect { peer } if peer == "in1")));
+        assert!(e.inbound.is_empty());
     }
 }

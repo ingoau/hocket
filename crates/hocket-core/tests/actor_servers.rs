@@ -167,9 +167,9 @@ async fn add_server_with_wrong_password_adds_nothing() {
         QueryResult::SnapshotResult(s) => s,
         other => panic!("{other:?}"),
     };
-    // The session is the identity's (open from the start), never the refused account's.
+    // The session is the signed-out one (open from the start), never the refused account's.
     assert!(snap.account.is_none());
-    assert_eq!(snap.session.map(|d| d.scope), Some(snap.identity.id));
+    assert_eq!(snap.session.map(|d| d.scope), Some("local".to_string()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1,41 +1,66 @@
-//! Room authentication: a mutual device-signature handshake over nonces.
+//! Room authentication: a mutual HMAC challenge/response over nonces, keyed
+//! by the room's pre-shared key (PSK).
 //!
-//! Every device in an identity has an ed25519 key on the identity's member
-//! list ([`crate::identity`]). A room (a LAN leader, or the hosted
-//! coordinator with its own key, pinned when it was claimed) and a joiner
-//! each sign the other's nonce, together with the identity, their own
-//! device id and the digest of their member-list heads:
+//! A room's scope is its account ([`crate::connect::wire::scope_key`] for a
+//! Navidrome login, `ytm|<channelId>` or `ytm|anon` for YouTube Music), and
+//! every device of that account derives the same PSK for it:
+//!
+//! - a Navidrome login stretches its password ([`derive_lan_key`]);
+//! - a device holding a coordinator's join key derives it from that key
+//!   ([`join_psk`]). The hosted coordinator holds its own join key, so it
+//!   proves itself to (and admits) key holders the same way.
 //!
 //! ```text
 //!   joiner                                         leader (room)
-//!     │── Challenge{Nj, identity, heads} ──────────────▶│
-//!     │◀─ Proof{leader, sig(leader, Nj), heads, ops} ───│  ops: what our heads lack
+//!     │── Challenge{Nj, scope, eph?} ─────────────────▶│
+//!     │◀─ Proof{leader, mac(leader, Nj), eph?} ────────│
 //!     │◀─ Challenge{Nr} ────────────────────────────────│
-//!     │   merge ops, then verify: only then             │
-//!     │── Proof{joiner, sig(joiner, Nr), heads, ops} ──▶│  merge, verify membership
-//!     │── Hello ───────────────────────────────────────▶│  admit
+//!     │   verify: only then                             │
+//!     │── Proof{joiner, mac(joiner, Nr) | credential} ─▶│  verify, then admit
+//!     │── Hello ───────────────────────────────────────▶│
 //!     │◀─ Welcome ──────────────────────────────────────│
 //! ```
 //!
-//! The joiner sends nothing but a nonce and its heads until the leader has
-//! proved it is a current member (or the pinned coordinator). Each side
-//! merges the ops the other sent before checking, so a peer with an older
-//! list catches up before it admits or follows anyone; the list is a
-//! grow-only union, so an old or replayed list never undoes a removal.
-//! Roles are bound into the signature so a proof can never be reflected.
+//! The joiner sends nothing but a nonce until the leader has proved it
+//! knows the PSK, so a rogue listener on the LAN learns nothing. A rogue
+//! joiner gets one MAC sample from an honest leader; the Navidrome PSK is
+//! stretched so that sample is not a cheap offline password oracle. Roles
+//! and the scope are bound into every MAC, so a proof can never be
+//! reflected or replayed into another room.
 //!
 //! On the LAN (plain `ws://`) both sides also send an ephemeral X25519 key
-//! and sign the transcript with it ([`bind_nonce`]), and every frame after
-//! the handshake is sealed with keys from that exchange
-//! ([`crate::connect::channel`]), so a relay in the middle can neither read
-//! nor inject. The coordinator is reached over TLS and pinned by key.
+//! bound into the MACs ([`bind_nonce`]), and every frame after the handshake
+//! is sealed with keys from that exchange ([`crate::connect::channel`]), so
+//! a relay in the middle can neither read nor inject.
+//!
+//! The hosted coordinator is reached over TLS. A Navidrome device without
+//! the join key answers the coordinator's challenge with its Subsonic
+//! token and salt ([`crate::connect::wire::Credential`], never the
+//! password) instead of a MAC; the coordinator checks it with one `ping` to
+//! the server it was started with (`--navidrome-url`). That device cannot
+//! check the coordinator's proof, and relies on TLS.
 
-use crate::identity::{self, log::MemberState};
+use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+
+use crate::connect::crypto::{self, Canon};
+
+type HmacSha256 = Hmac<Sha256>;
 
 /// Nonce length in bytes.
 pub const NONCE_LEN: usize = 32;
+/// PBKDF2 rounds for the Navidrome PSK. A few milliseconds once per
+/// session open; makes a captured MAC sample an expensive password oracle.
+pub const KEY_ROUNDS: u32 = 20_000;
+/// Key derivation label for the Navidrome PSK; bump when it changes.
+const LAN_KEY_LABEL: &str = "hocket-lan-v2";
+/// HKDF info label for a join key's PSK.
+const JOIN_KEY_LABEL: &str = "hocket-join-v1";
+/// The device id the hosted coordinator proves itself as.
+pub const COORDINATOR_ID: &str = "coordinator";
 
-/// Who is proving: bound into every signature so proofs cannot be reflected.
+/// Who is proving: bound into every MAC so proofs cannot be reflected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     /// The side that connected inbound and wants to be admitted.
@@ -53,137 +78,132 @@ impl Role {
     }
 }
 
-/// The digest a proof signs for a list of heads.
-pub fn heads_digest(heads: &[String]) -> String {
-    let mut c = identity::crypto::Canon::new("hocket-heads");
-    c.list(heads);
-    identity::crypto::sha256_hex(c.finish())
+/// A room's pre-shared key. Never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Psk(pub [u8; 32]);
+
+impl std::fmt::Debug for Psk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Psk(<redacted>)")
+    }
 }
 
-/// The nonce a proof signs when it also binds a LAN channel transcript
+impl Psk {
+    /// A key straight from a label: tests and the simulation, never the app.
+    pub fn test(label: &str) -> Psk {
+        Psk(crypto::sha256(label.as_bytes()))
+    }
+}
+
+/// A coordinator's join key: 32 random bytes, 64 lowercase hex characters
+/// in a join link. Never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct JoinKey(pub [u8; 32]);
+
+impl std::fmt::Debug for JoinKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JoinKey(<redacted>)")
+    }
+}
+
+impl JoinKey {
+    pub fn generate() -> JoinKey {
+        JoinKey(crypto::random32())
+    }
+
+    /// Parse the hex form (surrounding blanks ignored, either case).
+    pub fn parse(s: &str) -> Option<JoinKey> {
+        let s = s.trim().to_ascii_lowercase();
+        (s.len() == 64)
+            .then(|| crypto::decode32(&s))
+            .flatten()
+            .map(JoinKey)
+    }
+
+    /// The hex form, for the join link and the key file.
+    pub fn to_hex(&self) -> String {
+        hex::encode(self.0)
+    }
+}
+
+/// The Navidrome PSK for a scope: PBKDF2-HMAC-SHA256 of the account
+/// password, salted with a label and the scope.
+pub fn derive_lan_key(scope: &str, password: &str) -> Psk {
+    let mut salt = Vec::with_capacity(LAN_KEY_LABEL.len() + 1 + scope.len());
+    salt.extend_from_slice(LAN_KEY_LABEL.as_bytes());
+    salt.push(b'|');
+    salt.extend_from_slice(scope.as_bytes());
+    Psk(pbkdf2_sha256(password.as_bytes(), &salt, KEY_ROUNDS))
+}
+
+/// A join key's PSK for a scope: `HKDF-SHA256(joinKey, info = label || scope)`.
+pub fn join_psk(key: &JoinKey, scope: &str) -> Psk {
+    let hk = Hkdf::<Sha256>::new(None, &key.0);
+    let mut info = Vec::with_capacity(JOIN_KEY_LABEL.len() + 1 + scope.len());
+    info.extend_from_slice(JOIN_KEY_LABEL.as_bytes());
+    info.push(b'|');
+    info.extend_from_slice(scope.as_bytes());
+    let mut out = [0u8; 32];
+    hk.expand(&info, &mut out)
+        .expect("32 bytes is a valid HKDF-SHA256 length");
+    Psk(out)
+}
+
+/// PBKDF2 with HMAC-SHA256, one 32-byte block.
+fn pbkdf2_sha256(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
+    let mut mac = HmacSha256::new_from_slice(password).expect("hmac accepts any key length");
+    mac.update(salt);
+    mac.update(&1u32.to_be_bytes());
+    let mut u: [u8; 32] = mac.finalize().into_bytes().into();
+    let mut out = u;
+    for _ in 1..rounds.max(1) {
+        let mut mac = HmacSha256::new_from_slice(password).expect("hmac accepts any key length");
+        mac.update(&u);
+        u = mac.finalize().into_bytes().into();
+        for (o, b) in out.iter_mut().zip(u.iter()) {
+            *o ^= b;
+        }
+    }
+    out
+}
+
+/// The nonce a proof MACs when it also binds a LAN channel transcript
 /// ([`crate::connect::channel`]): the nonce and the binding together.
 pub fn bind_nonce(nonce: &str, binding: &str) -> String {
     format!("{nonce}.{binding}")
 }
 
-/// Sign a proof: `secret` is the prover's device (or coordinator) key.
-pub fn prove(
-    secret: &identity::crypto::DeviceSecret,
-    role: Role,
-    identity_id: &str,
-    nonce: &str,
-    device_id: &str,
-    heads: &[String],
-) -> String {
-    secret.sign(&identity::proof_bytes(
-        role.tag(),
-        identity_id,
-        nonce,
-        device_id,
-        &heads_digest(heads),
-    ))
+fn proof_bytes(role: Role, scope: &str, nonce: &str, device_id: &str) -> Vec<u8> {
+    let mut c = Canon::new("hocket-room-proof-v1");
+    c.str(role.tag()).str(scope).str(nonce).str(device_id);
+    c.finish().to_vec()
 }
 
-/// Check a proof against a known signing key.
-pub fn verify_with_key(
-    sign_pk: &str,
-    role: Role,
-    identity_id: &str,
-    nonce: &str,
-    device_id: &str,
-    heads: &[String],
-    sig: &str,
-) -> bool {
-    identity::crypto::verify(
-        sign_pk,
-        &identity::proof_bytes(
-            role.tag(),
-            identity_id,
-            nonce,
-            device_id,
-            &heads_digest(heads),
-        ),
-        sig,
-    )
+/// A proof: `HMAC-SHA256(psk, role, scope, nonce, device id)`, hex.
+pub fn prove(psk: &Psk, role: Role, scope: &str, nonce: &str, device_id: &str) -> String {
+    crypto::hmac_hex(&psk.0, &proof_bytes(role, scope, nonce, device_id))
 }
 
-/// Check a member's proof: `device_id` must be a current member of
-/// `state`, and the proof signed with its key.
-pub fn verify_member(
-    state: &MemberState,
-    role: Role,
-    identity_id: &str,
-    nonce: &str,
-    device_id: &str,
-    heads: &[String],
-    sig: &str,
-) -> bool {
-    state
-        .sign_key(device_id)
-        .is_some_and(|k| verify_with_key(k, role, identity_id, nonce, device_id, heads, sig))
+/// Constant-time check of a proof against the nonce we issued.
+pub fn verify(psk: &Psk, role: Role, scope: &str, nonce: &str, device_id: &str, mac: &str) -> bool {
+    crypto::is_lower_hex(mac)
+        && crypto::hmac_verify(&psk.0, &proof_bytes(role, scope, nonce, device_id), mac)
 }
 
-/// Check a peer's proof against our member list, merging the ops it sent
-/// only when needed: when it is a member here and we know its heads, our
-/// list decides; otherwise its proof must first verify with a key it could
-/// have (its current one, or one an `Add` it sent names) before the ops are
-/// merged into a scratch copy, so a stranger can't make us do the merge.
-#[allow(clippy::too_many_arguments)]
-pub fn verify_member_with_sync(
-    log: &identity::log::MemberLog,
-    sync: Option<&identity::log::MemberLog>,
-    role: Role,
-    identity_id: &str,
-    nonce: &str,
-    device_id: &str,
-    heads: &[String],
-    sig: &str,
-) -> bool {
-    let state = log.compute_state();
-    if state.is_member(device_id) && log.knows(heads) {
-        return verify_member(&state, role, identity_id, nonce, device_id, heads, sig);
+/// A Subsonic credential for the coordinator's `ping` check: the token for
+/// a fresh salt, never the password.
+pub fn mint_credential(username: &str, password: &str) -> crate::connect::wire::Credential {
+    let salt = crypto::random_hex(8);
+    crate::connect::wire::Credential {
+        username: username.to_string(),
+        token: crate::subsonic::auth::token(password, &salt),
+        salt,
     }
-    let Some(sync) = sync.filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    let mut keys: Vec<String> = state
-        .sign_key(device_id)
-        .map(str::to_string)
-        .into_iter()
-        .collect();
-    for op in sync.ops() {
-        if let identity::log::OpBody::Add { device, .. } = &op.body {
-            if device.id == device_id && !keys.contains(&device.keys.sign) {
-                keys.push(device.keys.sign.clone());
-            }
-        }
-    }
-    if !keys
-        .iter()
-        .any(|k| verify_with_key(k, role, identity_id, nonce, device_id, heads, sig))
-    {
-        return false;
-    }
-    let mut scratch = log.clone();
-    let _ = scratch.merge(sync.ops());
-    scratch.knows(heads)
-        && verify_member(
-            scratch.state(),
-            role,
-            identity_id,
-            nonce,
-            device_id,
-            heads,
-            sig,
-        )
 }
 
 /// A fresh random nonce, hex encoded (what travels in `Msg::Challenge`).
 pub fn new_nonce() -> String {
-    use rand::RngCore;
-    let mut b = [0u8; NONCE_LEN];
-    rand::rng().fill_bytes(&mut b);
-    hex::encode(b)
+    crypto::random_hex(NONCE_LEN)
 }
 
 /// A well-formed nonce: exactly [`NONCE_LEN`] bytes of hex.
@@ -290,76 +310,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn proofs_bind_role_nonce_device_and_heads() {
-        let a = identity::Identity::create("a", "A", 1.0);
-        let heads = a.heads();
+    fn proofs_bind_role_scope_nonce_and_device() {
+        let k = Psk::test("k");
         let nonce = new_nonce();
         assert!(nonce_valid(&nonce));
-        let sig = prove(a.secret(), Role::Joiner, &a.id, &nonce, "a", &heads);
-        let st = a.member_state();
-        assert!(verify_member(
-            &st,
+        let mac = prove(&k, Role::Joiner, "s", &nonce, "a");
+        assert!(verify(&k, Role::Joiner, "s", &nonce, "a", &mac));
+        assert!(!verify(&k, Role::Leader, "s", &nonce, "a", &mac));
+        assert!(!verify(&k, Role::Joiner, "t", &nonce, "a", &mac));
+        assert!(!verify(&k, Role::Joiner, "s", &new_nonce(), "a", &mac));
+        assert!(!verify(&k, Role::Joiner, "s", &nonce, "b", &mac));
+        assert!(!verify(
+            &Psk::test("other"),
             Role::Joiner,
-            &a.id,
+            "s",
             &nonce,
             "a",
-            &heads,
-            &sig
+            &mac
         ));
-        assert!(!verify_member(
-            &st,
-            Role::Leader,
-            &a.id,
+        assert!(!verify(
+            &k,
+            Role::Joiner,
+            "s",
             &nonce,
             "a",
-            &heads,
-            &sig
+            &mac.to_uppercase()
         ));
-        assert!(!verify_member(
-            &st,
-            Role::Joiner,
-            &a.id,
-            &new_nonce(),
-            "a",
-            &heads,
-            &sig
-        ));
-        assert!(!verify_member(
-            &st,
-            Role::Joiner,
-            "other",
-            &nonce,
-            "a",
-            &heads,
-            &sig
-        ));
-        assert!(!verify_member(
-            &st,
-            Role::Joiner,
-            &a.id,
-            &nonce,
-            "b",
-            &heads,
-            &sig
-        ));
-        assert!(!verify_member(
-            &st,
-            Role::Joiner,
-            &a.id,
-            &nonce,
-            "a",
-            &[],
-            &sig
-        ));
-        assert!(!verify_member(
-            &st,
-            Role::Joiner,
-            &a.id,
-            &nonce,
-            "a",
-            &heads,
-            "zz"
-        ));
+        assert!(!verify(&k, Role::Joiner, "s", &nonce, "a", "zz"));
+    }
+
+    #[test]
+    fn keys_depend_on_the_scope_and_the_secret() {
+        let a = derive_lan_key("https://m|ann", "pw");
+        assert_eq!(a, derive_lan_key("https://m|ann", "pw"));
+        assert_ne!(a, derive_lan_key("https://m|bob", "pw"));
+        assert_ne!(a, derive_lan_key("https://m|ann", "pw2"));
+        let j = JoinKey::generate();
+        assert_eq!(join_psk(&j, "ytm|anon"), join_psk(&j, "ytm|anon"));
+        assert_ne!(join_psk(&j, "ytm|anon"), join_psk(&j, "ytm|UC1"));
+        assert_ne!(
+            join_psk(&j, "ytm|anon"),
+            join_psk(&JoinKey::generate(), "ytm|anon")
+        );
+        assert!(!format!("{a:?}{j:?}").contains(&j.to_hex()));
+    }
+
+    #[test]
+    fn join_keys_parse_from_hex_only() {
+        let j = JoinKey::generate();
+        assert_eq!(JoinKey::parse(&j.to_hex()), Some(j.clone()));
+        assert_eq!(
+            JoinKey::parse(&format!(" {} ", j.to_hex().to_uppercase())),
+            Some(j)
+        );
+        assert_eq!(JoinKey::parse("abc"), None);
+        assert_eq!(JoinKey::parse(&"g".repeat(64)), None);
+    }
+
+    #[test]
+    fn credentials_carry_a_token_not_the_password() {
+        let c = mint_credential("ann", "secret");
+        assert_eq!(c.token, crate::subsonic::auth::token("secret", &c.salt));
+        assert!(!format!("{c:?}").contains(&c.token));
+        assert_ne!(c.salt, mint_credential("ann", "secret").salt);
     }
 
     #[test]

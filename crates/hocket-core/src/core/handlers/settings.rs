@@ -131,7 +131,8 @@ impl Actor {
             keys::CONNECT_COORDINATOR_URL => {
                 let url = self.settings.get_string(key);
                 self.coordinator_url_changed(url.as_deref());
-                self.engine_input(Input::SetCoordinatorUrl(url));
+                self.engine_input(Input::SetCoordinatorUrl(url.clone()));
+                self.coordinator_url_changed_for_key(url.as_deref());
             }
             keys::DEVELOPER_MODE => {
                 crate::devlog::set_detailed(self.settings.get_bool(key));

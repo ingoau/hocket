@@ -1,0 +1,291 @@
+//! How this device proves itself to its account's rooms
+//! ([`crate::connect::auth`]): the session's scope comes from the account,
+//! the LAN key from the Navidrome password (or the join key for YouTube
+//! Music), and the hosted coordinator admits the device with its join key
+//! or, for Navidrome, a `ping` with its login.
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::*;
+use crate::connect::auth::{self, JoinKey, Psk};
+use crate::connect::engine::{ConnectAuth, CoordinatorLogin, Input};
+use crate::core::actor::Actor;
+use crate::db::Db;
+use crate::util::Clock;
+
+/// The session's scope while signed out: no room anywhere admits it.
+pub const LOCAL_SCOPE: &str = "local";
+/// Where the join key is kept (with the coordinator it belongs to). A
+/// device state key: it survives a logout.
+pub const JOIN_KEY_STATE: &str = "connect.joinKey";
+/// What the identity system kept (gone): read once to carry its
+/// coordinator over, then deleted.
+const OLD_IDENTITY_STATE: &str = "identity";
+
+/// The join key and the coordinator address it was given for.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredJoinKey {
+    pub url: String,
+    /// 64 hex characters.
+    pub key: String,
+}
+
+impl std::fmt::Debug for StoredJoinKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredJoinKey")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The room scope of an account: `scope_key(url, user)` for Navidrome,
+/// `ytm|<channelId>` (or `ytm|anon`) for YouTube Music.
+pub fn account_scope(info: &AccountInfo) -> String {
+    match info.kind {
+        AccountKind::Navidrome => crate::connect::wire::scope_key(&info.url, &info.username),
+        AccountKind::YoutubeMusic => {
+            let channel = info
+                .id
+                .strip_prefix("ytm:")
+                .unwrap_or(info.id.as_str())
+                .to_string();
+            format!("ytm|{channel}")
+        }
+    }
+}
+
+/// The coordinator address the identity system pinned, from its stored
+/// state, and the identity's id (what session state was keyed by).
+fn old_identity(db: &Db) -> Option<(String, Option<String>)> {
+    let raw = db.saved_state_get_raw(OLD_IDENTITY_STATE).ok().flatten()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let id = v.get("id")?.as_str()?.to_string();
+    let url = v
+        .pointer("/shared/coordinator/value/url")
+        .and_then(|u| u.as_str())
+        .map(str::to_string);
+    Some((id, url))
+}
+
+/// A device that kept its state under its identity: move session state
+/// keyed by the identity id (`session:<id>`, `stash:<id>`, …) to the
+/// account's scope, carry the pinned coordinator over into the coordinator
+/// URL setting (returned, when the setting is unset), and drop what the
+/// identity kept. Keys the scope already has are left alone.
+pub(crate) fn migrate_identity_state(
+    db: &Db,
+    scope: Option<&str>,
+    clock: &dyn Clock,
+) -> Option<String> {
+    let (id, url) = old_identity(db)?;
+    if let Some(scope) = scope.filter(|s| *s != id) {
+        let suffix = format!(":{id}");
+        let keys: Vec<String> = db
+            .saved_state_keys("")
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|k| k.ends_with(&suffix))
+            .collect();
+        for key in keys {
+            let new_key = format!("{}:{scope}", &key[..key.len() - suffix.len()]);
+            let Ok(Some(mut json)) = db.saved_state_get_raw(&key) else {
+                continue;
+            };
+            if key.starts_with("session:") {
+                // The document names its scope.
+                if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&json) {
+                    v["scope"] = serde_json::Value::String(scope.to_string());
+                    json = v.to_string();
+                }
+            }
+            if !matches!(db.saved_state_get_raw(&new_key), Ok(Some(_))) {
+                let _ = db.saved_state_set_raw(&new_key, &json, clock);
+            }
+            let _ = db.saved_state_delete(&key);
+        }
+        if let Err(e) = db.rescope_album_resumes(&id, scope) {
+            tracing::warn!(error = %e, "moving album resume points to the account");
+        }
+    }
+    let _ = db.saved_state_delete(OLD_IDENTITY_STATE);
+    url
+}
+
+impl Actor {
+    /// The scope the session belongs to: the account's, or [`LOCAL_SCOPE`].
+    pub(crate) fn session_scope(&self) -> String {
+        self.account
+            .as_ref()
+            .map(|a| account_scope(&a.info))
+            .unwrap_or_else(|| LOCAL_SCOPE.to_string())
+    }
+
+    /// The join key, when it is for the coordinator in use.
+    fn current_join_key(&self) -> Option<JoinKey> {
+        let stored = self.join_key.as_ref()?;
+        let url = self
+            .settings
+            .get_string(crate::settings::keys::CONNECT_COORDINATOR_URL)?;
+        (stored.url == url)
+            .then(|| JoinKey::parse(&stored.key))
+            .flatten()
+    }
+
+    /// The keys and login the engine proves itself with.
+    pub(crate) fn connect_auth(&mut self) -> ConnectAuth {
+        let Some(account) = &self.account else {
+            return ConnectAuth::default();
+        };
+        let scope = account_scope(&account.info);
+        let join = self.current_join_key().map(|k| auth::join_psk(&k, &scope));
+        match account.info.kind {
+            AccountKind::Navidrome => {
+                let Some(password) = account.password.clone() else {
+                    return ConnectAuth {
+                        lan_psk: None,
+                        coordinator_psk: join,
+                        login: None,
+                    };
+                };
+                let username = account.info.username.clone();
+                let lan_psk = self.lan_psk_for(&scope, password.expose());
+                ConnectAuth {
+                    lan_psk: Some(lan_psk),
+                    coordinator_psk: join,
+                    login: Some(CoordinatorLogin { username, password }),
+                }
+            }
+            // No password to share: the join key is the room's key on the
+            // LAN as well.
+            AccountKind::YoutubeMusic => ConnectAuth {
+                lan_psk: join.clone(),
+                coordinator_psk: join,
+                login: None,
+            },
+        }
+    }
+
+    /// [`auth::derive_lan_key`], once per scope and password.
+    fn lan_psk_for(&mut self, scope: &str, password: &str) -> Psk {
+        let pw = crate::connect::crypto::sha256(password.as_bytes());
+        if let Some((s, p, k)) = &self.lan_psk_cache {
+            if s == scope && *p == pw {
+                return k.clone();
+            }
+        }
+        let k = auth::derive_lan_key(scope, password);
+        self.lan_psk_cache = Some((scope.to_string(), pw, k.clone()));
+        k
+    }
+
+    /// The account, its password or the join key changed: the session
+    /// moves to the account's scope, and the engine gets the new keys.
+    pub(crate) fn connect_auth_changed(&mut self) {
+        self.rescope_session();
+        if self.engine.is_some() {
+            let auth = self.connect_auth();
+            self.engine_input(Input::SetAuth(auth));
+        }
+    }
+
+    /// The join key from the database (at start).
+    pub(crate) fn load_join_key(&mut self) {
+        self.join_key = self
+            .db
+            .saved_state_get::<StoredJoinKey>(JOIN_KEY_STATE)
+            .ok()
+            .flatten();
+    }
+
+    fn store_join_key(&mut self, key: Option<StoredJoinKey>) {
+        let result = match &key {
+            Some(k) => self
+                .db
+                .saved_state_set(JOIN_KEY_STATE, k, self.clock.as_ref()),
+            None => self.db.saved_state_delete(JOIN_KEY_STATE).map(|_| ()),
+        };
+        if let Err(e) = result {
+            self.error(ErrorKind::Storage, "save join key", Some(e.to_string()));
+        }
+        self.join_key = key;
+    }
+
+    /// `Command::SetCoordinatorJoin`: a join link's coordinator and key.
+    pub(crate) fn set_coordinator_join(&mut self, url: String, join_key: Option<Secret>) {
+        let url = url.trim().to_string();
+        let allow = self
+            .settings
+            .get_bool(crate::settings::keys::CONNECT_ALLOW_INSECURE_COORDINATOR);
+        if let Err(e) = auth::coordinator_url_check(&url, allow) {
+            self.toast(format!("That coordinator address can't be used: {e}"), None);
+            return;
+        }
+        let key = match join_key {
+            Some(k) => match JoinKey::parse(k.expose()) {
+                Some(k) => Some(StoredJoinKey {
+                    url: url.clone(),
+                    key: k.to_hex(),
+                }),
+                None => {
+                    self.toast("That join link's key isn't valid.".to_string(), None);
+                    return;
+                }
+            },
+            None => None,
+        };
+        // The key first: the address changing must not forget it.
+        self.store_join_key(key);
+        self.set_setting_value(
+            crate::settings::keys::CONNECT_COORDINATOR_URL,
+            serde_json::Value::String(url),
+        );
+        self.connect_auth_changed();
+        self.emit_connection_state();
+    }
+
+    /// The coordinator address changed: a key for another one goes.
+    pub(crate) fn coordinator_url_changed_for_key(&mut self, url: Option<&str>) {
+        if self
+            .join_key
+            .as_ref()
+            .is_some_and(|k| Some(k.url.as_str()) != url)
+        {
+            self.store_join_key(None);
+        }
+        self.connect_auth_changed();
+    }
+
+    fn emit_connection_state(&mut self) {
+        let state = self.connection_state();
+        self.emit(Event::ConnectionChanged { state });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scopes_come_from_the_account() {
+        let nd = AccountInfo {
+            kind: AccountKind::Navidrome,
+            url: "https://Music.example/".into(),
+            username: "ann".into(),
+            ..Default::default()
+        };
+        assert_eq!(account_scope(&nd), "https://music.example|ann");
+        let ytm = AccountInfo {
+            kind: AccountKind::YoutubeMusic,
+            id: "UCabc".into(),
+            ..Default::default()
+        };
+        assert_eq!(account_scope(&ytm), "ytm|UCabc");
+        let anon = AccountInfo {
+            kind: AccountKind::YoutubeMusic,
+            id: crate::ytm::ANON.into(),
+            ..Default::default()
+        };
+        assert_eq!(account_scope(&anon), "ytm|anon");
+    }
+}

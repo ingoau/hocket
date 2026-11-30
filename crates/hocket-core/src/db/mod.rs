@@ -97,7 +97,7 @@ pub const DEVICE_STATE_KEYS: &[&str] = &[
     "volume",
     "storage:traffic",
     "renderer_formats",
-    crate::identity::STORAGE_KEY,
+    crate::core::handlers::connect_auth::JOIN_KEY_STATE,
     crate::db::restore_v10::PENDING_KEY,
     crate::db::restore_v10::DONE_KEY,
     crate::db::restore_v10::RETRY_KEY,
@@ -460,6 +460,20 @@ impl Db {
     }
 
     // -- album_resumes --------------------------------------------------------
+
+    /// Move a scope's album resume records to another scope (a device's
+    /// state moving from its old identity to its account). Records the new
+    /// scope has already win.
+    pub fn rescope_album_resumes(&self, from: &str, to: &str) -> DbResult<()> {
+        self.with_conn(|c| {
+            c.execute(
+                "UPDATE OR IGNORE album_resumes SET scope = ?2 WHERE scope = ?1",
+                [from, to],
+            )?;
+            c.execute("DELETE FROM album_resumes WHERE scope = ?1", [from])?;
+            Ok(())
+        })
+    }
 
     /// A scope's album resume records (`crate::album_resume`), by album id. Rows that no
     /// longer parse are skipped.

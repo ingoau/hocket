@@ -65,10 +65,10 @@ impl Resolver for DbResolver<'_> {
 impl Actor {
     // -- session setup ----------------------------------------------------------
 
-    /// Open (or create) the session for this device's identity and build
-    /// the Connect engine around it.
+    /// Open (or create) the session for the account's scope and build the
+    /// Connect engine around it.
     pub(crate) fn open_session(&mut self) {
-        let scope = self.identity.lock().id.clone();
+        let scope = self.session_scope();
         let doc = match self.db.saved_state_get_raw(&format!("session:{scope}")) {
             Ok(Some(json)) => match crate::session::load(&json) {
                 Ok(d) if crate::session::validate(&d).is_ok() && d.scope == scope => d,
@@ -103,8 +103,8 @@ impl Actor {
             is_self: true,
         };
         let mut cfg = EngineConfig::new(device, scope.clone());
-        // Rooms admit members of this identity only (connect/mod.rs rule 7).
-        cfg.identity = Some(self.identity.clone());
+        // Rooms admit devices of this account only (connect/mod.rs rule 7).
+        cfg.auth = self.connect_auth();
         cfg.allow_insecure_coordinator = self
             .settings
             .get_bool(crate::settings::keys::CONNECT_ALLOW_INSECURE_COORDINATOR);
@@ -477,37 +477,6 @@ impl Actor {
             Output::StartListener => self.io_start_listener(),
             Output::StopListener => self.io_stop_listener(),
             Output::Advertise(a) => self.io_advertise(a),
-            Output::IdentityChanged => self.identity_changed_by_peer(),
-            Output::Paired { device_id, name } => self.on_paired(device_id, name),
-            Output::PairFailed { message } => self.emit(Event::PairingFailed { message }),
-            Output::CoordinatorInvites { invites, created } => {
-                self.emit(Event::CoordinatorInvites {
-                    invites: invites
-                        .into_iter()
-                        .map(|i| CoordinatorInviteInfo {
-                            code: i.code,
-                            created_at: i.created_at,
-                            expires_at: i.expires_at,
-                            redeemed: i.redeemed_by.is_some(),
-                        })
-                        .collect(),
-                    created,
-                })
-            }
-            Output::CoordinatorYtm {
-                enabled,
-                signed_in,
-                account,
-                error,
-            } => self.emit(Event::CoordinatorYtmStatus {
-                enabled,
-                signed_in,
-                account,
-                error,
-            }),
-            Output::CoordinatorUnreachable => self.emit(Event::CoordinatorFailed {
-                message: "Not connected to the coordinator right now.".into(),
-            }),
             Output::DocumentChanged {
                 document,
                 cause,

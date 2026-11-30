@@ -18,8 +18,8 @@
 //! - **settings**: the settings document (`saved_state("settings")`; the
 //!   `settings` table was never used, its rows are copied too), minus keys
 //!   the registry doesn't know, values that no longer validate and
-//!   `connect.coordinatorUrl` (a coordinator now admits paired identities
-//!   only; claiming or redeeming an invite sets it again). Synced settings are
+//!   `connect.coordinatorUrl` (set again from Settings or a join link).
+//!   Synced settings are
 //!   not signed: they ride the session, which broadcasts them on open.
 //! - **pins, pin_tracks, cache_entries, cache_signals, automix_records**:
 //!   unchanged columns and keys (`server_id` is the account id, the source of
@@ -37,15 +37,14 @@
 //!   totals, autoplay exclusions, lyric offsets.
 //! - **scope-keyed saved state** (the queue document, resume position,
 //!   stash, snoozes, album resume points, plays awaiting a scrobble verdict):
-//!   the session now belongs to the device's identity, which doesn't exist
-//!   until the actor starts. These are converted to track references here
-//!   and parked under [`PENDING_KEY`]; [`finish`] writes them under the
-//!   identity's scope once it exists, and deletes the parked row in the same
-//!   transaction.
+//!   the session belongs to the account's scope, which the actor knows once
+//!   it has loaded the account. These are converted to track references here
+//!   and parked under [`PENDING_KEY`]; [`finish`] writes them under that
+//!   scope, and deletes the parked row in the same transaction.
 //!
 //! Not restored: the mirror and metadata caches (they resync), sync cursors
 //! (the mirror is empty, so the next sync is a full one), the room's sync
-//! base (`connect:`; a new identity has a new room), jobs and problems.
+//! base (`connect:`; the room is a new one), jobs and problems.
 //!
 //! Every part is best effort: a part that fails is rolled back to its
 //! savepoint, logged and reported, and the rest carries on. When SQLite rolls
@@ -76,7 +75,7 @@ use crate::util::Clock;
 /// The only version restored: what released devices run.
 pub const FROM_VERSION: u32 = 10;
 
-/// `saved_state` key of the scope-keyed state waiting for the identity.
+/// `saved_state` key of the scope-keyed state waiting for the account's scope.
 pub const PENDING_KEY: &str = "restore:v10:pending";
 
 /// `saved_state` key recording that the restore ran (its report).
@@ -134,7 +133,7 @@ impl RestoreReport {
     }
 }
 
-/// Scope-keyed state parked until the identity exists ([`finish`]).
+/// Scope-keyed state parked until the account's scope is known ([`finish`]).
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Pending {
@@ -472,7 +471,7 @@ pub(super) fn first_backup(dir: &Path, db_path: &Path) -> Option<std::path::Path
         .map(|(_, p)| p)
 }
 
-/// Write the parked scope-keyed state under `scope` (this device's identity)
+/// Write the parked scope-keyed state under `scope` (the account's)
 /// and drop the parked row, in one transaction. Keys that already hold
 /// something are left alone. Returns how many documents were written; `0`
 /// when nothing was parked.

@@ -53,9 +53,13 @@ use crate::api::{
 /// 6 = the LAN channel: the handshake exchanges ephemeral X25519 keys bound
 /// into both proofs, and every LAN frame after it is [`Msg::Sealed`]
 /// ([`crate::connect::channel`]). Version 5 peers would talk in the clear.
-pub const PROTOCOL: u32 = 6;
+/// 7 = account rooms: rooms are keyed by the account again (no identities),
+/// and the handshake is a mutual HMAC over the nonces keyed by the room's
+/// pre-shared key ([`crate::connect::auth`]); a Navidrome device may answer
+/// the hosted coordinator with a [`Credential`] instead.
+pub const PROTOCOL: u32 = 7;
 /// Hard floor. The handshake refuses anything older.
-pub const PROTOCOL_MIN: u32 = 6;
+pub const PROTOCOL_MIN: u32 = 7;
 
 /// Extra fields preserved verbatim. Typeshare never sees it.
 pub type Extra = HashMap<String, Value>;
@@ -173,6 +177,44 @@ pub fn server_key(server_url: &str) -> String {
     format!("{}{path}", head.to_ascii_lowercase())
 }
 
+/// A Subsonic login for the hosted coordinator's `ping` check
+/// ([`crate::connect::auth::mint_credential`]): the token for one fresh
+/// salt, never the password. Only ever sent to the coordinator, over TLS.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Credential {
+    pub username: String,
+    /// `md5(password + salt)`, hex.
+    pub token: String,
+    pub salt: String,
+}
+
+/// Never prints the token or salt: this type travels inside `Msg`, which
+/// gets logged.
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credential")
+            .field("username", &self.username)
+            .field("token", &"<redacted>")
+            .field("salt", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Credential {
+    /// Query parameters for a Subsonic `ping` (`f=json` included).
+    pub fn ping_params(&self, client: &str) -> Vec<(String, String)> {
+        vec![
+            ("u".into(), self.username.clone()),
+            ("t".into(), self.token.clone()),
+            ("s".into(), self.salt.clone()),
+            ("c".into(), client.into()),
+            ("v".into(), "1.16.1".into()),
+            ("f".into(), "json".into()),
+        ]
+    }
+}
+
 /// Most track ids one [`Msg::AnalysisFetch`] may name; the coordinator drops
 /// the rest.
 pub const ANALYSIS_FETCH_MAX: usize = 64;
@@ -191,9 +233,6 @@ pub struct AnalysisKey {
     pub provider: String,
     pub fingerprint: String,
 }
-
-/// The envelope context a coordinator's YouTube Music session is sealed under.
-pub const COORD_YTM_CONTEXT: &[u8] = b"hocket-coordinator-ytm-v1";
 
 /// The longest provider or fingerprint the coordinator keeps.
 pub const ANALYSIS_KEY_MAX: usize = 512;
@@ -897,38 +936,31 @@ pub struct ReportGrant {
 #[serde(rename_all = "camelCase", tag = "type", content = "data")]
 pub enum Msg {
     // -- handshake ------------------------------------------------------
-    /// Either direction. "Prove you are a member of this identity": answer
-    /// with [`Msg::Proof`] over this nonce. The joiner sends one first (before
-    /// anything else, naming the identity and its member-list heads); the
-    /// room answers with its own proof and its own challenge. See
-    /// [`crate::connect::auth`].
+    /// Either direction. "Prove you know this room's key": answer with
+    /// [`Msg::Proof`] over this nonce. The joiner sends one first (before
+    /// anything else, naming the room's scope); the room answers with its
+    /// own proof and its own challenge. See [`crate::connect::auth`].
     Challenge {
         /// 32 random bytes, hex.
         nonce: String,
-        /// The identity the joiner wants (the first challenge only).
+        /// The room the joiner wants (the first challenge only).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        identity: Option<String>,
-        /// The sender's member-list heads, so the other side can send the
-        /// ops it lacks.
-        #[serde(default)]
-        heads: Vec<String>,
+        scope: Option<String>,
         /// A LAN joiner's ephemeral X25519 key (hex): the room answers with
         /// its own in its proof, and frames after the handshake are sealed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         eph: Option<String>,
     },
-    /// Either direction. `sig` is the device's ed25519 signature over
-    /// [`crate::identity::proof_bytes`] (role, identity, the other side's
-    /// nonce, its own device id and the digest of `heads`). `sync` carries
-    /// what the other side's heads showed it lacks; the receiver merges it
-    /// before checking the proof.
+    /// Either direction. `mac` is [`crate::connect::auth::prove`] over the
+    /// other side's nonce (role, scope, nonce, the prover's device id) with
+    /// the room's key. A joiner without the hosted coordinator's join key
+    /// sends `credential` instead (the coordinator only).
     Proof {
         device_id: DeviceId,
-        sig: String,
-        #[serde(default)]
-        heads: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        sync: Option<Box<crate::identity::IdentitySync>>,
+        mac: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<Credential>,
         /// A LAN room's ephemeral X25519 key (hex), answering the joiner's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         eph: Option<String>,
@@ -947,7 +979,7 @@ pub enum Msg {
         device: DeviceInfo,
         protocol_min: u32,
         protocol_max: u32,
-        /// The identity id.
+        /// The room's scope (the account, [`crate::connect::auth`]).
         scope: String,
         session_id: Option<SessionId>,
         session_revision: u32,
@@ -1341,111 +1373,9 @@ pub enum Msg {
         records: Vec<AnalysisEntry>,
     },
 
-    // -- identity -------------------------------------------------------
-    /// Either direction, members only. The identity's shared state (member
-    /// list, key grants, credential blob, records); the receiver merges it
-    /// and a room passes on what changed.
-    IdentitySync {
-        sync: Box<crate::identity::IdentitySync>,
-    },
-    /// → room (a new device's first frame), relayed to the member that
-    /// offered the invite with `relay` set to the new device's socket. See
-    /// [`crate::identity::pairing`].
-    PairJoin {
-        identity: String,
-        join: crate::identity::pairing::PairJoin,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        relay: Option<String>,
-    },
-    /// The inviter's answer: → room with `relay`, which hands it to that
-    /// socket and closes it; or straight to the new device on the LAN.
-    PairAccept {
-        accept: Box<crate::identity::pairing::PairAccept>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        relay: Option<String>,
-    },
-    /// → room, a member's refusal of a relayed join: the room passes it to
-    /// the new device as a `Refuse` and closes it.
-    PairRefuse {
-        relay: String,
-        message: String,
-    },
-    /// → room, members only: joins for this invite go to me until it
-    /// expires.
-    PairOffer {
-        invite_id: String,
-        expires_at: EpochMs,
-    },
-
-    // -- coordinator ownership -----------------------------------------
-    /// → hosted coordinator, a socket's first frame: claim it with the code
-    /// `hocket-coordinator pair` printed. The identity becomes its owner.
-    CoordClaim {
-        code: String,
-        sync: Box<crate::identity::IdentitySync>,
-    },
-    /// → hosted coordinator, a socket's first frame: join it with an invite
-    /// its owner made.
-    CoordRedeem {
-        code: String,
-        sync: Box<crate::identity::IdentitySync>,
-    },
-    /// → client. The claim or redemption worked: pin these keys.
-    CoordAdmitted {
-        keys: crate::identity::crypto::PublicKeys,
-        owner: bool,
-    },
-    /// → hosted coordinator, the owner identity's members only.
-    CoordInviteCreate,
-    CoordInviteRevoke {
-        code: String,
-    },
-    CoordInviteList,
-    /// → client. The owner's invites (after any of the three above).
-    CoordInvites {
-        invites: Vec<CoordInvite>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        created: Option<String>,
-    },
-    /// → hosted coordinator, the owner identity's members only: sign the
-    /// coordinator's own YouTube Music analysis in with a session of its
-    /// own (`envelope`: the `Cookie:` header, sealed to the coordinator's
-    /// key under [`COORD_YTM_CONTEXT`]), or out (`None`). Answered with
-    /// [`Msg::CoordYtmStatus`].
-    CoordYtmSignIn {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        envelope: Option<crate::identity::crypto::Envelope>,
-    },
-    /// → hosted coordinator, the owner identity's members only: answer with
-    /// [`Msg::CoordYtmStatus`].
-    CoordYtmQuery,
-    /// → client. The coordinator's YouTube Music analysis: `enabled` with
-    /// `--analysis-ytm`; signed in as `account`, or anonymous; `error` when
-    /// the last sign-in was refused.
-    CoordYtmStatus {
-        enabled: bool,
-        signed_in: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        account: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-
     /// Anything this build does not know. Ignored.
     #[serde(other)]
     Unknown,
-}
-
-/// An invite to a hosted coordinator, as its owner sees it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CoordInvite {
-    pub code: String,
-    pub created_at: EpochMs,
-    pub expires_at: EpochMs,
-    /// The identity that used it, once used.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub redeemed_by: Option<String>,
 }
 
 impl Msg {
@@ -1503,21 +1433,6 @@ impl Msg {
         "analysisFetch",
         "analysisRecords",
         "analysisUpload",
-        "identitySync",
-        "pairJoin",
-        "pairAccept",
-        "pairOffer",
-        "pairRefuse",
-        "coordClaim",
-        "coordRedeem",
-        "coordAdmitted",
-        "coordInviteCreate",
-        "coordInviteRevoke",
-        "coordInviteList",
-        "coordInvites",
-        "coordYtmSignIn",
-        "coordYtmQuery",
-        "coordYtmStatus",
         "unknown",
     ];
 
@@ -1580,21 +1495,6 @@ impl Msg {
             Msg::AnalysisFetch { .. } => "analysisFetch",
             Msg::AnalysisRecords { .. } => "analysisRecords",
             Msg::AnalysisUpload { .. } => "analysisUpload",
-            Msg::IdentitySync { .. } => "identitySync",
-            Msg::PairJoin { .. } => "pairJoin",
-            Msg::PairAccept { .. } => "pairAccept",
-            Msg::PairOffer { .. } => "pairOffer",
-            Msg::PairRefuse { .. } => "pairRefuse",
-            Msg::CoordClaim { .. } => "coordClaim",
-            Msg::CoordRedeem { .. } => "coordRedeem",
-            Msg::CoordAdmitted { .. } => "coordAdmitted",
-            Msg::CoordInviteCreate => "coordInviteCreate",
-            Msg::CoordInviteRevoke { .. } => "coordInviteRevoke",
-            Msg::CoordInviteList => "coordInviteList",
-            Msg::CoordInvites { .. } => "coordInvites",
-            Msg::CoordYtmSignIn { .. } => "coordYtmSignIn",
-            Msg::CoordYtmQuery => "coordYtmQuery",
-            Msg::CoordYtmStatus { .. } => "coordYtmStatus",
             Msg::Unknown => "unknown",
         }
     }

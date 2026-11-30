@@ -174,8 +174,6 @@ pub mod memory {
     #[derive(Default)]
     pub struct MemoryNet {
         hub: Mutex<Hub>,
-        identity: Mutex<Option<crate::identity::Identity>>,
-        isolated: Mutex<std::collections::HashSet<String>>,
     }
 
     impl MemoryNet {
@@ -218,43 +216,6 @@ pub mod memory {
                     let _ = cut.send(true);
                 }
             }
-        }
-
-        /// `device`'s copy of the identity every core on this network
-        /// shares (paired in as it first asks; earlier devices learn of it
-        /// in their handshakes, as real ones do).
-        pub fn identity_for(&self, device: &str) -> crate::identity::Identity {
-            if self.isolated.lock().contains(device) {
-                let (_, secret) = crate::identity::testing::device(device);
-                return crate::identity::Identity::create_with(
-                    &crate::identity::new_identity_id(),
-                    device,
-                    device,
-                    secret,
-                    0.0,
-                );
-            }
-            let mut root = self.identity.lock();
-            let root = root.get_or_insert_with(|| {
-                crate::identity::Identity::create_with(
-                    "0000000000000000000000000000beef",
-                    "net-root",
-                    "net-root",
-                    crate::identity::crypto::DeviceSecret::from_seed(b"net-root"),
-                    0.0,
-                )
-            });
-            if root.member_state().is_member(device) {
-                let (_, secret) = crate::identity::testing::device(device);
-                return crate::identity::Identity::joined(device, secret, root.sync())
-                    .expect("a member");
-            }
-            crate::identity::testing::pair(root, device, 0.0)
-        }
-
-        /// `device` starts with an identity of its own, not the network's.
-        pub fn isolate(&self, device: &str) {
-            self.isolated.lock().insert(device.to_string());
         }
 
         /// I/O for one device on this network.

@@ -1071,7 +1071,9 @@ pub struct SnoozeItem {
 pub struct SessionDocument {
     pub schema_version: u32,
     pub session_id: SessionId,
-    /// Navidrome identity the session is scoped to: `serverId:username`.
+    /// The account the session is scoped to (its room on the LAN and the
+    /// coordinator): `connect::wire::scope_key(url, user)` for Navidrome,
+    /// `ytm|<channelId>` or `ytm|anon` for YouTube Music, `local` signed out.
     pub scope: String,
     /// Monotonic; every op targets a revision and is rejected if stale.
     pub revision: u32,
@@ -1683,6 +1685,10 @@ pub struct ConnectionState {
     pub tier: ConnectionTier,
     pub connected: bool,
     pub coordinator_url: Option<String>,
+    /// This device holds a join key for `coordinatorUrl`
+    /// (`Command::SetCoordinatorJoin`).
+    #[serde(default)]
+    pub join_key: bool,
     /// Estimated offset of the session clock from local, ms.
     pub clock_offset_ms: f64,
     pub round_trip_ms: Option<f64>,
@@ -2909,56 +2915,6 @@ pub enum Command {
     /// Check the account's server again now.
     ProbeAccount,
 
-    // -- identity -----------------------------------------------------------
-    /// Make a pairing invite (QR / `hocket://pair` link, good for 10 minutes):
-    /// [`Event::PairingInvite`].
-    CreatePairingInvite,
-    /// Join the identity of the device that showed this invite link. This
-    /// device leaves its own identity (and session) behind:
-    /// [`Event::PairingFinished`] or [`Event::PairingFailed`].
-    PairWithInvite {
-        link: String,
-    },
-    /// Remove a device (or this one) from the identity. The others move to a
-    /// new group key and stop accepting it.
-    RemoveDevice {
-        device_id: DeviceId,
-    },
-    /// "Sync credentials": Navidrome passwords travel to every device,
-    /// sealed with the group key (the coordinator holds the key while on).
-    SetCredentialSync {
-        on: bool,
-    },
-    /// Start over with a new identity of this device alone.
-    ResetIdentity,
-    /// Claim a coordinator with the code `hocket-coordinator pair` printed
-    /// (`code` may be the whole `hocket://claim` link, then `url` may be
-    /// empty): [`Event::CoordinatorJoined`] or [`Event::CoordinatorFailed`].
-    ClaimCoordinator {
-        url: String,
-        code: String,
-    },
-    /// Join a coordinator with an invite its owner made.
-    RedeemCoordinatorInvite {
-        url: String,
-        code: String,
-    },
-    /// Owner only: [`Event::CoordinatorInvites`] with the new code.
-    CreateCoordinatorInvite,
-    RevokeCoordinatorInvite {
-        code: String,
-    },
-    ListCoordinatorInvites,
-    /// Owner only: sign the coordinator's YouTube Music analysis in with a
-    /// session of its own (`cookies`: a `Cookie:` header from a fresh
-    /// sign-in on this device, never this device's own session), or back to
-    /// anonymous (`None`). Sealed to the coordinator's key; answered with
-    /// [`Event::CoordinatorYtmStatus`].
-    SignCoordinatorInToYoutubeMusic {
-        cookies: Option<Secret>,
-    },
-    /// Owner only: ask for [`Event::CoordinatorYtmStatus`].
-    CoordinatorYtmStatus,
     /// `full` forces a reconcile that catches deletions.
     SyncLibrary {
         full: bool,
@@ -3431,8 +3387,18 @@ pub enum Command {
     RefreshOutputDevices,
 
     // -- connect ----------------------------------------------------------
+    /// The coordinator's address, entered by hand. A different address
+    /// forgets the join key (it belongs to the old coordinator).
     SetCoordinatorUrl {
         url: Option<String>,
+    },
+    /// A join link (`hocket://coordinator?url=…&key=…`, scanned or pasted;
+    /// the platform parses it): use this coordinator and its join key, which
+    /// admits this device to its own account's room there. `joinKey: None`
+    /// keeps the address and forgets the key.
+    SetCoordinatorJoin {
+        url: String,
+        join_key: Option<Secret>,
     },
     ConnectCoordinator,
     DisconnectCoordinator,
@@ -3547,7 +3513,6 @@ pub enum Query {
     Account,
     /// What logging out would lose (`QueryResult::SignOutPreview`).
     SignOutPreview,
-    Identity,
     /// The script a platform's YouTube Music JS host runs in its hidden
     /// page on https://www.youtube.com before answering
     /// [`Event::YtmJsRequest`]s (`QueryResult::Text`): it defines
@@ -3931,83 +3896,6 @@ pub struct Snapshot {
     pub network: Option<NetworkState>,
     pub battery_saver: BatterySaver,
     pub sync_progress: Option<SyncProgress>,
-    pub identity: IdentityInfo,
-}
-
-/// This device's Hocket identity: what sync is scoped to.
-#[typeshare]
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct IdentityInfo {
-    pub id: String,
-    pub device_id: DeviceId,
-    /// Current members, this device first.
-    pub devices: Vec<IdentityDevice>,
-    /// This device was removed from the identity: it syncs with nobody until
-    /// it is reset (`ResetIdentity`) or paired again.
-    pub removed: bool,
-    /// "Sync credentials" (off by default).
-    pub credential_sync: bool,
-    pub coordinator: Option<CoordinatorInfo>,
-}
-
-#[typeshare]
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct IdentityDevice {
-    pub id: DeviceId,
-    pub name: String,
-    pub is_self: bool,
-    /// When this device last synced with the identity, as far as any member
-    /// knows (coarse, about a minute).
-    pub last_synced: Option<EpochMs>,
-}
-
-/// The coordinator the identity claimed or was invited to.
-#[typeshare]
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CoordinatorInfo {
-    pub url: String,
-    /// This identity claimed it: it can invite other identities.
-    pub owner: bool,
-    /// It holds the group key (credential sync is on).
-    pub holds_key: bool,
-}
-
-/// An invite to the coordinator this identity owns.
-#[typeshare]
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CoordinatorInviteInfo {
-    pub code: String,
-    pub created_at: EpochMs,
-    pub expires_at: EpochMs,
-    /// Used by another identity already.
-    pub redeemed: bool,
-}
-
-/// An account a pairing invite named (no password).
-#[typeshare]
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct PairingAccount {
-    pub kind: AccountKind,
-    pub url: String,
-    pub username: String,
-    pub name: Option<String>,
-}
-
-/// A credential that arrived through credential sync: the platform keeps it
-/// in its credential store (the core already added the account).
-#[typeshare]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncedAccountCredential {
-    pub account_id: AccountId,
-    pub url: String,
-    pub username: String,
-    pub password: Secret,
 }
 
 #[typeshare]
@@ -4019,7 +3907,6 @@ pub enum QueryResult {
     HomeShelves(Vec<HomeShelf>),
     Account(Option<AccountInfo>),
     SignOutPreview(SignOutPreview),
-    Identity(IdentityInfo),
     Tracks(TrackPage),
     Count(u32),
     TrackDetail(Option<Track>),
@@ -4298,33 +4185,6 @@ pub enum Event {
     AccountChanged {
         account: Option<AccountInfo>,
     },
-    IdentityChanged {
-        identity: IdentityInfo,
-    },
-    /// A pairing invite to show as a QR code (or share as a link).
-    PairingInvite {
-        link: String,
-        expires_at: EpochMs,
-    },
-    /// A device joined through an invite of this device.
-    DevicePaired {
-        device_id: DeviceId,
-        name: String,
-    },
-    /// This device joined another device's identity (`PairWithInvite`).
-    /// `accounts` are the invite's account configs this device doesn't have
-    /// yet: with credential sync off they need a password.
-    PairingFinished {
-        accounts: Vec<PairingAccount>,
-    },
-    PairingFailed {
-        message: String,
-    },
-    /// Credentials that arrived through credential sync, for the platform's
-    /// credential store.
-    CredentialsSynced {
-        credentials: Vec<SyncedAccountCredential>,
-    },
     /// The core needs the platform's JS host (see `AccountSetup::YoutubeMusic`);
     /// answer with `Command::YtmJsAnswer` within 20 s.
     YtmJsRequest {
@@ -4336,27 +4196,6 @@ pub enum Event {
     /// reads keep working.
     YtmSignInExpired {
         account_id: AccountId,
-    },
-    /// `ClaimCoordinator` / `RedeemCoordinatorInvite` worked.
-    CoordinatorJoined {
-        url: String,
-        owner: bool,
-    },
-    CoordinatorFailed {
-        message: String,
-    },
-    /// The coordinator's YouTube Music analysis: on (`--analysis-ytm`),
-    /// signed in as `account` or anonymous; `error` when a sign-in was refused.
-    CoordinatorYtmStatus {
-        enabled: bool,
-        signed_in: bool,
-        account: Option<String>,
-        error: Option<String>,
-    },
-    CoordinatorInvites {
-        invites: Vec<CoordinatorInviteInfo>,
-        /// The code `CreateCoordinatorInvite` just made.
-        created: Option<String>,
     },
     SyncProgress {
         progress: SyncProgress,

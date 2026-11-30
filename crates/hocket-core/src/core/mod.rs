@@ -160,7 +160,6 @@ pub enum Internal {
     },
     Discovery(DiscoveryEvent),
     /// A pairing or coordinator exchange finished.
-    Exchange(crate::core::handlers::identity::ExchangeResult),
     /// The autoplay engine comes back from a fetch with its picks.
     Autoplay {
         engine: Box<AutoplayEngine>,
@@ -406,9 +405,6 @@ pub(crate) struct Deps {
     pub ytm_http: Option<Arc<dyn crate::ytm::http::YtmHttp>>,
     /// The session reducer Connect applies ops with (`None` = this build's).
     pub reducer: Option<crate::connect::ReducerHandle>,
-    /// The identity a device without one starts with (tests: cores on one
-    /// network share one; `None` = a new one).
-    pub identity: Option<crate::identity::Identity>,
 }
 
 impl Deps {
@@ -425,7 +421,6 @@ impl Deps {
             stream_upstream: None,
             ytm_http: None,
             reducer: None,
-            identity: None,
         }
     }
 }

@@ -8,11 +8,10 @@
 //!   resolved them, so the worker resolves every stream itself (the visionOS
 //!   client and the rest of the chain, as a device does) and never takes one
 //!   from a device: a request names only the video id.
-//! - **Anonymous by default.** The owner identity's devices can sign it in
-//!   with a session of its own (`Msg::CoordYtmSignIn`): the `Cookie:`
-//!   header arrives sealed to the coordinator's key (the Phase 2 envelope),
-//!   is checked against the account menu, and is kept in
-//!   `<data-dir>/ytm-session.json` (owner-only permissions).
+//! - **Anonymous by default.** A session of its own kept in
+//!   `<data-dir>/ytm-session.json` (owner-only permissions) signs it in
+//!   (devices could hand one over until the identity system went; Phase 4
+//!   reads one from a cookie file instead).
 //! - **Streams with the account.** Signed in, the worker resolves through
 //!   the TV app first, with the session (cookies, `SAPISIDHASH`), its
 //!   signature and `n` solved by yt-dlp's EJS in an embedded QuickJS
@@ -36,8 +35,7 @@ use tracing::{debug, info, warn};
 use hocket_core::api::{AnalysisProducer, SourceFingerprint};
 use hocket_core::automix::analysis::Analyser;
 use hocket_core::automix::record::compact;
-use hocket_core::connect::wire::{AnalysisKey, COORD_YTM_CONTEXT};
-use hocket_core::identity::crypto::{DeviceSecret, Envelope};
+use hocket_core::connect::wire::AnalysisKey;
 use hocket_core::provider::{Provider, StreamRequest};
 use hocket_core::util::Clock;
 use hocket_core::ytm::auth::Cookies;
@@ -132,9 +130,14 @@ pub struct Status {
 }
 
 pub struct YtmAnalysis {
+    // `http`, `js` and `dir` rebuild the provider when the session changes,
+    // which only tests do until Phase 4 reads a cookie file.
+    #[cfg_attr(not(test), allow(dead_code))]
     http: Arc<dyn YtmHttp>,
     clock: Arc<dyn Clock>,
+    #[cfg_attr(not(test), allow(dead_code))]
     js: Arc<dyn JsHost>,
+    #[cfg_attr(not(test), allow(dead_code))]
     dir: Option<PathBuf>,
     session: Mutex<Option<Session>>,
     provider: RwLock<Arc<YtmProvider>>,
@@ -251,39 +254,9 @@ impl YtmAnalysis {
         self.queue.lock().1.note(id, failure, now);
     }
 
-    /// Sign in with the session in `envelope` (sealed to `secret`'s key), or
-    /// out (`None`). The session is checked against the account menu first.
-    pub async fn sign_in(
-        &self,
-        secret: &DeviceSecret,
-        envelope: Option<&Envelope>,
-    ) -> Result<Status, String> {
-        let Some(envelope) = envelope else {
-            self.set_session(None)?;
-            info!("YouTube Music analysis signed out: anonymous");
-            return Ok(self.status());
-        };
-        let plain = secret
-            .open_envelope(COORD_YTM_CONTEXT, envelope)
-            .ok_or("the session wasn't sealed for this coordinator")?;
-        let header = String::from_utf8(plain).map_err(|_| "the session isn't text")?;
-        let cookies = Cookies::parse(&header).ok_or("that isn't a signed-in YouTube session")?;
-        let it = InnerTube::new(self.http.clone(), self.clock.clone(), Some(cookies));
-        let menu = it
-            .account_menu()
-            .await
-            .map_err(|e| format!("YouTube Music refused the session: {e}"))?;
-        let (channel, name) = hocket_core::ytm::parse::parse_account(&menu)
-            .ok_or("YouTube Music didn't name the account")?;
-        self.set_session(Some(Session {
-            cookies: header,
-            channel,
-            name: name.clone(),
-        }))?;
-        info!(account = %name, "YouTube Music analysis signed in");
-        Ok(self.status())
-    }
-
+    // Devices signed it in until the identity system went; Phase 4 reads
+    // a cookie file instead.
+    #[cfg(test)]
     fn set_session(&self, session: Option<Session>) -> Result<(), String> {
         if let Some(dir) = &self.dir {
             let path = dir.join(SESSION_FILE);
@@ -395,8 +368,9 @@ impl YtmAnalysis {
 }
 
 /// Write `bytes` readable by this user only.
+#[cfg(test)]
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    crate::identities::write_atomic(path, bytes)
+    crate::admission::write_atomic(path, bytes)
 }
 
 /// The worker on its own thread at a lowered priority, as the Navidrome one.

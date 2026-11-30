@@ -149,10 +149,6 @@ impl Core {
             stream_upstream: Some(upstream),
             ytm_http: opts.ytm_http,
             reducer: opts.reducer,
-            identity: opts
-                .net
-                .as_ref()
-                .map(|net| net.identity_for(&config.device_id)),
         };
         let handle = tokio::runtime::Handle::current();
         Core::with_runtime(config, handle, None, deps)

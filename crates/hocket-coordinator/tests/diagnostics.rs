@@ -1,13 +1,13 @@
 //! Developer diagnostics through the hosted coordinator: the room answers for
 //! itself and routes the request and the answers under each member's real
-//! identity; the coordinator adds its own section, with its whole log only
-//! for the devices of the identity that claimed it.
+//! id; the coordinator adds its own section, with its whole log only for the
+//! devices of a `--diagnostics-user` account.
 
 mod common;
 
 use futures::SinkExt;
 
-use common::{frame as send, invited, join, owner, pair, start, try_join, until, Ws};
+use common::{frame as send, join, keyed, start, try_join, until, Ws};
 use hocket_coordinator::Args;
 use hocket_core::connect::diagnostics::{COORDINATOR, ROOM};
 use hocket_core::connect::wire::Msg;
@@ -34,18 +34,17 @@ fn replies(got: &[Msg], source: &str) -> Vec<(u32, u32, String, Vec<String>)> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn room_and_coordinator_answer_and_devices_are_routed_under_their_identity() {
-    let (app, url, _stop) = start(Args::for_tests()).await;
-    let mut alice = owner(&app, &url, "a").await;
-    let mut alice_b = pair(&mut alice, "b");
-    let mut alice_old = pair(&mut alice, "old");
-    let mut alice_room = pair(&mut alice, ROOM);
-    let mut a = join(&app, &url, &mut alice).await;
-    let mut b: Ws = join(&app, &url, &mut alice_b).await;
+async fn room_and_coordinator_answer_and_devices_are_routed_under_their_own_ids() {
+    let mut args = Args::for_tests();
+    args.diagnostics_users = vec!["ytm:alice".into()];
+    let (app, url, _stop) = start(args).await;
+    let alice = keyed(&app, "ytm|alice", "a");
+    let mut a = join(&url, &alice).await;
+    let mut b: Ws = join(&url, &alice.device("b")).await;
     // An older build: in the room, never asked.
-    let _old = try_join(&app, &url, &mut alice_old, false).await.unwrap();
+    let _old = try_join(&url, &alice.device("old"), false).await.unwrap();
     // A device named like the room: whatever it sends is not the room's answer.
-    let mut fake_room = join(&app, &url, &mut alice_room).await;
+    let mut fake_room = join(&url, &alice.device(ROOM)).await;
     a.send(send(Msg::DiagnosticsRequest {
         request_id: "r1".into(),
         from: "a".into(),
@@ -153,11 +152,11 @@ async fn room_and_coordinator_answer_and_devices_are_routed_under_their_identity
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn other_identities_get_the_version_only() {
-    let (app, url, _stop) = start(Args::for_tests()).await;
-    let alice = owner(&app, &url, "a").await;
-    let mut bob_id = invited(&app, &url, &alice.id, "x").await;
-    let mut bob = join(&app, &url, &mut bob_id).await;
+async fn other_accounts_get_the_version_only() {
+    let mut args = Args::for_tests();
+    args.diagnostics_users = vec!["ytm:alice".into(), "alice".into()];
+    let (app, url, _stop) = start(args).await;
+    let mut bob = join(&url, &keyed(&app, "ytm|bob", "x")).await;
     bob.send(send(Msg::DiagnosticsRequest {
         request_id: "r".into(),
         from: "x".into(),
@@ -177,5 +176,5 @@ async fn other_identities_get_the_version_only() {
         "{}",
         coordinator[0].2
     );
-    assert!(coordinator[0].2.contains("identity that claimed it"));
+    assert!(coordinator[0].2.contains("--diagnostics-user"));
 }

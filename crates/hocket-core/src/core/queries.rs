@@ -47,7 +47,6 @@ impl Actor {
             Query::Account => QueryResult::Account(self.account_info()),
             Query::SignOutPreview => QueryResult::SignOutPreview(self.sign_out_preview()),
             Query::YtmJsHostScript => QueryResult::Text(crate::ytm::js_host_script()),
-            Query::Identity => QueryResult::Identity(self.identity_info()),
             Query::Tracks {
                 server_id,
                 filter,

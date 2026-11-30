@@ -1,5 +1,5 @@
 //! Save to Coordinator (`docs/reports.md`): grants on the diagnostics answer
-//! for the owner identity's devices only, the upload API with its limits,
+//! for admitted devices, the upload API with its limits,
 //! quota, retention and the `reports` CLI.
 
 mod common;
@@ -16,7 +16,6 @@ use tokio_tungstenite::tungstenite::Message;
 use hocket_coordinator::{reports, serve, App, Args};
 use hocket_core::connect::diagnostics::{COORDINATOR, ROOM};
 use hocket_core::connect::wire::{Msg, ReportGrant, WireMessage};
-use hocket_core::identity::Identity;
 
 const T0: u64 = 1_793_541_600_000; // 2026-11-01T14:00:00Z
 const HOUR: u64 = 3_600_000;
@@ -28,8 +27,8 @@ struct Coord {
     http: String,
     app: Arc<App>,
     clock: Arc<AtomicU64>,
-    /// The owner identity (its device "alice").
-    alice: parking_lot::Mutex<Identity>,
+    /// A join key holder's device "alice" (account `ytm|alice`).
+    alice: common::Me,
     _stop: tokio::sync::oneshot::Sender<()>,
 }
 
@@ -53,18 +52,18 @@ async fn start(args: Args) -> Coord {
     .await
     .unwrap();
     let ws = format!("ws://{addr}/ws");
-    let alice = common::owner(&app, &ws, "alice").await;
+    let alice = common::keyed(&app, "ytm|alice", "alice");
     Coord {
         ws,
         http: format!("http://{addr}"),
         app,
         clock,
-        alice: parking_lot::Mutex::new(alice),
+        alice,
         _stop: stop_tx,
     }
 }
 
-/// Args for a coordinator that keeps reports (for its owner, `alice`).
+/// Args for a coordinator that keeps reports.
 fn report_args(data: &Path) -> Args {
     let mut args = Args::for_tests();
     args.data_dir = Some(data.to_path_buf());
@@ -75,16 +74,15 @@ fn send(m: Msg) -> Message {
     Message::text(WireMessage::new(m).encode().unwrap())
 }
 
-/// Ask for diagnostics as alice's device, or as one of another identity
+/// Ask for diagnostics as alice's device, or as one of another account
 /// (`bob`); every coordinator part's `(part, grant)`.
 async fn coordinator_grants(c: &Coord, bob: bool) -> Vec<(u32, Option<ReportGrant>)> {
-    let (mut me, device) = if bob {
-        let owner = c.alice.lock().id.clone();
-        (common::invited(&c.app, &c.ws, &owner, "bob").await, "bob")
+    let (me, device) = if bob {
+        (common::keyed(&c.app, "ytm|bob", "bob"), "bob")
     } else {
-        (c.alice.lock().clone(), "alice")
+        (c.alice.clone(), "alice")
     };
-    let mut ws = common::join(&c.app, &c.ws, &mut me).await;
+    let mut ws = common::join(&c.ws, &me).await;
     ws.send(send(Msg::DiagnosticsRequest {
         request_id: "r".into(),
         from: device.into(),
@@ -198,7 +196,7 @@ fn report_json(data: &Path, id: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn report_users_get_a_grant_on_part_zero_and_nobody_else_does() {
+async fn admitted_devices_get_a_grant_on_part_zero_only() {
     let data = tempfile::tempdir().unwrap();
     let c = start(report_args(data.path())).await;
     assert!(c.app.reports_enabled());
@@ -219,8 +217,45 @@ async fn report_users_get_a_grant_on_part_zero_and_nobody_else_does() {
         "{alice:?}"
     );
 
+    // Another account's join key holder may save reports too.
     let bob = coordinator_grants(&c, true).await;
-    assert!(bob.iter().all(|(_, g)| g.is_none()), "{bob:?}");
+    assert!(bob.iter().any(|(p, g)| *p == 0 && g.is_some()), "{bob:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_verified_login_gets_a_grant_for_its_account() {
+    let data = tempfile::tempdir().unwrap();
+    let (server, _) = common::fake_navidrome("ann", "secret").await;
+    let mut args = report_args(data.path());
+    args.navidrome_url = Some(server.clone());
+    let c = start(args).await;
+    let ann = common::login(&server, "ann", "secret", "phone");
+    let mut ws = common::join(&c.ws, &ann).await;
+    ws.send(send(Msg::DiagnosticsRequest {
+        request_id: "r".into(),
+        from: "phone".into(),
+    }))
+    .await
+    .unwrap();
+    let got = common::until(
+        &mut ws,
+        |m| matches!(m, Msg::DiagnosticsReply { from, .. } if from == COORDINATOR),
+    )
+    .await;
+    let token = got
+        .iter()
+        .find_map(|m| match m {
+            Msg::DiagnosticsReply {
+                report_grant: Some(g),
+                ..
+            } => Some(g.token.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a grant: {got:?}"));
+    let (s, v) = create(&c, &token, bundle_only(1)).await;
+    assert_eq!(s, 201, "{v}");
+    let meta = report_json(data.path(), v["id"].as_str().unwrap());
+    assert_eq!(meta["username"], "ann");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -357,10 +392,7 @@ async fn a_report_uploads_in_chunks_resumes_and_completes() {
     assert_eq!(meta["createdAt"], T0);
     assert!(meta["completedAt"].as_u64().is_some());
     assert_eq!(meta["username"], "alice");
-    assert_eq!(
-        meta["serverUrl"],
-        format!("identity:{}", c.alice.lock().id).as_str()
-    );
+    assert_eq!(meta["serverUrl"], "ytm");
     assert_eq!(meta["note"], "Queue jumped back two songs\nafter unlocking");
     assert_eq!(meta["client"], "Hocket Test 1.0");
     assert_eq!(meta["device"], "Pixel 7 Pro");
