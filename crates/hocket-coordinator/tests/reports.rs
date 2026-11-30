@@ -1,5 +1,6 @@
 //! Save to Coordinator (`docs/reports.md`): grants on the diagnostics answer
-//! for admitted devices, the upload API with its limits,
+//! for the owner's (`--diagnostics-user`) devices only, the upload API with
+//! its limits,
 //! quota, retention and the `reports` CLI.
 
 mod common;
@@ -27,7 +28,8 @@ struct Coord {
     http: String,
     app: Arc<App>,
     clock: Arc<AtomicU64>,
-    /// A join key holder's device "alice" (account `ytm|alice`).
+    /// A join key holder's device "alice" (account `ytm|alice`, the owner
+    /// in [`report_args`]).
     alice: common::Me,
     _stop: tokio::sync::oneshot::Sender<()>,
 }
@@ -63,10 +65,11 @@ async fn start(args: Args) -> Coord {
     }
 }
 
-/// Args for a coordinator that keeps reports.
+/// Args for a coordinator that keeps reports, owned by alice.
 fn report_args(data: &Path) -> Args {
     let mut args = Args::for_tests();
     args.data_dir = Some(data.to_path_buf());
+    args.diagnostics_users = vec!["ytm:alice".into()];
     args
 }
 
@@ -196,7 +199,7 @@ fn report_json(data: &Path, id: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn admitted_devices_get_a_grant_on_part_zero_only() {
+async fn only_the_owners_devices_get_a_grant_on_part_zero_only() {
     let data = tempfile::tempdir().unwrap();
     let c = start(report_args(data.path())).await;
     assert!(c.app.reports_enabled());
@@ -217,17 +220,27 @@ async fn admitted_devices_get_a_grant_on_part_zero_only() {
         "{alice:?}"
     );
 
-    // Another account's join key holder may save reports too.
+    // Another account's join key holder is admitted but may not save reports.
     let bob = coordinator_grants(&c, true).await;
-    assert!(bob.iter().any(|(p, g)| *p == 0 && g.is_some()), "{bob:?}");
+    assert!(bob.iter().all(|(_, g)| g.is_none()), "{bob:?}");
+
+    // Nor may anyone on a coordinator without an owner.
+    let data = tempfile::tempdir().unwrap();
+    let mut args = report_args(data.path());
+    args.diagnostics_users.clear();
+    let c = start(args).await;
+    assert!(c.app.reports_enabled());
+    let alice = coordinator_grants(&c, false).await;
+    assert!(alice.iter().all(|(_, g)| g.is_none()), "{alice:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_verified_login_gets_a_grant_for_its_account() {
+async fn an_owners_verified_login_gets_a_grant_for_its_account() {
     let data = tempfile::tempdir().unwrap();
     let (server, _) = common::fake_navidrome("ann", "secret").await;
     let mut args = report_args(data.path());
     args.navidrome_url = Some(server.clone());
+    args.diagnostics_users = vec!["ann".into()];
     let c = start(args).await;
     let ann = common::login(&server, "ann", "secret", "phone");
     let mut ws = common::join(&c.ws, &ann).await;

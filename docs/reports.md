@@ -5,22 +5,25 @@ five screenshots and one screen recording) on the hosted coordinator straight
 from the diagnostics page, instead of saving a file and attaching it somewhere.
 Reports stay on the coordinator's disk; nothing goes to a third party.
 
-Every device the coordinator admitted (by its join key or, with
-`--navidrome-url`, by its Navidrome login) may save reports, on a coordinator
-with a `--data-dir` and without `--no-reports`, at most 20 new ones per
-account per hour. Each report also keeps the coordinator's whole log at that
-moment, which covers every room, so reports are read only on the
-coordinator's host (`reports list|show`, below); no HTTP route reads one back.
-Seeing the coordinator's log from the app, in developer diagnostics, is for
-the devices of a `--diagnostics-user` account only. The apps show **Save to
-Coordinator** only once the coordinator has said this device may, so it is
-never greyed out or broken.
+Only the coordinator's owner may save reports: the devices of an account
+named with `--diagnostics-user` (a Navidrome username, of `--navidrome-url`
+when set, or `ytm:<channelId>`; repeatable), on a coordinator with a
+`--data-dir` and without `--no-reports`, at most 20 new reports per account
+per hour. The owner's devices are also the ones that get the coordinator's
+whole log in developer diagnostics. Each report keeps that log as it was at
+that moment, and it covers every room, so reports are read on the
+coordinator's host (`reports list|show`, below); no HTTP route reads one
+back. Every other admitted device (by the join key, or by its Navidrome
+login) gets no grant: the apps show **Save to Coordinator** only once the
+coordinator has said this device may, so it is hidden rather than greyed
+out, and Save to file stays.
 
 ## Flow
 
 1. The diagnostics page collects room diagnostics as it opens
-   (`Query::RoomDiagnostics`). When the coordinator keeps reports, its answer
-   carries a `reportGrant` on part 0 of its `DiagnosticsReply`
+   (`Query::RoomDiagnostics`). When the coordinator keeps reports and the
+   device's account is its owner's, its answer carries a `reportGrant` on
+   part 0 of its `DiagnosticsReply`
    (`wire::ReportGrant { token, expiresInMs }`). The room never relays a grant
    (it rebuilds every reply it passes on with none), and a client takes one
    only from the `coordinator` source.

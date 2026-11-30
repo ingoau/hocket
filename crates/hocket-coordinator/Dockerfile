@@ -4,7 +4,8 @@
 #   docker run -p 7373:7373 -v hocket-data:/data hocket-coordinator
 # Print the join link (text + QR) that devices scan; its key is /data/join-key:
 #   docker exec <container> hocket-coordinator --data-dir /data pair --url wss://your.host/ws
-# Reports (saved by admitted devices) are kept in /data/reports; read them with:
+# --diagnostics-user USER (or ytm:CHANNEL) names the owner, whose devices get the whole log
+# and may save reports, kept in /data/reports; read them with:
 #   docker exec <container> hocket-coordinator --data-dir /data reports list
 # AutoMix records are kept in /data/analysis.sqlite. The opt-in analysis worker
 # (--analysis-user/--analysis-password-file, on --analysis-server or else

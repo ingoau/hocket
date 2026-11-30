@@ -178,3 +178,47 @@ async fn other_accounts_get_the_version_only() {
     );
     assert!(coordinator[0].2.contains("--diagnostics-user"));
 }
+
+/// With reports kept, the owner's device gets the whole log and a report
+/// grant on part 0; another account's device gets neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_owner_gets_a_report_grant_with_the_log() {
+    let data = tempfile::tempdir().unwrap();
+    let mut args = Args::for_tests();
+    args.data_dir = Some(data.path().to_path_buf());
+    args.diagnostics_users = vec!["ytm:alice".into()];
+    let (app, url, _stop) = start(args).await;
+    assert!(app.reports_enabled());
+    let ask = |who: &'static str| {
+        let me = keyed(&app, &format!("ytm|{who}"), who);
+        let url = url.clone();
+        async move {
+            let mut ws = join(&url, &me).await;
+            ws.send(send(Msg::DiagnosticsRequest {
+                request_id: "r".into(),
+                from: who.into(),
+            }))
+            .await
+            .unwrap();
+            until(
+                &mut ws,
+                |m| matches!(m, Msg::DiagnosticsReply { from, .. } if from == ROOM),
+            )
+            .await
+        }
+    };
+    let grant_and_log = |got: &[Msg]| {
+        let grant = got.iter().any(|m| {
+            matches!(m, Msg::DiagnosticsReply { from, part: 0, report_grant: Some(_), .. } if from == COORDINATOR)
+        });
+        let log = replies(got, COORDINATOR)
+            .iter()
+            .any(|r| r.2.contains("Process log"));
+        (grant, log)
+    };
+    let alice = ask("alice").await;
+    // Its log may still be on its way (paced parts); the grant is on part 0.
+    assert!(grant_and_log(&alice).0, "{alice:?}");
+    let bob = ask("bob").await;
+    assert_eq!(grant_and_log(&bob), (false, false), "{bob:?}");
+}

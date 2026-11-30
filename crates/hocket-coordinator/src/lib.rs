@@ -47,12 +47,12 @@
 //! Developer diagnostics: a member's `DiagnosticsRequest` gets the room's own
 //! state (from the room) and a coordinator section (from here): the version
 //! for anyone, plus this process's whole log and its flags for the devices
-//! of a `--diagnostics-user` account. That log covers every room, so the
-//! account is the room this socket was admitted to, never anything the
-//! request says.
+//! of the coordinator's owner (a `--diagnostics-user` account). That log
+//! covers every room, so the account is the room this socket was admitted
+//! to, never anything the request says.
 //!
 //! Reports (`docs/reports.md`, [`reports`]): with a `--data-dir` and no
-//! `--no-reports`, the answer to an admitted device also carries a
+//! `--no-reports`, the answer to an owner's device also carries a
 //! `reportGrant` on part 0. The grant lets that device save a report (note,
 //! bundle, screenshots, a recording) under `<data-dir>/reports/` over the
 //! HTTP routes above, together with this process's log at that moment.
@@ -159,9 +159,10 @@ pub struct Args {
     /// the coordinator checks them with one `ping` to this server.
     #[arg(long, value_name = "URL")]
     pub navidrome_url: Option<String>,
-    /// An account whose devices get this coordinator's whole log (every
-    /// room: other users' names, servers, device names and addresses; never
-    /// credentials) in developer diagnostics: a Navidrome username (of
+    /// The coordinator's owner: an account whose devices get this
+    /// coordinator's whole log (every room: other users' names, servers,
+    /// device names and addresses; never credentials) in developer
+    /// diagnostics, and may save reports here. A Navidrome username (of
     /// `--navidrome-url` when set) or `ytm:<channelId>`. Repeatable.
     #[arg(long = "diagnostics-user", value_name = "USER|ytm:CHANNEL")]
     pub diagnostics_users: Vec<String>,
@@ -177,7 +178,7 @@ pub struct Args {
     /// New WebSocket connections per minute per client address.
     #[arg(long, default_value_t = 60)]
     pub per_ip_rate: u32,
-    /// Never keep reports (admitted devices may save them with a
+    /// Never keep reports (the owner's devices may save them with a
     /// `--data-dir`).
     #[arg(long, default_value_t = false)]
     pub no_reports: bool,
@@ -778,7 +779,7 @@ impl App {
         );
         if !full {
             out.push_str(
-                "The coordinator's own log is only sent to the devices of its --diagnostics-user accounts.\n",
+                "The coordinator's own log is only sent to its owner's devices (--diagnostics-user).\n",
             );
             return out;
         }
@@ -833,8 +834,9 @@ impl App {
         // The account is the room this socket was admitted to.
         let full = self.is_diagnostics_user(scope);
         info!(scope, full, "diagnostics requested");
-        // Every admitted device may save reports (rate-limited per account).
-        let grant = self.reports.as_ref().map(|reports| {
+        // Only the owner's devices may save reports (rate-limited per account):
+        // each one keeps this process's whole log.
+        let grant = self.reports.as_ref().filter(|_| full).map(|reports| {
             let (server, user) = admission::split_scope(scope);
             reports.mint_grant(server, user, self.now_ms())
         });

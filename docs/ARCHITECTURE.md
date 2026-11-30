@@ -157,14 +157,14 @@ scripts/build-pebble.sh                          # pebble build -> pebble/build/
 cd pebble && HOCKET_DEMO=1 pebble build          # sample data, for emulator screenshots without a phone
 
 # Coordinator. --navidrome-url also admits that server's logins (one proxied ping, no join key needed);
-# --diagnostics-user (repeatable: a Navidrome user, or ytm:<channelId>) gets the coordinator's whole log
-# in developer diagnostics
+# --diagnostics-user names the coordinator's owner (repeatable: a Navidrome user, or ytm:<channelId>),
+# whose devices get its whole log in developer diagnostics and may save reports
 cargo run -p hocket-coordinator -- --listen 0.0.0.0:8790 --data-dir /var/lib/hocket \
   --navidrome-url https://music.example.net --diagnostics-user ann
 # … print the join link (hocket://coordinator?url=…&key=…, text + QR; the key is <data-dir>/join-key).
 # A device that opens or scans it is admitted to its own account's room; YouTube Music devices need it
 cargo run -p hocket-coordinator -- --data-dir /var/lib/hocket pair --url wss://coordinator.example.net/ws
-# … every admitted device can save reports there (docs/reports.md); read them on the host with
+# … the owner's devices can save reports there (docs/reports.md); read them on the host with
 cargo run -p hocket-coordinator -- --data-dir /var/lib/hocket reports list
 # … analyse the library for AutoMix with a dedicated non-admin account (docs/automix.md → Coordinator worker);
 # the worker runs on --navidrome-url unless --analysis-server names another URL. --analysis-ytm analyses
