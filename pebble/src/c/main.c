@@ -219,10 +219,10 @@ static void prv_default_settings(Settings *s) {
   memcpy(s->actions, DEFAULT_ACTIONS, sizeof(DEFAULT_ACTIONS));
 }
 
-// Blob: [1 version][flags][5 gestures][timeout][n menu][menu…][n actions][actions…][close min]
+// Blob: [2 version][flags][5 gestures][timeout][n menu][menu…][n actions][actions…][close min]
 // The trailing byte is optional (an older phone app leaves it out: never close).
 static bool prv_parse_settings(const uint8_t *b, size_t len, Settings *out) {
-  if (len < 9 || b[0] != 1) return false;
+  if (len < 9 || b[0] != 2) return false;
   Settings s;
   prv_default_settings(&s);
   s.touch_navigation = b[1] & 1;
@@ -311,15 +311,6 @@ static uint32_t prv_u32(DictionaryIterator *iter, uint32_t key, uint32_t fallbac
   }
 }
 
-static void prv_str(DictionaryIterator *iter, uint32_t key, char *dst, size_t n) {
-  Tuple *t = dict_find(iter, key);
-  if (t && t->type == TUPLE_CSTRING) {
-    strncpy(dst, t->value->cstring, n - 1);
-    dst[n - 1] = 0;
-  } else {
-    dst[0] = 0;
-  }
-}
 
 static void prv_stamp_position(uint32_t position_ms) {
   g_now.position_ms = position_ms;
@@ -490,12 +481,6 @@ static void prv_inbox(DictionaryIterator *iter, void *context) {
       g_version_mismatch = prv_u32(iter, MESSAGE_KEY_Proto, HOCKET_PROTO) != HOCKET_PROTO;
       now_playing_update(false);
       break;
-    case MsgNotice: {
-      char text[64];
-      prv_str(iter, MESSAGE_KEY_Notice, text, sizeof(text));
-      if (text[0]) show_notice(text);
-      break;
-    }
   }
 }
 

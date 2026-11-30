@@ -25,7 +25,6 @@ internal object PebbleLog {
         PebbleProtocol.Type.ART -> "art"
         PebbleProtocol.Type.SETTINGS -> "settings"
         PebbleProtocol.Type.HELLO_REPLY -> "hello-reply"
-        PebbleProtocol.Type.NOTICE -> "notice"
         PebbleProtocol.Type.HELLO -> "hello"
         PebbleProtocol.Type.CMD -> "cmd"
         PebbleProtocol.Type.LIST_REQ -> "list-req"

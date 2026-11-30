@@ -19,7 +19,6 @@ enum {
   MsgArt = 3,       // one chunk of the album art
   MsgSettings = 4,  // the settings blob
   MsgHelloReply = 5,// Proto / Build of the phone, after a Hello
-  MsgNotice = 6,    // a short message to flash (Notice)
 };
 
 // Watch -> phone

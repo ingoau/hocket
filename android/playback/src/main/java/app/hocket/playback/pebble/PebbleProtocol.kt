@@ -53,7 +53,6 @@ object PebbleProtocol {
         const val ARG = 61u
         const val PATH = 62u
         const val ITEM = 63u
-        const val NOTICE = 70u
     }
 
     object Type {
@@ -62,7 +61,6 @@ object PebbleProtocol {
         const val ART = 3
         const val SETTINGS = 4
         const val HELLO_REPLY = 5
-        const val NOTICE = 6
         const val HELLO = 10
         const val CMD = 11
         const val LIST_REQ = 12
@@ -332,7 +330,7 @@ object PebbleProtocol {
      */
     fun encodeSettings(s: WatchSettings): ByteArray {
         val out = ByteArrayOutputStream()
-        out.write(1)
+        out.write(2)
         var flags = 0
         if (s.touchNavigation) flags = flags or 1
         if (s.buttonsOnly) flags = flags or 2

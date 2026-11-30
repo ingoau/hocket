@@ -641,10 +641,10 @@ mod tests {
             MenuScreen::List,
             &["share"],
             0,
-            json!({"stash": "more"}),
+            json!({"addToPlaylist": "more"}),
         );
-        assert_eq!(shown, ["addToPlaylist", "download", "share"]);
-        assert_eq!(more, ["stash"]);
+        assert_eq!(shown, ["stash", "download", "share"]);
+        assert_eq!(more, ["addToPlaylist"]);
     }
 
     #[test]

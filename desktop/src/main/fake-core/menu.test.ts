@@ -67,9 +67,9 @@ describe("fake core item menus", () => {
   });
 
   it("keeps a row the user put under More there, in a short menu and alone", () => {
-    const m = layout(tracks(2), "list", ["share"], 0, JSON.stringify({ stash: "more" }));
-    expect(m.shown).toEqual(["addToPlaylist", "download", "share"]);
-    expect(m.more).toEqual(["stash"]);
+    const m = layout(tracks(2), "list", ["share"], 0, JSON.stringify({ addToPlaylist: "more" }));
+    expect(m.shown).toEqual(["stash", "download", "share"]);
+    expect(m.more).toEqual(["addToPlaylist"]);
   });
 
   it("folds nothing in a menu of seven rows", () => {
