@@ -1854,6 +1854,13 @@ impl Actor {
             }
         }
         let refresh = shown.is_some();
+        // What the fetch's answer is compared with: what a refresh showed,
+        // or what a forced fetch replaces.
+        let before = if force {
+            self.caches.lyrics_get_any(&sid, &track_id).ok().flatten()
+        } else {
+            shown
+        };
         let key = (sid.clone(), track_id.clone());
         if let Some((announced, _, task)) = self.lyrics_inflight.get_mut(&key) {
             if !force {
@@ -1988,14 +1995,21 @@ impl Actor {
                 }
             }
             let failed = failed && found.is_none();
-            // A failed ask leaves the cache as it was, and so the view.
-            let lyrics = if failed {
-                caches.lyrics_get_any(&sid, &track_id).ok().flatten()
-            } else {
-                found
-            };
+            // What the cache now serves, which the next ask is answered
+            // with too (a failed ask left it as it was; an older copy of
+            // another source may outrank or outlive what was found).
+            let lyrics = caches
+                .lyrics_get_any(&sid, &track_id)
+                .ok()
+                .flatten()
+                .or(found);
+            if !failed && lyrics.is_none() {
+                // Answered: it has none (any more).
+                let _ = caches.set_has_lyrics(&sid, &track_id, false);
+            }
             let _ = tx.send(ActorMsg::Internal(Internal::LyricsFetched {
-                unchanged: refresh && lyrics == shown,
+                same: lyrics == before,
+                refresh,
                 forced: force,
                 failed,
                 server_id: sid,
@@ -2017,6 +2031,10 @@ impl Actor {
         outcome: LyricsOutcome,
         generation: u64,
     ) {
+        // Sent before the cache was cleared: what it found is gone.
+        if self.lyrics_cleared_at.is_some_and(|g| generation <= g) {
+            return;
+        }
         let key = (server_id, track_id.clone());
         let announce = match self.lyrics_inflight.get(&key) {
             // A fetch since stopped (it had sent this before it was
@@ -2035,8 +2053,15 @@ impl Actor {
             if outcome.forced {
                 self.toast("Couldn't refetch the lyrics", None);
             }
+        } else if outcome.forced {
+            if lyrics.is_none() {
+                self.toast("No lyrics found for this track", None);
+            } else if outcome.same {
+                self.toast("Lyrics are up to date", None);
+            }
         }
-        if !announce || outcome.unchanged {
+        // A refresh that found what is shown has nothing to say.
+        if !announce || (outcome.refresh && outcome.same) {
             return;
         }
         let lyrics = lyrics.map(|mut l| {
@@ -2053,9 +2078,12 @@ impl Actor {
             task.abort();
         }
         self.lyrics_failed.clear();
+        self.lyrics_cleared_at = Some(self.lyrics_generation);
         if let Err(e) = self.caches.clear_lyrics() {
             self.toast(format!("Couldn't clear the lyrics: {e}"), None);
+            return;
         }
+        self.toast("Cleared cached lyrics", None);
         self.emit(Event::LyricsCacheCleared);
         self.lyrics_for = None;
         let queue = self.queue_view();
@@ -2317,8 +2345,10 @@ pub(crate) struct LyricsOutcome {
     pub announce: bool,
     /// Nothing found because a request failed (not "no lyrics").
     pub failed: bool,
-    /// A background refresh that found what was already shown.
-    pub unchanged: bool,
+    /// A background refresh (announced only if it changed what is shown).
+    pub refresh: bool,
+    /// The answer is what was shown (a refresh) or cached (a forced fetch).
+    pub same: bool,
     /// Asked for (`FetchLyrics`): a failure is reported.
     pub forced: bool,
 }

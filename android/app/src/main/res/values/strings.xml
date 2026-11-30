@@ -523,7 +523,7 @@
     <string name="downloads_clear_cache_confirm">Clear the stream cache (%1$s)? Songs you haven\'t downloaded will stream from the server again, and won\'t play offline until they do.</string>
     <string name="downloads_clear_cache_action">Clear</string>
     <string name="settings_clear_lyrics_cache">Clear lyrics cache</string>
-    <string name="settings_clear_lyrics_cache_body">Lyrics are fetched again when needed, including for downloads</string>
+    <string name="settings_clear_lyrics_cache_body">Lyrics are fetched again when needed, including for downloads.</string>
     <string name="settings_clear_lyrics_cache_confirm">Clear the lyrics cache? Lyrics are fetched again when needed, including for downloaded songs, and won\'t show offline until they are.</string>
     <string name="downloads_threshold">Warn above</string>
     <string name="downloads_threshold_none">No limit</string>
@@ -718,7 +718,7 @@
     <string name="settings_search_kw_transcoding">transcode format bitrate quality opus mp3 aac kbps data mobile wifi</string>
     <string name="settings_search_kw_storage">disk space storage size offline downloads</string>
     <string name="settings_search_kw_cache">cache stream disk space offline</string>
-    <string name="settings_search_kw_lyrics_cache">lyrics cache refetch refresh stale disk space</string>
+    <string name="settings_search_kw_lyrics_cache">refresh wrong outdated stale</string>
     <string name="settings_search_kw_data">mobile data cellular metered bandwidth wifi hotspot tethering data saver</string>
     <string name="settings_search_kw_lyrics">lyrics lrclib online privacy timing offset translation</string>
     <string name="settings_search_kw_floating_nav_bar">navigation bar tabs bottom pill floating compact standard</string>

@@ -235,6 +235,7 @@ internal fun FullPlayer(
     // While the lyrics show, the song menu offers their timing (the row that sat under them).
     val lyricsDoc = if (mode == PlayerMode.Lyrics) app.hocket.ui.lyrics.rememberCurrentLyrics().lyrics else null
     val timingLabel = stringResource(R.string.player_lyrics_timing)
+    val refetchLabel = stringResource(R.string.lyrics_refetch)
     val songMenu = app.hocket.ui.components.rememberSongMenu()
     val sleepLabel = stringResource(R.string.player_sleep_timer)
     val resources = androidx.compose.ui.platform.LocalResources.current
@@ -259,7 +260,11 @@ internal fun FullPlayer(
                 app.hocket.ui.components.SongMenuExtra(timingLabel, HocketIcons.Filled.Tune, onClick = { lyricsTiming = true },
                     supporting = resources.getString(R.string.lyrics_offset_value, doc.offsetMs), testTag = "player.lyricsTiming", item = app.hocket.core.MenuItemIds.LYRICS_TIMING)
             }
-            songMenu.open(it, extras = listOfNotNull(timing, app.hocket.ui.components.SongMenuExtra(sleepLabel, HocketIcons.Filled.Bedtime,
+            // While the lyrics show (found or not): ask their sources again, past the cache (the core
+            // toasts the outcome). Under More: rarely needed.
+            val refetch = if (mode == PlayerMode.Lyrics) app.hocket.ui.components.SongMenuExtra(refetchLabel, HocketIcons.Filled.Refresh,
+                onClick = { client.dispatch(Commands.fetchLyrics(it.id)) }, testTag = "player.lyricsRefetch", underMore = true) else null
+            songMenu.open(it, extras = listOfNotNull(timing, refetch, app.hocket.ui.components.SongMenuExtra(sleepLabel, HocketIcons.Filled.Bedtime,
                 page = app.hocket.ui.components.MenuPage.Sleep, supporting = sleepState, highlighted = sleep != null, testTag = "player.sleep",
                 // Under More until it's set; a running timer stays in view.
                 underMore = sleep == null)), pull = pull,

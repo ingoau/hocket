@@ -885,6 +885,12 @@ impl Caches {
         })
     }
 
+    /// Whether the track is known to have lyrics (smart filters).
+    pub fn set_has_lyrics(&self, server_id: &str, track_id: &str, has: bool) -> DbResult<()> {
+        self.db.set_track_has_lyrics(server_id, track_id, has)?;
+        Ok(())
+    }
+
     /// Forget every cached lyric, downloads' included, and the "none"
     /// answers (the search index follows by trigger). `tracks.has_lyrics`
     /// stays: the track still has them.

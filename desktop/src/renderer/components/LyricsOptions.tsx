@@ -34,6 +34,8 @@ function useLyricsOptionsPopover(placement: "below" | "above") {
   const [anchor, setAnchor] = useState<HTMLElement | undefined>(undefined);
   const [at, setAt] = useState<{ left: number; top?: number; bottom?: number } | undefined>(undefined);
   const pop = useRef<HTMLDivElement>(null);
+  // Where the opener lives (the fullscreen player, the side panel), for focus when it goes away.
+  const region = useRef<HTMLElement | null>(null);
   const presence = usePresence(anchor && lyrics ? at : undefined, pop);
   const shown = presence.value;
 
@@ -69,11 +71,17 @@ function useLyricsOptionsPopover(placement: "below" | "above") {
     window.addEventListener("mousedown", down, true);
     return () => window.removeEventListener("mousedown", down, true);
   }, [anchor]);
-  // A new song without lyrics: nothing to set.
+  // A new song without lyrics (or a refetch that found none): nothing to set. Focus was in the
+  // popover, which is gone, and so may be the side panel's options button: rather than leave it on
+  // <body>, it goes back to the opener, or else to the no-lyrics screen's Refetch lyrics.
   useEffect(() => {
     if (!lyrics && anchor) {
       setAnchor(undefined);
       setAt(undefined);
+      const focused = document.activeElement;
+      if (focused && focused !== document.body && focused.isConnected) return;
+      const to = anchor.isConnected ? anchor : region.current?.querySelector<HTMLElement>('[data-testid="lyrics-empty"] [data-testid="lyrics-refetch"]');
+      to?.focus({ preventScroll: true });
     }
   }, [lyrics, anchor]);
 
@@ -87,7 +95,11 @@ function useLyricsOptionsPopover(placement: "below" | "above") {
         host,
       )
     : null;
-  return { lyrics, anchor, open: (el: HTMLElement) => setAnchor(el), close, popover };
+  const open = (el: HTMLElement) => {
+    region.current = el.closest<HTMLElement>('[role="dialog"], #side-panel');
+    setAnchor(el);
+  };
+  return { lyrics, anchor, open, close, popover };
 }
 
 /** The side panel's lyrics view header button. */
@@ -176,7 +188,7 @@ function LyricsOptionsPanel() {
       </div>
       {/* Asks the sources again, past the cache; the core says so itself when that fails. */}
       <div className="lo-row lo-actions">
-        <button type="button" className="lo-reset" onClick={() => bridge().dispatch({ type: "fetchLyrics", data: { track_id: lyrics.trackId } })} data-testid="lyrics-refetch"><Icon name="refresh" size={18} />{t("lyrics.refetch")}</button>
+        <button type="button" className="lo-action" onClick={() => bridge().dispatch({ type: "fetchLyrics", data: { track_id: lyrics.trackId } })} data-testid="lyrics-refetch"><Icon name="refresh" size={18} />{t("lyrics.refetch")}</button>
       </div>
     </>
   );

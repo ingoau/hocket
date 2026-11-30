@@ -344,15 +344,15 @@
 .lo-label { flex: 1 1 auto; font-weight: 600; }
 .lo-stepper { display: inline-flex; align-items: center; gap: 2px; }
 .lo-value { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; }
-.lo-btn, .lo-reset {
+.lo-btn, .lo-reset, .lo-action {
   display: inline-flex; align-items: center; justify-content: center; height: 36px; border: 0; background: var(--state-selected); color: var(--fg); font: inherit; font-weight: 700; -webkit-appearance: none; appearance: none;
   transition: border-radius var(--dur-spring) var(--spring-fast), transform var(--dur-spring) var(--spring-bouncy), filter var(--dur-short) var(--ease-emphasized);
 }
 .lo-btn { width: 36px; border-radius: 18px; }
-.lo-reset { padding: 0 12px; border-radius: var(--shape-full); background: transparent; color: var(--accent-text); }
+.lo-reset, .lo-action { padding: 0 12px; border-radius: var(--shape-full); background: transparent; color: var(--accent-text); }
 .lo-actions { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
-.lo-actions .lo-reset { gap: 6px; margin-left: -4px; }
-.lo-btn:hover, .lo-reset:hover { filter: brightness(0.96); }
+.lo-action { gap: 6px; margin-left: -4px; }
+.lo-btn:hover, .lo-reset:hover, .lo-action:hover { filter: brightness(0.96); }
 .lyrics-options-pop .lyrics-size { gap: 4px; }
 /* Small / medium / large: a connected group of round toggles; the chosen one fills and squares off. */
 .lyrics-options-pop .lyrics-size .btn {

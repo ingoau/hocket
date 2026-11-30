@@ -786,10 +786,7 @@ async fn stale_lyrics_are_shown_then_refreshed_in_the_background() {
     }
     t.core.settle().await;
     assert_eq!(t.server.calls_to("getLyricsBySongId"), calls + 1);
-    assert_eq!(
-        lyrics_announced(&t, "t0"),
-        vec![Some(LyricsTier::Unsynced)]
-    );
+    assert_eq!(lyrics_announced(&t, "t0"), vec![Some(LyricsTier::Unsynced)]);
 
     // Stale again but unchanged: asked, nothing announced.
     t.clock.advance(TWO_HOURS);
@@ -853,10 +850,22 @@ async fn refetching_lyrics_replaces_fresh_ones_and_a_failure_keeps_them() {
     })
     .await;
     t.core.settle().await;
-    assert_eq!(
-        lyrics_announced(&t, "t0"),
-        vec![Some(LyricsTier::Unsynced)]
-    );
+    assert_eq!(lyrics_announced(&t, "t0"), vec![Some(LyricsTier::Unsynced)]);
+    let toasted = |t: &TestCore, text: &str| {
+        t.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, Event::Toast { toast } if toast.message.contains(text)))
+    };
+    assert!(!toasted(&t, "up to date"));
+    // Asked again with nothing new: the user is told so.
+    t.events.clear();
+    t.run(Command::FetchLyrics {
+        track_id: "t0".into(),
+    })
+    .await;
+    t.core.settle().await;
+    assert!(toasted(&t, "Lyrics are up to date"));
 
     // The server is down: the cached copy stays, and the user is told.
     t.server.set_offline(true);
@@ -866,10 +875,7 @@ async fn refetching_lyrics_replaces_fresh_ones_and_a_failure_keeps_them() {
     })
     .await;
     t.core.settle().await;
-    assert_eq!(
-        lyrics_announced(&t, "t0"),
-        vec![Some(LyricsTier::Unsynced)]
-    );
+    assert_eq!(lyrics_announced(&t, "t0"), vec![Some(LyricsTier::Unsynced)]);
     assert!(t.events.all().iter().any(
         |e| matches!(e, Event::Toast { toast } if toast.message.contains("refetch the lyrics"))
     ));
@@ -905,6 +911,9 @@ async fn clearing_the_lyrics_cache_forgets_them_and_refetches_the_playing_track(
     })
     .await;
     t.core.settle().await;
+    assert!(t.events.all().iter().any(
+        |e| matches!(e, Event::Toast { toast } if toast.message == "No lyrics found for this track")
+    ));
     assert!(lyrics_of(&t, "t1").await.is_none());
     t.server
         .state
@@ -923,7 +932,9 @@ async fn clearing_the_lyrics_cache_forgets_them_and_refetches_the_playing_track(
         .expect("cleared");
     let refetched = events
         .iter()
-        .position(|e| matches!(e, Event::LyricsChanged { track_id, lyrics: Some(_) } if track_id == "t0"))
+        .position(
+            |e| matches!(e, Event::LyricsChanged { track_id, lyrics: Some(_) } if track_id == "t0"),
+        )
         .expect("the playing track's lyrics are fetched again");
     assert!(cleared < refetched);
     assert_eq!(t.server.calls_to("getLyricsBySongId"), calls + 1);
@@ -999,7 +1010,8 @@ async fn a_stale_lyrics_answer_leaves_the_newer_fetch_alone() {
             lyrics: None,
             announce: true,
             failed: true,
-            unchanged: false,
+            refresh: false,
+            same: false,
             forced: false,
             generation: 0,
         })

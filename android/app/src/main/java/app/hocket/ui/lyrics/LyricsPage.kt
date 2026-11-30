@@ -183,7 +183,7 @@ fun LyricsPage(visible: Boolean, modifier: Modifier = Modifier, embedded: Boolea
             // (The position is read in the list, so its per-frame ticks recompose only the list.)
             key(doc.trackId) { LyricsList(doc, { positionMs }, reducedMotion, lowPower = batterySaver, simple = simple, onSeek = { client.dispatch(Commands.seekTo(it)) }, onShare = { share = it }, sharing = share?.line ?: -1, modifier = Modifier.weight(1f).then(listModifier)) }
             // Inside the full player the timing lives in the song menu instead ([LyricsTimingSheet]).
-            if (!embedded) OffsetControl(doc, onOffset = { client.dispatch(Commands.setLyricsOffset(doc.trackId, it)) }, onRefetch = { client.dispatch(Commands.fetchLyrics(doc.trackId)) })
+            if (!embedded) OffsetControl(doc, onOffset = { client.dispatch(Commands.setLyricsOffset(doc.trackId, it)) })
         }
         val track = entry?.track
         share?.let { request ->
@@ -309,14 +309,13 @@ internal data class CurrentLyrics(val trackId: String?, val lyrics: Lyrics?, val
 
 /**
  * The lyrics' tier and source, and (synced lyrics) the timing offset with earlier / reset / later as
- * labelled 48 dp buttons, then "Refetch lyrics" ([onRefetch]). Under the standalone page, over its
- * dark backdrop ([LyricsContrast]); in the [LyricsTimingSheet] in the sheet's own colours.
+ * labelled 48 dp buttons. Under the standalone page, over its dark backdrop ([LyricsContrast]); in
+ * the [LyricsTimingSheet] in the sheet's own colours.
  */
 @Composable
 internal fun OffsetControl(
     doc: Lyrics,
     onOffset: (Int) -> Unit,
-    onRefetch: () -> Unit,
     modifier: Modifier = Modifier,
     systemBarPadding: Boolean = true,
     secondary: Color = LyricsContrast.secondary,
@@ -334,15 +333,13 @@ internal fun OffsetControl(
             IconButton(onClick = { onOffset(0) }, modifier = Modifier.testTag("lyrics.offset.reset")) { Icon(HocketIcons.Filled.RestartAlt, stringResource(R.string.lyrics_offset_reset_a11y), tint = active) }
             IconButton(onClick = { onOffset(doc.offsetMs + 100) }, modifier = Modifier.testTag("lyrics.offset.later")) { Icon(HocketIcons.Filled.Add, stringResource(R.string.lyrics_offset_later_a11y), tint = active) }
         }
-        // Asks the sources again past the cache; on failure the core keeps these and toasts.
-        IconButton(onClick = onRefetch, modifier = Modifier.testTag("lyrics.refetch")) { Icon(HocketIcons.Filled.Refresh, stringResource(R.string.lyrics_refetch), tint = active) }
     }
 }
 
 /**
  * "Lyrics timing" from the full player's song menu (while the lyrics show): what the lyrics are
- * (word-, line- or unsynced, and where they came from), for synced lyrics the timing offset, and
- * "Refetch lyrics", as under the standalone lyrics page.
+ * (word-, line- or unsynced, and where they came from) and, for synced lyrics, the timing offset,
+ * as under the standalone lyrics page.
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
@@ -362,7 +359,6 @@ fun LyricsTimingSheet(onDismiss: () -> Unit) {
                 OffsetControl(
                     doc,
                     onOffset = { client.dispatch(Commands.setLyricsOffset(doc.trackId, it)) },
-                    onRefetch = { client.dispatch(Commands.fetchLyrics(doc.trackId)) },
                     systemBarPadding = false,
                     secondary = MaterialTheme.colorScheme.onSurfaceVariant,
                     active = MaterialTheme.colorScheme.onSurface,

@@ -192,9 +192,11 @@ pub enum Internal {
         announce: bool,
         /// Nothing found because a request failed (not "no lyrics").
         failed: bool,
-        /// A background refresh that found what was already shown: nothing
-        /// to announce.
-        unchanged: bool,
+        /// A background refresh: announced only if it changed what is shown.
+        refresh: bool,
+        /// The answer is what was shown (a refresh) or cached (a forced
+        /// fetch).
+        same: bool,
         /// Asked for (`FetchLyrics`): a failure is reported.
         forced: bool,
         /// The fetch's generation (`Actor::lyrics_inflight`).
