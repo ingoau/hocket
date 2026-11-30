@@ -46,12 +46,13 @@ class PlayerLineLayoutTest {
     private fun lineDoc(vararg texts: String) = Lyrics("t", LyricsTier.Line, "en", null, null, emptyList(),
         texts.mapIndexed { i, t -> LyricLine((10_000 + i * 8_000).toUInt(), null, t, emptyList(), null, false, null) }, LyricsSource.Server, 0)
 
-    /** Each word a syllable (a long one two, joined), sung one after another from 10 s. */
-    private fun syllableDoc(text: String): Lyrics {
+    /** Each word a syllable (a long one two, joined), sung one after another from 10 s; each word after the first starting with a space where [spaced]. */
+    private fun syllableDoc(text: String, spaced: Boolean = false): Lyrics {
         val syllables = ArrayList<LyricSyllable>()
         var at = 10_000
-        for (word in text.split(' ')) {
-            val parts = if (word.length > 5) listOf(word.substring(0, word.length / 2), word.substring(word.length / 2)) else listOf(word)
+        for ((wi, word) in text.split(' ').withIndex()) {
+            val parts = (if (word.length > 5) listOf(word.substring(0, word.length / 2), word.substring(word.length / 2)) else listOf(word))
+                .mapIndexed { i, part -> if (spaced && wi > 0 && i == 0) " $part" else part }
             parts.forEachIndexed { i, p -> syllables += LyricSyllable(p, at.toUInt(), (at + 250).toUInt(), joined = i < parts.lastIndex); at += 250 }
         }
         return Lyrics("t", LyricsTier.Syllable, "en", null, null, emptyList(),
@@ -113,5 +114,18 @@ class PlayerLineLayoutTest {
         assertEachFitsOneLine(p)
         // Each piece up by the time its first word is sung.
         for (i in 1 until p.parts.size) assertTrue(p.starts[i] <= p.parts[i].line.syllables.first().startMs.toLong())
+    }
+
+    /** Syllables that start with a space (as some lyrics come): split all the same, every word kept. */
+    @Test
+    fun syllablesStartingWithASpaceSplitWithoutLosingWords() {
+        val doc = syllableDoc(long, spaced = true)
+        val p = lay(doc)
+        assertTrue("split: ${p.parts.map { it.line.text }}", p.parts.size >= 2)
+        assertEquals(doc.lines[0].syllables.map { it.startMs }, p.parts.flatMap { it.line.syllables }.map { it.startMs })
+        assertTrue("no piece starts with a space: ${p.parts.map { it.line.text }}", p.parts.none { it.line.text.first().isWhitespace() })
+        assertEquals(long.replace(",", "").split(' '), p.parts.flatMap { SyllableModel(it.line).text.split(Regex("\\s+")) })
+        assertTrue(p.parts.all { it.syllables })
+        assertEachFitsOneLine(p)
     }
 }

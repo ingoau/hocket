@@ -43,6 +43,8 @@ class LyricSplitTest {
         assertEquals("run", LyricSplit.stripBreak("run —"))
         assertEquals("", LyricSplit.stripBreak("–"))
         assertEquals("well-", LyricSplit.stripBreak("well-"))
+        assertEquals("I want", LyricSplit.stripBreak("I want—"))
+        assertEquals("مرحبا", LyricSplit.stripBreak("مرحبا،"))
         assertEquals("Don't you go?", LyricSplit.stripBreak("Don't you go?"))
         assertEquals("darling.", LyricSplit.stripBreak("darling."))
         assertEquals("夜空に光る", LyricSplit.stripBreak("夜空に光る、"))
@@ -91,9 +93,11 @@ class LyricSplitTest {
 
     @Test
     fun linePiecesShareTheLineByLength() {
-        val starts = LyricSplit.lineStarts(10_000, 14_000, intArrayOf(10, 30), leadMs = 250)
+        val starts = LyricSplit.lineStarts(10_000, 14_000, intArrayOf(10, 30), leadMs = 250, minShowMs = 600)
         assertArrayEquals(longArrayOf(Long.MIN_VALUE, 10_750), starts)
         assertEquals(0, LyricSplit.pieceAt(starts, 10_000))
         assertEquals(1, LyricSplit.pieceAt(starts, 11_000))
+        // A short line (or a first piece with no letters): each piece still shows for a moment.
+        assertArrayEquals(longArrayOf(Long.MIN_VALUE, 10_600, 11_200), LyricSplit.lineStarts(10_000, 10_600, intArrayOf(0, 5, 5), leadMs = 250, minShowMs = 600))
     }
 }

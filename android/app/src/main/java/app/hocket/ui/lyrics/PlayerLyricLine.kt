@@ -11,7 +11,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
@@ -19,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -38,7 +42,9 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.hocket.core.api.LyricLine
 import app.hocket.core.api.LyricSyllable
@@ -96,11 +102,16 @@ internal fun PlayerLyricLine(
     val measurer = rememberTextMeasurer()
     val cache = remember { PiecesCache() }
     // Touchable only while a line shows: faded out (or another mode's page in its place) the taps go through.
-    val tap = if (present) Modifier.clickable(interactionSource = null, indication = null, onClick = onClick) else Modifier
+    // (Not while it is still fading in, as the mode comes back to the artwork.)
+    val tap = if (present) Modifier.clickable(interactionSource = null, indication = null) { if (fade.value * alpha() > 0.5f) onClick() } else Modifier
     Layout(
         content = {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val w = constraints.maxWidth
+                // Laid out again for a new width once it settles (the player's width animates between
+                // the panel and full screen: re-split every frame, the pieces would flicker).
+                val width = constraints.maxWidth
+                var w by remember { mutableIntStateOf(width) }
+                LaunchedEffect(width) { if (width != w) { delay(WIDTH_SETTLE_MS); w = width } }
                 if (present) {
                     val pieces = cache.get(doc!!, focus, w, textStyle, measurer)
                     val now = HeldLine(doc, focus, LyricSplit.pieceAt(pieces.starts, cursor.effectiveMs))
@@ -112,7 +123,7 @@ internal fun PlayerLyricLine(
                         // Another song's (or a replaced copy's) line fading out: lit, as it was sung.
                         val live = l.doc === doc
                         val part = cache.get(l.doc, l.index, w, textStyle, measurer).parts.getOrNull(l.piece)
-                        if (part != null) PieceText(part, if (live) cursor else LyricsCursor.EMPTY, tone, motion = live && !reducedMotion, modifier = tap)
+                        if (part != null) PieceText(part, if (live) cursor else LyricsCursor.EMPTY, tone, motion = live && !reducedMotion, tap = tap)
                     }
                 }
             }
@@ -138,6 +149,9 @@ private val NO_LYRICS = CurrentLyrics(null, null, loaded = false)
 /** For tests: whether a line is on show (it is silent for accessibility services). */
 internal val PlayerLyricLineShown = SemanticsPropertyKey<Boolean>("PlayerLyricLineShown")
 
+/** How far past its words a line can be tapped, either side. */
+private val TOUCH_SLOP = 8.dp
+
 /** How far a sung word rises, in ems: the room kept above and below a lit line for it. */
 private const val RISE = 0.3f
 
@@ -152,6 +166,12 @@ private const val SYLLABLE_LEAD_MS = 150L
 
 /** How long before its share of the line a piece of a line-timed line comes up. */
 private const val LINE_LEAD_MS = 250L
+
+/** The least time a piece of a line-timed line shows before the next comes up. */
+private const val LINE_MIN_SHOW_MS = 600L
+
+/** How long the player's width holds still before the line is laid out again for it. */
+private const val WIDTH_SETTLE_MS = 150L
 
 /** One line (or piece) to the next: the new one rising in as the old one rises away, or a crossfade with reduced motion. */
 @Composable
@@ -175,9 +195,12 @@ private fun LineSwap(line: HeldLine, reducedMotion: Boolean, content: @Composabl
 @Immutable
 internal class Pieces(val parts: List<Part>, val starts: LongArray)
 
-/** A piece of a line: its own [line] (its text, and its syllables where they are timed), in [style]. */
+/**
+ * A piece of a line: its own [line] (its text, and its syllables where they are timed and fit on
+ * one line: else drawn whole, lit), in [style], [width] wide (in pixels).
+ */
 @Immutable
-internal class Part(val line: LyricLine, val style: TextStyle, val syllables: Boolean)
+internal class Part(val line: LyricLine, val style: TextStyle, val syllables: Boolean, val width: Int)
 
 /** The last couple of lines laid out (the one on show and the one fading out), by song's lyrics, line, width and style. */
 private class PiecesCache {
@@ -210,36 +233,50 @@ internal fun layOutPlayerLine(doc: Lyrics, index: Int, width: Int, style: TextSt
     fun wide(text: String, s: Float) = measurer.measure(text, at(s), softWrap = false, maxLines = 1).size.width
     fun fitted(text: String, floor: Float): TextStyle {
         var size = style.fontSize.value
-        while (size > floor && wide(text, size) > width) size -= 1f
+        while (size > floor && wide(text, size) > width) size = (size - 1f).coerceAtLeast(floor)
         return at(size)
+    }
+    // A piece in its size; its words swept only where they fit on one line (the sweep wraps a line too wide).
+    fun part(l: LyricLine, text: String, floor: Float, timed: Boolean): Part {
+        val s = fitted(text, floor)
+        val w = wide(text, s.fontSize.value)
+        return Part(l, s, timed && w <= width, w.coerceAtMost(width))
     }
     val timed = doc.tier == LyricsTier.Syllable && line.syllables.isNotEmpty()
     // The text as it is drawn: a syllable-timed line's from its syllables.
     val model = if (timed) SyllableModel(line) else null
     val text = model?.text ?: line.text
     val base = style.fontSize.value
-    if (wide(text, SHRINK_TO.value.coerceAtMost(base)) <= width) return Pieces(listOf(Part(line, fitted(text, SHRINK_TO.value), timed)), longArrayOf(Long.MIN_VALUE))
+    if (wide(text, SHRINK_TO.value.coerceAtMost(base)) <= width) return Pieces(listOf(part(line, text, SHRINK_TO.value, timed)), longArrayOf(Long.MIN_VALUE))
 
+    fun skipSpace(i: Int): Int { var j = i; while (j < text.length && text[j].isWhitespace()) j++; return j }
+    // Where each syllable's text starts (past any space it starts with).
+    val sylAt = model?.sylStart?.map(::skipSpace)
     val all = LyricSplit.breaks(text)
-    val breaks = if (model == null) all else {
-        // Only between syllables: where one starts.
-        val starts = model.sylStart.toHashSet()
-        all.filter { it in starts }.toIntArray()
-    }
+    // A syllable-timed line only between syllables: where one starts.
+    val breaks = if (sylAt == null) all else sylAt.toHashSet().let { at -> all.filter { it in at }.toIntArray() }
     val laid = measurer.measure(text, at(base), softWrap = false, maxLines = 1)
-    val ranges = LyricSplit.split(text, breaks, width.toFloat()) { a, b -> abs(laid.getHorizontalPosition(b, true) - laid.getHorizontalPosition(a, true)) }
-    if (model == null) {
-        val parts = ranges.mapIndexed { p, r -> val t = text.substring(r.first, r.last + 1).let { if (p < ranges.lastIndex) LyricSplit.stripBreak(it).ifEmpty { it } else it }; Part(line.copy(text = t, syllables = emptyList()), fitted(t, MIN_SIZE.value), false) }
+    // Mixed directions: a stretch of the text isn't one stretch on screen, so measured on its own.
+    val bidi = java.text.Bidi.requiresBidi(text.toCharArray(), 0, text.length)
+    val ranges = LyricSplit.split(text, breaks, width.toFloat()) { a, b ->
+        if (bidi) wide(text.substring(a, b), base).toFloat() else abs(laid.getHorizontalPosition(b, true) - laid.getHorizontalPosition(a, true))
+    }
+    if (sylAt == null) {
+        val parts = ranges.mapIndexed { p, r ->
+            val t = text.substring(r.first, r.last + 1).let { if (p < ranges.lastIndex) LyricSplit.stripBreak(it).ifEmpty { it } else it }
+            part(line.copy(text = t, syllables = emptyList()), t, MIN_SIZE.value, false)
+        }
         val end = LyricsCursor.lineEnd(doc.lines, index)
-        val starts = LyricSplit.lineStarts(line.startMs?.toLong() ?: 0L, end, IntArray(ranges.size) { p -> parts[p].line.text.count(Char::isLetterOrDigit) }, LINE_LEAD_MS)
+        val starts = LyricSplit.lineStarts(line.startMs?.toLong() ?: 0L, end, IntArray(ranges.size) { p -> parts[p].line.text.count(Char::isLetterOrDigit) }, LINE_LEAD_MS, LINE_MIN_SHOW_MS)
         return Pieces(parts, starts)
     }
-    // Each piece's syllables: those starting inside it.
-    val groups = ranges.map { r -> model.sylStart.indices.filter { model.sylStart[it] in r.first..r.last } }.filter { it.isNotEmpty() }.map { it.first()..it.last() }
+    // Each syllable in the last piece starting at or before it (the first piece taking any before that).
+    val pieceOf = sylAt.map { at -> ranges.indexOfLast { it.first <= at }.coerceAtLeast(0) }
+    val groups = ranges.indices.mapNotNull { p -> pieceOf.indexOfFirst { it == p }.takeIf { it >= 0 }?.let { it..pieceOf.indexOfLast { q -> q == p } } }
     val parts = groups.mapIndexed { p, g ->
-        val sub = line.syllables.subList(g.first, g.last + 1).let { if (p < groups.lastIndex) stripBreak(it) else it }
+        val sub = line.syllables.subList(g.first, g.last + 1).let { if (p < groups.lastIndex) stripBreak(it) else it }.let(::trimStart)
         val t = SyllableModel(line.copy(syllables = sub)).text
-        Part(line.copy(text = t, syllables = sub), fitted(t, MIN_SIZE.value), true)
+        part(line.copy(text = t, syllables = sub), t, MIN_SIZE.value, true)
     }
     return Pieces(parts, LyricSplit.syllableStarts(line.syllables, groups, SYLLABLE_LEAD_MS))
 }
@@ -256,17 +293,30 @@ private fun stripBreak(syllables: List<LyricSyllable>): List<LyricSyllable> {
     }
 }
 
+/** [syllables] without any space the first starts with (a piece starts at its edge). */
+private fun trimStart(syllables: List<LyricSyllable>): List<LyricSyllable> {
+    val first = syllables.first()
+    val text = first.text.trimStart()
+    return if (text == first.text || text.isEmpty()) syllables else listOf(first.copy(text = text)) + syllables.drop(1)
+}
+
 /** A piece of a line in its style, its words lighting up as they are sung where they are timed ([motion]: sweeping through each). */
 @Composable
-private fun PieceText(part: Part, cursor: LyricsCursor, tone: LyricTone, motion: Boolean, modifier: Modifier = Modifier) {
+private fun PieceText(part: Part, cursor: LyricsCursor, tone: LyricTone, motion: Boolean, tap: Modifier) {
     val line = part.line
     val sweep = when {
         !part.syllables -> emptyList()
         !motion -> List(line.syllables.size) { 1f }
         else -> LyricsCursor.sweep(line, cursor.effectiveMs)
     }
-    val rise = with(LocalDensity.current) { (part.style.fontSize * RISE).toDp() }
-    val m = modifier.fillMaxWidth().padding(vertical = rise)
-    if (part.syllables) SyllableLineText(line, part.style, tone, sweep, cursor.effectiveMs, bright = { 1f }, motion = motion, background = false, near = motion, modifier = m)
-    else BasicText(line.text, style = part.style, color = { tone.sung }, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = m)
+    val density = LocalDensity.current
+    val rise = with(density) { (part.style.fontSize * RISE).toDp() }
+    // Touched on the words (and a little around them), not the band's whole width or the room kept for words to rise.
+    val touch = with(density) { (part.width.toDp() + TOUCH_SLOP * 2).coerceAtLeast(48.dp) }
+    Box(Modifier.fillMaxWidth().padding(vertical = rise)) {
+        val m = Modifier.fillMaxWidth()
+        if (part.syllables) SyllableLineText(line, part.style, tone, sweep, cursor.effectiveMs, bright = { 1f }, motion = motion, background = false, near = motion, modifier = m)
+        else BasicText(line.text, style = part.style, color = { tone.sung }, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = m)
+        Box(Modifier.matchParentSize().wrapContentWidth().width(touch).then(tap))
+    }
 }

@@ -107,17 +107,20 @@ internal object LyricSplit {
 
     /**
      * When each of a line-timed line's pieces comes up: its sung time ([startMs] until [endMs])
-     * shared out by how many letters each piece has, each a moment ([leadMs]) early.
+     * shared out by how many letters each piece has, each a moment ([leadMs]) early, but never
+     * before the one before has shown for [minShowMs] (from the line's start for the first).
      */
-    fun lineStarts(startMs: Long, endMs: Long, letters: IntArray, leadMs: Long): LongArray {
+    fun lineStarts(startMs: Long, endMs: Long, letters: IntArray, leadMs: Long, minShowMs: Long): LongArray {
         val out = LongArray(letters.size)
         out[0] = Long.MIN_VALUE
         val total = letters.sum().coerceAtLeast(1)
         val span = (endMs - startMs).coerceAtLeast(0)
         var before = 0
+        var shown = startMs
         for (p in 1 until letters.size) {
             before += letters[p - 1]
-            out[p] = maxOf(out[p - 1], startMs + span * before / total - leadMs)
+            out[p] = maxOf(shown + minShowMs, startMs + span * before / total - leadMs)
+            shown = out[p]
         }
         return out
     }
@@ -129,7 +132,8 @@ internal object LyricSplit {
     fun stripBreak(piece: String): String {
         var t = piece.trimEnd()
         while (t.isNotEmpty() && t.last() in DROPPED) t = t.dropLast(1).trimEnd()
-        if (t.isNotEmpty() && t.last() in DASHES && (t.length == 1 || t[t.length - 2].isWhitespace())) t = t.dropLast(1).trimEnd()
+        // A dash (but a hyphen only spaced: "well-" is a word).
+        if (t.isNotEmpty() && t.last() in DASHES && (t.last() != '-' || t.length == 1 || t[t.length - 2].isWhitespace())) t = t.dropLast(1).trimEnd()
         return t
     }
 
@@ -140,10 +144,10 @@ internal object LyricSplit {
         return at
     }
 
-    private const val STRONG = ".!?;:…。！？；："
+    private const val STRONG = ".!?;:…。！？；：؛؟۔"
     private const val DASHES = "—–-"
-    private const val WEAK = ",)]}\"”」』、，）"
-    private const val DROPPED = ",;:、，；："
+    private const val WEAK = ",)]}\"”」』、，）،"
+    private const val DROPPED = ",;:、，；：،؛"
     private const val OPENING = "(\"“[{「『（"
 
     private fun range(start: Int, end: Int) = start until end
