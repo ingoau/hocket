@@ -51,7 +51,8 @@ export function Songs() {
 
 /** Pinned songs, then the songs played lately; a click plays that one song. */
 function SongGroups() {
-  const serverId = useApp((s) => s.account?.id ?? "");
+  // A pin without its own source is the account's (`ytm` for YouTube Music, not its account id).
+  const source = useApp((s) => s.account?.source ?? "");
   const pins = usePinsOf("track");
   const pinned = usePinnedIds("track");
   const history = useRecentHistory();
@@ -66,7 +67,7 @@ function SongGroups() {
     dragTarget: { type: "tracks", data: { tracks: [ref] } },
   });
   return (
-    <ListGroups list="songs" pinned={pins.map((p) => item({ source: typeof p.pin.source === "string" ? p.pin.source : serverId, id: p.pin.id }, p.title, p.subtitle, p.coverArt))} recent={recent.map((tr) => item(refOf(tr), tr.title, tr.artist ?? t("misc.unknownArtist"), tr.coverArt))}
+    <ListGroups list="songs" pinned={pins.map((p) => item({ source: typeof p.pin.source === "string" ? p.pin.source : source, id: p.pin.id }, p.title, p.subtitle, p.coverArt))} recent={recent.map((tr) => item(refOf(tr), tr.title, tr.artist ?? t("misc.unknownArtist"), tr.coverArt))}
       render={(list, label, testId) => <SongRows items={list} label={label} testId={testId} />} />
   );
 }

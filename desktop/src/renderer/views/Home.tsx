@@ -219,6 +219,8 @@ interface SectionData {
 /** A section's items from the core's existing queries (each section only runs its own). */
 function useSectionData(id: string): SectionData {
   const serverId = useApp((s) => s.account?.id ?? "");
+  // Where the account's track ids are valid (`ytm` for YouTube Music): what a filter context's `source` names.
+  const source = useApp((s) => s.account?.source ?? "");
   const navigate = useApp((s) => s.navigate);
   const filters = useApp((s) => s.filters);
   const saved = useApp((s) => s.savedQueues);
@@ -257,9 +259,9 @@ function useSectionData(id: string): SectionData {
   }));
   const filterItem = (f: Filter): Item => ({
     key: `f:${f.id}`, title: filterName(f), subtitle: t("library.kind.filter"), icon: "filter",
-    open: () => playFilter(serverId, f),
-    play: () => playFilter(serverId, f),
-    menu: (e) => openItemsMenu(e, filterMenuItems(f, serverId)),
+    open: () => playFilter(source, f),
+    play: () => playFilter(source, f),
+    menu: (e) => openItemsMenu(e, filterMenuItems(f, source)),
   });
   const queueItem = (q: SavedQueue): Item => ({
     key: `q:${q.id}`, title: q.label, subtitle: t("savedQueues.tracks", { n: q.trackCount }), coverArt: q.coverArt ?? undefined,

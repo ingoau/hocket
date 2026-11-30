@@ -2,7 +2,7 @@
 // music?" card offers signing in with Google or carrying on without an
 // account; either way it is the install's one account and survives a restart
 // (the sign-in's cookies stay in the OS-encrypted store on this device).
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
@@ -22,6 +22,23 @@ test.describe("YouTube Music setup", () => {
     // Settings names the account's kind (not "Navidrome").
     await page.getByTestId("nav-settings").click();
     await expect(page.getByTestId("server-row-kind")).toHaveText(/^YouTube Music/);
+  });
+
+  test("a Google sign-in the core can't use stops waiting and says why", async () => {
+    const userData = mkdtempSync(join(tmpdir(), "hocket-e2e-"));
+    try {
+      const { app, page } = await launchFake(userData, { HOCKET_FAKE_YTM_SIGNIN: "refused", HOCKET_INSECURE_CREDENTIAL_STORE: "1" });
+      await page.getByTestId("setup-source-ytm").click();
+      await page.getByTestId("setup-ytm-signin").click();
+      await expect(page.getByTestId("setup-error")).toContainText("Google didn't accept that sign-in", { timeout: 15_000 });
+      await expect(page.getByTestId("setup-ytm-signin")).toBeEnabled();
+      await expect(page.getByTestId("setup-summary")).toHaveCount(0);
+      // Nothing was stored for the refused cookies.
+      expect(existsSync(join(userData, "credentials.json")) ? readFileSync(join(userData, "credentials.json"), "utf8") : "[]").toBe("[]");
+      await app.close();
+    } finally {
+      rmSync(userData, { recursive: true, force: true });
+    }
   });
 
   test("signing in with Google from setup is replayed after a restart", async () => {
@@ -49,7 +66,7 @@ test.describe("YouTube Music setup", () => {
   test("anonymous YouTube Music may sign in to Google later; another account is refused", async () => {
     const userData = mkdtempSync(join(tmpdir(), "hocket-e2e-"));
     try {
-      const { app, page } = await launchFake(userData, { HOCKET_FAKE_YTM_SIGNIN: "1" });
+      const { app, page } = await launchFake(userData, { HOCKET_FAKE_YTM_SIGNIN: "1", HOCKET_INSECURE_CREDENTIAL_STORE: "1" });
       await page.getByTestId("setup-source-ytm").click();
       await page.getByTestId("setup-ytm-anon").click();
       await page.getByTestId("setup-continue").click({ timeout: 15_000 });
@@ -57,8 +74,16 @@ test.describe("YouTube Music setup", () => {
       // A Navidrome server while signed in: the core says to log out first, and nothing changes.
       await page.evaluate(() => window.hocket.dispatch({ type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://music.example.org", username: "alice", password: "pw", name: undefined } } } }));
       await expect(page.getByTestId("toasts")).toContainText("Log out first");
-      // Google, from anonymous: allowed.
-      expect(await page.evaluate(() => window.hocket.ytm.signIn())).toBe("signedIn");
+      // The refused password is never stored (the store is persisted here: HOCKET_INSECURE_CREDENTIAL_STORE).
+      await page.waitForTimeout(300);
+      expect(existsSync(join(userData, "credentials.json")) ? readFileSync(join(userData, "credentials.json"), "utf8") : "").not.toContain("music.example.org");
+      // Google, from anonymous: allowed, from Settings' account card.
+      await page.getByTestId("nav-settings").click();
+      await page.getByTestId("settings-nav-general").click();
+      await expect(page.getByTestId("account-signin-again")).toHaveText("Sign in with Google");
+      await page.getByTestId("account-signin-again").click();
+      await page.getByTestId("signin-again-ytm").click();
+      await expect(page.getByTestId("dialog-signInAgain")).toHaveCount(0, { timeout: 15_000 });
       await expect
         .poll(async () => ((await page.evaluate(() => window.hocket.query({ type: "account" }))) as unknown as { data?: { username: string } }).data?.username, { timeout: 15_000 })
         .toBe("Test User");

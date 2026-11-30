@@ -1,4 +1,4 @@
-// Modal dialogs: prompt, confirm, add-to-playlist, sleep timer, snooze until, Connect picker, track info, Save to Coordinator.
+// Modal dialogs: prompt, confirm, add-to-playlist, sleep timer, snooze until, Connect picker, track info, Save to Coordinator, sign in again.
 import { useEffect, useRef, useState } from "react";
 import type { Album, DeviceInfo, TrackRef } from "@core/api";
 import { t } from "@shared/strings";
@@ -13,6 +13,7 @@ import { Slider } from "./controls";
 import { useVolumeControl } from "../lib/volume";
 import { SongInfo } from "./SongInfo";
 import { ReportDialog } from "./ReportDialog";
+import { SignInAgainDialog } from "./SignInAgain";
 import { trapTab, useReturnFocus } from "../lib/focus";
 import { usePresence } from "../lib/presence";
 
@@ -58,6 +59,7 @@ export function Dialogs() {
         {dialog.kind === "trackInfo" ? <SongInfo track={dialog.track} /> : null}
         {dialog.kind === "albumInfo" ? <AlbumInfo albumId={dialog.albumId} /> : null}
         {dialog.kind === "report" ? <ReportDialog allDevices={dialog.allDevices} /> : null}
+        {dialog.kind === "signInAgain" ? <SignInAgainDialog /> : null}
       </div>
     </div>
   );

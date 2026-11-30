@@ -93,6 +93,26 @@ test.describe("settings search", () => {
     await expect(page.getByTestId("coordinator-url")).toHaveValue("wss://c.example/ws");
   });
 
+  test("a join link opened from outside says it was saved only when the core takes it", async ({ hocket }) => {
+    const { app, page } = hocket;
+    const open = (url: string) => app.evaluate(({ BrowserWindow }, link) => {
+      for (const w of BrowserWindow.getAllWindows()) w.webContents.send("hocket:deep-link", link);
+    }, `hocket://coordinator?url=${encodeURIComponent(url)}&key=${"ab".repeat(32)}`);
+    await page.getByTestId("settings-nav-connect").click();
+    // ws:// off the local network: the core refuses it with its own toast, and nothing claims success.
+    await open("ws://203.0.113.5/ws");
+    await page.getByTestId("dialog-confirm").getByTestId("confirm-ok").click();
+    await expect(page.getByTestId("toasts")).toContainText("That coordinator address can't be used");
+    await expect(page.getByTestId("toasts")).not.toContainText("Coordinator join key saved");
+    await expect(page.getByTestId("coordinator-url")).toHaveValue("");
+    // A wss:// link is taken, and then it says so.
+    await open("wss://c.example/ws");
+    await page.getByTestId("dialog-confirm").getByTestId("confirm-ok").click();
+    await expect(page.getByTestId("toasts")).toContainText("Coordinator join key saved");
+    await expect(page.getByTestId("coordinator-url")).toHaveValue("wss://c.example/ws");
+    await expect(page.getByTestId("coordinator-join-key-status")).toHaveText("Join key: set");
+  });
+
   test("shows an empty state, and the clear button resets", async ({ hocket }) => {
     const { page } = hocket;
     await page.getByTestId("settings-search").fill("zzzz nothing");

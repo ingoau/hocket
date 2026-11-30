@@ -4,7 +4,7 @@
 import { useMemo } from "react";
 import { create } from "zustand";
 import type { ActionTarget, Command, Event, MenuItem as LayoutItem, MenuScreen, Query, Setting, TrackRef } from "@core/api";
-import type { AppMeta, AppPrefs, CredentialStorage, WindowState } from "@shared/bridge-types";
+import type { AppMeta, AppPrefs, CredentialStorage, LoginProblem, WindowState } from "@shared/bridge-types";
 import type { CoordinatorJoinLink } from "@shared/deep-link";
 import { expectResult, snapshotOf, type ResultData } from "@shared/core-handle";
 import { bridge } from "../core/bridge";
@@ -90,7 +90,8 @@ export type DialogState =
   | { kind: "newPlaylist"; tracks: TrackRef[]; initial?: string }
   | { kind: "albumInfo"; albumId: string }
   /** Save to Coordinator; `allDevices` as the diagnostics page's bundle options. */
-  | { kind: "report"; allDevices: boolean };
+  | { kind: "report"; allDevices: boolean }
+  | { kind: "signInAgain" };
 
 /** The Add to playlist picker opened on its own (a "+" button, the shortcut), beside what opened it. */
 export interface PlaylistPickerState {
@@ -102,6 +103,8 @@ export interface PlaylistPickerState {
 export interface UiState {
   meta: AppMeta | undefined;
   credentialStorage: CredentialStorage | undefined;
+  /** The account's login has to be entered again (main watches for it). */
+  loginProblem: LoginProblem | undefined;
   windowState: WindowState;
   route: Route;
   history: Route[];
@@ -215,6 +218,7 @@ export const useApp = create<AppStore>((set, get) => ({
   ...initialCoreState,
   meta: undefined,
   credentialStorage: undefined,
+  loginProblem: undefined,
   windowState: { maximized: false, fullscreen: false, focused: true, visible: true, alwaysOnTop: false },
   route: { view: "home" },
   history: [],
@@ -488,6 +492,13 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
   const offState = b.window.onState((st) => useApp.getState().setWindowState(st));
   void b.meta().then((m) => useApp.getState().setMeta(m));
   void b.credentialStorage().then((credentialStorage) => useApp.setState({ credentialStorage }));
+  // Pushed changes win over the first answer: it only fills in while nothing was pushed yet.
+  let loginPushed = false;
+  const offLogin = b.login.onProblem((loginProblem) => {
+    loginPushed = true;
+    useApp.setState({ loginProblem });
+  });
+  void b.login.problem().then((loginProblem) => { if (!loginPushed) useApp.setState({ loginProblem }); }).catch(() => undefined);
   void b.prefs.get().then((prefs) => useApp.setState({ prefs }));
   void b.window.getState().then((st) => st && useApp.getState().setWindowState(st));
   const onVis = () => {
@@ -513,6 +524,7 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
   return () => {
     offEvent();
     offState();
+    offLogin();
     document.removeEventListener("visibilitychange", onVis);
     window.removeEventListener("online", onOnline);
     window.removeEventListener("offline", onOnline);

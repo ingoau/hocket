@@ -17,17 +17,18 @@ import { useScrollMemory } from "../lib/scroll-memory";
 
 /** Genres: Pinned, the genres of the songs played lately, then all of them (sorted here; the core hands them over whole). */
 export function Genres() {
-  const serverId = useApp((s) => s.account?.id ?? "");
+  // Where the account's track ids are valid (`ytm` for YouTube Music): what a context's `source` names.
+  const source = useApp((s) => s.account?.source ?? "");
   const navigate = useApp((s) => s.navigate);
   const [order, setOrder] = useState<ListSort>(() => loadListSort("genres"));
-  const { data, loading } = useQuery(() => ({ type: "genres", data: { server_id: "" } }), "genres", [serverId]);
+  const { data, loading } = useQuery(() => ({ type: "genres", data: { server_id: "" } }), "genres", [source]);
   const sorted = useMemo(() => sortGenres(data ?? [], order.sort, order.descending), [data, order]);
   const body = useRef<HTMLDivElement>(null);
   // Recent's cards take the grid's column size; Back returns to where the page was left.
   const vars = useGridVars(body, ".genre-grid");
   useScrollMemory(body, "genres", !!data);
   const tile = (g: Genre, testId: string) => (
-    <li key={g.name} onContextMenu={(e) => openItemsMenu(e, genreMenuItems(g.name, serverId))}>
+    <li key={g.name} onContextMenu={(e) => openItemsMenu(e, genreMenuItems(g.name, source))}>
       <button type="button" className="genre-tile" data-roving onClick={() => navigate({ view: "genre", id: g.name })} data-testid={testId} style={{ "--genre-hue": genreHue(g.name) } as React.CSSProperties}>
         <span className="genre-name">{g.name}</span>
         <span className="genre-count small muted">{t("genres.count", { albums: g.albumCount, songs: g.songCount })}</span>

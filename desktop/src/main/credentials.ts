@@ -1,7 +1,9 @@
 // ServerCredentialStore: the core keeps the password in memory only (token+salt
 // auth needs it), so the platform stores an OS-encrypted blob and replays
 // SignIn on every start, for the one account the core says it is signed in to.
-// See design.md "Server baseline → Auth".
+// A SignIn's password is only stored once the core accepted it (see
+// `accountChanged`): a mistyped password, or a sign-in the core refused
+// ("log out first"), never reaches disk. See design.md "Server baseline → Auth".
 //
 // "OS-encrypted" has to mean it: on Linux, Electron's safeStorage reports
 // encryption as available even when it fell back to the `basic_text` backend
@@ -12,7 +14,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { safeStorage } from "electron";
-import type { Command } from "@core/api";
+import type { AccountInfo, Command } from "@core/api";
 import type { CredentialStorage } from "@shared/bridge-types";
 import { accountIdFor } from "./account-id";
 
@@ -45,6 +47,15 @@ interface KnownCredential {
 }
 
 export type { CredentialStorage };
+
+/** The anonymous YouTube Music account's id: it needs no stored sign-in. */
+export const YTM_ANON = "ytm:anon";
+
+/** Whether this device holds a login for the account: `unreadable` when one is stored but wouldn't decrypt. */
+export type LoginPresence = "present" | "missing" | "unreadable";
+
+/** What `accountChanged` needs of the core's `AccountInfo`. */
+export type AccountFacts = Pick<AccountInfo, "id" | "kind" | "reachable">;
 
 /** The subset of `safeStorage` the store uses; injectable for tests. */
 export interface SafeStorageLike {
@@ -96,6 +107,12 @@ export class ServerCredentialStore {
   private unconfirmed = new Set<string>();
   /** Keys loaded from disk this start, settled by the startup replay. */
   private loaded = new Set<string>();
+  /**
+   * Sign-ins sent to the core that it hasn't accepted yet, in memory only:
+   * stored once an AccountChanged shows the core took them, dropped when it
+   * refuses them.
+   */
+  private pending = new Map<string, KnownCredential>();
 
   private constructor(
     private readonly path: string,
@@ -130,18 +147,61 @@ export class ServerCredentialStore {
     return account.kind === "youtubeMusic" ? YTM_KEY : account.id;
   }
 
-  /** Observe commands on their way to the core. */
+  /** Observe commands on their way to the core: a SignIn's login waits for the core to accept it. */
   intercept(command: Command): void {
     if (command.type === "signIn" && command.data.setup.type === "navidrome") {
       const s = command.data.setup.data;
-      void this.remember(s.url, s.username, s.password, s.name);
+      this.pending.set(ServerCredentialStore.key(s.url, s.username), { url: s.url, username: s.username, name: s.name, password: s.password });
     }
     if (command.type === "signIn" && command.data.setup.type === "youtubeMusic") {
       // This device's YouTube Music: signed in (its cookies) or anonymous ("").
-      void this.remember(YTM_URL, "", command.data.setup.data.cookies ?? "", undefined, "ytm");
+      this.pending.set(YTM_KEY, { url: YTM_URL, username: "", password: command.data.setup.data.cookies ?? "", kind: "ytm" });
     }
     // Logging out ends the account here too: nothing is replayed on the next start.
     if (command.type === "signOut") this.clear();
+  }
+
+  /**
+   * The core reported its account (AccountChanged). A pending sign-in for it
+   * that the core has accepted is stored now: Navidrome once the account is
+   * reachable (the core checked the password), YouTube Music once the account
+   * is the one the sign-in names (Google, or anonymous). Then every other
+   * stored login is pruned, as `retainOnly`. True when a pending sign-in was
+   * accepted.
+   */
+  accountChanged(account: AccountFacts | null | undefined): boolean {
+    if (!account) return false;
+    const key = ServerCredentialStore.keyFor(account);
+    const p = this.pending.get(key);
+    let accepted = false;
+    if (p && (p.kind === "ytm" ? account.kind === "youtubeMusic" && (p.password !== "") === (account.id !== YTM_ANON) : account.reachable)) {
+      this.pending.delete(key);
+      void this.remember(p.url, p.username, p.password, p.name, p.kind);
+      accepted = true;
+    }
+    this.retainOnly(account);
+    return accepted;
+  }
+
+  /**
+   * The core refused a login (an `auth` Error naming `accountId`, or none for
+   * a YouTube Music sign-in whose channel it hadn't learned): the pending
+   * sign-in it was about is never stored. When `current` is the account it
+   * names, the stored login is wrong now too and goes (the core's contract:
+   * the platform drops that account's stored login, no other).
+   */
+  refused(accountId: string | undefined, current?: { id: string; kind?: string } | null): void {
+    // A Navidrome sign-in names its account; a YouTube Music one names a channel, anonymous, or nothing.
+    if (accountId === undefined || !this.pending.delete(accountId)) this.pending.delete(YTM_KEY);
+    if (accountId !== undefined && current && current.id === accountId && current.kind !== "youtubeMusic") this.forgetKey(accountId);
+  }
+
+  /** Whether this device holds a login for `account` (a pending sign-in counts). */
+  loginFor(account: { id: string; kind?: string }): LoginPresence {
+    if (account.kind === "youtubeMusic" && account.id === YTM_ANON) return "present";
+    const key = ServerCredentialStore.keyFor(account);
+    if (this.pending.has(key) || this.volatile.has(key) || this.known.has(key)) return "present";
+    return this.undecryptable.has(key) ? "unreadable" : "missing";
   }
 
   /** Resolves once the password is on disk, or known not to be going there. Never rejects. */
@@ -176,7 +236,10 @@ export class ServerCredentialStore {
   }
 
   forget(url: string, username: string): void {
-    const key = ServerCredentialStore.key(url, username);
+    this.forgetKey(ServerCredentialStore.key(url, username));
+  }
+
+  private forgetKey(key: string): void {
     this.known.delete(key);
     this.undecryptable.delete(key);
     this.volatile.delete(key);
@@ -191,6 +254,7 @@ export class ServerCredentialStore {
     this.volatile.clear();
     this.unconfirmed.clear();
     this.loaded.clear();
+    this.pending.clear();
     if (had) this.flush();
   }
 

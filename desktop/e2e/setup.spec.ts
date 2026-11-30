@@ -32,6 +32,37 @@ test.describe("first run", () => {
     await expect(page.getByTestId("setup")).toBeVisible();
   });
 
+  test("a password the server stops taking asks to sign in again, for the same account", async ({ hocket }) => {
+    const { page } = hocket;
+    await completeSetup(page);
+    await expect(page.getByTestId("login-banner")).toHaveCount(0);
+    // The server refuses the account's password (changed elsewhere): the app says so above everything.
+    await page.evaluate(() => window.hocket.dispatch({ type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://music.example.org", username: "alice", password: "wrong", name: undefined } } } }));
+    await expect(page.getByTestId("login-banner")).toHaveAttribute("data-reason", "rejected");
+    await page.getByTestId("login-banner-signin").click();
+    const dialog = page.getByTestId("dialog-signInAgain");
+    await expect(dialog).toBeVisible();
+    // The account is fixed: only the password is asked for.
+    await expect(dialog.getByTestId("signin-again-account")).toHaveText("alice on https://music.example.org");
+    await expect(dialog.getByTestId("signin-again-why")).toContainText("didn't accept the saved password");
+    await dialog.getByTestId("signin-again-password").fill("wrong");
+    await dialog.getByTestId("signin-again-submit").click();
+    await expect(dialog.getByTestId("signin-again-error")).toContainText("Wrong username or password");
+    await dialog.getByTestId("signin-again-password").fill("secret");
+    await dialog.getByTestId("signin-again-submit").click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId("login-banner")).toHaveCount(0);
+    await expect(page.getByTestId("toasts")).toContainText("Signed in to");
+    // Settings' account card offers the same, any time; the library stays.
+    await page.getByTestId("nav-settings").click();
+    await page.getByTestId("settings-nav-general").click();
+    await page.getByTestId("account-signin-again").click();
+    await expect(page.getByTestId("dialog-signInAgain")).toBeVisible();
+    await expect(page.getByTestId("signin-again-why")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("dialog-signInAgain")).toHaveCount(0);
+  });
+
   test("logging out confirms what goes, then returns to setup", async ({ hocket }) => {
     const { page } = hocket;
     await completeSetup(page);

@@ -18,6 +18,7 @@ import { CUSTOMISABLE, DEFAULT_ORDER, NOT_LISTED, mergeOrder } from "@shared/act
 import { DEFAULT_KEYMAP } from "@shared/keymap";
 import { executeAction } from "../store/actions";
 import { CredentialWarning } from "../components/CredentialWarning";
+import { isAnonymousYtm, openSignInAgain } from "../components/SignInAgain";
 import { DEFAULT_ACCENT, SK } from "@shared/settings-keys";
 import { LYRICS_SIZES, setLyricsAnimated, setLyricsSize, useLyricsAnimated, useLyricsSize, type LyricsSize } from "../lib/lyrics-size";
 import { setIdleHide, useIdleHide } from "../lib/idle-hide";
@@ -204,6 +205,8 @@ function General() {
           <div className="control">
             <button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "syncLibrary", data: { full: false } })}>{t("settings.serverResync")}</button>
             <button type="button" className="btn sm" onClick={() => bridge().dispatch({ type: "syncLibrary", data: { full: true } })}>{t("settings.serverFullResync")}</button>
+            {/* The same account again (a changed password, expired cookies): its data stays. */}
+            <button type="button" className="btn sm" onClick={openSignInAgain} data-testid="account-signin-again">{isAnonymousYtm(server) ? t("setup.ytm.signIn") : t("login.signInAgain")}</button>
             <button type="button" className="btn sm danger" onClick={() => void confirmLogOut(server.name)} data-testid="account-logout">{t("settings.logOut")}</button>
           </div>
         </div>

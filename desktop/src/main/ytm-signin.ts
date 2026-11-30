@@ -82,12 +82,15 @@ let active: { win?: BrowserWindow } | undefined;
 /**
  * Open the sign-in window and resolve with the cookie header once signed in,
  * or undefined when the window is closed first. `HOCKET_FAKE_YTM_SIGNIN`
- * (e2e) answers at once with fake cookies, without a window. While one is open,
+ * (e2e) answers at once with fake cookies, without a window (`refused`: cookies
+ * the fake core refuses). While one is open,
  * a second call focuses it and resolves "busy" at once: two windows would share
  * (and clear) one session, and the second caller must not get the first's account.
  */
 export async function signInToYouTubeMusic(parent?: BrowserWindow): Promise<string | undefined | "busy"> {
   if (process.env.HOCKET_FAKE_YTM_SIGNIN === "1") return "SAPISID=fake-e2e; SID=fake-e2e";
+  // e2e: cookies the fake core treats as ones Google refuses.
+  if (process.env.HOCKET_FAKE_YTM_SIGNIN === "refused") return "SAPISID=refused; SID=refused";
   if (active) {
     if (active.win && !active.win.isDestroyed()) active.win.focus();
     return "busy";

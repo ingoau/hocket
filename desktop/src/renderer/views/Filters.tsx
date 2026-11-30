@@ -19,10 +19,11 @@ function hue(id: string): number {
 export function Filters({ selected }: { selected?: string }) {
   const filters = useApp((s) => s.filters);
   const navigate = useApp((s) => s.navigate);
-  const serverId = useApp((s) => s.account?.id ?? "");
+  // Where the account's track ids are valid (`ytm` for YouTube Music): what a context's `source` names.
+  const source = useApp((s) => s.account?.source ?? "");
   const play = (id: string) => {
     const f = filters.find((x) => x.id === id);
-    if (f) bridge().dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "filter", data: { filter: f } }, label: filterName(f), sort: f.sort, tracks: [] }, shuffle: false, saveOutgoing: true } } });
+    if (f) bridge().dispatch({ type: "playContext", data: { args: { context: { source, kind: { type: "filter", data: { filter: f } }, label: filterName(f), sort: f.sort, tracks: [] }, shuffle: false, saveOutgoing: true } } });
   };
   const current = selected ?? filters[0]?.id;
   return (
@@ -36,7 +37,7 @@ export function Filters({ selected }: { selected?: string }) {
         <div className="filters-list" role={filters.length ? "list" : undefined} aria-label={filters.length ? t("filters.title") : undefined}>
         {!filters.length ? <EmptyState message={t("filters.empty")} icon="filter" action={<button type="button" className="btn" onClick={() => navigate({ view: "filter", id: "new" })}>{t("filters.new")}</button>} /> : null}
         {filters.map((f) => {
-          const items = [...filterMenuItems(f, serverId), ...(isBuiltinFilter(f.id) ? [] : [{ id: "deleteFilter", label: t("filters.delete"), icon: "trash", enabled: true, run: () => bridge().dispatch({ type: "deleteFilter", data: { id: f.id } }) }])];
+          const items = [...filterMenuItems(f, source), ...(isBuiltinFilter(f.id) ? [] : [{ id: "deleteFilter", label: t("filters.delete"), icon: "trash", enabled: true, run: () => bridge().dispatch({ type: "deleteFilter", data: { id: f.id } }) }])];
           return (
           <div key={f.id} role="listitem" className={`filter-row ${f.id === current ? "selected" : ""}`} aria-current={f.id === current || undefined} data-testid="filter-row" onContextMenu={(e) => openItemsMenu(e, items)}>
             <button type="button" className="filter-open" onClick={() => navigate({ view: "filter", id: f.id })}>

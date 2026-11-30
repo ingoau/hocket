@@ -18,6 +18,7 @@ import { ArtworkRegistry } from "./artwork";
 import { createCore, loadNative, NativeCoreUnavailable } from "./core-host";
 import { DevLog } from "./devlog";
 import { ServerCredentialStore } from "./credentials";
+import { LoginWatch } from "./login-watch";
 import { deepLinkFromArgv, registerDeepLinks } from "./deep-link";
 import { installIpc } from "./ipc";
 import { MediaSessionHost } from "./media-session";
@@ -112,6 +113,16 @@ async function main(): Promise<void> {
   const credentialsOpen = ServerCredentialStore.open(userData);
   let credentials: ServerCredentialStore | undefined;
   void credentialsOpen.then((c) => (credentials = c));
+  // Whether the account's login has to be entered again; every window hears when that changes.
+  const loginWatch = credentialsOpen.then(
+    (c) =>
+      new LoginWatch(c, {
+        needsLogin: core.kind !== "fake",
+        onChange: (problem) => {
+          for (const w of windows.all()) if (!w.isDestroyed()) w.webContents.send(IPC.loginProblemChanged, problem);
+        },
+      }),
+  );
   mkdirSync(cacheDir, { recursive: true });
   const artwork = new ArtworkRegistry(realpathSync(cacheDir));
 
@@ -219,6 +230,7 @@ async function main(): Promise<void> {
       "log dir": logDir,
     }),
     credentialStorage: async () => (await credentialsOpen).storageKind,
+    loginProblem: async () => (await loginWatch).current,
     meta: () => ({
       version: app.getVersion(),
       platform,
@@ -310,17 +322,16 @@ async function main(): Promise<void> {
       // second `started`) must not sign in again.
       replayed = true;
       const account = snapshot.account;
-      void credentialsOpen.then((c) => {
+      void credentialsOpen.then(async (c) => {
         for (const cmd of c.replayFor(account)) core.dispatch(cmd);
+        (await loginWatch).started(account);
       });
       applySettingsFromSnapshot(snapshot.settings);
       applyBattery();
       reportNetwork(net.isOnline(), true);
     }
-    if (event.type === "accountChanged") {
-      const account = event.data.account;
-      void credentialsOpen.then((c) => c.retainOnly(account));
-    }
+    // A sign-in the core accepted is stored now, a refused one never; the rest of the stored logins go.
+    if (event.type === "accountChanged" || event.type === "error" || event.type === "ytmSignInExpired" || event.type === "ytmSignInFailed") void loginWatch.then((w) => w.onEvent(event));
     if (event.type === "settingChanged") applySettingsFromSnapshot([event.data.setting]);
   });
   let lastPlaying = false;

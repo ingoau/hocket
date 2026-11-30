@@ -32,6 +32,7 @@ import { handOnFocus } from "./lib/focus";
 import { loadAmll } from "./lib/amll";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ReportUploadBar } from "./components/ReportUploadBar";
+import { LoginBanner } from "./components/SignInAgain";
 import { PageSwipe } from "./components/PageSwipe";
 import { useHeadphoneWatch } from "./lib/headphone-watch";
 
@@ -90,6 +91,7 @@ export function App() {
         <a href="#main" className="skip-link" onClick={skip} data-testid="skip-link">{t("a11y.skipToContent")}</a>
         {coreKind === "fake" ? <div className="dev-banner" data-testid="dev-banner">{t("app.devBanner")}</div> : null}
         <OfflineBanner />
+        <LoginBanner />
         <ReportUploadBar />
         <TopBar />
       </header>
@@ -208,15 +210,16 @@ function useLyricPlayerPreload(): void {
   }, [synced]);
 }
 
-/** A `hocket://track/<id>` link becomes a toast with a Play-next action when the id is one of the current server's tracks. */
+/** A `hocket://track/<id>` link becomes a toast with a Play-next action when the id is one of the account's tracks. */
 async function confirmDeepLinkTrack(id: string): Promise<void> {
   const b = bridge();
-  const serverId = useApp.getState().account?.id;
-  if (!serverId) return;
+  // Where the account's track ids are valid (`ytm` for YouTube Music, not its account id).
+  const source = useApp.getState().account?.source;
+  if (!source) return;
   try {
-    const r = await b.query({ type: "track", data: { track: { source: serverId, id } } });
-    if (r.type !== "trackDetail" || !r.data || r.data.serverId !== serverId) return;
-    const command: Command = { type: "playNext", data: { tracks: [{ source: serverId, id }] } };
+    const r = await b.query({ type: "track", data: { track: { source, id } } });
+    if (r.type !== "trackDetail" || !r.data || r.data.serverId !== source) return;
+    const command: Command = { type: "playNext", data: { tracks: [{ source, id }] } };
     useApp.getState().applyEvent({ type: "toast", data: { toast: { id: `deeplink-${id}`, message: t("toast.deepLinkTrack", { title: r.data.title }), actionLabel: t("toast.deepLinkPlay"), actionCommand: JSON.stringify(command), durationMs: 8000 } } });
   } catch (err) {
     console.warn("deep link track lookup failed", err);
@@ -231,10 +234,30 @@ function confirmCoordinatorJoin(link: CoordinatorJoinLink) {
     message: t("coordinator.joinBody", { url: link.url }),
     confirmLabel: t("coordinator.joinConfirm"),
     onConfirm: () => {
+      // Saved only once the core says so: it refuses an address it can't use (ws:// off the local
+      // network, say) with a toast of its own, and then the connection state never names it.
+      const off = whenJoinApplied(link.url, () => showToast(t("coordinator.joinSaved")));
       bridge().dispatch({ type: "setCoordinatorJoin", data: { url: link.url, join_key: link.key } });
-      showToast(t("coordinator.joinSaved"));
+      window.setTimeout(off, JOIN_APPLY_WAIT_MS);
     },
   });
+}
+
+/** How long a join link's confirmation waits for the core's ConnectionChanged before it gives up. */
+const JOIN_APPLY_WAIT_MS = 10_000;
+
+/**
+ * Calls `applied` once, when a ConnectionChanged after now names `url` (as the core trims it) with a
+ * join key. Returns the unsubscribe.
+ */
+function whenJoinApplied(url: string, applied: () => void): () => void {
+  const want = url.trim();
+  const off = useApp.subscribe((s, prev) => {
+    if (s.connection === prev.connection || s.connection.coordinatorUrl !== want || !s.connection.joinKey) return;
+    off();
+    applied();
+  });
+  return off;
 }
 
 function useDeepLinks() {

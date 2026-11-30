@@ -88,8 +88,18 @@ function Sources() {
 function YtmCard() {
   const [busy, setBusy] = useState<"signIn" | "anon" | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [startedAt, setStartedAt] = useState(0);
+  // The core checks a Google sign-in before it becomes the account; one it couldn't use says why.
+  const failed = useApp((s) => s.ytmSignInFailed);
+  useEffect(() => {
+    if (busy !== "signIn" || !failed || failed.at < startedAt) return;
+    setBusy(undefined);
+    setSummary(false);
+    setError(failed.message);
+  }, [failed, busy, startedAt]);
   const signIn = () => {
     setBusy("signIn");
+    setStartedAt(Date.now());
     setError(undefined);
     bridge()
       .ytm.signIn()

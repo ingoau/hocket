@@ -23,6 +23,16 @@ export interface AppMeta {
  */
 export type CredentialStorage = "os" | "volatile";
 
+/**
+ * The account's login has to be entered again: `missing` when none is stored on this device (it
+ * was kept in memory only), `unreadable` when the stored one wouldn't decrypt, `rejected` when the
+ * server refused the password or the YouTube Music sign-in expired.
+ */
+export interface LoginProblem {
+  accountId: string;
+  reason: "missing" | "unreadable" | "rejected";
+}
+
 export interface WindowState {
   maximized: boolean;
   fullscreen: boolean;
@@ -126,6 +136,11 @@ export interface HocketBridge {
   meta(): Promise<AppMeta>;
   /** Resolves once main has opened the OS keystore, which may wait on a Keychain prompt. */
   credentialStorage(): Promise<CredentialStorage>;
+  login: {
+    /** Whether the account's login has to be entered again, and why (undefined: it doesn't). */
+    problem(): Promise<LoginProblem | undefined>;
+    onProblem(listener: (problem: LoginProblem | undefined) => void): () => void;
+  };
   window: {
     minimize(): void;
     maximize(): void;
@@ -290,6 +305,8 @@ export const IPC = {
   event: "hocket:event",
   meta: "hocket:meta",
   credentialStorage: "hocket:credential-storage",
+  loginProblem: "hocket:login:problem",
+  loginProblemChanged: "hocket:login:problem-changed",
   windowControl: "hocket:window:control",
   windowState: "hocket:window:state",
   windowStateChanged: "hocket:window:state-changed",

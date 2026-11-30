@@ -39,13 +39,18 @@ describe("ServerCredentialStore", () => {
     vi.restoreAllMocks();
   });
 
-  const alice = { id: accountIdFor("https://a.example", "alice"), kind: "navidrome" };
-  const ytm = { id: "UCme", kind: "youtubeMusic" };
+  const alice = { id: accountIdFor("https://a.example", "alice"), kind: "navidrome" as const, reachable: true };
+  const ytm = { id: "UCme", kind: "youtubeMusic" as const, reachable: true };
+  const anon = { id: "ytm:anon", kind: "youtubeMusic" as const, reachable: true };
+  const signInAlice = (password: string) => ({ type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://a.example", username: "alice", password, name: undefined } } } }) as const;
   const signInYtm = (cookies: string | undefined) => ({ type: "signIn", data: { setup: { type: "youtubeMusic", data: { cookies, js_host: true } } } }) as const;
 
   it("keeps this device's YouTube Music sign-in under one key and replays it", async () => {
     const store = await open(dir);
     store.intercept(signInYtm("SAPISID=abc; SID=x"));
+    // Stored once the core names the Google account it signed in to.
+    expect(store.accountChanged(anon)).toBe(false);
+    expect(store.accountChanged(ytm)).toBe(true);
     await vi.waitFor(() => expect(existsSync(join(dir, "credentials.json"))).toBe(true));
     expect(onDisk(dir)[0]!.blob).toBe(b64("enc:SAPISID=abc; SID=x"));
     const again = await open(dir);
@@ -54,14 +59,15 @@ describe("ServerCredentialStore", () => {
     expect(again.replayFor({ id: "ytm:anon", kind: "youtubeMusic" })).toHaveLength(1);
     // Anonymous: replayed without cookies.
     again.intercept(signInYtm(undefined));
+    again.accountChanged(anon);
     await vi.waitFor(() => expect(again.replayFor(ytm)).toEqual([signInYtm(undefined)]));
   });
 
   it("replays only the account the core reports and prunes the others it dropped", async () => {
     await (await open(dir)).remember("https://a.example", "alice", "pw");
     await (await open(dir)).remember("https://b.example", "bob", "pw2");
-    (await open(dir)).intercept(signInYtm("SID=x"));
-    await vi.waitFor(() => expect(onDisk(dir)).toHaveLength(3));
+    await (await open(dir)).remember("https://music.youtube.com", "", "SID=x", undefined, "ytm");
+    expect(onDisk(dir)).toHaveLength(3);
     const again = await open(dir);
     // An AccountChanged before the replay doesn't prune what is about to be replayed.
     again.retainOnly(undefined);
@@ -81,25 +87,60 @@ describe("ServerCredentialStore", () => {
     expect(onDisk(dir)).toHaveLength(1);
   });
 
-  it("a sign-in the core hasn't answered yet survives an AccountChanged for the current account", async () => {
+  it("a sign-in is stored only once the core accepts it; a refused one never reaches disk", async () => {
     const store = await open(dir);
     await store.remember("https://a.example", "alice", "pw");
     store.replayFor(alice);
+    const bob = { id: accountIdFor("https://b.example", "bob"), kind: "navidrome" as const, reachable: true };
     store.intercept({ type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://b.example", username: "bob", password: "pw2", name: undefined } } } });
-    store.retainOnly(alice);
-    await vi.waitFor(() => expect(onDisk(dir)).toHaveLength(2));
-    // Bob's is never replayed while the core reports alice, and goes on the next start.
-    const again = await open(dir);
-    expect(again.replayFor(alice)).toHaveLength(1);
-    expect(again.storedKeys()).toEqual([alice.id]);
+    // An AccountChanged for alice neither stores bob's nor drops it while the core hasn't answered.
+    expect(store.accountChanged(alice)).toBe(false);
+    expect(store.loginFor(bob)).toBe("present");
+    // The core refuses bob ("log out first"): his password never reaches disk, alice's stays.
+    store.refused(bob.id, alice);
+    expect(store.loginFor(bob)).toBe("missing");
+    expect(onDisk(dir).map((e) => e.url)).toEqual(["https://a.example"]);
+    expect((await open(dir)).replayFor(alice)).toHaveLength(1);
+  });
+
+  it("signing in again keeps the old password until the core has checked the new one", async () => {
+    const store = await open(dir);
+    await store.remember("https://a.example", "alice", "old");
+    store.replayFor(alice);
+    // Installed at once with the new password, not yet checked (unreachable): nothing changes on disk.
+    store.intercept(signInAlice("new"));
+    expect(store.accountChanged({ ...alice, reachable: false })).toBe(false);
+    expect(onDisk(dir)[0]!.blob).toBe(b64("enc:old"));
+    // The server takes it: stored.
+    expect(store.accountChanged(alice)).toBe(true);
+    await vi.waitFor(() => expect(onDisk(dir)[0]!.blob).toBe(b64("enc:new")));
+    expect(store.accountChanged(alice)).toBe(false);
+  });
+
+  it("a password the server refuses for the account itself drops its stored login too", async () => {
+    const store = await open(dir);
+    await store.remember("https://a.example", "alice", "pw");
+    store.replayFor(alice);
+    store.intercept(signInAlice("typo"));
+    store.accountChanged({ ...alice, reachable: false });
+    store.refused(alice.id, alice);
+    expect(onDisk(dir)).toEqual([]);
+    expect(store.loginFor(alice)).toBe("missing");
+    // A Google sign-in that didn't go through (no account named) is dropped as well.
+    store.intercept(signInYtm("SID=x"));
+    store.refused(undefined, alice);
+    expect(store.loginFor(ytm)).toBe("missing");
+    expect(store.loginFor(anon)).toBe("present");
   });
 
   it("logging out forgets every credential, the YouTube Music sign-in too", async () => {
     const store = await open(dir);
     await store.remember("https://a.example", "alice", "pw");
-    store.intercept(signInYtm("SID=x"));
-    await vi.waitFor(() => expect(onDisk(dir)).toHaveLength(2));
+    await store.remember("https://music.youtube.com", "", "SID=x", undefined, "ytm");
+    expect(onDisk(dir)).toHaveLength(2);
+    store.intercept(signInAlice("pending"));
     store.intercept({ type: "signOut" });
+    expect(store.loginFor(alice)).toBe("missing");
     expect(onDisk(dir)).toEqual([]);
     expect(store.hasAny()).toBe(false);
     expect((await open(dir)).replayFor(alice)).toEqual([]);
@@ -118,6 +159,7 @@ describe("ServerCredentialStore", () => {
     const store = await open(dir, "basic_text");
     expect(store.storageKind).toBe("volatile");
     store.intercept({ type: "signIn", data: { setup: { type: "navidrome", data: { url: "https://a.example/", username: "alice", password: "pw", name: undefined } } } });
+    store.accountChanged(alice);
     expect(existsSync(join(dir, "credentials.json"))).toBe(false);
     expect(store.replayFor(alice)).toEqual([]);
     expect(store.hasAny()).toBe(true);

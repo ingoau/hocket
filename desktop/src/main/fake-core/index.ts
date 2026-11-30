@@ -16,6 +16,7 @@ import type {
 } from "@core/api";
 import type { CoreHandle } from "@shared/core-handle";
 import { accountIdFor } from "../account-id";
+import { coordinatorUrlCheck } from "./coordinator-url";
 import { DEFAULT_KEYMAP, canonicalActionId } from "@shared/keymap";
 import { coverPng } from "../png";
 import { describeActions, shortcutDefaults, DEFAULT_ORDERS } from "./actions";
@@ -318,7 +319,23 @@ export class FakeCore implements CoreHandle {
         const setup = cmd.data.setup;
         if (setup.type === "youtubeMusic") {
           const signedIn = !!setup.data.cookies;
-          if (!this.maySignIn("youtubeMusic", signedIn ? "UCfakeChannel" : "ytm:anon")) return;
+          if (!this.maySignIn("youtubeMusic", signedIn ? "UCfakeChannel" : "ytm:anon")) {
+            // Like the core: a Google sign-in's setup waits for its answer.
+            if (signedIn) this.emit({ type: "ytmSignInFailed", data: { message: "You're signed in to another account. Log out first." } });
+            return;
+          }
+          if (setup.data.cookies?.includes("SID=refused")) {
+            // Like the core: Google refused the cookies. A new sign-in's setup is told; an
+            // existing Google account's sign-in has expired.
+            this.later(300, () => {
+              const existing = this.account?.kind === "youtubeMusic" && this.account.id !== "ytm:anon" ? this.account.id : undefined;
+              const message = existing ? "Your YouTube Music sign-in expired. Sign in again." : "Google didn't accept that sign-in. Try signing in again.";
+              this.toast(message);
+              this.emit({ type: "ytmSignInFailed", data: { message } });
+              if (existing) this.emit({ type: "ytmSignInExpired", data: { account_id: existing } });
+            });
+            return;
+          }
           this.addYoutubeMusic(signedIn);
           return;
         }
@@ -326,8 +343,21 @@ export class FakeCore implements CoreHandle {
         const id = accountIdFor(a.url, a.username);
         if (!this.maySignIn("navidrome", id)) return;
         if (this.account?.id === id && this.lib) {
-          // Re-authentication (a changed password): the data stays.
+          // Re-authentication (a changed password): the data stays. Like the core, the account is
+          // installed with the new password at once and checked in the background; "wrong" is
+          // refused like a password the server doesn't take.
+          const account = this.account;
+          account.reachable = false;
           this.emitAccount();
+          this.later(300, () => {
+            if (this.account !== account) return;
+            if (a.password === "wrong") {
+              const detail = "authentication failed: Wrong username or password";
+              this.toast(`Wrong username or password: ${detail}`);
+              this.emit({ type: "error", data: { kind: "auth", message: "Wrong username or password", detail, account_id: id } });
+            } else account.reachable = true;
+            this.emitAccount();
+          });
           return;
         }
         this.addServer(a.url, a.username, a.name ?? new URL(a.url).host, false);
@@ -738,19 +768,36 @@ export class FakeCore implements CoreHandle {
       case "refreshOutputDevices":
         this.emit({ type: "outputDevicesChanged", data: { devices: this.outputDevices } });
         return;
-      case "setCoordinatorUrl":
-        // As the core: a different address forgets the join key (it belonged to the old coordinator).
-        if (cmd.data.url !== this.connection.coordinatorUrl) this.connection.joinKey = false;
-        this.connection.coordinatorUrl = cmd.data.url;
-        this.setSettingValue("connect.coordinatorUrl", JSON.stringify(cmd.data.url ?? null));
+      case "setCoordinatorUrl": {
+        // As the core: the setting's validator takes ws:// to any private host (the engine then
+        // decides whether to use it), and refuses the change with a toast otherwise.
+        const url = cmd.data.url || undefined;
+        const invalid = url === undefined ? undefined : coordinatorUrlCheck(url, true);
+        if (invalid) {
+          this.toast(`Couldn't change connect.coordinatorUrl: ${invalid}`);
+          return;
+        }
+        // A different address forgets the join key (it belonged to the old coordinator).
+        if (url !== this.connection.coordinatorUrl) this.connection.joinKey = false;
+        this.connection = { ...this.connection, coordinatorUrl: url };
+        this.setSettingValue("connect.coordinatorUrl", JSON.stringify(url ?? null));
         this.emit({ type: "connectionChanged", data: { state: this.connection } });
         return;
-      case "setCoordinatorJoin":
+      }
+      case "setCoordinatorJoin": {
         // A join link: this coordinator and its key; no key keeps the address and forgets the key.
-        this.connection = { ...this.connection, coordinatorUrl: cmd.data.url, joinKey: !!cmd.data.join_key };
-        this.setSettingValue("connect.coordinatorUrl", JSON.stringify(cmd.data.url));
+        // As the core, an address it can't use is refused with a toast and changes nothing.
+        const url = cmd.data.url.trim();
+        const invalid = coordinatorUrlCheck(url, this.settings.get("connect.allowInsecureCoordinator")?.value === "true");
+        if (invalid) {
+          this.toast(`That coordinator address can't be used: ${invalid}`);
+          return;
+        }
+        this.connection = { ...this.connection, coordinatorUrl: url, joinKey: !!cmd.data.join_key };
+        this.setSettingValue("connect.coordinatorUrl", JSON.stringify(url));
         this.emit({ type: "connectionChanged", data: { state: this.connection } });
         return;
+      }
       case "connectCoordinator":
         // As the core: nothing to connect to without an address.
         if (!this.connection.coordinatorUrl) return;
@@ -2464,6 +2511,7 @@ export class FakeCore implements CoreHandle {
       ["connect.headphone_handoff", false, "deviceLocal"],
       ["sync.enabled", true, "deviceLocal"],
       ["connect.coordinatorUrl", null, "deviceLocal"],
+      ["connect.allowInsecureCoordinator", false, "deviceLocal"],
       ["connect.lanDiscovery", true, "deviceLocal"],
       ["storage.warnThresholdBytes", 4 * 1024 ** 3, "deviceLocal"],
       // null: an automatic budget; any number (2 GiB included) is the user's.

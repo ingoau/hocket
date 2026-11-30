@@ -156,7 +156,8 @@ function StorageCard() {
 }
 
 function AvailableOffline() {
-  const serverId = useApp((s) => s.account?.id ?? "");
+  // Where the account's track ids are valid (`ytm` for YouTube Music): what a context's `source` names.
+  const source = useApp((s) => s.account?.source ?? "");
   const playing = useApp((s) => s.nowPlaying?.track.id);
   const filter = useApp((s) => s.filters.find((f) => f.id === AVAILABLE_OFFLINE_FILTER_ID)) ?? AVAILABLE_OFFLINE_FILTER;
   const fetchPage = useCallback(async (offset: number, limit: number) => {
@@ -164,8 +165,8 @@ function AvailableOffline() {
     if (r.type !== "tracks") throw new Error("bad result");
     return { items: r.data.items, total: r.data.total };
   }, [filter.sort, filter.descending]);
-  const { rows, total, onNeedRange } = usePagedTracks(fetchPage, [serverId, "offline", filter.sort, filter.descending], TRACKS_DEPS);
-  const play = (startIndex: number) => bridge().dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "filter", data: { filter } }, label: t("downloads.tab.offline"), sort: filter.sort, tracks: [] }, startIndex, shuffle: false, saveOutgoing: true } } });
+  const { rows, total, onNeedRange } = usePagedTracks(fetchPage, [source, "offline", filter.sort, filter.descending], TRACKS_DEPS);
+  const play = (startIndex: number) => bridge().dispatch({ type: "playContext", data: { args: { context: { source, kind: { type: "filter", data: { filter } }, label: t("downloads.tab.offline"), sort: filter.sort, tracks: [] }, startIndex, shuffle: false, saveOutgoing: true } } });
   return (
     <div className="view-body no-pad" style={{ display: "flex", flexDirection: "column", overflow: "hidden" }} data-testid="available-offline">
       <div className="row offline-head">
