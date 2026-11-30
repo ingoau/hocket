@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Event, Snapshot } from "@core/api";
+import type { Event, Lyrics, Snapshot } from "@core/api";
 import { SAVER_OFF, applySnapshot, dismissToast, initialCoreState, reduce, saverEngaged, saverHas, settingValue } from "./reducer";
 
 const snapshot: Snapshot = {
@@ -73,6 +73,17 @@ describe("reducer", () => {
     expect(s.playerNotice).toBeUndefined();
     s = reduce(s, { type: "resumeOfferChanged", data: { offer: { deviceName: "Pixel", track: { id: "t", serverId: "s", title: "T", durationMs: 1, rating: 0, loved: false, offline: "none" }, positionMs: 10, lastSeen: 0 } } });
     expect(s.resumeOffer?.deviceName).toBe("Pixel");
+  });
+
+  it("holds the lyrics from lyricsChanged and drops them when the lyrics cache is cleared", () => {
+    const lyrics: Lyrics = { trackId: "t", tier: "line", source: "server", agents: [], lines: [], offsetMs: 0 };
+    let s = applySnapshot(initialCoreState, snapshot);
+    s = reduce(s, { type: "lyricsChanged", data: { track_id: "t", lyrics } });
+    expect(s.lyrics).toEqual({ trackId: "t", lyrics });
+    s = reduce(s, { type: "lyricsCacheCleared" });
+    expect(s.lyrics).toBeUndefined();
+    s = reduce(s, { type: "lyricsChanged", data: { track_id: "t", lyrics } });
+    expect(s.lyrics?.lyrics).toBe(lyrics);
   });
 
   it("returns the same state when libraryItemsChanged does not touch held copies", () => {

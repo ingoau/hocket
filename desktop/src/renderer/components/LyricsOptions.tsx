@@ -1,6 +1,6 @@
 // "Lyrics options": what kind of sync the lyrics have and where they came
-// from, the per-track offset (earlier / later / reset) and the device-local
-// lyrics size, in a small popover rather than a row laid over the lyrics.
+// from, the per-track offset (earlier / later / reset), the device-local
+// lyrics size and Refetch lyrics, in a small popover rather than a row laid over the lyrics.
 // The side panel's lyrics view has a tune button in its header (the popover
 // drops below it). The lyrics toggles (the player bar's, the fullscreen pill's)
 // open it on a right-click, or the context-menu key or Shift+F10, anchored to
@@ -173,6 +173,10 @@ function LyricsOptionsPanel() {
       <div className="lo-row">
         <span className="lo-label">{t("lyrics.size")}</span>
         <LyricsSizeControl />
+      </div>
+      {/* Asks the sources again, past the cache; the core says so itself when that fails. */}
+      <div className="lo-row lo-actions">
+        <button type="button" className="lo-reset" onClick={() => bridge().dispatch({ type: "fetchLyrics", data: { track_id: lyrics.trackId } })} data-testid="lyrics-refetch"><Icon name="refresh" size={18} />{t("lyrics.refetch")}</button>
       </div>
     </>
   );

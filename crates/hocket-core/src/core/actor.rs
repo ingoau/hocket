@@ -833,8 +833,21 @@ impl Actor {
                 lyrics,
                 announce,
                 failed,
+                unchanged,
+                forced,
                 generation,
-            } => self.on_lyrics_fetched(server_id, track_id, lyrics, announce, failed, generation),
+            } => self.on_lyrics_fetched(
+                server_id,
+                track_id,
+                lyrics,
+                super::handlers::library::LyricsOutcome {
+                    announce,
+                    failed,
+                    unchanged,
+                    forced,
+                },
+                generation,
+            ),
             Internal::ExternalInfoRefreshed { server_id, id } => {
                 self.on_external_info_refreshed(server_id, id)
             }

@@ -127,7 +127,9 @@ object Commands {
 
     fun setLyricsOffset(trackId: TrackId, offsetMs: Int) = Command.SetLyricsOffset(CommandSetLyricsOffsetInner(trackId, offsetMs))
     fun setExternalLyricsEnabled(enabled: Boolean) = Command.SetExternalLyricsEnabled(CommandSetExternalLyricsEnabledInner(enabled))
+    /** Asks the lyrics sources again past the cache; on failure the core keeps the cached copy (and toasts). */
     fun fetchLyrics(trackId: TrackId) = Command.FetchLyrics(CommandFetchLyricsInner(trackId))
+    fun clearLyricsCache() = Command.ClearLyricsCache
 
     fun setSetting(key: String, value: String) = Command.SetSetting(CommandSetSettingInner(key, value))
     fun resetSetting(key: String) = Command.ResetSetting(CommandResetSettingInner(key))

@@ -758,6 +758,18 @@ impl Caches {
         track_id: &str,
         source: LyricsSource,
     ) -> Result<Option<Option<Lyrics>>, CacheError> {
+        Ok(self
+            .lyrics_entry(server_id, track_id, source)?
+            .map(|e| e.map(|(l, _)| l)))
+    }
+
+    /// [`Caches::lyrics_get`] with when a positive entry was fetched.
+    pub fn lyrics_entry(
+        &self,
+        server_id: &str,
+        track_id: &str,
+        source: LyricsSource,
+    ) -> Result<Option<Option<(Lyrics, f64)>>, CacheError> {
         let now = self.now();
         let row: Option<(String, f64)> = self.db.with_conn(|c| {
             Ok(c.query_row(
@@ -787,7 +799,7 @@ impl Caches {
             )?;
             Ok(())
         })?;
-        Ok(Some(Some(serde_json::from_str(&json)?)))
+        Ok(Some(Some((serde_json::from_str(&json)?, fetched_at))))
     }
 
     /// Any cached lyrics for the track, server first.
@@ -796,13 +808,22 @@ impl Caches {
         server_id: &str,
         track_id: &str,
     ) -> Result<Option<Lyrics>, CacheError> {
+        Ok(self.lyrics_entry_any(server_id, track_id)?.map(|(l, _)| l))
+    }
+
+    /// [`Caches::lyrics_get_any`] with when it was fetched.
+    pub fn lyrics_entry_any(
+        &self,
+        server_id: &str,
+        track_id: &str,
+    ) -> Result<Option<(Lyrics, f64)>, CacheError> {
         for s in [
             LyricsSource::Server,
             LyricsSource::Embedded,
             LyricsSource::External,
         ] {
-            if let Some(Some(l)) = self.lyrics_get(server_id, track_id, s)? {
-                return Ok(Some(l));
+            if let Some(Some(e)) = self.lyrics_entry(server_id, track_id, s)? {
+                return Ok(Some(e));
             }
         }
         Ok(None)
@@ -862,6 +883,14 @@ impl Caches {
                 params![server_id, track_id],
             )?)
         })
+    }
+
+    /// Forget every cached lyric, downloads' included, and the "none"
+    /// answers (the search index follows by trigger). `tracks.has_lyrics`
+    /// stays: the track still has them.
+    pub fn clear_lyrics(&self) -> DbResult<usize> {
+        self.db
+            .with_conn(|c| Ok(c.execute("DELETE FROM lyrics_cache", [])?))
     }
 
     /// Keep at most `lyrics_max` positive entries (LRU). Lyrics of

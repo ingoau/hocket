@@ -163,12 +163,15 @@ fun LyricsPage(visible: Boolean, modifier: Modifier = Modifier, embedded: Boolea
         if (current.loaded && lyrics == null) {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 EmptyState(stringResource(R.string.empty_lyrics_title), stringResource(R.string.empty_lyrics_body))
+                // Asks the sources again (the server may have lyrics now); the core toasts a failure.
+                TextButton(onClick = { client.dispatch(Commands.fetchLyrics(trackId)) }, modifier = Modifier.testTag("lyrics.refetch")) { Text(stringResource(R.string.lyrics_refetch)) }
                 val external = settings[SettingKeys.LYRICS_EXTERNAL_ENABLED]?.value?.trim() == "true"
-                // Off: a link to the setting (outside the main shell, where there's nowhere to go, a hint).
+                // External sources off: a link to the setting (outside the main shell, where there's nowhere to go, a hint).
                 val openSetting = app.hocket.ui.LocalDetailNavigator.current?.openSetting
-                if (external) TextButton(onClick = { client.dispatch(Commands.fetchLyrics(trackId)) }) { Text(stringResource(R.string.lyrics_fetch)) }
-                else if (openSetting != null) TextButton(onClick = { openSetting(app.hocket.ui.nav.Route.SettingsLyrics, "lyrics.external") }, modifier = Modifier.testTag("lyrics.externalSetting")) { Text(stringResource(R.string.empty_lyrics_external_link)) }
-                else Text(stringResource(R.string.empty_lyrics_external_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!external) {
+                    if (openSetting != null) TextButton(onClick = { openSetting(app.hocket.ui.nav.Route.SettingsLyrics, "lyrics.external") }, modifier = Modifier.testTag("lyrics.externalSetting")) { Text(stringResource(R.string.empty_lyrics_external_link)) }
+                    else Text(stringResource(R.string.empty_lyrics_external_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             return@Box
         }
@@ -180,7 +183,7 @@ fun LyricsPage(visible: Boolean, modifier: Modifier = Modifier, embedded: Boolea
             // (The position is read in the list, so its per-frame ticks recompose only the list.)
             key(doc.trackId) { LyricsList(doc, { positionMs }, reducedMotion, lowPower = batterySaver, simple = simple, onSeek = { client.dispatch(Commands.seekTo(it)) }, onShare = { share = it }, sharing = share?.line ?: -1, modifier = Modifier.weight(1f).then(listModifier)) }
             // Inside the full player the timing lives in the song menu instead ([LyricsTimingSheet]).
-            if (!embedded) OffsetControl(doc, onOffset = { client.dispatch(Commands.setLyricsOffset(doc.trackId, it)) })
+            if (!embedded) OffsetControl(doc, onOffset = { client.dispatch(Commands.setLyricsOffset(doc.trackId, it)) }, onRefetch = { client.dispatch(Commands.fetchLyrics(doc.trackId)) })
         }
         val track = entry?.track
         share?.let { request ->
@@ -278,7 +281,8 @@ internal class PlayheadSmoother {
 }
 
 /**
- * The current track's lyrics: the core's live copy once it has one, else fetched once per track.
+ * The current track's lyrics: the core's live copy once it has one, else fetched once per track
+ * (and again after the core forgets its cached lyrics, so a stale copy never shows).
  * [CurrentLyrics.loaded] tells "none" (loaded, null) from "still asking" (not loaded).
  */
 @Composable
@@ -286,10 +290,11 @@ internal fun rememberCurrentLyrics(): CurrentLyrics {
     val client = LocalCoreClient.current
     val entry by client.nowPlaying.collectAsStateWithLifecycle()
     val lyricsMap by client.lyrics.collectAsStateWithLifecycle()
+    val generation by client.lyricsGeneration.collectAsStateWithLifecycle()
     val trackId = entry?.track?.id
     var fetched by remember { mutableStateOf<Lyrics?>(null) }
     var fetchedFor by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(trackId) {
+    LaunchedEffect(trackId, generation) {
         fetched = null; fetchedFor = null
         if (trackId != null) { fetched = (client.query(Queries.lyrics(trackId)) as? QueryResult.LyricsResult)?.data; fetchedFor = trackId }
     }
@@ -304,13 +309,14 @@ internal data class CurrentLyrics(val trackId: String?, val lyrics: Lyrics?, val
 
 /**
  * The lyrics' tier and source, and (synced lyrics) the timing offset with earlier / reset / later as
- * labelled 48 dp buttons. Under the standalone page, over its dark backdrop ([LyricsContrast]); in
- * the [LyricsTimingSheet] in the sheet's own colours.
+ * labelled 48 dp buttons, then "Refetch lyrics" ([onRefetch]). Under the standalone page, over its
+ * dark backdrop ([LyricsContrast]); in the [LyricsTimingSheet] in the sheet's own colours.
  */
 @Composable
 internal fun OffsetControl(
     doc: Lyrics,
     onOffset: (Int) -> Unit,
+    onRefetch: () -> Unit,
     modifier: Modifier = Modifier,
     systemBarPadding: Boolean = true,
     secondary: Color = LyricsContrast.secondary,
@@ -328,13 +334,15 @@ internal fun OffsetControl(
             IconButton(onClick = { onOffset(0) }, modifier = Modifier.testTag("lyrics.offset.reset")) { Icon(HocketIcons.Filled.RestartAlt, stringResource(R.string.lyrics_offset_reset_a11y), tint = active) }
             IconButton(onClick = { onOffset(doc.offsetMs + 100) }, modifier = Modifier.testTag("lyrics.offset.later")) { Icon(HocketIcons.Filled.Add, stringResource(R.string.lyrics_offset_later_a11y), tint = active) }
         }
+        // Asks the sources again past the cache; on failure the core keeps these and toasts.
+        IconButton(onClick = onRefetch, modifier = Modifier.testTag("lyrics.refetch")) { Icon(HocketIcons.Filled.Refresh, stringResource(R.string.lyrics_refetch), tint = active) }
     }
 }
 
 /**
  * "Lyrics timing" from the full player's song menu (while the lyrics show): what the lyrics are
- * (word-, line- or unsynced, and where they came from) and, for synced lyrics, the timing offset,
- * as under the standalone lyrics page.
+ * (word-, line- or unsynced, and where they came from), for synced lyrics the timing offset, and
+ * "Refetch lyrics", as under the standalone lyrics page.
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
@@ -354,6 +362,7 @@ fun LyricsTimingSheet(onDismiss: () -> Unit) {
                 OffsetControl(
                     doc,
                     onOffset = { client.dispatch(Commands.setLyricsOffset(doc.trackId, it)) },
+                    onRefetch = { client.dispatch(Commands.fetchLyrics(doc.trackId)) },
                     systemBarPadding = false,
                     secondary = MaterialTheme.colorScheme.onSurfaceVariant,
                     active = MaterialTheme.colorScheme.onSurface,

@@ -460,9 +460,14 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
   const b = bridge();
   // The core emits LyricsChanged on every NowPlayingChanged; the snapshot on
   // (re)attach carries no lyrics, so ask once for whatever is already playing.
+  // Pushed lyrics (a LyricsChanged, or a LyricsCacheCleared that made what we hold stale) win over
+  // an answer that was already on its way.
+  let lyricsPushes = 0;
   const requestLyrics = (trackId: string | undefined) => {
     if (!trackId || kind === "mini") return;
+    const asked = lyricsPushes;
     void b.query({ type: "lyrics", data: { track_id: trackId } }).then((r) => {
+      if (asked !== lyricsPushes) return;
       if (r.type === "lyricsResult" && r.data) useApp.getState().applyEvent({ type: "lyricsChanged", data: { track_id: trackId, lyrics: r.data } });
     }).catch(() => undefined);
   };
@@ -479,6 +484,7 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
   let reportEventSeen = false;
   const offEvent = b.onEvent((e) => {
     if (e.type === "reportUploadChanged") reportEventSeen = true;
+    if (e.type === "lyricsChanged" || e.type === "lyricsCacheCleared") lyricsPushes++;
     if (e.type === "networkChanged" || e.type === "accountChanged") forgetArtwork();
     const wasOfflineMode = offlineModeOn(useApp.getState());
     useApp.getState().applyEvent(e);

@@ -3316,9 +3316,14 @@ pub enum Command {
     SetExternalLyricsEnabled {
         enabled: bool,
     },
+    /// Ask the track's sources for its lyrics again, past the cache, its
+    /// "none" answers and any retry backoff ("Refetch lyrics").
     FetchLyrics {
         track_id: TrackId,
     },
+    /// Forget every cached lyric (downloads' included, fetched again in the
+    /// background); the playing track's are fetched again now.
+    ClearLyricsCache,
 
     // -- settings ---------------------------------------------------------
     SetSetting {
@@ -4348,6 +4353,9 @@ pub enum Event {
         track_id: TrackId,
         lyrics: Option<Lyrics>,
     },
+    /// The lyrics cache was cleared: lyrics a shell holds are stale. The
+    /// playing track's follow in a `LyricsChanged`.
+    LyricsCacheCleared,
     PinsChanged {
         pins: Vec<Pin>,
     },

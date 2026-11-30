@@ -350,6 +350,8 @@
 }
 .lo-btn { width: 36px; border-radius: 18px; }
 .lo-reset { padding: 0 12px; border-radius: var(--shape-full); background: transparent; color: var(--accent-text); }
+.lo-actions { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
+.lo-actions .lo-reset { gap: 6px; margin-left: -4px; }
 .lo-btn:hover, .lo-reset:hover { filter: brightness(0.96); }
 .lyrics-options-pop .lyrics-size { gap: 4px; }
 /* Small / medium / large: a connected group of round toggles; the chosen one fills and squares off. */

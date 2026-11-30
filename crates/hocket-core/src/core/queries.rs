@@ -325,6 +325,8 @@ impl Actor {
                 let cached = self.cached_lyrics(&track_id);
                 if cached.is_none() {
                     self.fetch_lyrics(track_id, false);
+                } else {
+                    self.refresh_lyrics(track_id);
                 }
                 QueryResult::LyricsResult(cached)
             }
