@@ -11,12 +11,17 @@
 //!   checks them with one `ping` to that server (and only that one: the URL
 //!   is the operator's, never the client's) and admits the device to the
 //!   room of that login (`scope_key(navidrome-url, username)`). The
-//!   credential is used for that one request and dropped.
+//!   credential is used for that one request and dropped. Wrong passwords
+//!   are limited per account ([`PingLimiter`]): after
+//!   [`PING_FAILURES_ALLOWED`] in [`PING_FAILURE_WINDOW_MS`], logins of that
+//!   account are refused without a `ping` for a while that doubles each
+//!   time. Join key holders are never affected.
 //!
 //! `--diagnostics-user` names accounts (a Navidrome username, or
 //! `ytm:<channelId>`) whose devices get this process's whole log in
 //! developer diagnostics.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -33,6 +38,17 @@ pub const VERIFY_BODY_CAP: usize = 64 * 1024;
 pub const JOIN_KEY_FILE: &str = "join-key";
 /// The longest scope a socket may name.
 pub const SCOPE_MAX: usize = 512;
+/// Failed `ping`s per account allowed within [`PING_FAILURE_WINDOW_MS`]
+/// before its logins are refused for a while.
+pub const PING_FAILURES_ALLOWED: usize = 5;
+/// The window failed `ping`s are counted over.
+pub const PING_FAILURE_WINDOW_MS: u64 = 10 * 60_000;
+/// The first lockout; each one after it (until a quiet day) doubles.
+pub const PING_LOCKOUT_MS: u64 = 5 * 60_000;
+/// The longest lockout.
+pub const PING_LOCKOUT_MAX_MS: u64 = 24 * 60 * 60_000;
+/// Accounts tracked at most; quiet ones are forgotten first.
+const PING_LIMITER_CAP: usize = 4096;
 
 /// The join key in `dir`, made (owner-only) on first use.
 pub fn load_or_create_join_key(dir: &Path) -> anyhow::Result<JoinKey> {
@@ -123,6 +139,110 @@ pub fn split_scope(scope: &str) -> (&str, &str) {
     scope.rsplit_once('|').unwrap_or(("", scope))
 }
 
+/// Online password guessing through the coordinator: failed `ping`s are
+/// counted per room scope (one account), and an account with too many is
+/// locked out of login admission for a growing while. Checks in flight
+/// count as failures until they come back, so a burst of parallel sockets
+/// can't get past the limit. Times are epoch milliseconds.
+#[derive(Debug, Default)]
+pub struct PingLimiter {
+    accounts: HashMap<String, PingFailures>,
+}
+
+#[derive(Debug, Default)]
+struct PingFailures {
+    /// When the recent failures happened (within the window).
+    recent: Vec<u64>,
+    in_flight: usize,
+    /// Lockouts so far; forgotten after a quiet day.
+    lockouts: u32,
+    locked_until: u64,
+    last_failure: u64,
+}
+
+impl PingFailures {
+    fn quiet(&self, now: u64) -> bool {
+        self.in_flight == 0
+            && now >= self.locked_until
+            && now.saturating_sub(self.last_failure) >= PING_LOCKOUT_MAX_MS
+    }
+}
+
+impl PingLimiter {
+    /// May a login of `scope` be checked now? `Err`: how long it stays
+    /// locked out (ms). On `Ok` the check counts as in flight until
+    /// [`PingLimiter::finish`].
+    pub fn begin(&mut self, scope: &str, now: u64) -> Result<(), u64> {
+        if self.accounts.len() >= PING_LIMITER_CAP && !self.accounts.contains_key(scope) {
+            self.accounts.retain(|_, f| !f.quiet(now));
+        }
+        let f = self.accounts.entry(scope.to_string()).or_default();
+        f.recent
+            .retain(|t| now.saturating_sub(*t) < PING_FAILURE_WINDOW_MS);
+        if now < f.locked_until {
+            return Err(f.locked_until - now);
+        }
+        if f.recent.len() + f.in_flight >= PING_FAILURES_ALLOWED {
+            // Too many already out: the next one would break the limit.
+            return Err(1_000);
+        }
+        f.in_flight += 1;
+        Ok(())
+    }
+
+    /// A check [`PingLimiter::begin`] allowed came back.
+    pub fn finish(&mut self, scope: &str, ok: bool, now: u64) {
+        let Some(f) = self.accounts.get_mut(scope) else {
+            return;
+        };
+        f.in_flight = f.in_flight.saturating_sub(1);
+        if ok {
+            // Doesn't clear the count: the account's own devices log in
+            // all the time, and each would hand a guesser a fresh allowance.
+            return;
+        }
+        if now.saturating_sub(f.last_failure) >= PING_LOCKOUT_MAX_MS {
+            f.lockouts = 0;
+        }
+        f.last_failure = now;
+        f.recent.push(now);
+        if f.recent.len() >= PING_FAILURES_ALLOWED {
+            let lockout = PING_LOCKOUT_MS
+                .saturating_mul(1u64 << f.lockouts.min(16))
+                .min(PING_LOCKOUT_MAX_MS);
+            f.lockouts += 1;
+            f.locked_until = now + lockout;
+            f.recent.clear();
+        }
+    }
+}
+
+/// Whether a device's Navidrome server (the server half of its room scope)
+/// is `--navidrome-url`: [`server_key`] (case, blanks, trailing `/`) and a
+/// default port (`:443`, `:80`) don't count.
+pub fn same_server(scope_server: &str, base: &str) -> bool {
+    canonical_server(scope_server) == canonical_server(base)
+}
+
+fn canonical_server(url: &str) -> String {
+    let key = server_key(url);
+    let Ok(u) = url::Url::parse(&key) else {
+        return key;
+    };
+    match (u.scheme(), u.host_str()) {
+        (scheme @ ("http" | "https"), Some(host)) => {
+            // `url` already dropped a default port.
+            let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+            let query = u.query().map(|q| format!("?{q}")).unwrap_or_default();
+            format!(
+                "{scheme}://{host}{port}{}{query}",
+                u.path().trim_end_matches('/')
+            )
+        }
+        _ => key,
+    }
+}
+
 /// One `--diagnostics-user`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiagnosticsUser {
@@ -156,7 +276,7 @@ impl DiagnosticsUser {
             DiagnosticsUser::Navidrome(u) => {
                 server != "ytm"
                     && user == u
-                    && navidrome_url.is_none_or(|url| server_key(url) == server)
+                    && navidrome_url.is_none_or(|url| same_server(server, url))
             }
         }
     }
@@ -199,6 +319,23 @@ impl NavidromeTarget {
     /// The room a login of this server belongs to.
     pub fn scope_for(&self, username: &str) -> String {
         scope_key(&self.base, username)
+    }
+
+    /// Whether a login of `username` may enter the room `scope`: the scope
+    /// names that user on this server ([`same_server`]). `Err`: why not, for
+    /// the device to show.
+    pub fn admits(&self, scope: &str, username: &str) -> Result<(), String> {
+        let (server, user) = split_scope(scope);
+        if !same_server(server, &self.base) {
+            return Err(format!(
+                "this coordinator checks logins for {}, not {server}",
+                self.base
+            ));
+        }
+        if user != username {
+            return Err("the login is for another account than this room".into());
+        }
+        Ok(())
     }
 }
 
@@ -299,6 +436,77 @@ mod tests {
             t.scope_for("ann"),
             scope_key("https://music.example", "ann")
         );
+    }
+
+    #[test]
+    fn trivially_different_server_urls_are_the_same_server() {
+        let t = NavidromeTarget::parse("https://music.example").unwrap();
+        for scope in [
+            "https://music.example|ann",
+            "https://Music.Example/|ann",
+            "https://music.example:443|ann",
+        ] {
+            assert_eq!(t.admits(scope, "ann"), Ok(()), "{scope}");
+        }
+        let err = t
+            .admits("https://music.example:4533|ann", "ann")
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "this coordinator checks logins for https://music.example, not https://music.example:4533"
+        );
+        assert!(t.admits("http://music.example|ann", "ann").is_err());
+        assert!(t.admits("https://music.example/Nav|ann", "ann").is_err());
+        assert!(t.admits("https://music.example|ann", "bob").is_err());
+        assert!(t.admits("ytm|ann", "ann").is_err());
+        let d = DiagnosticsUser::parse("ann").unwrap();
+        assert!(d.matches(
+            "https://music.example:443|ann",
+            Some("https://music.example/")
+        ));
+    }
+
+    #[test]
+    fn wrong_passwords_lock_an_account_out_for_a_growing_while() {
+        let mut l = PingLimiter::default();
+        let s = "https://m|ann";
+        let mut now = 1_000_000;
+        for _ in 0..PING_FAILURES_ALLOWED {
+            l.begin(s, now).unwrap();
+            l.finish(s, false, now);
+            now += 1_000;
+        }
+        // locked out, even with the right password; other accounts aren't
+        assert!(l.begin(s, now).is_err());
+        l.begin("https://m|bob", now).unwrap();
+        now += PING_LOCKOUT_MS;
+        for _ in 0..PING_FAILURES_ALLOWED {
+            l.begin(s, now).unwrap();
+            l.finish(s, false, now);
+        }
+        // the second lockout is twice as long
+        assert_eq!(l.begin(s, now), Err(2 * PING_LOCKOUT_MS));
+        now += 2 * PING_LOCKOUT_MS;
+        // a success doesn't count, nor clear the count; checks in flight
+        // count against it
+        l.begin(s, now).unwrap();
+        l.finish(s, false, now);
+        l.begin(s, now).unwrap();
+        l.finish(s, true, now);
+        for _ in 0..PING_FAILURES_ALLOWED - 1 {
+            l.begin(s, now).unwrap();
+        }
+        assert!(l.begin(s, now).is_err());
+        // failures age out of the window
+        let mut l = PingLimiter::default();
+        for i in 0..PING_FAILURES_ALLOWED as u64 - 1 {
+            l.begin(s, i).unwrap();
+            l.finish(s, false, i);
+        }
+        let later = PING_FAILURE_WINDOW_MS + 10;
+        l.begin(s, later).unwrap();
+        l.finish(s, false, later);
+        assert!(l.begin(s, later).is_ok());
     }
 
     #[test]

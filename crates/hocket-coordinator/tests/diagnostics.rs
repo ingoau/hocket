@@ -222,3 +222,38 @@ async fn only_the_owner_gets_a_report_grant_with_the_log() {
     let bob = ask("bob").await;
     assert_eq!(grant_and_log(&bob), (false, false), "{bob:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_socket_never_admitted_gets_nothing_by_naming_an_owner_device() {
+    let data = tempfile::tempdir().unwrap();
+    let mut args = Args::for_tests();
+    args.data_dir = Some(data.path().to_path_buf());
+    args.diagnostics_users = vec!["ytm:alice".into()];
+    let (app, url, _stop) = start(args).await;
+    // The owner's device is online and admitted.
+    let alice = keyed(&app, "ytm|alice", "alice");
+    let _owner = join(&url, &alice).await;
+    assert!(app.has_member("ytm|alice", "alice"));
+    // A stranger names the owner's room and online device, never proving
+    // anything (a Hello would only get it closed).
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    ws.send(send(Msg::Challenge {
+        nonce: hocket_core::connect::auth::new_nonce(),
+        scope: Some("ytm|alice".into()),
+        eph: None,
+    }))
+    .await
+    .unwrap();
+    ws.send(send(Msg::DiagnosticsRequest {
+        request_id: "r".into(),
+        from: "alice".into(),
+    }))
+    .await
+    .unwrap();
+    let got = until(&mut ws, |m| matches!(m, Msg::DiagnosticsReply { .. })).await;
+    assert!(
+        !got.iter()
+            .any(|m| matches!(m, Msg::DiagnosticsReply { .. })),
+        "{got:?}"
+    );
+}

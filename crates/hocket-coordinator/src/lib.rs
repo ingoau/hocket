@@ -31,7 +31,12 @@
 //!
 //! - A socket must prove it holds the join key (or a login the server
 //!   accepts) before it is admitted; until then the room sends it nothing
-//!   but its own proof and challenge.
+//!   but its own proof and challenge. It has
+//!   [`hocket_core::connect::room::UNADMITTED_TIMEOUT_MS`] to get there, and
+//!   one client address may have at most [`UNADMITTED_PER_ADDRESS`] sockets
+//!   waiting in a room. Wrong passwords lock an account's logins (never its
+//!   join key holders) out for a growing while
+//!   ([`admission::PingLimiter`]).
 //! - A room is written to disk only once it has admitted a member; refused
 //!   sockets leave nothing behind, and a socket that never named a scope
 //!   never opens a room.
@@ -135,6 +140,12 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(150);
 pub const SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 /// Heartbeat-only changes are written at most this often per room.
 pub const TOUCH_SAVE_INTERVAL: Duration = Duration::from_secs(30);
+/// Sockets from one client address that may wait to be admitted to one
+/// room at a time (the room itself caps them at
+/// [`hocket_core::connect::room::UNKNOWN_CAP`] in all, and closes each
+/// after [`hocket_core::connect::room::UNADMITTED_TIMEOUT_MS`]): one address
+/// can't fill an account's room with handshakes it never finishes.
+pub const UNADMITTED_PER_ADDRESS: usize = 8;
 /// Analysis messages (fetches and uploads together) a socket may send per
 /// minute; the rest are dropped.
 pub const ANALYSIS_MESSAGES_PER_MINUTE: u32 = 60;
@@ -284,6 +295,8 @@ struct RoomState {
     closed: bool,
     /// Outgoing frame channel per socket.
     senders: HashMap<PeerId, mpsc::UnboundedSender<Message>>,
+    /// The client address of each socket (for [`UNADMITTED_PER_ADDRESS`]).
+    addresses: HashMap<PeerId, IpAddr>,
     /// Something worth persisting happened since the last save.
     dirty: bool,
     /// Only a heartbeat moved since the last save.
@@ -434,6 +447,8 @@ pub struct App {
     http: reqwest::Client,
     /// `ping` checks made so far.
     verifications: AtomicU64,
+    /// Failed `ping`s per account, against password guessing.
+    ping_limiter: Mutex<admission::PingLimiter>,
     /// Report storage and grants; `None` when reports are off.
     reports: Option<reports::Reports>,
     /// AutoMix analysis records; `None` with `--no-analysis-store`.
@@ -543,6 +558,7 @@ impl App {
             diagnostics_users,
             http: admission::http_client()?,
             verifications: AtomicU64::new(0),
+            ping_limiter: Mutex::new(admission::PingLimiter::default()),
             reports,
             analysis,
             worker_status: Arc::new(Mutex::new(None)),
@@ -570,18 +586,37 @@ impl App {
     }
 
     /// Check a joiner's credential for the room `scope`: it must be a login
-    /// of `--navidrome-url` for exactly this room, and that server must
-    /// accept it. The credential is dropped after this one request.
-    async fn verify(&self, scope: &str, credential: Credential) -> bool {
+    /// of `--navidrome-url` for this room ([`admission::NavidromeTarget::admits`]),
+    /// the account must not be locked out for wrong passwords
+    /// ([`admission::PingLimiter`]), and that server must accept it. The
+    /// credential is dropped after this one request. `Err`: the refusal the
+    /// device is shown.
+    async fn verify(&self, scope: &str, credential: Credential) -> Result<(), String> {
         let Some(target) = &self.navidrome else {
-            return false;
+            return Err("this coordinator doesn't check logins: scan its join link".into());
         };
-        if target.scope_for(&credential.username) != scope {
-            debug!("credential for another room");
-            return false;
+        if let Err(why) = target.admits(scope, &credential.username) {
+            warn!(scope, "login refused: {why}");
+            return Err(why);
+        }
+        // One count per account, whatever spelling of the URL the scope uses.
+        let account = target.scope_for(&credential.username);
+        if let Err(ms) = self.ping_limiter.lock().begin(&account, self.now_ms()) {
+            warn!(scope, "login refused: too many wrong passwords");
+            return Err(format!(
+                "too many wrong passwords for this account; try again in {} min",
+                ms.div_ceil(60_000)
+            ));
         }
         self.verifications.fetch_add(1, Ordering::Relaxed);
-        admission::ping(&self.http, target, &credential).await
+        let ok = admission::ping(&self.http, target, &credential).await;
+        self.ping_limiter.lock().finish(&account, ok, self.now_ms());
+        if ok {
+            Ok(())
+        } else {
+            info!(scope, "login rejected by the server");
+            Err("the server didn't accept this login".into())
+        }
     }
 
     /// Epoch milliseconds by this app's clock.
@@ -888,13 +923,34 @@ impl App {
     /// Register a socket's outgoing channel with its scope's room before the
     /// room hears about it, so nothing it sends is lost. Loads the replica
     /// (if any) off the lock.
-    async fn attach_sender(&self, scope: &str, peer: &PeerId, tx: mpsc::UnboundedSender<Message>) {
+    /// Attach a socket to the scope's room (opening it from disk if need
+    /// be). `false`: its address already has [`UNADMITTED_PER_ADDRESS`]
+    /// sockets waiting to be admitted to that room.
+    async fn attach_sender(
+        &self,
+        scope: &str,
+        peer: &PeerId,
+        ip: IpAddr,
+        tx: mpsc::UnboundedSender<Message>,
+    ) -> bool {
+        let attach = |state: &mut RoomState, tx: mpsc::UnboundedSender<Message>| {
+            let waiting = state
+                .addresses
+                .iter()
+                .filter(|(p, a)| **a == ip && state.room.member_device(p).is_none())
+                .count();
+            if waiting >= UNADMITTED_PER_ADDRESS {
+                return false;
+            }
+            state.senders.insert(peer.clone(), tx);
+            state.addresses.insert(peer.clone(), ip);
+            true
+        };
         loop {
             if let Some(room) = self.room(scope) {
                 let mut state = room.lock();
                 if !state.closed {
-                    state.senders.insert(peer.clone(), tx);
-                    return;
+                    return attach(&mut state, tx);
                 }
                 // It closed under us: open it again (from disk).
                 drop(state);
@@ -919,8 +975,17 @@ impl App {
                 .clone();
             let mut state = room.lock();
             if !state.closed {
-                state.senders.insert(peer.clone(), tx);
-                return;
+                let attached = attach(&mut state, tx);
+                if !attached && state.senders.is_empty() {
+                    // Nobody else is in the room we opened for it.
+                    state.closed = true;
+                    drop(state);
+                    let mut rooms = self.rooms.lock();
+                    if rooms.get(scope).is_some_and(|r| Arc::ptr_eq(r, &room)) {
+                        rooms.remove(scope);
+                    }
+                }
+                return attached;
             }
         }
     }
@@ -957,6 +1022,7 @@ impl App {
             room,
             closed: false,
             senders: HashMap::new(),
+            addresses: HashMap::new(),
             dirty: false,
             touched: false,
             last_saved: Instant::now(),
@@ -996,6 +1062,7 @@ impl App {
                         }
                     }
                     RoomOutput::Close(peer) => {
+                        state.addresses.remove(&peer);
                         if let Some(tx) = state.senders.remove(&peer) {
                             let _ = tx.send(Message::Close(None));
                         }
@@ -1011,6 +1078,7 @@ impl App {
             }
             if let Some(p) = disconnected {
                 state.senders.remove(&p);
+                state.addresses.remove(&p);
             }
             let now = Instant::now();
             if state.senders.is_empty() {
@@ -1109,6 +1177,12 @@ impl App {
             .is_some_and(|r| r.lock().room.has_member(device_id))
     }
 
+    /// The device a socket was admitted to the scope's room as.
+    fn member_device(&self, scope: &str, peer: &str) -> Option<String> {
+        self.room(scope)
+            .and_then(|r| r.lock().room.member_device(peer).map(str::to_string))
+    }
+
     /// The scope's current transport lease owner, if the room is open.
     pub fn live_owner(&self, scope: &str) -> Option<String> {
         self.room(scope).and_then(|r| r.lock().room.live_owner())
@@ -1180,7 +1254,7 @@ async fn ws_upgrade(
     ws.max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
-            handle_socket(socket, app.clone()).await;
+            handle_socket(socket, app.clone(), ip).await;
             app.admission.lock().release(ip);
         })
 }
@@ -1208,7 +1282,7 @@ fn refuse_frame(tx: &mpsc::UnboundedSender<Message>, reason: RefuseReason, messa
 /// One socket. The first frame is a `Challenge` naming the room's scope;
 /// after that everything goes to that room, which admits the socket once it
 /// proved the join key (or its login checked out, [`App::verify`]).
-async fn handle_socket(socket: WebSocket, app: Arc<App>) {
+async fn handle_socket(socket: WebSocket, app: Arc<App>, ip: IpAddr) {
     app.connections.fetch_add(1, Ordering::Relaxed);
     let peer = app.next_peer();
     let (mut sink, mut stream) = socket.split();
@@ -1226,8 +1300,6 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>) {
     // The room this socket is in.
     let mut scope: Option<String> = None;
     let mut last_diagnostics: Option<Instant> = None;
-    // The device its Hello named (a member once the room admitted it).
-    let mut hello_device: Option<String> = None;
     let mut analysis_budget = AnalysisBudget::default();
     loop {
         let limit = if scope.is_some() {
@@ -1271,8 +1343,16 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>) {
                     break;
                 }
                 let s = s.clone();
+                if !app.attach_sender(&s, &peer, ip, tx.clone()).await {
+                    debug!(peer, %ip, "too many unadmitted sockets from this address");
+                    refuse_frame(
+                        &tx,
+                        RefuseReason::Full,
+                        "too many connections from this address",
+                    );
+                    break;
+                }
                 scope = Some(s.clone());
-                app.attach_sender(&s, &peer, tx.clone()).await;
                 app.drive(&s, RoomInput::Connected(peer.clone()));
                 s
             }
@@ -1283,17 +1363,11 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>) {
             }
             (Some(s), _) => s.clone(),
         };
-        if let Msg::Hello { device, .. } = &msg.msg {
-            hello_device = Some(device.id.clone());
-        }
-        let member = || {
-            hello_device
-                .as_deref()
-                .is_some_and(|d| app.has_member(&current_scope, d))
-        };
+        // The device this socket was admitted as: never what a frame says.
+        let member = || app.member_device(&current_scope, &peer);
         match &msg.msg {
             Msg::DiagnosticsRequest { request_id, from } => {
-                let admitted = app.has_member(&current_scope, from);
+                let admitted = member().is_some_and(|d| d == *from);
                 let too_soon = last_diagnostics.is_some_and(|t| {
                     t.elapsed().as_secs_f64() * 1000.0 < diagnostics::REQUEST_INTERVAL_MS
                 });
@@ -1304,7 +1378,7 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>) {
             }
             Msg::AnalysisFetch { .. } | Msg::AnalysisUpload { .. } => {
                 // The coordinator's own business: never relayed. Only for an admitted member.
-                if member() && analysis_budget.take(Instant::now()) {
+                if member().is_some() && analysis_budget.take(Instant::now()) {
                     match msg.msg {
                         Msg::AnalysisFetch { wants } => app.answer_analysis_fetch(&tx, wants).await,
                         Msg::AnalysisUpload { records } => app.take_analysis_upload(records).await,
@@ -1319,8 +1393,8 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>) {
         }
         let to_verify = app.drive(&current_scope, RoomInput::Message(peer.clone(), msg));
         for (p, device_id, credential) in to_verify {
-            let ok = app.verify(&current_scope, credential).await;
-            if ok {
+            let verdict = app.verify(&current_scope, credential).await;
+            if verdict.is_ok() {
                 info!(scope = %current_scope, peer = %p, "login verified");
             }
             app.drive(
@@ -1328,7 +1402,7 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>) {
                 RoomInput::Verified {
                     peer: p,
                     device_id,
-                    ok,
+                    verdict,
                 },
             );
         }
@@ -1505,9 +1579,12 @@ mod tests {
     async fn a_busy_room_does_not_block_the_others() {
         let app = App::new(Args::for_tests()).unwrap();
         let (tx, _rx) = mpsc::unbounded_channel();
-        app.attach_sender("busy", &"p1".to_string(), tx.clone())
-            .await;
-        app.attach_sender("other", &"p2".to_string(), tx).await;
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        assert!(
+            app.attach_sender("busy", &"p1".to_string(), ip, tx.clone())
+                .await
+        );
+        assert!(app.attach_sender("other", &"p2".to_string(), ip, tx).await);
         let busy = app.room("busy").unwrap();
         let _held = busy.lock();
         let app2 = app.clone();

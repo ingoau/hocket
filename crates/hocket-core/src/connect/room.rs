@@ -45,6 +45,10 @@ const SWEEP_INTERVAL_MS: f64 = 60_000.0;
 /// Sockets connected but not admitted are capped at this many per room
 /// (beyond it they are closed at once).
 pub const UNKNOWN_CAP: usize = 64;
+/// A socket must be admitted within this long of connecting, or it is
+/// closed (and its [`UNKNOWN_CAP`] slot freed). The handshake is a few
+/// round trips, plus at most one `ping` for a login (10 s at worst).
+pub const UNADMITTED_TIMEOUT_MS: f64 = 15_000.0;
 /// Room events kept for diagnostics ([`Room::diagnostics_text`]).
 const EVENTS_CAP: usize = 200;
 
@@ -107,11 +111,12 @@ pub enum RoomInput {
     Connected(PeerId),
     Message(PeerId, WireMessage),
     Disconnected(PeerId),
-    /// The host's verdict on a [`RoomOutput::Verify`].
+    /// The host's verdict on a [`RoomOutput::Verify`]: `Err` carries the
+    /// refusal the joiner is shown.
     Verified {
         peer: PeerId,
         device_id: DeviceId,
-        ok: bool,
+        verdict: Result<(), String>,
     },
     Tick,
 }
@@ -323,6 +328,14 @@ impl Room {
 
     pub fn has_member(&self, device_id: &str) -> bool {
         self.members.iter().any(|m| m.device.id == device_id)
+    }
+
+    /// The device a socket was admitted as (`None`: not a member).
+    pub fn member_device(&self, peer: &str) -> Option<&str> {
+        self.members
+            .iter()
+            .find(|m| m.peer == peer)
+            .map(|m| m.device.id.as_str())
     }
 
     /// Replace the replica document wholesale (the host adopting a local
@@ -675,8 +688,8 @@ impl Room {
             RoomInput::Verified {
                 peer,
                 device_id,
-                ok,
-            } => self.on_verified(&peer, device_id, ok),
+                verdict,
+            } => self.on_verified(&peer, device_id, verdict),
             RoomInput::Tick => self.on_tick(),
         }
         if self.dirty {
@@ -1039,7 +1052,7 @@ impl Room {
     }
 
     /// The host checked a joiner's credential.
-    fn on_verified(&mut self, peer: &str, device_id: DeviceId, ok: bool) {
+    fn on_verified(&mut self, peer: &str, device_id: DeviceId, verdict: Result<(), String>) {
         let Some(u) = self
             .unknown
             .iter_mut()
@@ -1048,15 +1061,12 @@ impl Room {
             return;
         };
         u.verifying = None;
-        if ok {
-            u.proven = Some(device_id);
-        } else {
-            tracing::info!(scope = %self.cfg.scope, peer, "credential rejected");
-            self.refuse(
-                peer,
-                RefuseReason::Unauthorised,
-                "the server didn't accept this login",
-            );
+        match verdict {
+            Ok(()) => u.proven = Some(device_id),
+            Err(why) => {
+                tracing::info!(scope = %self.cfg.scope, peer, "credential rejected");
+                self.refuse(peer, RefuseReason::Unauthorised, &why);
+            }
         }
     }
 
@@ -2035,7 +2045,7 @@ impl Room {
         let stale_unknown: Vec<PeerId> = self
             .unknown
             .iter()
-            .filter(|u| u.peer != LOOPBACK && now - u.since >= MEMBER_TIMEOUT_MS)
+            .filter(|u| u.peer != LOOPBACK && now - u.since >= UNADMITTED_TIMEOUT_MS)
             .map(|u| u.peer.clone())
             .collect();
         for p in stale_unknown {
@@ -3144,7 +3154,7 @@ mod tests {
         r.handle(RoomInput::Verified {
             peer: "p2".into(),
             device_id: "z".into(),
-            ok: true,
+            verdict: Ok(()),
         });
         let outs = r.handle(RoomInput::Message("p2".into(), hello("b")));
         assert!(matches!(sent(&outs, "p2")[0], Msg::Refuse { .. }));
@@ -3153,7 +3163,7 @@ mod tests {
         let outs = r.handle(RoomInput::Verified {
             peer: "p3".into(),
             device_id: "c".into(),
-            ok: false,
+            verdict: Err("no".into()),
         });
         assert!(matches!(sent(&outs, "p3")[0], Msg::Refuse { .. }));
         // admitted on the host's word
@@ -3162,7 +3172,7 @@ mod tests {
         let outs = r.handle(RoomInput::Verified {
             peer: "p4".into(),
             device_id: "d".into(),
-            ok: true,
+            verdict: Ok(()),
         });
         assert!(sent(&outs, "p4").is_empty());
         let outs = r.handle(RoomInput::Message("p4".into(), hello("d")));

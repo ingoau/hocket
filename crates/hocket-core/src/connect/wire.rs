@@ -179,7 +179,10 @@ pub fn server_key(server_url: &str) -> String {
 
 /// A Subsonic login for the hosted coordinator's `ping` check
 /// ([`crate::connect::auth::mint_credential`]): the token for one fresh
-/// salt, never the password. Only ever sent to the coordinator, over TLS.
+/// salt, never the password. Anyone who reads it can replay it against the
+/// server, so it is only ever sent to the coordinator over `wss://` (or
+/// `ws://` to loopback, [`crate::connect::auth::credential_url_ok`]), never
+/// on the LAN.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Credential {
@@ -938,12 +941,14 @@ pub enum Msg {
     // -- handshake ------------------------------------------------------
     /// Either direction. "Prove you know this room's key": answer with
     /// [`Msg::Proof`] over this nonce. The joiner sends one first (before
-    /// anything else, naming the room's scope); the room answers with its
-    /// own proof and its own challenge. See [`crate::connect::auth`].
+    /// anything else); the room answers with its own proof and its own
+    /// challenge. See [`crate::connect::auth`].
     Challenge {
         /// 32 random bytes, hex.
         nonce: String,
-        /// The room the joiner wants (the first challenge only).
+        /// The room the joiner wants (the first challenge to the
+        /// coordinator only; a LAN joiner leaves it out, as the frame is in
+        /// clear and the scope names the account).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
         /// A LAN joiner's ephemeral X25519 key (hex): the room answers with

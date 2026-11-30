@@ -226,9 +226,11 @@ pub struct ConnectAuth {
 }
 
 impl ConnectAuth {
-    /// Whether the hosted coordinator could admit this device.
-    pub fn coordinator_ready(&self) -> bool {
-        self.coordinator_psk.is_some() || self.login.is_some()
+    /// Whether the hosted coordinator at `url` could admit this device: with
+    /// the join key anywhere, with only a login where the credential may go
+    /// ([`auth::credential_url_ok`]: `wss://`, or loopback).
+    pub fn coordinator_ready(&self, url: &str) -> bool {
+        self.coordinator_psk.is_some() || (self.login.is_some() && auth::credential_url_ok(url))
     }
 }
 
@@ -1905,7 +1907,7 @@ impl Engine {
                     let outs = self.room.handle(RoomInput::Verified {
                         peer,
                         device_id,
-                        ok: false,
+                        verdict: Err("this room takes no logins".into()),
                     });
                     self.process_room_outputs(outs);
                 }
@@ -2089,10 +2091,10 @@ impl Engine {
         if !self.cfg.coordinator_enabled || !self.cfg.network_online {
             return None;
         }
-        if !self.cfg.auth.coordinator_ready() {
+        let url = self.cfg.coordinator_url.clone()?;
+        if !self.cfg.auth.coordinator_ready(&url) {
             return None;
         }
-        let url = self.cfg.coordinator_url.clone()?;
         auth::coordinator_url_check(&url, self.cfg.allow_insecure_coordinator)
             .ok()
             .map(|_| url)
@@ -2132,9 +2134,17 @@ impl Engine {
         let coordinator = self.coordinator_target();
         if coordinator.is_none() && self.cfg.coordinator_enabled {
             if let Some(url) = &self.cfg.coordinator_url {
-                if let Err(e) =
-                    auth::coordinator_url_check(url, self.cfg.allow_insecure_coordinator)
-                {
+                let why = auth::coordinator_url_check(url, self.cfg.allow_insecure_coordinator)
+                    .err()
+                    .or_else(|| {
+                        let login_only = self.cfg.auth.coordinator_psk.is_none()
+                            && self.cfg.auth.login.is_some();
+                        (login_only && !self.cfg.auth.coordinator_ready(url)).then(|| {
+                            "a login is only sent over wss://; scan its join link to use it over ws://"
+                                .to_string()
+                        })
+                    });
+                if let Some(e) = why {
                     let msg = format!("coordinator URL not used: {e}");
                     if self.last_error.as_deref() != Some(msg.as_str()) {
                         self.last_error = Some(msg.clone());
@@ -2444,9 +2454,17 @@ impl Engine {
         self.last_upstream_msg_at = now;
         // Say nothing but a nonce until the room proves it knows the key
         // (or, for the coordinator without a join key, TLS vouches for it).
-        // The Hello follows its proof.
+        // The Hello follows its proof. On the LAN this goes out in clear
+        // before any channel exists, so it names no scope (the account's
+        // server and username): the leader's room checks the MACs against
+        // its own scope, and mDNS carried only a hash of it. The coordinator
+        // is reached over TLS and needs the scope to pick the room.
         let keyed = match tier {
-            ConnectionTier::Coordinator => self.cfg.auth.coordinator_ready(),
+            ConnectionTier::Coordinator => self
+                .cfg
+                .coordinator_url
+                .as_deref()
+                .is_some_and(|u| self.cfg.auth.coordinator_ready(u)),
             _ => self.cfg.auth.lan_psk.is_some(),
         };
         if !keyed {
@@ -2473,7 +2491,7 @@ impl Engine {
             peer,
             msg: WireMessage::new(Msg::Challenge {
                 nonce,
-                scope: Some(self.cfg.scope.clone()),
+                scope: (tier == ConnectionTier::Coordinator).then(|| self.cfg.scope.clone()),
                 eph: our_eph,
             }),
         });
@@ -2693,13 +2711,21 @@ impl Engine {
                         Some(auth::prove(psk, Role::Joiner, &scope, &signed, &me)),
                         None,
                     ),
-                    (false, _, None, Some(login)) => (
-                        None,
-                        Some(auth::mint_credential(
-                            &login.username,
-                            login.password.expose(),
-                        )),
-                    ),
+                    (false, _, None, Some(login))
+                        if self
+                            .cfg
+                            .coordinator_url
+                            .as_deref()
+                            .is_some_and(auth::credential_url_ok) =>
+                    {
+                        (
+                            None,
+                            Some(auth::mint_credential(
+                                &login.username,
+                                login.password.expose(),
+                            )),
+                        )
+                    }
                     _ => {
                         reject(self, "no key for this room");
                         return true;
@@ -8558,7 +8584,10 @@ mod tests {
             url: "ws://10.0.0.2:5/".into(),
         });
         let nonce = match &wire_outs(&outs)[0].1 {
-            Msg::Challenge { nonce, .. } => nonce.clone(),
+            // In clear, before any channel: the account stays unnamed.
+            Msg::Challenge {
+                nonce, scope: None, ..
+            } => nonce.clone(),
             other => panic!("{other:?}"),
         };
         // the rogue skips the proof and sends a Welcome to fish for the document
@@ -10517,6 +10546,41 @@ mod tests {
             );
             assert!(e.connection_state().error.is_some());
         }
+    }
+
+    #[test]
+    fn a_login_never_goes_to_a_plain_ws_coordinator_off_loopback() {
+        let (mut e, _) = engine("a");
+        e.cfg.auth = ConnectAuth {
+            lan_psk: None,
+            coordinator_psk: None,
+            login: Some(login()),
+        };
+        e.handle(Input::SetAllowInsecureCoordinator(true));
+        let outs = e.handle(Input::SetCoordinatorUrl(Some(
+            "ws://192.168.1.10:7373/ws".into(),
+        )));
+        assert!(!outs.iter().any(|o| matches!(o, Output::Connect { .. })));
+        let error = e.connection_state().error.unwrap_or_default();
+        assert!(error.contains("wss://"), "{error}");
+        // On loopback it does (the traffic never leaves the machine).
+        let outs = e.handle(Input::SetCoordinatorUrl(Some(
+            "ws://127.0.0.1:7373/ws".into(),
+        )));
+        assert!(
+            outs.iter().any(|o| matches!(o, Output::Connect { .. })),
+            "{outs:?}"
+        );
+        // With the join key the private host is fine: its MAC reveals nothing.
+        let (mut e, _) = engine("a");
+        e.handle(Input::SetAllowInsecureCoordinator(true));
+        let outs = e.handle(Input::SetCoordinatorUrl(Some(
+            "ws://192.168.1.10:7373/ws".into(),
+        )));
+        assert!(
+            outs.iter().any(|o| matches!(o, Output::Connect { .. })),
+            "{outs:?}"
+        );
     }
 
     #[test]

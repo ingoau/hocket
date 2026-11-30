@@ -177,6 +177,146 @@ async fn a_navidrome_login_is_checked_with_one_ping_to_that_server() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wrong_passwords_lock_the_account_out_of_login_admission() {
+    let (server, pings) = fake_navidrome("ann", "secret").await;
+    let mut args = Args::for_tests();
+    args.navidrome_url = Some(server.clone());
+    let (app, url, _stop) = start(args).await;
+    for i in 0..hocket_coordinator::admission::PING_FAILURES_ALLOWED {
+        let guess = login(&server, "ann", &format!("guess{i}"), "x");
+        assert!(refused(&try_join(&url, &guess, false).await.err().unwrap()));
+    }
+    let allowed = hocket_coordinator::admission::PING_FAILURES_ALLOWED as u64;
+    assert_eq!(pings.load(Ordering::Relaxed), allowed);
+    // Now even the right password is refused, without a ping, whatever
+    // spelling of the server URL the scope uses.
+    let ann = login(&server, "ann", "secret", "a1");
+    let got = try_join(&url, &ann, false).await.err().unwrap();
+    assert!(
+        got.iter().any(|m| matches!(m, Msg::Refuse { message, .. } if message.contains("too many wrong passwords"))),
+        "{got:?}"
+    );
+    let mut respelled = ann.device("a2");
+    respelled.scope = format!("{}|ann", server.replace("http://", "HTTP://"));
+    assert!(refused(
+        &try_join(&url, &respelled, false).await.err().unwrap()
+    ));
+    assert_eq!(pings.load(Ordering::Relaxed), allowed);
+    // Another account, and the join key, are unaffected.
+    let bob = login(&server, "bob", "x", "b1");
+    assert!(refused(&try_join(&url, &bob, false).await.err().unwrap()));
+    assert_eq!(pings.load(Ordering::Relaxed), allowed + 1);
+    join(&url, &keyed(&app, &ann.scope, "a3")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_for_a_trivially_different_server_url_is_admitted() {
+    let (server, pings) = fake_navidrome("ann", "secret").await;
+    let mut args = Args::for_tests();
+    // The operator wrote the URL in capitals, without the trailing slash.
+    args.navidrome_url = Some(server.trim_end_matches('/').replace("http://", "HTTP://"));
+    let (app, url, _stop) = start(args).await;
+    let ann = login(&server, "ann", "secret", "a1");
+    let _ws = join(&url, &ann).await;
+    assert!(app.has_member(&ann.scope, "a1"));
+    assert_eq!(pings.load(Ordering::Relaxed), 1);
+    // Another server: refused with the reason, without a ping.
+    let other = login("https://elsewhere.example", "ann", "secret", "a2");
+    let got = try_join(&url, &other, false).await.err().unwrap();
+    assert!(
+        got.iter().any(|m| matches!(m, Msg::Refuse { message, .. } if message.contains("checks logins for") && message.contains("elsewhere.example"))),
+        "{got:?}"
+    );
+    assert_eq!(pings.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_address_cannot_fill_a_room_with_unfinished_handshakes() {
+    let (app, url, _stop) = start(Args::for_tests()).await;
+    let scope = "ytm|alice";
+    let mut waiting = vec![];
+    for _ in 0..hocket_coordinator::UNADMITTED_PER_ADDRESS {
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        ws.send(frame(Msg::Challenge {
+            nonce: auth::new_nonce(),
+            scope: Some(scope.into()),
+            eph: None,
+        }))
+        .await
+        .unwrap();
+        let got = common::until(&mut ws, |m| matches!(m, Msg::Challenge { .. })).await;
+        assert!(
+            got.iter().any(|m| matches!(m, Msg::Challenge { .. })),
+            "{got:?}"
+        );
+        waiting.push(ws);
+    }
+    // One more from the same address is turned away.
+    let got = exchange(
+        &url,
+        vec![frame(Msg::Challenge {
+            nonce: auth::new_nonce(),
+            scope: Some(scope.into()),
+            eph: None,
+        })],
+    )
+    .await;
+    assert!(
+        got.iter().any(|m| matches!(
+            m,
+            Msg::Refuse {
+                reason: RefuseReason::Full,
+                ..
+            }
+        )),
+        "{got:?}"
+    );
+    // Another room still takes it, and the account's own device still gets in.
+    let got = exchange(
+        &url,
+        vec![frame(Msg::Challenge {
+            nonce: auth::new_nonce(),
+            scope: Some("ytm|bob".into()),
+            eph: None,
+        })],
+    )
+    .await;
+    assert!(
+        got.iter().any(|m| matches!(m, Msg::Challenge { .. })),
+        "{got:?}"
+    );
+    drop(waiting.pop());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    join(&url, &keyed(&app, scope, "alice")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unfinished_handshake_is_dropped_soon() {
+    let (app, url, _stop) = start(Args::for_tests()).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    ws.send(frame(Msg::Challenge {
+        nonce: auth::new_nonce(),
+        scope: Some("ytm|alice".into()),
+        eph: None,
+    }))
+    .await
+    .unwrap();
+    let limit = Duration::from_millis(hocket_core::connect::room::UNADMITTED_TIMEOUT_MS as u64);
+    let ended = tokio::time::timeout(limit + Duration::from_secs(3), async {
+        loop {
+            match ws.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the unadmitted socket was never closed");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(app.room_count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_login_is_refused_while_its_server_is_down() {
     // A port nothing listens on.
     let server = {

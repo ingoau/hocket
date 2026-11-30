@@ -55,6 +55,12 @@ pub fn account_scope(info: &AccountInfo) -> String {
     }
 }
 
+/// Whether two coordinator addresses name the same coordinator
+/// ([`auth::coordinator_url_key`]).
+pub fn same_coordinator(a: &str, b: &str) -> bool {
+    auth::coordinator_url_key(a) == auth::coordinator_url_key(b)
+}
+
 /// The coordinator address the identity system pinned, from its stored
 /// state, and the identity's id (what session state was keyed by).
 fn old_identity(db: &Db) -> Option<(String, Option<String>)> {
@@ -121,13 +127,14 @@ impl Actor {
             .unwrap_or_else(|| LOCAL_SCOPE.to_string())
     }
 
-    /// The join key, when it is for the coordinator in use.
+    /// The join key, when it is for the coordinator in use (the same
+    /// address up to case, a default port or a trailing `/`).
     fn current_join_key(&self) -> Option<JoinKey> {
         let stored = self.join_key.as_ref()?;
         let url = self
             .settings
             .get_string(crate::settings::keys::CONNECT_COORDINATOR_URL)?;
-        (stored.url == url)
+        same_coordinator(&stored.url, &url)
             .then(|| JoinKey::parse(&stored.key))
             .flatten()
     }
@@ -249,7 +256,7 @@ impl Actor {
         if self
             .join_key
             .as_ref()
-            .is_some_and(|k| Some(k.url.as_str()) != url)
+            .is_some_and(|k| !url.is_some_and(|u| same_coordinator(&k.url, u)))
         {
             self.store_join_key(None);
         }
@@ -265,6 +272,23 @@ impl Actor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_join_key_survives_a_trivially_different_address() {
+        assert!(same_coordinator(
+            "wss://c.example/ws",
+            "wss://c.example/ws/"
+        ));
+        assert!(same_coordinator(
+            "wss://C.example:443/ws",
+            "wss://c.example/ws"
+        ));
+        assert!(!same_coordinator(
+            "wss://c.example/ws",
+            "wss://d.example/ws"
+        ));
+        assert!(!same_coordinator("wss://c.example/ws", "ws://c.example/ws"));
+    }
 
     #[test]
     fn scopes_come_from_the_account() {

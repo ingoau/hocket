@@ -38,7 +38,8 @@
 //! token and salt ([`crate::connect::wire::Credential`], never the
 //! password) instead of a MAC; the coordinator checks it with one `ping` to
 //! the server it was started with (`--navidrome-url`). That device cannot
-//! check the coordinator's proof, and relies on TLS.
+//! check the coordinator's proof, and relies on TLS: the credential is only
+//! ever sent over `wss://` (or `ws://` to loopback, [`credential_url_ok`]).
 
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
@@ -149,15 +150,17 @@ pub fn join_psk(key: &JoinKey, scope: &str) -> Psk {
     Psk(out)
 }
 
-/// PBKDF2 with HMAC-SHA256, one 32-byte block.
+/// PBKDF2 with HMAC-SHA256, one 32-byte block. The keyed HMAC state is
+/// set up once and cloned per round (two compressions a round, not four).
 fn pbkdf2_sha256(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
-    let mut mac = HmacSha256::new_from_slice(password).expect("hmac accepts any key length");
+    let keyed = HmacSha256::new_from_slice(password).expect("hmac accepts any key length");
+    let mut mac = keyed.clone();
     mac.update(salt);
     mac.update(&1u32.to_be_bytes());
     let mut u: [u8; 32] = mac.finalize().into_bytes().into();
     let mut out = u;
     for _ in 1..rounds.max(1) {
-        let mut mac = HmacSha256::new_from_slice(password).expect("hmac accepts any key length");
+        let mut mac = keyed.clone();
         mac.update(&u);
         u = mac.finalize().into_bytes().into();
         for (o, b) in out.iter_mut().zip(u.iter()) {
@@ -241,6 +244,46 @@ pub fn coordinator_url_check(url: &str, allow_insecure: bool) -> Result<(), Stri
         }
         _ => Err("expected a wss:// URL".into()),
     }
+}
+
+/// Whether a Subsonic credential may travel to this coordinator URL:
+/// `wss://`, or `ws://` to the loopback host (the traffic never leaves the
+/// machine; the coordinator's own tests use it). Never plain `ws://` to a
+/// private host, even with `connect.allowInsecureCoordinator`: anyone on that
+/// network could read the token and salt and replay them against the
+/// server. A device without the join key then stays off the coordinator.
+pub fn credential_url_ok(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url.trim()) else {
+        return false;
+    };
+    match (u.scheme(), u.host()) {
+        ("wss", Some(_)) => true,
+        ("ws", Some(h)) => host_is_loopback(&h),
+        _ => false,
+    }
+}
+
+/// A coordinator URL in one canonical form, for telling whether two name
+/// the same coordinator: scheme and host lowercased, a default port
+/// dropped, trailing slashes trimmed, the fragment ignored. Unparseable
+/// input is only trimmed.
+pub fn coordinator_url_key(url: &str) -> String {
+    let url = url.trim();
+    let Ok(u) = url::Url::parse(url) else {
+        return url.trim_end_matches('/').to_string();
+    };
+    // `url` lowercases the scheme and host and drops the scheme's default
+    // port (80 for ws, 443 for wss) already.
+    let mut out = format!("{}://{}", u.scheme(), u.host_str().unwrap_or(""));
+    if let Some(port) = u.port() {
+        out.push_str(&format!(":{port}"));
+    }
+    out.push_str(u.path().trim_end_matches('/'));
+    if let Some(q) = u.query() {
+        out.push('?');
+        out.push_str(q);
+    }
+    out
 }
 
 fn host_is_loopback(host: &url::Host<&str>) -> bool {
@@ -395,6 +438,55 @@ mod tests {
         assert!(coordinator_url_check("wss://user:pw@c.example/ws", false).is_err());
         assert!(coordinator_url_check("https://c.example/ws", false).is_err());
         assert!(coordinator_url_check("not a url", false).is_err());
+    }
+
+    #[test]
+    fn credentials_go_over_tls_or_loopback_only() {
+        assert!(credential_url_ok("wss://c.example/ws"));
+        assert!(credential_url_ok("ws://127.0.0.1:7373/ws"));
+        assert!(credential_url_ok("ws://localhost:7373/ws"));
+        assert!(!credential_url_ok("ws://192.168.1.10:7373/ws"));
+        assert!(!credential_url_ok("ws://nas.local:7373/ws"));
+        assert!(!credential_url_ok("ws://c.example/ws"));
+        assert!(!credential_url_ok("https://c.example/ws"));
+        assert!(!credential_url_ok("not a url"));
+    }
+
+    #[test]
+    fn coordinator_urls_compare_canonically() {
+        let k = coordinator_url_key("wss://c.example/ws");
+        for same in [
+            "wss://c.example/ws/",
+            " WSS://C.Example:443/ws ",
+            "wss://c.example/ws#x",
+        ] {
+            assert_eq!(coordinator_url_key(same), k, "{same}");
+        }
+        assert_eq!(
+            coordinator_url_key("ws://H:80/"),
+            coordinator_url_key("ws://h")
+        );
+        assert_ne!(coordinator_url_key("wss://c.example/WS"), k);
+        assert_ne!(coordinator_url_key("wss://c.example:8443/ws"), k);
+        assert_ne!(coordinator_url_key("ws://c.example/ws"), k);
+    }
+
+    #[test]
+    fn pbkdf2_matches_the_published_vectors() {
+        // The common PBKDF2-HMAC-SHA256 test vectors (as Python's hashlib gives them).
+        let hex = |b: [u8; 32]| hex::encode(b);
+        assert_eq!(
+            hex(pbkdf2_sha256(b"password", b"salt", 1)),
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+        );
+        assert_eq!(
+            hex(pbkdf2_sha256(b"password", b"salt", 2)),
+            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
+        );
+        assert_eq!(
+            hex(pbkdf2_sha256(b"password", b"salt", 4096)),
+            "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
+        );
     }
 
     #[test]
