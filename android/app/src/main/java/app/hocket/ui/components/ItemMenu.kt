@@ -125,12 +125,19 @@ import app.hocket.core.api.ActionDescriptor
 import app.hocket.core.api.ActionTarget
 import app.hocket.core.api.QueryResult
 import app.hocket.core.api.SleepTimer
+import app.hocket.core.api.ShareLink
 import app.hocket.share.ShareActions
 import app.hocket.share.ShareChoice
+import app.hocket.share.ShareFormat
+import app.hocket.share.ShareLinksBody
 import app.hocket.share.ShareRequest
+import app.hocket.share.made
 import app.hocket.share.shareChoices
+import app.hocket.share.shareTarget
 import app.hocket.ui.LocalCoreClient
 import app.hocket.ui.icons.HocketIcons
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -390,6 +397,8 @@ fun MenuSheet(
     resetKey: Any? = null,
     /** One song's cover previews it ([PreviewArtwork]); false where that song is the one playing (the player's menu). */
     canPreview: Boolean = true,
+    /** Share's Navidrome links give the songs that make up a whole album as the album (the stash). */
+    wholeAlbums: Boolean = false,
 ) {
     val client = LocalCoreClient.current
     val context = LocalContext.current
@@ -439,6 +448,8 @@ fun MenuSheet(
     val shareOptions = remember(subject.kind, subject.count) { shareChoices(subject.kind, subject.count) }
     /** The share being fetched (a link, the file): the sheet shows it loading, then hides as the share sheet opens. */
     var sharing by remember { mutableStateOf<ShareChoice?>(null) }
+    /** Several Navidrome links, made: the Share links page puts them together. */
+    var shareLinks by remember { mutableStateOf<List<ShareLink>>(emptyList()) }
     if (embedded) {
         // Closed (by the host, [resetKey], or by itself): back to the first page at once, nothing left loading.
         val first = remember { booleanArrayOf(true) }
@@ -454,7 +465,20 @@ fun MenuSheet(
         goTo(MenuPage.Sharing)
         // On the sheet's scope: closing the sheet (a drag, the scrim) gives up on the share.
         scope.launch {
-            ShareActions.perform(context, client, ShareRequest(choice, subject, target))
+            if (choice == ShareChoice.Navidrome) {
+                val links = ShareActions.links(client, shareTarget(subject, target), wholeAlbums)
+                currentCoroutineContext().ensureActive()
+                // Several: how to put them together first. One goes as it is.
+                if (links.made() > 1) {
+                    shareLinks = links
+                    sharing = null
+                    goTo(MenuPage.ShareLinks)
+                    return@launch
+                }
+                ShareActions.sendLinks(context, links, ShareFormat())
+            } else {
+                ShareActions.perform(context, client, ShareRequest(choice, subject, target))
+            }
             hideThen()
         }
     }
@@ -664,6 +688,9 @@ fun MenuSheet(
             when (shownPage) {
             MenuPage.Share -> SharePage(shareOptions, tag) { choice -> if (sharing != null) Unit else if (choice == null) goTo(MenuPage.Main) else share(choice) }
             MenuPage.Sharing -> SharingPage(sharing, tag)
+            MenuPage.ShareLinks -> SubPage(pluralStringResource(R.plurals.share_title, shareLinks.made(), shareLinks.made()), "$tag.shareLinks", onBack = { goTo(MenuPage.Main) }, horizontal = 0.dp) {
+                ShareLinksBody(shareLinks, "$tag.shareLinks") { text -> hideThen { ShareActions.sendText(context, text) } }
+            }
             MenuPage.Playlist -> PlaylistMenuPage(tag, target, onBack = { goTo(MenuPage.Main) }, onClose = { hideThen(onRan) })
             MenuPage.Artists -> ArtistsMenuPage(tag, artistChoices, onBack = { goTo(MenuPage.Main) }) { id -> onGoToArtist?.invoke(id); hideThen() }
             MenuPage.Sleep -> SleepMenuPage(tag, sleepTimer, onBack = { goTo(MenuPage.Main) }) { timer ->
@@ -741,7 +768,7 @@ fun MenuSheet(
 }
 
 /** What the sheet shows under its header: the menu, or one of its sub-pages. Public for [SongMenuExtra.page]. */
-enum class MenuPage { Main, Share, Sharing, Playlist, Sleep, Artists }
+enum class MenuPage { Main, Share, Sharing, ShareLinks, Playlist, Sleep, Artists }
 
 /** Material's predictive back easing: the gesture's progress as the sheet follows it. */
 private val PredictiveBackEasing = CubicBezierEasing(0.1f, 0.1f, 0f, 1f)

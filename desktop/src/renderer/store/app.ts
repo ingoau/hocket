@@ -3,7 +3,7 @@
 // `dispatch`/`query` which go straight to the bridge.
 import { useMemo } from "react";
 import { create } from "zustand";
-import type { ActionTarget, Command, Event, MenuItem as LayoutItem, MenuScreen, Query, Setting, TrackRef } from "@core/api";
+import type { ActionTarget, Command, Event, MenuItem as LayoutItem, MenuScreen, Query, Setting, ShareLink, TrackRef } from "@core/api";
 import type { AppMeta, AppPrefs, CredentialStorage, LoginProblem, WindowState } from "@shared/bridge-types";
 import type { CoordinatorJoinLink } from "@shared/deep-link";
 import { expectResult, snapshotOf, type ResultData } from "@shared/core-handle";
@@ -89,7 +89,9 @@ export type DialogState =
   | { kind: "albumInfo"; albumId: string }
   /** Save to Coordinator; `allDevices` as the diagnostics page's bundle options. */
   | { kind: "report"; allDevices: boolean }
-  | { kind: "signInAgain" };
+  | { kind: "signInAgain" }
+  /** Several shared links: how to put them together, then Copy. */
+  | { kind: "shareLinks"; links: ShareLink[] };
 
 /** The Add to playlist picker opened on its own (a "+" button, the shortcut), beside what opened it. */
 export interface PlaylistPickerState {

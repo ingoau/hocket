@@ -11,13 +11,15 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import app.hocket.R
 import app.hocket.core.Queries
+import app.hocket.core.SettingKeys
+import app.hocket.core.api.ActionTargetTracksInner
+import app.hocket.core.api.ShareLink
 import app.hocket.core.api.ActionTarget
 import app.hocket.core.api.Query
 import app.hocket.core.api.QueryResult
 import app.hocket.core.client.CoreClient
 import app.hocket.ui.components.MenuKind
 import app.hocket.ui.components.MenuSubject
-import app.hocket.ui.components.resolveTrackIds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -34,15 +36,15 @@ data class ShareChoices(val navidrome: Boolean, val songLink: Boolean, val file:
 }
 
 /**
- * One song has every option. Several songs, an album and a playlist can make a link
- * (an album also Squigly). An artist has none: createShare has no artist id and
- * Squigly gets no artist pages from us. Open in Genius is a row of the song menu, not one of these.
+ * One song has every option. Songs, albums, artists and playlists, one or several, make
+ * Navidrome links (one per item); one album also Squigly. Squigly gets no artist pages from us.
+ * Open in Genius is a row of the song menu, not one of these.
  */
 fun shareChoices(kind: MenuKind, count: Int = 1): ShareChoices = when (kind) {
     MenuKind.Song -> ShareChoices(navidrome = true, songLink = count <= 1, file = count <= 1)
     MenuKind.Songs -> ShareChoices(navidrome = true, songLink = false, file = false)
     MenuKind.Album -> ShareChoices(navidrome = true, songLink = true, file = false)
-    MenuKind.Artist -> ShareChoices(navidrome = false, songLink = false, file = false)
+    MenuKind.Artist -> ShareChoices(navidrome = true, songLink = false, file = false)
     MenuKind.Playlist -> ShareChoices(navidrome = true, songLink = false, file = false)
     MenuKind.Other -> ShareChoices(navidrome = false, songLink = false, file = false)
 }
@@ -79,18 +81,46 @@ fun songLinkQuery(subject: MenuSubject, target: ActionTarget): Query? = when (su
     else -> null
 }
 
-/** One share the menu asked for: which, of what. */
-data class ShareRequest(val choice: ShareChoice, val subject: MenuSubject, val target: ActionTarget)
+/** How several shared links are put together: the synced `share.separator` and `share.labels`. */
+data class ShareFormat(val oneLine: Boolean = false, val labels: Boolean = false) {
+    companion object {
+        /** From the settings' JSON values; unset or unknown is bare links, one per line. */
+        fun of(separator: String?, labels: String?) = ShareFormat(
+            oneLine = separator?.trim() == "\"space\"",
+            labels = labels?.trim() == "true",
+        )
+    }
+}
 
-/** Opens the system share sheet for a Navidrome link, a Squigly link, or the audio file. */
+/** The settings' JSON values for [format]. */
+fun ShareFormat.separatorJson(): String = if (oneLine) "\"space\"" else "\"newline\""
+
+/**
+ * The links that were made, as [format] says: `Label: link` with labels on (a link the library
+ * can't name stays bare), one per line or all on one line separated by spaces.
+ */
+fun formatShareLinks(links: List<ShareLink>, format: ShareFormat): String = links
+    .mapNotNull { l -> l.url?.takeIf { it.isNotBlank() }?.let { url -> if (format.labels && l.label.isNotBlank()) "${l.label.trim()}: $url" else url } }
+    .joinToString(if (format.oneLine) " " else "\n")
+
+/** What ShareLinks makes links for: [target], or the menu's song when the target names none (the player's menu). */
+fun shareTarget(subject: MenuSubject, target: ActionTarget): ActionTarget {
+    if (target != ActionTarget.None) return target
+    val ref = subject.trackRef?.takeIf { subject.kind == MenuKind.Song } ?: return target
+    return ActionTarget.Tracks(ActionTargetTracksInner(listOf(ref)))
+}
+
+/** One share the menu asked for: which, of what. */
+data class ShareRequest(val choice: ShareChoice, val subject: MenuSubject, val target: ActionTarget, val wholeAlbums: Boolean = false)
+
+/** Opens the system share sheet for Navidrome links (one per item), a Squigly link, or the audio file. */
 object ShareActions {
     suspend fun perform(context: Context, client: CoreClient, request: ShareRequest) {
         when (request.choice) {
             ShareChoice.Navidrome -> {
-                val ids = navidromeIds(client, request.target, request.subject.kind)
-                val url = if (ids.isEmpty()) null else (client.query(Queries.createShare(ids)) as? QueryResult.Share)?.data?.url
+                val links = links(client, shareTarget(request.subject, request.target), request.wholeAlbums)
                 currentCoroutineContext().ensureActive()
-                if (url.isNullOrBlank()) toast(context, R.string.toast_share_failed) else sendText(context, url)
+                sendLinks(context, links, ShareFormat.of(client.settings.value[SettingKeys.SHARE_SEPARATOR]?.value, client.settings.value[SettingKeys.SHARE_LABELS]?.value))
             }
             ShareChoice.SongLink -> {
                 val url = songLinkQuery(request.subject, request.target)
@@ -103,14 +133,14 @@ object ShareActions {
         }
     }
 
-    private suspend fun navidromeIds(client: CoreClient, target: ActionTarget, kind: MenuKind): List<String> = when (kind) {
-        MenuKind.Album -> (target as? ActionTarget.Albums)?.data?.ids.orEmpty()
-        MenuKind.Playlist -> (target as? ActionTarget.Playlists)?.data?.ids.orEmpty()
-        MenuKind.Song, MenuKind.Songs -> when (target) {
-            is ActionTarget.Tracks -> target.data.tracks.map { it.id }
-            else -> resolveTrackIds(client, target)
-        }
-        else -> emptyList()
+    /** One public Navidrome link per item of [target] (the core's ShareLinks), in order. */
+    suspend fun links(client: CoreClient, target: ActionTarget, wholeAlbums: Boolean = false): List<ShareLink> =
+        (client.query(Queries.shareLinks(target, wholeAlbums)) as? QueryResult.ShareLinks)?.data.orEmpty()
+
+    /** The share sheet for the links that were made, put together as [format]; a toast when none were. */
+    fun sendLinks(context: Context, links: List<ShareLink>, format: ShareFormat) {
+        val text = formatShareLinks(links, format)
+        if (text.isBlank()) toast(context, R.string.toast_share_failed) else sendText(context, text)
     }
 
     /**
@@ -156,7 +186,7 @@ object ShareActions {
         }
     }
 
-    private fun sendText(context: Context, text: String) {
+    fun sendText(context: Context, text: String) {
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, text)

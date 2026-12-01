@@ -430,8 +430,11 @@ impl Actor {
             Query::SetupSettings => QueryResult::Text(
                 serde_json::Value::Object(self.settings.setup_settings()).to_string(),
             ),
-            Query::CreateShare { ids } => {
-                self.create_share_query(ids, reply);
+            Query::ShareLinks {
+                target,
+                whole_albums,
+            } => {
+                self.share_links_query(target, whole_albums, reply);
                 return;
             }
             Query::ExportAudio { track_id } => {
@@ -500,28 +503,167 @@ impl Actor {
         }
     }
 
-    fn create_share_query(&mut self, ids: Vec<String>, reply: oneshot::Sender<QueryResult>) {
-        let ids: Vec<String> = ids.into_iter().filter(|id| !id.is_empty()).collect();
-        // A share names one account's ids: the first id's.
-        let api = ids
-            .first()
-            .and_then(|id| self.source_of_any_id(id))
-            .and_then(|sid| self.subsonic_for(&sid));
-        let Some(api) = api else {
-            let _ = reply.send(QueryResult::Share(None));
-            return;
-        };
+    fn share_links_query(
+        &mut self,
+        target: ActionTarget,
+        whole_albums: bool,
+        reply: oneshot::Sender<QueryResult>,
+    ) {
+        let jobs: Vec<_> = self
+            .share_items(&target, whole_albums)
+            .into_iter()
+            .map(|item| {
+                let api = item.source.as_deref().and_then(|s| self.subsonic_for(s));
+                share_link(item, api)
+            })
+            .collect();
         self.spawn(async move {
-            let url = match api.create_share(&ids).await {
-                Ok(url) if !url.is_empty() => Some(url),
-                Ok(_) => None,
-                Err(e) => {
-                    tracing::debug!(error = %e, "createShare failed");
-                    None
-                }
-            };
-            let _ = reply.send(QueryResult::Share(url.map(|url| CreatedShare { url })));
+            use futures::StreamExt;
+            // A few at a time: a stash can be hundreds of songs.
+            let links = futures::stream::iter(jobs)
+                .buffered(4)
+                .collect::<Vec<_>>()
+                .await;
+            let _ = reply.send(QueryResult::ShareLinks(links));
         });
+    }
+
+    /// What [`Query::ShareLinks`] makes a link to, in order, once each.
+    pub(crate) fn share_items(&self, target: &ActionTarget, whole_albums: bool) -> Vec<ShareItem> {
+        let mut seen = std::collections::HashSet::new();
+        let mut items = Vec::new();
+        let mut push = |item: ShareItem, items: &mut Vec<ShareItem>| {
+            if !item.id.is_empty() && seen.insert((item.kind, item.id.clone())) {
+                items.push(item);
+            }
+        };
+        let tracks: Vec<TrackRef> = match target {
+            ActionTarget::Tracks { tracks } => tracks.clone(),
+            ActionTarget::QueueItems { keys } => {
+                use crate::actions::Resolver;
+                let resolver = crate::core::handlers::session::DbResolver { actor: self };
+                keys.iter()
+                    .filter_map(|k| resolver.track_for_key(k))
+                    .collect()
+            }
+            ActionTarget::Albums { ids } => {
+                for id in ids {
+                    push(self.album_share_item(id), &mut items);
+                }
+                return items;
+            }
+            ActionTarget::Artists { ids } => {
+                for id in ids {
+                    let artist = self.db.artist(id).ok().flatten();
+                    push(
+                        ShareItem {
+                            kind: ShareKind::Artist,
+                            id: id.clone(),
+                            label: artist.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                            source: artist.map(|a| a.server_id),
+                        },
+                        &mut items,
+                    );
+                }
+                return items;
+            }
+            ActionTarget::Playlists { ids } => {
+                for id in ids {
+                    let playlist = self.db.playlist(id).ok().flatten();
+                    push(
+                        ShareItem {
+                            kind: ShareKind::Playlist,
+                            id: id.clone(),
+                            label: playlist
+                                .as_ref()
+                                .map(|p| p.name.clone())
+                                .unwrap_or_default(),
+                            source: playlist.map(|p| p.server_id),
+                        },
+                        &mut items,
+                    );
+                }
+                return items;
+            }
+            ActionTarget::None | ActionTarget::SavedQueue { .. } => return items,
+        };
+        let known: Vec<(TrackRef, Option<Track>)> = tracks
+            .into_iter()
+            .map(|t| {
+                let track = self.db.track(&t.id).ok().flatten();
+                (t, track)
+            })
+            .collect();
+        // The albums every one of whose songs is here (two songs or more).
+        let whole: std::collections::HashSet<String> = if whole_albums {
+            let ids: std::collections::HashSet<&str> =
+                known.iter().map(|(t, _)| t.id.as_str()).collect();
+            let mut albums: Vec<&str> = known
+                .iter()
+                .filter_map(|(_, t)| t.as_ref()?.album_id.as_deref())
+                .collect();
+            albums.sort_unstable();
+            albums.dedup();
+            albums
+                .into_iter()
+                .filter(|album| {
+                    let songs = self.db.album_tracks(album).unwrap_or_default();
+                    let count = self
+                        .db
+                        .album(album)
+                        .ok()
+                        .flatten()
+                        .map_or(0, |a| a.song_count as usize);
+                    songs.len() >= 2
+                        && songs.len() >= count
+                        && songs.iter().all(|s| ids.contains(s.id.as_str()))
+                })
+                .map(str::to_owned)
+                .collect()
+        } else {
+            Default::default()
+        };
+        for (tref, track) in known {
+            if let Some(album) = track
+                .as_ref()
+                .and_then(|t| t.album_id.as_ref())
+                .filter(|a| whole.contains(a.as_str()))
+            {
+                push(self.album_share_item(album), &mut items);
+                continue;
+            }
+            let label = track
+                .as_ref()
+                .map(|t| titled(&t.title, t.artist.as_deref()))
+                .unwrap_or_default();
+            push(
+                ShareItem {
+                    kind: ShareKind::Song,
+                    id: tref.id,
+                    label,
+                    source: Some(tref.source)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| track.map(|t| t.server_id)),
+                },
+                &mut items,
+            );
+        }
+        items
+    }
+
+    fn album_share_item(&self, id: &str) -> ShareItem {
+        let album = self.db.album(id).ok().flatten();
+        ShareItem {
+            kind: ShareKind::Album,
+            id: id.to_owned(),
+            label: album
+                .as_ref()
+                .map(|a| titled(&a.name, a.artist.as_deref()))
+                .unwrap_or_default(),
+            source: album
+                .map(|a| a.server_id)
+                .or_else(|| self.source_of_any_id(id)),
+        }
     }
 
     fn song_link_query(
@@ -1473,4 +1615,45 @@ fn most_played(db: &crate::db::Db, artist_id: &str, count: u32) -> Vec<Track> {
     tracks.sort_by_key(|t| std::cmp::Reverse(t.play_count));
     tracks.truncate(count as usize);
     tracks
+}
+
+/// One item [`Query::ShareLinks`] makes a link to, and the account it belongs to.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ShareItem {
+    pub kind: ShareKind,
+    pub id: String,
+    pub label: String,
+    pub source: Option<SourceId>,
+}
+
+/// `Title – Artist`, or the title alone.
+fn titled(title: &str, artist: Option<&str>) -> String {
+    match artist.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(artist) => format!("{} – {artist}", title.trim()),
+        None => title.trim().to_owned(),
+    }
+}
+
+/// [`ShareItem`]'s public link, made on its account's server.
+async fn share_link(
+    item: ShareItem,
+    api: Option<std::sync::Arc<dyn crate::subsonic::SubsonicApi>>,
+) -> ShareLink {
+    let url = match api {
+        Some(api) => match api.create_share(std::slice::from_ref(&item.id)).await {
+            Ok(url) if !url.is_empty() => Some(url),
+            Ok(_) => None,
+            Err(e) => {
+                tracing::debug!(error = %e, "createShare failed");
+                None
+            }
+        },
+        None => None,
+    };
+    ShareLink {
+        kind: item.kind,
+        id: item.id,
+        label: item.label,
+        url,
+    }
 }

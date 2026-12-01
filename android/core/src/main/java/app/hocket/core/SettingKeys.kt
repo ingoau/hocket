@@ -22,6 +22,10 @@ object SettingKeys {
     const val LYRICS_DEFAULT_OFFSET_MS = "lyrics.defaultOffsetMs"
     /** Bool, off by default: the line being sung above the song's title in the full player (a phone's own). */
     const val LYRICS_PLAYER_LINE = "lyrics.playerLine"
+    /** `"newline"` or `"space"`: what goes between links when several are shared. Synced. */
+    const val SHARE_SEPARATOR = "share.separator"
+    /** Bool, off by default: name each link (`Title – Artist: link`) when several are shared. Synced. */
+    const val SHARE_LABELS = "share.labels"
     const val RATINGS_LOVE_BRIDGE_ENABLED = "ratings.loveBridge.enabled"
     const val RATINGS_LOVE_BRIDGE_THRESHOLD = "ratings.loveBridge.threshold"
     const val BATTERY_AUTO_ENGAGE = "battery.autoEngage"

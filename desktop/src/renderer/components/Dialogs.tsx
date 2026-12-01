@@ -1,15 +1,18 @@
-// Modal dialogs: prompt, confirm, add-to-playlist, sleep timer, Connect picker, track info, Save to Coordinator, sign in again.
+// Modal dialogs: prompt, confirm, shared links, add-to-playlist, sleep timer, Connect picker, track info, Save to Coordinator, sign in again.
 import { useEffect, useRef, useState } from "react";
-import type { Album, DeviceInfo, TrackRef } from "@core/api";
+import type { Album, DeviceInfo, ShareLink, TrackRef } from "@core/api";
 import { t } from "@shared/strings";
-import { useApp } from "../store/app";
+import { useApp, useSetting } from "../store/app";
+import { SK } from "@shared/settings-keys";
+import { formatShareLinks, shareFormatOf } from "../lib/share";
+import { showToast } from "../lib/ui-toast";
 import { useQuery } from "../store/queries";
 import { bridge } from "../core/bridge";
 import { fmtDate, fmtDuration, fmtRelative, fmtTime } from "../lib/format";
 import { Artwork } from "./Artwork";
 import { Icon } from "./Icon";
 import { deviceIcon } from "./ConnectPill";
-import { Slider } from "./controls";
+import { Slider, Switch } from "./controls";
 import { useVolumeControl } from "../lib/volume";
 import { SongInfo } from "./SongInfo";
 import { ReportDialog } from "./ReportDialog";
@@ -49,7 +52,7 @@ export function Dialogs() {
   const popoverStyle = playerTop !== undefined ? ({ "--popover-bottom": `${Math.max(0, window.innerHeight - playerTop)}px` } as React.CSSProperties) : undefined;
   return (
     <div className={`overlay ${dialog.kind === "connect" ? "overlay-popover" : ""} ${closing ? "closing" : ""}`} style={popoverStyle} inert={closing} onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div {...exitProps} className={`dialog ${dialog.kind === "trackInfo" ? "dialog-wide" : ""} ${dialog.kind === "report" ? "dialog-report" : ""} ${dialog.kind === "connect" ? "dialog-popover connect-popover" : ""} ${motion}`} role={dialog.kind === "confirm" ? "alertdialog" : "dialog"} aria-modal="true" aria-labelledby="dialog-title" aria-describedby={dialog.kind === "confirm" ? "dialog-message" : undefined} onKeyDown={onKey} data-testid={`dialog-${dialog.kind}`}>
+      <div {...exitProps} className={`dialog ${dialog.kind === "trackInfo" ? "dialog-wide" : ""} ${dialog.kind === "shareLinks" ? "dialog-share" : ""} ${dialog.kind === "report" ? "dialog-report" : ""} ${dialog.kind === "connect" ? "dialog-popover connect-popover" : ""} ${motion}`} role={dialog.kind === "confirm" ? "alertdialog" : "dialog"} aria-modal="true" aria-labelledby="dialog-title" aria-describedby={dialog.kind === "confirm" ? "dialog-message" : undefined} onKeyDown={onKey} data-testid={`dialog-${dialog.kind}`}>
         {dialog.kind === "prompt" ? <Prompt {...dialog} /> : null}
         {dialog.kind === "newPlaylist" ? <NewPlaylist tracks={dialog.tracks} initial={dialog.initial} /> : null}
         {dialog.kind === "confirm" ? <Confirm {...dialog} /> : null}
@@ -59,6 +62,7 @@ export function Dialogs() {
         {dialog.kind === "albumInfo" ? <AlbumInfo albumId={dialog.albumId} /> : null}
         {dialog.kind === "report" ? <ReportDialog allDevices={dialog.allDevices} /> : null}
         {dialog.kind === "signInAgain" ? <SignInAgainDialog /> : null}
+        {dialog.kind === "shareLinks" ? <ShareLinksDialog links={dialog.links} /> : null}
       </div>
     </div>
   );
@@ -271,6 +275,48 @@ function AlbumInfo({ albumId }: { albumId: string }) {
       <div className="buttons">
         {artistId ? <button type="button" className="btn" onClick={() => { close(); useApp.getState().navigate({ view: "artist", id: artistId }); }}><Icon name="artist" size={14} /> {t("action.goToArtist")}</button> : null}
         <button type="button" className="btn" onClick={close}>{t("misc.close")}</button>
+      </div>
+    </>
+  );
+}
+
+/** Several shared links: one per line or on one line, named or bare (the synced share settings), as the preview shows, then Copy. */
+function ShareLinksDialog({ links }: { links: ShareLink[] }) {
+  const close = useApp((s) => s.closeDialog);
+  const setSetting = useApp((s) => s.setSetting);
+  const format = shareFormatOf(useSetting<unknown>(SK.shareSeparator, "newline"), useSetting<unknown>(SK.shareLabels, false));
+  const text = formatShareLinks(links, format);
+  const made = links.filter((l) => l.url).length;
+  const failed = links.length - made;
+  const copy = () => {
+    bridge().clipboard.writeText(text);
+    showToast(t("toast.linksCopied"));
+    close();
+  };
+  return (
+    <>
+      <h2 className="dialog-title" id="dialog-title">{t("share.title", { count: made })}</h2>
+      <div className="share-options">
+        <div className="share-option">
+          <span>{t("share.separator")}</span>
+          <div className="seg-group" role="group" aria-label={t("share.separator")}>
+            <button type="button" className={`seg ${format.separator === "newline" ? "on" : ""}`} aria-pressed={format.separator === "newline"} onClick={() => setSetting(SK.shareSeparator, "newline")} data-testid="share-newline">{t("share.newLine")}</button>
+            <button type="button" className={`seg ${format.separator === "space" ? "on" : ""}`} aria-pressed={format.separator === "space"} onClick={() => setSetting(SK.shareSeparator, "space")} data-testid="share-space">{t("share.space")}</button>
+          </div>
+        </div>
+        <label className="share-option">
+          <span className="grow">
+            {t("share.labels")}
+            <span className="small muted share-hint">{t("share.labelsHint")}</span>
+          </span>
+          <Switch checked={format.labels} onChange={(on) => setSetting(SK.shareLabels, on)} aria-label={t("share.labels")} data-testid="share-labels" />
+        </label>
+      </div>
+      <textarea className="textarea share-preview" readOnly value={text} rows={Math.min(10, Math.max(4, format.separator === "space" ? 4 : made * (format.labels ? 2 : 1)))} aria-label={t("share.title", { count: made })} data-testid="share-preview" />
+      {failed ? <p className="small muted" data-testid="share-failed">{failed === 1 ? t("share.failedOne") : t("share.failed", { count: failed })}</p> : null}
+      <div className="buttons">
+        <button type="button" className="btn" onClick={close}>{t("dialog.cancel")}</button>
+        <button type="button" className="btn primary" onClick={copy} data-autofocus data-testid="share-copy">{t("share.copy")}</button>
       </div>
     </>
   );

@@ -229,10 +229,10 @@ export function buildMenu(layout: readonly LayoutItem[], items: readonly MenuIte
   return rows;
 }
 
-/** Share belongs on an item menu: a song, album or playlist. An artist has nothing to share. */
+/** Share belongs on an item menu: songs, albums, artists or playlists, one link each. */
 export function shareApplies(facts: MenuFacts | undefined): boolean {
   if (!facts || facts.count < 1) return false;
-  return facts.kind === "song" || facts.kind === "album" || facts.kind === "playlist";
+  return facts.kind === "song" || facts.kind === "album" || facts.kind === "artist" || facts.kind === "playlist";
 }
 
 /** Open in Genius searches one song by its title and artist. */

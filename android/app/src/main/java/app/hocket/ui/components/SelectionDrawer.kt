@@ -109,6 +109,7 @@ import app.hocket.core.toSummary
 import app.hocket.ui.DetailNavigator
 import app.hocket.ui.LocalCoreClient
 import app.hocket.ui.LocalDetailNavigator
+import app.hocket.share.ShareLinksSheet
 import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.theme.Motion
 import kotlinx.coroutines.flow.collectLatest
@@ -185,6 +186,8 @@ private fun Drawer(
     val coreMenu = fetched?.menu ?: CoreMenu(emptyList())
     val actions = remember(coreMenu) { coreMenu.items.flatMap { it.actions } }
     var playlistPicker by remember { mutableStateOf(false) }
+    /** Share for several albums, artists or playlists (which have no item menu of their own here). */
+    var shareSheet by remember { mutableStateOf(false) }
     var rating by remember { mutableStateOf(false) }
     val navigator = LocalDetailNavigator.current
     val pins by client.pins.collectAsStateWithLifecycleCompat()
@@ -434,10 +437,15 @@ private fun Drawer(
                                 resetKey = menuResets,
                             )
                         }
-                    } else if (m == null && fetched != null && rest.isNotEmpty()) {
+                    } else if (m == null && fetched != null && (rest.isNotEmpty() || !songs)) {
+                        // Several albums, artists or playlists: the core's rows, then Share (a link each).
+                        val rows = rest.size + if (songs) 0 else 1
                         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             rest.forEachIndexed { i, a ->
-                                MenuRow(AnnotatedString(label(a)), icon(a), connectedShape(i, rest.size), enabled = a.enabled, destructive = a.destructive, tag = "selection.action.${a.id}") { run(a) }
+                                MenuRow(AnnotatedString(label(a)), icon(a), connectedShape(i, rows), enabled = a.enabled, destructive = a.destructive, tag = "selection.action.${a.id}") { run(a) }
+                            }
+                            if (!songs) {
+                                MenuRow(AnnotatedString(stringResource(R.string.action_share)), HocketIcons.Filled.Share, connectedShape(rest.size, rows), tag = "selection.share") { shareSheet = true }
                             }
                         }
                     }
@@ -462,6 +470,10 @@ private fun Drawer(
         }
     }
     if (playlistPicker) PlaylistPicker(target = client.selectionTarget(), onDismiss = { playlistPicker = false; client.clearSelection() })
+    if (shareSheet) {
+        val target = remember { client.selectionTarget() }
+        ShareLinksSheet(target, onDismiss = { shareSheet = false; client.clearSelection() })
+    }
     if (rating) {
         // Applies to the whole selection, so 0 (clear) is offered alongside the stars.
         RatingDialog(current = 0, onRate = { stars -> client.dispatch(Commands.runAction(ActionIds.rate(stars), client.selectionTarget())); rating = false; client.clearSelection() },

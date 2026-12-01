@@ -12,7 +12,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { join } from "node:path";
 import type {
   TrackRef, HomeShelf,
-  ActionTarget, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
+  ActionTarget, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, ShareLink, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
 } from "@core/api";
 import type { CoreHandle } from "@shared/core-handle";
 import { accountIdFor } from "../account-id";
@@ -2478,6 +2478,8 @@ export class FakeCore implements CoreHandle {
       ["display.immersiveArtwork", "automatic", "deviceLocal"],
       ["display.playerRating", false, "accountSynced"],
       ["display.albumTrackArtists", false, "accountSynced"],
+      ["share.separator", "newline", "accountSynced"],
+      ["share.labels", false, "accountSynced"],
       ["playback.resumeAlbums", true, "accountSynced"],
       ["menu.overrides", {}, "accountSynced"],
       ["actions.order.sidebar", [], "accountSynced"],
@@ -2995,6 +2997,49 @@ export class FakeCore implements CoreHandle {
     }
   }
 
+  /** As the core's `shareLinks`: one link per item, songs making up a whole album (two or more) as the album. */
+  private shareLinks(target: ActionTarget, wholeAlbums: boolean): ShareLink[] {
+    const lib = this.lib;
+    const url = (id: string) => `https://navidrome.example/share/${id}`;
+    const titled = (title: string, artist?: string) => (artist ? `${title} – ${artist}` : title);
+    const album = (id: string): ShareLink => {
+      const a = lib?.albums.find((x) => x.id === id);
+      return { kind: "album", id, label: a ? titled(a.name, a.artist ?? undefined) : "", url: url(id) };
+    };
+    const out: ShareLink[] = [];
+    const seen = new Set<string>();
+    const push = (l: ShareLink) => {
+      if (!l.id || seen.has(`${l.kind}:${l.id}`)) return;
+      seen.add(`${l.kind}:${l.id}`);
+      out.push(l);
+    };
+    switch (target.type) {
+      case "albums":
+        target.data.ids.forEach((id) => push(album(id)));
+        return out;
+      case "artists":
+        target.data.ids.forEach((id) => push({ kind: "artist", id, label: lib?.artists.find((a) => a.id === id)?.name ?? "", url: url(id) }));
+        return out;
+      case "playlists":
+        target.data.ids.forEach((id) => push({ kind: "playlist", id, label: lib?.playlists.find((p) => p.playlist.id === id)?.playlist.name ?? "", url: url(id) }));
+        return out;
+      default:
+        break;
+    }
+    const ids = this.targetTrackIds(target);
+    const here = new Set(ids);
+    const whole = (albumId: string | undefined | null) => {
+      const songs = albumId ? lib?.albumTracks.get(albumId) ?? [] : [];
+      return wholeAlbums && songs.length >= 2 && songs.every((id) => here.has(id));
+    };
+    for (const id of ids) {
+      const track = lib?.tracksById.get(id);
+      if (track && whole(track.albumId)) push(album(track.albumId!));
+      else push({ kind: "song", id, label: track ? titled(track.title, track.artist ?? undefined) : "", url: url(id) });
+    }
+    return out;
+  }
+
   private targetLabel(target: ActionTarget): string {
     if (target.type === "albums" && target.data.ids.length === 1) return this.lib?.albums.find((a) => a.id === target.data.ids[0])?.name ?? "Album";
     if (target.type === "playlists" && target.data.ids.length === 1) return this.lib?.playlists.find((p) => p.playlist.id === target.data.ids[0])?.playlist.name ?? "Playlist";
@@ -3089,7 +3134,7 @@ export class FakeCore implements CoreHandle {
     if (q.type === "roomDiagnostics") return { type: "text", data: await this.roomDiagnostics() };
     // Share links come from the server or Squigly; e2e can make them slow to see the busy toast.
     const shareDelay = Number(process.env.HOCKET_FAKE_SHARE_DELAY_MS) || 0;
-    if (shareDelay > 0 && (q.type === "createShare" || q.type === "songLink")) await new Promise((r) => setTimeout(r, shareDelay));
+    if (shareDelay > 0 && (q.type === "shareLinks" || q.type === "songLink")) await new Promise((r) => setTimeout(r, shareDelay));
     try {
       return this.answer(q);
     } catch (err) {
@@ -3298,10 +3343,8 @@ export class FakeCore implements CoreHandle {
         return { type: "text", data: this.setupSettings() };
       case "configDocument":
         return { type: "text", data: JSON.stringify(this.configDocument(q.data.include_secrets), null, 2) };
-      case "createShare": {
-        const ids = q.data.ids.filter((id) => id.length > 0);
-        return { type: "share", data: ids.length ? { url: `https://navidrome.example/share/${ids.join("-")}` } : undefined };
-      }
+      case "shareLinks":
+        return { type: "shareLinks", data: this.shareLinks(q.data.target, q.data.whole_albums) };
       case "exportAudio":
         return { type: "audioFile", data: undefined };
       case "songLink": {
