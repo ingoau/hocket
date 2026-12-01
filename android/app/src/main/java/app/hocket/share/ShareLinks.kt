@@ -11,7 +11,6 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import app.hocket.R
 import app.hocket.core.Queries
-import app.hocket.core.SettingKeys
 import app.hocket.core.api.ActionTargetTracksInner
 import app.hocket.core.api.ShareLink
 import app.hocket.core.api.ActionTarget
@@ -111,17 +110,14 @@ fun shareTarget(subject: MenuSubject, target: ActionTarget): ActionTarget {
 }
 
 /** One share the menu asked for: which, of what. */
-data class ShareRequest(val choice: ShareChoice, val subject: MenuSubject, val target: ActionTarget, val wholeAlbums: Boolean = false)
+data class ShareRequest(val choice: ShareChoice, val subject: MenuSubject, val target: ActionTarget)
 
-/** Opens the system share sheet for Navidrome links (one per item), a Squigly link, or the audio file. */
+/** Makes Navidrome links (one per item), and opens the system share sheet for them, a Squigly link, or the audio file. */
 object ShareActions {
     suspend fun perform(context: Context, client: CoreClient, request: ShareRequest) {
         when (request.choice) {
-            ShareChoice.Navidrome -> {
-                val links = links(client, shareTarget(request.subject, request.target), request.wholeAlbums)
-                currentCoroutineContext().ensureActive()
-                sendLinks(context, links, ShareFormat.of(client.settings.value[SettingKeys.SHARE_SEPARATOR]?.value, client.settings.value[SettingKeys.SHARE_LABELS]?.value))
-            }
+            // The menu makes these itself ([links]), to put several together on its own page first.
+            ShareChoice.Navidrome -> error("Navidrome links are made by the menu")
             ShareChoice.SongLink -> {
                 val url = songLinkQuery(request.subject, request.target)
                     ?.let { (client.query(it) as? QueryResult.SongLink)?.data }

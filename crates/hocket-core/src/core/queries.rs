@@ -554,7 +554,8 @@ impl Actor {
             }
             ActionTarget::Artists { ids } => {
                 for id in ids {
-                    let artist = self.db.artist(id).ok().flatten();
+                    // A guest artist has no row of their own, only credits.
+                    let artist = self.db.artist_or_credited(id, None).ok().flatten();
                     push(
                         ShareItem {
                             kind: ShareKind::Artist,
@@ -607,13 +608,17 @@ impl Actor {
             albums
                 .into_iter()
                 .filter(|album| {
-                    let songs = self.db.album_tracks(album).unwrap_or_default();
-                    let count = self
+                    // Only an album the library has: its link needs its account.
+                    let Some(count) = self
                         .db
                         .album(album)
                         .ok()
                         .flatten()
-                        .map_or(0, |a| a.song_count as usize);
+                        .map(|a| a.song_count as usize)
+                    else {
+                        return false;
+                    };
+                    let songs = self.db.album_tracks(album).unwrap_or_default();
                     songs.len() >= 2
                         && songs.len() >= count
                         && songs.iter().all(|s| ids.contains(s.id.as_str()))

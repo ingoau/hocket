@@ -62,6 +62,18 @@ export function geniusSearch(title: string, artist?: string): string | undefined
   return `https://genius.com/search?q=${encodeURIComponent(q)}`;
 }
 
+/** How many items a target names. */
+function targetCount(target: ActionTarget): number {
+  switch (target.type) {
+    case "tracks": return target.data.tracks.length;
+    case "queueItems": return target.data.keys.length;
+    case "albums":
+    case "artists":
+    case "playlists": return target.data.ids.length;
+    default: return 0;
+  }
+}
+
 /** What `shareLinks` makes links for: the target, or the menu's songs when the target names none (the player's menu). */
 export function shareTarget(target: ActionTarget, facts: MenuFacts): ActionTarget {
   if (target.type === "none" && facts.kind === "song" && facts.trackRefs?.length) return { type: "tracks", data: { tracks: facts.trackRefs } };
@@ -93,11 +105,12 @@ function copied(url: string | undefined): void {
  * make up a whole album share as the album.
  */
 export async function copyNavidromeShare(target: ActionTarget, opts: { wholeAlbums?: boolean } = {}): Promise<void> {
-  const r = await withBusyToast(t("toast.gettingLink"), () =>
+  const r = await withBusyToast(t(targetCount(target) > 1 ? "toast.gettingLinks" : "toast.gettingLink"), () =>
     bridge().query({ type: "shareLinks", data: { target, whole_albums: opts.wholeAlbums ?? false } }),
   );
   const links = r.type === "shareLinks" ? r.data : [];
   const made = links.filter((l) => l.url);
+  // Several asked for: the dialog, which also says which failed. One goes as it is.
   if (links.length <= 1 || made.length === 0) {
     copied(made[0]?.url ?? undefined);
     return;

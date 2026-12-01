@@ -295,7 +295,7 @@ function ShareLinksDialog({ links }: { links: ShareLink[] }) {
   };
   return (
     <>
-      <h2 className="dialog-title" id="dialog-title">{t("share.title", { count: made })}</h2>
+      <h2 className="dialog-title" id="dialog-title">{(made === 1 ? t("share.titleOne") : t("share.title", { count: made }))}</h2>
       <div className="share-options">
         <div className="share-option">
           <span>{t("share.separator")}</span>
@@ -312,7 +312,7 @@ function ShareLinksDialog({ links }: { links: ShareLink[] }) {
           <Switch checked={format.labels} onChange={(on) => setSetting(SK.shareLabels, on)} aria-label={t("share.labels")} data-testid="share-labels" />
         </label>
       </div>
-      <textarea className="textarea share-preview" readOnly value={text} rows={Math.min(10, Math.max(4, format.separator === "space" ? 4 : made * (format.labels ? 2 : 1)))} aria-label={t("share.title", { count: made })} data-testid="share-preview" />
+      <textarea className="textarea share-preview" readOnly value={text} rows={Math.min(10, Math.max(4, format.separator === "space" ? 4 : made * (format.labels ? 2 : 1)))} aria-label={(made === 1 ? t("share.titleOne") : t("share.title", { count: made }))} data-testid="share-preview" />
       {failed ? <p className="small muted" data-testid="share-failed">{failed === 1 ? t("share.failedOne") : t("share.failed", { count: failed })}</p> : null}
       <div className="buttons">
         <button type="button" className="btn" onClick={close}>{t("dialog.cancel")}</button>

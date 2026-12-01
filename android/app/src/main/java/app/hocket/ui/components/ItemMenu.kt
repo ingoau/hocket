@@ -450,11 +450,14 @@ fun MenuSheet(
     var sharing by remember { mutableStateOf<ShareChoice?>(null) }
     /** Several Navidrome links, made: the Share links page puts them together. */
     var shareLinks by remember { mutableStateOf<List<ShareLink>>(emptyList()) }
+    /** The share being fetched, so closing an embedded menu (which stays composed) can give it up. */
+    val shareJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     if (embedded) {
         // Closed (by the host, [resetKey], or by itself): back to the first page at once, nothing left loading.
         val first = remember { booleanArrayOf(true) }
         LaunchedEffect(resetKey, closes) {
             if (first[0]) { first[0] = false; return@LaunchedEffect }
+            shareJob[0]?.cancel(); shareJob[0] = null
             sharing = null; page = MenuPage.Main; pages.snapTo(MenuPage.Main)
         }
     }
@@ -463,13 +466,13 @@ fun MenuSheet(
         if (sharing != null) return
         sharing = choice
         goTo(MenuPage.Sharing)
-        // On the sheet's scope: closing the sheet (a drag, the scrim) gives up on the share.
-        scope.launch {
+        // On the sheet's scope: closing the sheet (a drag, the scrim; an embedded host's close) gives up on the share.
+        shareJob[0] = scope.launch {
             if (choice == ShareChoice.Navidrome) {
                 val links = ShareActions.links(client, shareTarget(subject, target), wholeAlbums)
                 currentCoroutineContext().ensureActive()
-                // Several: how to put them together first. One goes as it is.
-                if (links.made() > 1) {
+                // Several asked for: how to put them together first (and which failed). One goes as it is.
+                if (links.size > 1 && links.made() > 0) {
                     shareLinks = links
                     sharing = null
                     goTo(MenuPage.ShareLinks)

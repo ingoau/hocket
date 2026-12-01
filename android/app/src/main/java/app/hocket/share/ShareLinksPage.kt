@@ -75,6 +75,8 @@ fun ShareLinksBody(links: List<ShareLink>, tag: String, onSend: (String) -> Unit
     val format = ShareFormat.of(settings[SettingKeys.SHARE_SEPARATOR]?.value, settings[SettingKeys.SHARE_LABELS]?.value)
     val text = formatShareLinks(links, format)
     val failed = links.size - links.made()
+    // Once: a second tap while the sheet hides would open the share sheet again.
+    var sent by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
             listOf(Triple(false, R.string.share_new_lines, "newLines"), Triple(true, R.string.share_one_line, "oneLine")).forEachIndexed { i, (oneLine, label, id) ->
@@ -113,7 +115,7 @@ fun ShareLinksBody(links: List<ShareLink>, tag: String, onSend: (String) -> Unit
         if (failed > 0) {
             Text(pluralStringResource(R.plurals.share_failed, failed, failed), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("$tag.failed"))
         }
-        Button(onClick = { onSend(text) }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("$tag.send")) {
+        Button(onClick = { if (!sent) { sent = true; onSend(text) } }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("$tag.send")) {
             Icon(HocketIcons.Filled.Share, null, Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text(stringResource(R.string.action_share))
@@ -133,7 +135,7 @@ fun ShareLinksSheet(target: ActionTarget, onDismiss: () -> Unit) {
     var links by remember { mutableStateOf<List<ShareLink>?>(null) }
     LaunchedEffect(target) {
         val got = ShareActions.links(client, target)
-        if (got.made() > 1) links = got else { ShareActions.sendLinks(context, got, ShareFormat()); onDismiss() }
+        if (got.size > 1 && got.made() > 0) links = got else { ShareActions.sendLinks(context, got, ShareFormat()); onDismiss() }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("shareLinks")) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {

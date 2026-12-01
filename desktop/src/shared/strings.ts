@@ -1279,6 +1279,7 @@ const STRINGS = {
   "toast.gettingLinks": "Getting links…",
   "toast.linksCopied": "Links copied",
   "share.title": "Share {count} links",
+  "share.titleOne": "Share 1 link",
   "share.separator": "Links on",
   "share.newLine": "New lines",
   "share.space": "One line",
