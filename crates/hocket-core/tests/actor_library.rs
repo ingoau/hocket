@@ -2383,3 +2383,113 @@ async fn a_running_download_refreshes_pins_as_each_track_lands() {
     // Progress refreshes pins only; the library and storage wait for the end.
     assert_eq!(count(|e| matches!(e, Event::LibraryChanged { .. })), 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn share_links_make_one_link_per_item_and_a_whole_album_one_link() {
+    let t = synced("sharelinks", seeded_server(8, 180.0)).await;
+    let songs = |ids: &[&str]| ActionTarget::Tracks {
+        tracks: ids.iter().map(|id| TrackRef::new("srv", *id)).collect(),
+    };
+    let links = |target: ActionTarget, whole_albums: bool| {
+        let t = &t;
+        async move {
+            match t
+                .query(Query::ShareLinks {
+                    target,
+                    whole_albums,
+                })
+                .await
+            {
+                QueryResult::ShareLinks(links) => links,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    };
+    let shape = |links: &[ShareLink]| -> Vec<(ShareKind, String, String)> {
+        links
+            .iter()
+            .map(|l| (l.kind, l.id.clone(), l.label.clone()))
+            .collect()
+    };
+    let song = |id: &str, n: u32| {
+        (
+            ShareKind::Song,
+            id.to_string(),
+            format!("Track {n} – Artist ar0"),
+        )
+    };
+
+    // al0 is t0..t3. All four, out of order and with a repeat, become the album, where its first song was.
+    let stash = songs(&["t4", "t2", "t0", "t1", "t3", "t5", "t0"]);
+    let before = t.server.calls_to("createShare");
+    let got = links(stash.clone(), true).await;
+    assert_eq!(
+        shape(&got),
+        vec![
+            song("t4", 4),
+            (
+                ShareKind::Album,
+                "al0".into(),
+                "Album al0 – Artist ar0".into()
+            ),
+            song("t5", 5),
+        ]
+    );
+    assert_eq!(t.server.calls_to("createShare"), before + 3);
+    let urls: std::collections::HashSet<_> = got.iter().map(|l| l.url.clone().unwrap()).collect();
+    assert_eq!(urls.len(), 3, "each item gets its own share");
+
+    // Without whole albums, every song is its own link, once.
+    let got = links(stash, false).await;
+    assert_eq!(
+        shape(&got),
+        vec![
+            song("t4", 4),
+            song("t2", 2),
+            song("t0", 0),
+            song("t1", 1),
+            song("t3", 3),
+            song("t5", 5)
+        ]
+    );
+    // Part of an album stays songs.
+    let got = links(songs(&["t0", "t1", "t2"]), true).await;
+    assert_eq!(got.iter().filter(|l| l.kind == ShareKind::Song).count(), 3);
+
+    // Albums and artists are shared as themselves.
+    let got = links(
+        ActionTarget::Albums {
+            ids: vec!["al1".into(), "al0".into()],
+        },
+        false,
+    )
+    .await;
+    assert_eq!(
+        shape(&got),
+        vec![
+            (
+                ShareKind::Album,
+                "al1".into(),
+                "Album al1 – Artist ar0".into()
+            ),
+            (
+                ShareKind::Album,
+                "al0".into(),
+                "Album al0 – Artist ar0".into()
+            ),
+        ]
+    );
+    let got = links(
+        ActionTarget::Artists {
+            ids: vec!["ar0".into()],
+        },
+        false,
+    )
+    .await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].kind, ShareKind::Artist);
+    assert!(got[0].url.is_some());
+
+    // Nothing to share: no links.
+    assert!(links(ActionTarget::None, true).await.is_empty());
+}

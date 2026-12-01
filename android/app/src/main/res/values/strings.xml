@@ -1411,6 +1411,19 @@
     <string name="menu_share_file">File</string>
     <string name="toast_share_failed">Couldn\'t share</string>
     <string name="share_busy_link">Getting link…</string>
+    <string name="share_busy_links">Getting links…</string>
+    <plurals name="share_title">
+        <item quantity="one">Share %d link</item>
+        <item quantity="other">Share %d links</item>
+    </plurals>
+    <string name="share_new_lines">New lines</string>
+    <string name="share_one_line">One line</string>
+    <string name="share_labels">Names</string>
+    <string name="share_labels_hint">Name each link, as in “Song – Artist: link”</string>
+    <plurals name="share_failed">
+        <item quantity="one">%d couldn\'t be shared</item>
+        <item quantity="other">%d couldn\'t be shared</item>
+    </plurals>
     <string name="share_busy_file">Preparing file…</string>
     <string name="menu_album_info">Album info</string>
     <string name="menu_remove_from">Remove from %1$s</string>

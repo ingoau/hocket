@@ -47,11 +47,11 @@ class ShareLoadingTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    /** The fake core, with createShare held until [release] completes. */
+    /** The fake core, with shareLinks held until [release] completes. */
     private class SlowShare(private val fake: FakeCore, val release: CompletableDeferred<Unit>) : CoreHandle by fake {
         var asked = false
         override suspend fun query(query: Query): QueryResult {
-            if (query is Query.CreateShare) {
+            if (query is Query.ShareLinks) {
                 asked = true
                 release.await()
             }

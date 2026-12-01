@@ -30,6 +30,10 @@ export const SK = {
   /** Whether the player shows the star rating (bar, sidebar, fullscreen). Synced. */
   displayPlayerRating: "display.playerRating",
   displayAlbumTrackArtists: "display.albumTrackArtists",
+  /** "newline" | "space": what goes between links when several are shared. Synced. */
+  shareSeparator: "share.separator",
+  /** Name each link when several are shared (`Title – Artist: link`). Synced. */
+  shareLabels: "share.labels",
   /** Developer mode: detailed logging, and the shortcut that opens developer diagnostics. Device-local. */
   developerMode: "developer.mode",
   headphoneHandoff: "connect.headphone_handoff",

@@ -794,6 +794,13 @@ button.qrow { width: 100%; }
 /* Supporting text under the title, the same in every dialog. */
 .dialog-body { margin: 0; font-size: var(--fs-md); color: var(--fg-muted); line-height: 1.45; }
 .dialog-status { margin: 0; font-size: var(--fs-sm); }
+/* Shared links: the options, each a row with its control at the end, over the text they make. */
+.dialog.dialog-share { width: 560px; }
+.share-options { display: flex; flex-direction: column; gap: 10px; }
+.dialog .share-option { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--fs-md); font-weight: 500; color: var(--fg); }
+.share-option .grow { display: flex; flex-direction: column; gap: 2px; }
+.share-hint { font-weight: 400; }
+.share-preview { width: 100%; resize: none; font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--fs-sm); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .toasts { position: fixed; bottom: calc(var(--player-h) + 12px); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 48px); display: flex; flex-direction: column; gap: 8px; z-index: 80; align-items: center; pointer-events: none; }
 .toasts > * { pointer-events: auto; }

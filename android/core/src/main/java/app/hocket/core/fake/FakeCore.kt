@@ -169,6 +169,8 @@ class FakeCore(
         def(SettingKeys.LYRICS_EXTERNAL_PROVIDER, "\"lrclib\"", SettingScope.AccountSynced)
         def(SettingKeys.LYRICS_DEFAULT_OFFSET_MS, "0", SettingScope.DeviceLocal)
         def(SettingKeys.LYRICS_PLAYER_LINE, "false", SettingScope.DeviceLocal)
+        def(SettingKeys.SHARE_SEPARATOR, "\"newline\"", SettingScope.AccountSynced)
+        def(SettingKeys.SHARE_LABELS, "false", SettingScope.AccountSynced)
         def(SettingKeys.RATINGS_LOVE_BRIDGE_ENABLED, "false", SettingScope.AccountSynced)
         def(SettingKeys.RATINGS_LOVE_BRIDGE_THRESHOLD, "4", SettingScope.AccountSynced)
         def(SettingKeys.BATTERY_AUTO_ENGAGE, "true", SettingScope.DeviceLocal)
@@ -1837,6 +1839,34 @@ class FakeCore(
         return if (current.durationMs > 0u) minOf(at, current.durationMs.toLong()).toUInt() else at.coerceAtLeast(0).toUInt()
     }
 
+    /** As the core's ShareLinks: one link per item, songs making up a whole album (two or more) as the album. */
+    private fun shareLinks(target: ActionTarget, wholeAlbums: Boolean): List<ShareLink> {
+        fun url(id: String) = "https://navidrome.example/share/$id"
+        fun titled(title: String, artist: String?) = if (artist.isNullOrBlank()) title else "$title – $artist"
+        fun album(id: String) = ShareLink(ShareKind.Album, id, library.album(id)?.let { titled(it.name, it.artist) }.orEmpty(), url(id))
+        val items: List<ShareLink> = when (target) {
+            is ActionTarget.Albums -> target.data.ids.map(::album)
+            is ActionTarget.Artists -> target.data.ids.map { ShareLink(ShareKind.Artist, it, library.artist(it)?.name.orEmpty(), url(it)) }
+            is ActionTarget.Playlists -> target.data.ids.map { ShareLink(ShareKind.Playlist, it, library.playlist(it)?.name.orEmpty(), url(it)) }
+            is ActionTarget.Tracks, is ActionTarget.QueueItems -> {
+                val ids = if (target is ActionTarget.Tracks) target.data.tracks.map { it.id }
+                    else (target as ActionTarget.QueueItems).data.keys.mapNotNull { k -> list.firstOrNull { it.key == k }?.trackId }
+                val here = ids.toSet()
+                fun whole(albumId: String?): Boolean {
+                    val songs = albumId?.let { library.albumTracks(it) }.orEmpty()
+                    return wholeAlbums && songs.size >= 2 && songs.all { it.id in here }
+                }
+                ids.map { id ->
+                    val track = library.track(id)
+                    if (track != null && whole(track.albumId)) album(track.albumId!!)
+                    else ShareLink(ShareKind.Song, id, track?.let { titled(it.title, it.artist) }.orEmpty(), url(id))
+                }
+            }
+            is ActionTarget.SavedQueue, ActionTarget.None -> emptyList()
+        }
+        return items.filter { it.id.isNotEmpty() }.distinctBy { it.kind to it.id }
+    }
+
     private fun runAction(actionId: String, target: ActionTarget) {
         val id = canonical(actionId)
         if (id in ActionIds.UI_HANDLED) return // the platform performs these; the core yields no command
@@ -2099,7 +2129,7 @@ class FakeCore(
         Query.ReportUpload -> QueryResult.ReportUpload(reportUpload)
         is Query.ConfigDocument -> QueryResult.Text(configDocument(q.data.include_secrets))
         Query.SetupSettings -> QueryResult.Text(setupSettings())
-        is Query.CreateShare -> QueryResult.Share(q.data.ids.filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }?.let { CreatedShare("https://navidrome.example/share/${it.joinToString("-")}") })
+        is Query.ShareLinks -> QueryResult.ShareLinks(shareLinks(q.data.target, q.data.whole_albums))
         is Query.ExportAudio -> QueryResult.AudioFile(null)
         is Query.SongLink -> QueryResult.SongLink(
             q.data.track_id?.takeIf { it.isNotEmpty() }?.let { "https://squigly.link/?link=https%3A%2F%2Fwww.deezer.com%2Ftrack%2F$it" }

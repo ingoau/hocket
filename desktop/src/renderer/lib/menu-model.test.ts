@@ -99,7 +99,7 @@ describe("context menu layout", () => {
     expect(appItemsFor({ type: "tracks", data: { tracks: [{ source: "s", id: "t" }] } })).toEqual(["share", "info", "genius"]);
     expect(appItemsFor({ type: "tracks", data: { tracks: [{ source: "s", id: "t" }, { source: "s", id: "u" }] } })).toEqual(["share"]);
     expect(appItemsFor({ type: "albums", data: { ids: ["a"] } })).toEqual(["share", "info"]);
-    expect(appItemsFor({ type: "artists", data: { ids: ["a"] } })).toEqual([]);
+    expect(appItemsFor({ type: "artists", data: { ids: ["a"] } })).toEqual(["share"]);
     expect(appItemsFor({ type: "playlists", data: { ids: ["p"] } })).toEqual(["share"]);
     expect(appItemsFor({ type: "savedQueue", data: { id: "q" } })).toEqual([]);
     expect(layoutActions(songLayout()).map((a) => a.id)).toContain("unlove");

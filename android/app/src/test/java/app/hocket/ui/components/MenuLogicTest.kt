@@ -18,7 +18,13 @@ import app.hocket.core.api.PlaylistEntryRef
 import app.hocket.core.api.PlaylistMembership
 import app.hocket.share.geniusAppQuery
 import app.hocket.share.geniusSearch
+import app.hocket.core.api.ShareKind
+import app.hocket.core.api.ShareLink
+import app.hocket.share.ShareFormat
+import app.hocket.share.formatShareLinks
+import app.hocket.share.separatorJson
 import app.hocket.share.shareChoices
+import app.hocket.share.shareTarget
 import app.hocket.share.songLinkQuery
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -87,7 +93,8 @@ class MenuLogicTest {
         assertEquals(1, menuExtraCount(extras))
         assertEquals(listOf(MenuItemIds.SHARE, MenuItemIds.INFO, MenuItemIds.GENIUS, MenuItemIds.LYRICS_TIMING), menuAppItems(MenuKind.Song, 1, hasInfo = true, extras))
         assertEquals(listOf(MenuItemIds.SHARE), menuAppItems(MenuKind.Songs, 3, hasInfo = false))
-        assertEquals(emptyList<String>(), menuAppItems(MenuKind.Artist, 1, hasInfo = false))
+        assertEquals(listOf(MenuItemIds.SHARE), menuAppItems(MenuKind.Artist, 1, hasInfo = false))
+        assertEquals(emptyList<String>(), menuAppItems(MenuKind.Other, 2, hasInfo = false))
     }
 
     @Test
@@ -143,11 +150,11 @@ class MenuLogicTest {
     }
 
     @Test
-    fun shareOffersALinkForAnAlbumAndTheFileOnlyForOneSong() {
+    fun shareOffersLinksForEveryKindAndTheFileOnlyForOneSong() {
         assertTrue(shareChoices(MenuKind.Song).file && shareChoices(MenuKind.Song).songLink)
         assertTrue(!shareChoices(MenuKind.Songs).file && !shareChoices(MenuKind.Songs).songLink && shareChoices(MenuKind.Songs).navidrome)
         assertTrue(shareChoices(MenuKind.Album).songLink && !shareChoices(MenuKind.Album).file)
-        assertTrue(!shareChoices(MenuKind.Artist).any)
+        assertTrue(shareChoices(MenuKind.Artist).navidrome && !shareChoices(MenuKind.Artist).songLink)
         assertTrue(shareChoices(MenuKind.Playlist).navidrome && !shareChoices(MenuKind.Playlist).songLink)
         assertTrue(!shareChoices(MenuKind.Other).any)
         assertEquals(Queries.songLink(trackId = "t1"), songLinkQuery(MenuSubject(MenuKind.Song, "Roygbiv", trackId = "t1"), ActionTarget.None))
@@ -158,6 +165,22 @@ class MenuLogicTest {
         assertEquals("Roygbiv Boards of Canada", geniusAppQuery(" Roygbiv ", "Boards of Canada"))
         assertEquals("Roygbiv", geniusAppQuery("Roygbiv", " "))
         assertNull(geniusAppQuery("", "Boards of Canada"))
+        val links = listOf(
+            ShareLink(ShareKind.Song, "t1", "Roygbiv – Boards of Canada", "https://n.example/a"),
+            ShareLink(ShareKind.Album, "al1", "", "https://n.example/b"),
+            ShareLink(ShareKind.Song, "t2", "Gone", null),
+            ShareLink(ShareKind.Artist, "ar1", " Burial ", "https://n.example/c"),
+        )
+        assertEquals("https://n.example/a\nhttps://n.example/b\nhttps://n.example/c", formatShareLinks(links, ShareFormat()))
+        assertEquals("https://n.example/a https://n.example/b https://n.example/c", formatShareLinks(links, ShareFormat(oneLine = true)))
+        // A link the library can't name stays bare; one that wasn't made is left out.
+        assertEquals("Roygbiv – Boards of Canada: https://n.example/a\nhttps://n.example/b\nBurial: https://n.example/c", formatShareLinks(links, ShareFormat(labels = true)))
+        assertEquals(ShareFormat(oneLine = true, labels = true), ShareFormat.of("\"space\"", "true"))
+        assertEquals(ShareFormat(), ShareFormat.of(null, "1"))
+        assertEquals("\"space\"", ShareFormat(oneLine = true).separatorJson())
+        // The player's menu names no target: its song is shared.
+        val ref = app.hocket.core.api.TrackRef("s", "t1")
+        assertEquals(ActionTarget.Tracks(app.hocket.core.api.ActionTargetTracksInner(listOf(ref))), shareTarget(MenuSubject(MenuKind.Song, "Roygbiv", trackId = "t1", trackSource = "s"), ActionTarget.None))
     }
 
     @Test

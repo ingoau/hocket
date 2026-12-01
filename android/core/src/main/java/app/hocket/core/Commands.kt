@@ -240,7 +240,8 @@ object Queries {
     fun artwork(id: String, size: Int, display: Boolean = false) = Query.Artwork(QueryArtworkInner(id, size.toUInt(), display))
     fun mediaSource(trackId: TrackId) = Query.MediaSource(QueryMediaSourceInner(trackId))
     fun configDocument(includeSecrets: Boolean) = Query.ConfigDocument(QueryConfigDocumentInner(includeSecrets))
-    fun createShare(ids: List<String>) = Query.CreateShare(QueryCreateShareInner(ids))
+    /** One public Navidrome link per item of [target]; with [wholeAlbums], songs making up a whole album share as the album. */
+    fun shareLinks(target: ActionTarget, wholeAlbums: Boolean = false) = Query.ShareLinks(QueryShareLinksInner(target, wholeAlbums))
     fun exportAudio(trackId: TrackId) = Query.ExportAudio(QueryExportAudioInner(trackId))
     /** A Squigly URL for a track or an album, made from its Deezer link by the core. */
     fun songLink(trackId: TrackId? = null, albumId: AlbumId? = null) = Query.SongLink(QuerySongLinkInner(trackId, albumId))

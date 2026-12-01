@@ -1,12 +1,12 @@
-// What Share offers, and doing it: a Navidrome public link (createShare), a Squigly page the
+// What Share offers, and doing it: Navidrome public links (createShare, one per item), a Squigly page the
 // core finds on Deezer, or the audio file itself. Open in Genius is a row of the menu, not of Share. The file never
 // comes back to the page as a path.
-import type { ActionTarget } from "@core/api";
+import type { ActionTarget, ShareLink } from "@core/api";
 import { t } from "@shared/strings";
 import { bridge } from "../core/bridge";
 import { showToast, withBusyToast } from "./ui-toast";
 import type { MenuFacts } from "./menu-model";
-import { resolveTrackIds } from "../store/actions";
+import { useApp } from "../store/app";
 
 export interface ShareChoices {
   navidrome: boolean;
@@ -25,11 +25,32 @@ export function shareChoices(facts: { kind?: MenuFacts["kind"]; count: number } 
       return { navidrome: true, songLink: one, file: one };
     case "album":
       return { navidrome: true, songLink: one, file: false };
+    case "artist":
     case "playlist":
       return { navidrome: true, songLink: false, file: false };
     default:
       return NONE;
   }
+}
+
+/** How shared links are put together: the synced `share.separator` and `share.labels`. */
+export interface ShareFormat {
+  separator: "newline" | "space";
+  labels: boolean;
+}
+
+/** The links that were made, joined as `format` says: `Label: link` with labels on (a link the
+ * library can't name stays bare), one per line or all on one line. */
+export function formatShareLinks(links: readonly ShareLink[], format: ShareFormat): string {
+  return links
+    .filter((l): l is ShareLink & { url: string } => !!l.url)
+    .map((l) => (format.labels && l.label.trim() ? `${l.label.trim()}: ${l.url}` : l.url))
+    .join(format.separator === "space" ? " " : "\n");
+}
+
+/** The synced share format, read from settings values (JSON already parsed). */
+export function shareFormatOf(separator: unknown, labels: unknown): ShareFormat {
+  return { separator: separator === "space" ? "space" : "newline", labels: labels === true };
 }
 
 /** Genius search for `"title" "artist"`. Undefined when there is no title. */
@@ -41,12 +62,22 @@ export function geniusSearch(title: string, artist?: string): string | undefined
   return `https://genius.com/search?q=${encodeURIComponent(q)}`;
 }
 
-/** Ids `createShare` accepts: songs become track ids; an album or playlist is shared as itself. */
-export async function navidromeShareIds(target: ActionTarget, facts: MenuFacts): Promise<string[]> {
-  if (facts.kind === "album" && target.type === "albums") return target.data.ids.filter(Boolean);
-  if (facts.kind === "playlist" && target.type === "playlists") return target.data.ids.filter(Boolean);
-  if (facts.kind === "song") return facts.trackIds?.length ? facts.trackIds : resolveTrackIds(target);
-  return [];
+/** How many items a target names. */
+function targetCount(target: ActionTarget): number {
+  switch (target.type) {
+    case "tracks": return target.data.tracks.length;
+    case "queueItems": return target.data.keys.length;
+    case "albums":
+    case "artists":
+    case "playlists": return target.data.ids.length;
+    default: return 0;
+  }
+}
+
+/** What `shareLinks` makes links for: the target, or the menu's songs when the target names none (the player's menu). */
+export function shareTarget(target: ActionTarget, facts: MenuFacts): ActionTarget {
+  if (target.type === "none" && facts.kind === "song" && facts.trackRefs?.length) return { type: "tracks", data: { tracks: facts.trackRefs } };
+  return target;
 }
 
 /** What the core's `songLink` query looks up: one song, or one album. */
@@ -68,14 +99,23 @@ function copied(url: string | undefined): void {
   showToast(t("toast.linkCopied"));
 }
 
-export async function copyNavidromeShare(target: ActionTarget, facts: MenuFacts): Promise<void> {
-  const ids = await navidromeShareIds(target, facts);
-  if (!ids.length) {
-    showToast(t("toast.shareFailed"));
+/**
+ * One Navidrome link per item of `target` (`shareLinks`). One link is copied as it is; several open
+ * the share dialog, where they are put together and copied. With `wholeAlbums` (the stash), songs that
+ * make up a whole album share as the album.
+ */
+export async function copyNavidromeShare(target: ActionTarget, opts: { wholeAlbums?: boolean } = {}): Promise<void> {
+  const r = await withBusyToast(t(targetCount(target) > 1 ? "toast.gettingLinks" : "toast.gettingLink"), () =>
+    bridge().query({ type: "shareLinks", data: { target, whole_albums: opts.wholeAlbums ?? false } }),
+  );
+  const links = r.type === "shareLinks" ? r.data : [];
+  const made = links.filter((l) => l.url);
+  // Several asked for: the dialog, which also says which failed. One goes as it is.
+  if (links.length <= 1 || made.length === 0) {
+    copied(made[0]?.url ?? undefined);
     return;
   }
-  const r = await withBusyToast(t("toast.gettingLink"), () => bridge().query({ type: "createShare", data: { ids } }));
-  copied(r.type === "share" ? r.data?.url : undefined);
+  useApp.getState().openDialog({ kind: "shareLinks", links });
 }
 
 /** Squigly takes another service's link, not a search: the core finds the song on Deezer first. */

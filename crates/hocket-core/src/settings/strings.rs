@@ -24,6 +24,8 @@ pub const TEXTS: &[SettingText] = &[
     t("lyrics.defaultOffsetMs", "Lyrics timing offset", "Global timing adjustment in milliseconds applied to every track. Positive shows lyrics later."),
     t("ratings.loveBridge.enabled", "Love highly rated tracks", "When you rate a track at or above the threshold, also mark it loved. One-way; lowering a rating never unloves."),
     t("ratings.loveBridge.threshold", "Love threshold", "Star rating at or above which a track is marked loved."),
+    t("share.separator", "Shared links on", "When you share several items, put each link on its own line, or keep them on one line separated by spaces."),
+    t("share.labels", "Name shared links", "When you share several items, put each one's name before its link."),
     t("media.externalControl", "Allow control by other apps", "Let other apps such as media browsers and Android Auto browse your library, see the queue and control playback. The system's own media controls and apps you've given notification access always work."),
     t("battery.autoEngage", "Battery saver on battery", "Engage battery saver automatically while the device saves power or runs on battery."),
     t("battery.lyricsFps", "Battery saver lyrics frame rate", "Frame rate cap for lyric animations while battery saver is engaged."),

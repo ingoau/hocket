@@ -591,6 +591,7 @@ fun StashSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, navigator: 
                         showHeader = false,
                         onPlay = ::playAction,
                         resetKey = menuResets,
+                        wholeAlbums = true,
                         playGroupModifier = Modifier.onGloballyPositioned { c ->
                             val sheet = sheetAt[0]
                             if (sheet != null && sheet.isAttached && c.isAttached && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {

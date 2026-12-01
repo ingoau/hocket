@@ -3662,9 +3662,14 @@ pub enum Query {
     /// to a new device when there is no coordinator to sync them
     /// (`Command::ApplySetupSettings`). Taken whether or not sync is on.
     SetupSettings,
-    /// `createShare` for these song, album or playlist ids. The answer is the public URL.
-    CreateShare {
-        ids: Vec<String>,
+    /// One public Navidrome link (`createShare`) per song, album, artist or playlist of
+    /// `target`, in order and without repeats, each named by a label. Queue items count as
+    /// their songs. With `whole_albums`, the songs that make up a whole album (two or more)
+    /// share as that album's one link, where its first song was. The answer is
+    /// `QueryResult::ShareLinks`.
+    ShareLinks {
+        target: ActionTarget,
+        whole_albums: bool,
     },
     /// The original audio file for a track, on disk, so the platform can hand it to the share sheet.
     /// A completed download is reused; otherwise the original is fetched into the cache.
@@ -3778,12 +3783,29 @@ pub struct FilterPreview {
     pub sample: Vec<TrackSummary>,
 }
 
-/// A public Navidrome share (`createShare`).
+/// What a share link is to.
+#[typeshare]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum ShareKind {
+    Song,
+    Album,
+    Artist,
+    Playlist,
+}
+
+/// One item's public Navidrome link (`Query::ShareLinks`).
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct CreatedShare {
-    pub url: String,
+pub struct ShareLink {
+    pub kind: ShareKind,
+    pub id: String,
+    /// What the link is to, as a list names it: `Title – Artist` for a song or an album, the
+    /// name for an artist or a playlist. Empty when the library doesn't know the item.
+    pub label: String,
+    /// None when the server refused, or there is no Navidrome session for the item.
+    pub url: Option<String>,
 }
 
 /// A track file written for the platform to share. `path` stays in the main process on desktop.
@@ -3875,8 +3897,8 @@ pub enum QueryResult {
     Path(Option<String>),
     Source(Option<MediaSource>),
     Text(String),
-    /// A Navidrome public share URL (`createShare`). None when the server refused or there is no session.
-    Share(Option<CreatedShare>),
+    /// Public Navidrome links, one per item (`Query::ShareLinks`).
+    ShareLinks(Vec<ShareLink>),
     /// A track's original file, ready to hand to the platform share sheet.
     AudioFile(Option<ExportedAudio>),
     /// A Squigly URL. None when Deezer has no match, or offline.

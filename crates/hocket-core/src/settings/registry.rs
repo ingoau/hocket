@@ -76,6 +76,10 @@ pub mod keys {
     /// playback. The system's own controls (notification, lock screen, Bluetooth) and apps with
     /// notification access always work.
     pub const MEDIA_EXTERNAL_CONTROL: &str = "media.externalControl";
+    /// What goes between the links when several are shared: `newline` or `space`.
+    pub const SHARE_SEPARATOR: &str = "share.separator";
+    /// Name each shared link (`Title – Artist: link`) when several are shared.
+    pub const SHARE_LABELS: &str = "share.labels";
     pub const BATTERY_LYRICS_FPS: &str = "battery.lyricsFps";
     /// The battery saver level chosen on this device ([`crate::api::SaverLevel`]).
     pub const BATTERY_LEVEL: &str = "battery.level";
@@ -593,6 +597,13 @@ pub static REGISTRY: &[SettingDef] = &[
     def(MEDIA_EXTERNAL_CONTROL, Local, SettingKind::Bool, || {
         json!(false)
     }),
+    def(
+        SHARE_SEPARATOR,
+        Synced,
+        SettingKind::Enum(&["newline", "space"]),
+        || json!("newline"),
+    ),
+    def(SHARE_LABELS, Synced, SettingKind::Bool, || json!(false)),
     def(
         BATTERY_LYRICS_FPS,
         Local,
