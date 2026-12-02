@@ -55,6 +55,7 @@ pub fn new_document(
         autoplay: false,
         transport: TransportState::default(),
         saved_queues: vec![],
+        saved_queue_tombstones: vec![],
         extra: HashMap::new(),
     }
 }
@@ -165,6 +166,7 @@ pub fn same_state(a: &SessionDocument, b: &SessionDocument) -> bool {
         autoplay,
         transport,
         saved_queues,
+        saved_queue_tombstones,
         extra,
     } = a;
     *schema_version == b.schema_version
@@ -178,6 +180,7 @@ pub fn same_state(a: &SessionDocument, b: &SessionDocument) -> bool {
         && *upcoming == b.upcoming
         && *history == b.history
         && *saved_queues == b.saved_queues
+        && *saved_queue_tombstones == b.saved_queue_tombstones
         && *extra == b.extra
         && *context == b.context
 }

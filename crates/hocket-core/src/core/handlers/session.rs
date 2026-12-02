@@ -126,12 +126,16 @@ impl Actor {
         engine.restore_known_scrobbled(known_scrobbled);
         engine.continue_connect_ids(self.connect_ids_used);
         self.last_saved_queues = doc.saved_queues.clone();
+        self.last_saved_tombstones = doc.saved_queue_tombstones.clone();
         self.last_doc = Some(doc.clone());
         self.engine = Some(engine);
         self.scope = Some(scope.clone());
         // Saved queues and synced settings ride the engine's LWW sets.
-        if !doc.saved_queues.is_empty() {
-            self.engine_input(Input::SavedQueuesChanged(doc.saved_queues.clone()));
+        if !doc.saved_queues.is_empty() || !doc.saved_queue_tombstones.is_empty() {
+            self.engine_input(Input::SavedQueuesChanged {
+                queues: doc.saved_queues.clone(),
+                tombstones: doc.saved_queue_tombstones.clone(),
+            });
         }
         // Defaults standing in for an unreadable settings document are never
         // broadcast: they would win last-write-wins on every other device.
@@ -542,7 +546,10 @@ impl Actor {
                     sq.updated_at = self.session_now();
                     sq.label = format!("{} (from {})", sq.label, self.cfg.device_name);
                     sq.cover_art = self.context_cover(&sq.context);
-                    self.local_op(SessionOp::MergeSavedQueues { remote: vec![sq] });
+                    self.local_op(SessionOp::MergeSavedQueues {
+                        remote: vec![sq],
+                        tombstones: vec![],
+                    });
                 }
             }
             Output::PreBuffer {
@@ -580,13 +587,16 @@ impl Actor {
                 started_at,
                 allowed,
             } => self.on_scrobble_verdict(track_id, started_at, allowed),
-            Output::SavedQueuesMerged(list) => {
-                let ours = self
+            Output::SavedQueuesMerged { queues, tombstones } => {
+                let (ours, buried) = self
                     .doc()
-                    .map(|d| d.saved_queues.clone())
+                    .map(|d| (d.saved_queues.clone(), d.saved_queue_tombstones.clone()))
                     .unwrap_or_default();
-                if !same_saved_set(&ours, &list) {
-                    self.local_op(SessionOp::MergeSavedQueues { remote: list });
+                if !same_saved_set(&ours, &queues) || buried != tombstones {
+                    self.local_op(SessionOp::MergeSavedQueues {
+                        remote: queues,
+                        tombstones,
+                    });
                 }
             }
             Output::SettingsMerged(list) => self.on_settings_merged(list),
@@ -814,19 +824,35 @@ impl Actor {
             self.prefetch_autoplay(&document);
         }
         // Saved queues ride the engine's LWW set too.
-        let saved_changed = !same_saved_set(&document.saved_queues, &self.last_saved_queues);
-        if saved_changed {
+        let queues_changed = !same_saved_set(&document.saved_queues, &self.last_saved_queues);
+        let tombstones_changed = document.saved_queue_tombstones != self.last_saved_tombstones;
+        if queues_changed {
             self.last_saved_queues = document.saved_queues.clone();
             self.emit(Event::SavedQueuesChanged {
                 queues: self.visible_of(&document.saved_queues),
             });
-            let engine_has = self
+        }
+        if tombstones_changed {
+            self.last_saved_tombstones = document.saved_queue_tombstones.clone();
+        }
+        if queues_changed || tombstones_changed {
+            let (engine_queues, engine_tombstones) = self
                 .engine
                 .as_ref()
-                .map(|e| e.saved_queues().to_vec())
+                .map(|e| {
+                    (
+                        e.saved_queues().to_vec(),
+                        e.saved_queue_tombstones().to_vec(),
+                    )
+                })
                 .unwrap_or_default();
-            if !same_saved_set(&engine_has, &document.saved_queues) {
-                self.queue_input(Input::SavedQueuesChanged(document.saved_queues.clone()));
+            if !same_saved_set(&engine_queues, &document.saved_queues)
+                || engine_tombstones != document.saved_queue_tombstones
+            {
+                self.queue_input(Input::SavedQueuesChanged {
+                    queues: document.saved_queues.clone(),
+                    tombstones: document.saved_queue_tombstones.clone(),
+                });
             }
         }
         self.mark_doc_dirty();
@@ -860,7 +886,7 @@ impl Actor {
             }
             self.emit_media_session();
         }
-        if saved_changed || album_moved {
+        if queues_changed || album_moved {
             self.emit_album_resumes();
         }
         if let Some(tracks) = resolve_tracks {

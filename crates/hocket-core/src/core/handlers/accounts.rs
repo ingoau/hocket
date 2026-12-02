@@ -496,6 +496,7 @@ impl Actor {
         self.download_progress.clear();
         self.lyrics_failed.clear();
         self.last_saved_queues.clear();
+        self.last_saved_tombstones.clear();
         self.top_songs_refreshing.clear();
     }
 

@@ -30,7 +30,8 @@ use crate::connect::replica::{
 };
 use crate::connect::wire::Credential;
 use crate::connect::wire::{
-    negotiate, LastStamp, Msg, PlayRecord, RefuseReason, RejectReason, ReplicaState, WireMessage,
+    merge_saved_sets, negotiate, LastStamp, Msg, PlayRecord, RefuseReason, RejectReason,
+    ReplicaState, SavedSet, WireMessage,
 };
 use crate::connect::{apply_op, op_context, PeerId, ReducerHandle, LOOPBACK};
 use crate::util::Clock;
@@ -609,8 +610,9 @@ impl Room {
             None => out.push_str("last stamp: none\n"),
         }
         out.push_str(&format!(
-            "replica: {} saved queues, {} settings, {} stash entries, {} scrobbles in the dedupe log, {} known devices\n",
+            "replica: {} saved queues ({} deleted remembered), {} settings, {} stash entries, {} scrobbles in the dedupe log, {} known devices\n",
             r.saved_queues.len(),
+            r.saved_queue_tombstones.len(),
             r.settings.len(),
             r.stash.len(),
             r.scrobbles.len(),
@@ -1725,14 +1727,27 @@ impl Room {
             }
             Msg::ScrobbleDedupeAnswer { .. } => {}
 
-            Msg::SavedQueuesSync { queues } => {
-                let changed = self.replica.merge_saved_queues(&queues, now);
+            Msg::SavedQueuesSync { queues, tombstones } => {
+                let changed = self.replica.merge_saved_queues(&queues, &tombstones, now);
                 let merged = self.replica.saved_queues.clone();
+                let buried = self.replica.saved_queue_tombstones.clone();
+                let msg = Msg::SavedQueuesSync {
+                    queues: merged.clone(),
+                    tombstones: buried.clone(),
+                };
                 if changed {
                     self.dirty = true;
-                    self.broadcast(Msg::SavedQueuesSync { queues: merged }, None);
-                } else if merged.len() != queues.len() {
-                    self.send(peer, Msg::SavedQueuesSync { queues: merged });
+                    self.broadcast(msg, None);
+                } else {
+                    // The sender lacks something the room has: send it the whole set.
+                    let (_, _, peer_behind) = merge_saved_sets(
+                        SavedSet::new(&queues, &tombstones),
+                        SavedSet::new(&merged, &buried),
+                        now,
+                    );
+                    if peer_behind {
+                        self.send(peer, msg);
+                    }
                 }
             }
             Msg::SettingsSync { settings } => {

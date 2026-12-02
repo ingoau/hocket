@@ -1051,6 +1051,8 @@ fn saved_queue_management_ops() {
     assert!(!u.saved_queues[0].pinned);
     let x = doc_of(QueueOp::DeleteSavedQueue { id: id.clone() }, &d, &e);
     assert!(x.saved_queues.is_empty());
+    assert_eq!(x.saved_queue_tombstones.len(), 1);
+    assert_eq!(x.saved_queue_tombstones[0].id, id);
     assert_eq!(
         err(&x, &e, QueueOp::DeleteSavedQueue { id: id.clone() }),
         ReduceError::UnknownSavedQueue(id)
@@ -1095,6 +1097,58 @@ fn clear_saved_queues_keeps_the_pinned_ones() {
     assert_eq!(c.saved_queues.len(), 1);
     assert!(c.saved_queues[0].pinned);
     assert_eq!(c.context, d.context);
+    // The cleared one is remembered, so merging a copy that still holds it can't bring it back.
+    let cleared = d.saved_queues.iter().find(|q| !q.pinned).unwrap();
+    let ids: Vec<&str> = c
+        .saved_queue_tombstones
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(ids, [cleared.id.as_str()]);
+    let m = doc_of(
+        QueueOp::MergeSavedQueues {
+            remote: d.saved_queues.clone(),
+            tombstones: vec![],
+        },
+        &c,
+        &e,
+    );
+    assert_eq!(m.saved_queues, c.saved_queues);
+}
+
+#[test]
+fn a_merged_tombstone_removes_the_queue_and_a_newer_copy_survives_it() {
+    let e = DeterministicEntropy::new(1);
+    let d = play(&fresh(), &e, album("a", 3), Some(0), false);
+    let d = play(&d, &e, album("b", 3), Some(0), false);
+    let id = d.saved_queues[0].id.clone();
+    let at = d.saved_queues[0].updated_at;
+    let buried = vec![SavedQueueTombstone {
+        id: id.clone(),
+        deleted_at: at,
+    }];
+    let m = doc_of(
+        QueueOp::MergeSavedQueues {
+            remote: vec![],
+            tombstones: buried.clone(),
+        },
+        &d,
+        &e,
+    );
+    assert!(m.saved_queues.is_empty());
+    assert_eq!(m.saved_queue_tombstones, buried);
+    // Touched after the delete elsewhere: the newer copy wins.
+    let mut newer = d.saved_queues[0].clone();
+    newer.updated_at = at + 1.0;
+    let m = doc_of(
+        QueueOp::MergeSavedQueues {
+            remote: vec![newer],
+            tombstones: vec![],
+        },
+        &m,
+        &e,
+    );
+    assert_eq!(m.saved_queues.len(), 1);
 }
 
 // -- limits and the view -------------------------------------------------------

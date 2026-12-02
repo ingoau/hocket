@@ -937,6 +937,17 @@ pub struct SavedQueue {
     pub cover_art: Option<String>,
 }
 
+/// A deleted saved queue, kept for a while (see `crate::session::saved::TOMBSTONE_TTL_MS`) so
+/// last-write-wins sync can't resurrect it. It buries a copy of the queue whose `updatedAt` is no
+/// later than `deletedAt`; a newer copy (pinned, renamed or played again elsewhere) wins.
+#[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedQueueTombstone {
+    pub id: String,
+    pub deleted_at: EpochMs,
+}
+
 /// Where an album was left off, as the album page shows it: read from the album's saved queue
 /// (or the playing queue while the album plays). See `crate::album_resume`. Absent when the album
 /// has no shown saved queue or it is finished.
@@ -1033,6 +1044,10 @@ pub struct SessionDocument {
     pub autoplay: bool,
     pub transport: TransportState,
     pub saved_queues: Vec<SavedQueue>,
+    /// Saved queues deleted or cleared, so syncing with a device or room that still holds one
+    /// can't bring it back. Sorted by `id`.
+    #[serde(default)]
+    pub saved_queue_tombstones: Vec<SavedQueueTombstone>,
     /// Unknown fields from newer schema versions, preserved verbatim as JSON.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub extra: HashMap<String, String>,

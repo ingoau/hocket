@@ -98,6 +98,7 @@ pub struct Persisted {
     pub document: crate::api::SessionDocument,
     pub sync_base: Option<SyncPoint>,
     pub saved_queues: Vec<SavedQueue>,
+    pub saved_queue_tombstones: Vec<crate::api::SavedQueueTombstone>,
     pub stash: Vec<StashEntry>,
     /// Scrobbles reached but without a verdict yet (the outbox).
     pub outbox: Vec<(TrackId, EpochMs)>,
@@ -121,6 +122,7 @@ pub struct SimDevice {
     pub library: Arc<Library>,
     pub playback: Playback,
     pub saved_queues: Vec<SavedQueue>,
+    pub saved_queue_tombstones: Vec<crate::api::SavedQueueTombstone>,
     /// The account's stash as the actor holds it (tombstones included).
     pub stash: Vec<StashEntry>,
     pub outbox: Vec<(TrackId, EpochMs)>,
@@ -187,11 +189,11 @@ impl SimDevice {
         cfg.lan_enabled = lan;
         cfg.auth = auth;
         let now = clock.now_ms();
-        let (doc, sync_base, saved, stash, outbox, known) = match persisted {
+        let (doc, sync_base, (saved, buried), stash, outbox, known) = match persisted {
             Some(p) => (
                 p.document,
                 p.sync_base,
-                p.saved_queues,
+                (p.saved_queues, p.saved_queue_tombstones),
                 p.stash,
                 p.outbox,
                 p.known_scrobbled,
@@ -199,7 +201,7 @@ impl SimDevice {
             None => (
                 crate::session::new_document(scope, format!("session-{id}"), now),
                 None,
-                vec![],
+                (vec![], vec![]),
                 vec![],
                 vec![],
                 vec![],
@@ -216,6 +218,7 @@ impl SimDevice {
             library,
             playback: Playback::default(),
             saved_queues: saved.clone(),
+            saved_queue_tombstones: buried.clone(),
             stash: stash.clone(),
             outbox: vec![],
             resume_offer: None,
@@ -236,8 +239,11 @@ impl SimDevice {
             log: vec![],
             keep_log: false,
         };
-        if !saved.is_empty() {
-            d.handle(Input::SavedQueuesChanged(saved));
+        if !saved.is_empty() || !buried.is_empty() {
+            d.handle(Input::SavedQueuesChanged {
+                queues: saved,
+                tombstones: buried,
+            });
         }
         if !stash.is_empty() {
             d.handle(Input::StashChanged(stash));
@@ -260,6 +266,7 @@ impl SimDevice {
             document: self.engine.document().clone(),
             sync_base: self.engine.sync_base().cloned(),
             saved_queues: self.saved_queues.clone(),
+            saved_queue_tombstones: self.saved_queue_tombstones.clone(),
             stash: self.stash.clone(),
             outbox: self.outbox.clone(),
             known_scrobbled: self.engine.known_scrobbled(),
@@ -522,13 +529,26 @@ impl SimDevice {
                 ) {
                     sq.updated_at = self.engine.now_session_ms();
                     sq.label = format!("{} (from {})", sq.label, self.id);
-                    let (merged, _) =
-                        crate::connect::wire::merge_saved_queues(&self.saved_queues, &[sq]);
+                    let (merged, buried, _) = crate::connect::wire::merge_saved_sets(
+                        crate::connect::wire::SavedSet::new(
+                            &self.saved_queues,
+                            &self.saved_queue_tombstones,
+                        ),
+                        crate::connect::wire::SavedSet::new(&[sq], &[]),
+                        self.engine.now_session_ms(),
+                    );
                     self.saved_queues = merged.clone();
-                    self.queued.push(Input::SavedQueuesChanged(merged));
+                    self.saved_queue_tombstones = buried.clone();
+                    self.queued.push(Input::SavedQueuesChanged {
+                        queues: merged,
+                        tombstones: buried,
+                    });
                 }
             }
-            Output::SavedQueuesMerged(list) => self.saved_queues = list,
+            Output::SavedQueuesMerged { queues, tombstones } => {
+                self.saved_queues = queues;
+                self.saved_queue_tombstones = tombstones;
+            }
             Output::StashMerged(list) => {
                 // What the actor does: merge into its own copy (an edit may have raced it).
                 self.stash = crate::stash::merge(&self.stash, &list).0;

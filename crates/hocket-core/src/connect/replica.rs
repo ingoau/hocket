@@ -21,11 +21,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::api::{
-    DeviceId, DeviceInfo, EpochMs, SavedQueue, SessionDocument, Setting, StashEntry, TrackRef,
-    TransportLease,
+    DeviceId, DeviceInfo, EpochMs, SavedQueue, SavedQueueTombstone, SessionDocument, Setting,
+    StashEntry, TrackRef, TransportLease,
 };
 use crate::connect::wire::{
-    merge_saved_queues, merge_settings, DeviceLease, LastStamp, PlayRecord, ReplicaState,
+    merge_saved_sets, merge_settings, DeviceLease, LastStamp, PlayRecord, ReplicaState, SavedSet,
     ScrobbleRecord,
 };
 
@@ -75,6 +75,7 @@ pub fn new_replica(document: SessionDocument, now: EpochMs) -> ReplicaState {
     ReplicaState {
         document,
         saved_queues: vec![],
+        saved_queue_tombstones: vec![],
         settings: vec![],
         stash: vec![],
         devices: vec![],
@@ -93,7 +94,12 @@ pub fn new_replica(document: SessionDocument, now: EpochMs) -> ReplicaState {
 pub trait ReplicaExt {
     fn touch_device(&mut self, device: &DeviceInfo, now: EpochMs);
     fn forget_device(&mut self, device_id: &str);
-    fn merge_saved_queues(&mut self, theirs: &[SavedQueue], now: EpochMs) -> bool;
+    fn merge_saved_queues(
+        &mut self,
+        theirs: &[SavedQueue],
+        tombstones: &[SavedQueueTombstone],
+        now: EpochMs,
+    ) -> bool;
     fn merge_settings(&mut self, theirs: &[Setting], now: EpochMs) -> bool;
     fn merge_stash(&mut self, theirs: &[StashEntry], now: EpochMs) -> bool;
     fn claim_scrobble(
@@ -144,10 +150,20 @@ impl ReplicaExt for ReplicaState {
         self.devices.retain(|d| d.device.id != device_id);
     }
 
-    fn merge_saved_queues(&mut self, theirs: &[SavedQueue], now: EpochMs) -> bool {
-        let (merged, changed) = merge_saved_queues(&self.saved_queues, theirs);
+    fn merge_saved_queues(
+        &mut self,
+        theirs: &[SavedQueue],
+        tombstones: &[SavedQueueTombstone],
+        now: EpochMs,
+    ) -> bool {
+        let (merged, buried, changed) = merge_saved_sets(
+            SavedSet::new(&self.saved_queues, &self.saved_queue_tombstones),
+            SavedSet::new(theirs, tombstones),
+            now,
+        );
         if changed {
             self.saved_queues = merged;
+            self.saved_queue_tombstones = buried;
             self.updated_at = now;
         }
         changed
@@ -513,6 +529,7 @@ mod tests {
             autoplay: false,
             transport: TransportState::default(),
             saved_queues: vec![],
+            saved_queue_tombstones: vec![],
             extra: HashMap::new(),
         }
     }

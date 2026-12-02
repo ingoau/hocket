@@ -1438,3 +1438,120 @@ async fn a_device_not_playing_sees_where_the_playing_album_paused() {
         other => panic!("{other:?}"),
     }
 }
+
+async fn saved_queues(t: &TestCore) -> Vec<SavedQueue> {
+    match t.query(Query::SavedQueues).await {
+        QueryResult::SavedQueues(q) => q,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn play_context_on(a: &TestCore, b: &TestCore, kind: ContextKind) {
+    a.run(Command::PlayContext {
+        args: PlayContextArgs {
+            context: QueueContext {
+                source: a.server_id.clone(),
+                kind,
+                label: String::new(),
+                sort: SortOrder::Default,
+                tracks: vec![],
+            },
+            start_index: Some(0),
+            shuffle: false,
+            save_outgoing: true,
+            start_position_ms: None,
+        },
+    })
+    .await;
+    TestCore::run_all_for(&[a, b], 1_000.0).await;
+}
+
+fn album(id: &str) -> ContextKind {
+    ContextKind::Album { id: id.into() }
+}
+
+/// Plays both albums and then the artist on `a`, so the albums land in the recent queues of both
+/// devices.
+async fn two_recent_queues(a: &TestCore, b: &TestCore) -> Vec<SavedQueue> {
+    play_context_on(a, b, album("al0")).await;
+    play_context_on(a, b, album("al1")).await;
+    play_context_on(a, b, ContextKind::Artist { id: "ar0".into() }).await;
+    let saved = saved_queues(a).await;
+    assert_eq!(saved.len(), 2, "{saved:?}");
+    assert_eq!(saved_queues(b).await.len(), 2);
+    saved
+}
+
+fn context_ids(saved: &[SavedQueue]) -> Vec<String> {
+    let mut ids: Vec<String> = saved
+        .iter()
+        .map(|q| match &q.context.kind {
+            ContextKind::Album { id } | ContextKind::Artist { id } => id.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Shuts `t` down and starts it again on the same store and network.
+async fn restart(t: TestCore, net: &std::sync::Arc<MemoryNet>) -> TestCore {
+    t.core.shutdown().await;
+    let id = t.device_id.trim_start_matches("dev-").to_string();
+    let seed = if id == "a" { 1 } else { 2 };
+    let TestCore {
+        clock, server, dir, ..
+    } = t;
+    TestCore::start_in(&id, server, Some(net.clone()), seed, clock, dir).await
+}
+
+/// A deleted recent queue used to come back with the next saved-queue sync: the LWW set had no
+/// tombstones, so any device (or the room's replica) that still held it re-added it. A restart
+/// (a fresh sync engine) is the surest way to bring it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_saved_queue_stays_deleted_on_every_device() {
+    let (a, b, net) = pair_on().await;
+    let saved = two_recent_queues(&a, &b).await;
+    let victim = saved
+        .iter()
+        .find(|q| q.context.kind == album("al0"))
+        .unwrap()
+        .id
+        .clone();
+    b.run(Command::DeleteSavedQueue { id: victim }).await;
+    TestCore::run_all_for(&[&a, &b], 2_000.0).await;
+    // Another queue gets saved (the artist's), which syncs the set again.
+    play_context_on(&a, &b, album("al1")).await;
+    TestCore::run_all_for(&[&a, &b], 2_000.0).await;
+    for c in [&a, &b] {
+        let left = context_ids(&saved_queues(c).await);
+        assert_eq!(left, vec!["al1", "ar0"], "{}", c.device_id);
+    }
+    let b = restart(b, &net).await;
+    TestCore::run_all_for(&[&a, &b], 3_000.0).await;
+    let a = restart(a, &net).await;
+    TestCore::run_all_for(&[&a, &b], 8_000.0).await;
+    for c in [&a, &b] {
+        let left = context_ids(&saved_queues(c).await);
+        assert_eq!(left, vec!["al1", "ar0"], "{} after restarts", c.device_id);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cleared_saved_queues_stay_cleared_on_every_device() {
+    let (a, b, net) = pair_on().await;
+    two_recent_queues(&a, &b).await;
+    a.run(Command::ClearSavedQueues).await;
+    TestCore::run_all_for(&[&a, &b], 2_000.0).await;
+    for c in [&a, &b] {
+        assert!(saved_queues(c).await.is_empty(), "{}", c.device_id);
+    }
+    let a = restart(a, &net).await;
+    TestCore::run_all_for(&[&a, &b], 3_000.0).await;
+    let b = restart(b, &net).await;
+    TestCore::run_all_for(&[&a, &b], 8_000.0).await;
+    for c in [&a, &b] {
+        let left = saved_queues(c).await;
+        assert!(left.is_empty(), "{} after restarts: {left:?}", c.device_id);
+    }
+}

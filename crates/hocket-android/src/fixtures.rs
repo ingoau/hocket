@@ -703,6 +703,7 @@ mod tests {
                     autoplay: false,
                     transport: TransportState::default(),
                     saved_queues: vec![],
+                    saved_queue_tombstones: vec![],
                     extra: HashMap::new(),
                 }
             }),

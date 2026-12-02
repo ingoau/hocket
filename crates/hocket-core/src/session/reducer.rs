@@ -63,8 +63,8 @@ use std::collections::{BTreeSet, HashSet};
 
 use crate::api::{
     AutoplayProvider, Command, ContextKind, EpochMs, Ms, PlayContextArgs, QueueContext, QueueItem,
-    QueueKey, QueueSource, QueueView, RepeatMode, SavedQueue, SessionDocument, SortOrder, TrackId,
-    TrackRef, TrackSummary,
+    QueueKey, QueueSource, QueueView, RepeatMode, SavedQueue, SavedQueueTombstone, SessionDocument,
+    SortOrder, TrackId, TrackRef, TrackSummary,
 };
 
 use super::document::{bump_revision, same_state};
@@ -255,9 +255,10 @@ pub enum QueueOp {
     TouchSavedQueue {
         id: String,
     },
-    /// LWW merge of a peer's saved-queue set into ours.
+    /// LWW merge of a peer's saved-queue set (and its deletions) into ours.
     MergeSavedQueues {
         remote: Vec<SavedQueue>,
+        tombstones: Vec<SavedQueueTombstone>,
     },
 }
 
@@ -890,7 +891,9 @@ pub fn reduce(
             },
         );
     }
-    if next.saved_queues != doc.saved_queues {
+    if next.saved_queues != doc.saved_queues
+        || next.saved_queue_tombstones != doc.saved_queue_tombstones
+    {
         effects.push(Effect::SavedQueuesChanged);
     }
     if !same_state(doc, &next) {
@@ -1104,7 +1107,15 @@ impl Reducer<'_, '_> {
                 Ok(())
             }
             QueueOp::ClearSavedQueues => {
-                self.doc.saved_queues.retain(|q| q.pinned);
+                let now = self.ctx.now;
+                let tombstones = &mut self.doc.saved_queue_tombstones;
+                self.doc.saved_queues.retain(|q| {
+                    if !q.pinned {
+                        saved::bury(tombstones, &q.id, now);
+                    }
+                    q.pinned
+                });
+                saved::prune_tombstones(tombstones, now);
                 Ok(())
             }
             QueueOp::PinSavedQueue { id, pinned } => {
@@ -1125,6 +1136,8 @@ impl Reducer<'_, '_> {
                 if self.doc.saved_queues.len() == before {
                     return Err(ReduceError::UnknownSavedQueue(id));
                 }
+                saved::bury(&mut self.doc.saved_queue_tombstones, &id, self.ctx.now);
+                saved::prune_tombstones(&mut self.doc.saved_queue_tombstones, self.ctx.now);
                 Ok(())
             }
             QueueOp::RenameQueue { id, label } => self.rename(id, label),
@@ -1140,8 +1153,13 @@ impl Reducer<'_, '_> {
                 saved::enforce(&mut self.doc.saved_queues, &saved_policy(), self.ctx.now);
                 Ok(())
             }
-            QueueOp::MergeSavedQueues { remote } => {
+            QueueOp::MergeSavedQueues { remote, tombstones } => {
+                let mut buried =
+                    saved::merge_tombstones(&self.doc.saved_queue_tombstones, &tombstones);
+                saved::prune_tombstones(&mut buried, self.ctx.now);
                 self.doc.saved_queues = saved::merge_saved_queues(&self.doc.saved_queues, &remote);
+                saved::apply_tombstones(&mut self.doc.saved_queues, &buried);
+                self.doc.saved_queue_tombstones = buried;
                 saved::enforce(&mut self.doc.saved_queues, &saved_policy(), self.ctx.now);
                 Ok(())
             }
