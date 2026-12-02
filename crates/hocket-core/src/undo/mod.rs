@@ -34,8 +34,8 @@ use std::any::Any;
 use std::collections::HashMap;
 
 use crate::api::{
-    ActionTarget, Command, DeviceId, EpochMs, RatingTarget, SessionDocument, TrackRef, UndoEntry,
-    UndoState,
+    ActionTarget, Command, DeviceId, EpochMs, RatingTarget, SavedQueueDeletions, SessionDocument,
+    TrackRef, UndoEntry, UndoState,
 };
 
 /// Default byte budget for the whole stack (undo + redo).
@@ -56,8 +56,10 @@ pub enum UndoTier {
 /// What performing (redo) or inverting (undo) a command means.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UndoAction {
-    /// Adopt this document (`Session::replace`).
-    RestoreDocument(Box<SessionDocument>),
+    /// Adopt this document (`Session::replace`). The deletions are the saved-queue deletions the
+    /// command itself made (see `crate::session::saved::added_deletions`), which an undo takes
+    /// back and a redo makes again.
+    RestoreDocument(Box<SessionDocument>, SavedQueueDeletions),
     /// Run these compare-and-swap mutations through the outbox.
     Cas(Vec<CasMutation>),
     Nothing,
@@ -323,6 +325,15 @@ fn json_size<T: serde::Serialize>(v: &T) -> usize {
     serde_json::to_vec(v).map(|b| b.len()).unwrap_or(0)
 }
 
+impl SessionUndo {
+    fn own_deletions(&self) -> SavedQueueDeletions {
+        crate::session::saved::added_deletions(
+            &self.before.saved_queue_deletions,
+            &self.after.saved_queue_deletions,
+        )
+    }
+}
+
 impl UndoableCommand for SessionUndo {
     fn kind(&self) -> &str {
         &self.kind
@@ -334,10 +345,10 @@ impl UndoableCommand for SessionUndo {
         UndoTier::SessionState
     }
     fn apply(&self) -> UndoAction {
-        UndoAction::RestoreDocument(Box::new(self.after.clone()))
+        UndoAction::RestoreDocument(Box::new(self.after.clone()), self.own_deletions())
     }
     fn inverse(&self) -> UndoAction {
-        UndoAction::RestoreDocument(Box::new(self.before.clone()))
+        UndoAction::RestoreDocument(Box::new(self.before.clone()), self.own_deletions())
     }
     fn size_bytes(&self) -> usize {
         json_size(&self.before) + json_size(&self.after)
@@ -768,7 +779,10 @@ mod tests {
         assert_eq!(st.history[0].device_id, "dev");
 
         let r = s.undo().unwrap();
-        assert_eq!(r.action, UndoAction::RestoreDocument(Box::new(doc(1))));
+        assert_eq!(
+            r.action,
+            UndoAction::RestoreDocument(Box::new(doc(1)), Default::default())
+        );
         assert_eq!(r.target, tracks(&["a", "b"]));
         assert_eq!(r.tier, UndoTier::SessionState);
         assert!(s.state().can_redo);
@@ -776,7 +790,10 @@ mod tests {
         assert!(s.undo().is_none());
 
         let r = s.redo().unwrap();
-        assert_eq!(r.action, UndoAction::RestoreDocument(Box::new(doc(2))));
+        assert_eq!(
+            r.action,
+            UndoAction::RestoreDocument(Box::new(doc(2)), Default::default())
+        );
         assert!(s.redo().is_none());
         assert_eq!(s.len(), 1);
     }
@@ -802,7 +819,7 @@ mod tests {
         let r = s.undo().unwrap();
         assert_eq!(
             r.action,
-            UndoAction::RestoreDocument(Box::new(doc(1))),
+            UndoAction::RestoreDocument(Box::new(doc(1)), Default::default()),
             "undo goes back to the first before"
         );
         assert_eq!(r.label, "nudge 2->3");
@@ -1105,7 +1122,7 @@ mod tests {
         assert_eq!(results.len(), 3);
         assert_eq!(
             results.last().unwrap().action,
-            UndoAction::RestoreDocument(Box::new(doc(1)))
+            UndoAction::RestoreDocument(Box::new(doc(1)), Default::default())
         );
         assert_eq!(s.len(), 0);
         assert_eq!(s.redo_len(), 3);

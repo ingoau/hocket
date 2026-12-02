@@ -363,6 +363,31 @@ pub fn merge_deletions(
     out
 }
 
+/// The deletions in `after` that `before` lacks: what one command deleted.
+pub fn added_deletions(
+    before: &SavedQueueDeletions,
+    after: &SavedQueueDeletions,
+) -> SavedQueueDeletions {
+    SavedQueueDeletions {
+        cleared_at: if after.cleared_at > before.cleared_at {
+            after.cleared_at
+        } else {
+            0.0
+        },
+        tombstones: after
+            .tombstones
+            .iter()
+            .filter(|t| {
+                !before
+                    .tombstones
+                    .iter()
+                    .any(|b| b.identity == t.identity && b.deleted_at >= t.deleted_at)
+            })
+            .cloned()
+            .collect(),
+    }
+}
+
 /// Whether `deletions` bury this copy of a saved queue.
 pub fn is_buried(q: &SavedQueue, deletions: &SavedQueueDeletions) -> bool {
     if !q.pinned && q.updated_at <= deletions.cleared_at {
@@ -412,6 +437,24 @@ pub fn prune_deletions(deletions: &mut SavedQueueDeletions, now: EpochMs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn added_deletions_are_what_one_command_deleted() {
+        let mut before = SavedQueueDeletions::default();
+        bury(&mut before, "old", 10.0);
+        let mut after = before.clone();
+        bury(&mut after, "new", 20.0);
+        let own = added_deletions(&before, &after);
+        assert_eq!(own.cleared_at, 0.0);
+        assert_eq!(own.tombstones.len(), 1);
+        assert_eq!(own.tombstones[0].identity, "new");
+        clear(&mut after, 30.0);
+        assert_eq!(added_deletions(&before, &after).cleared_at, 30.0);
+        assert_eq!(
+            added_deletions(&after, &after),
+            SavedQueueDeletions::default()
+        );
+    }
     use crate::api::{QueueItem, QueueSource, SortOrder};
 
     fn ctx(kind: ContextKind, tracks: &[&str]) -> QueueContext {

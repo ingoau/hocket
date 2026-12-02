@@ -1118,7 +1118,10 @@
           "volumeDevice": null
         },
         "savedQueues": [],
-        "savedQueueTombstones": []
+        "savedQueueDeletions": {
+          "clearedAt": 0.0,
+          "tombstones": []
+        }
       }
     }
   },

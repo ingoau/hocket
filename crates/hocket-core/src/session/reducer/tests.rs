@@ -1118,6 +1118,27 @@ fn clear_saved_queues_keeps_the_pinned_ones() {
 }
 
 #[test]
+fn a_delete_is_stamped_no_earlier_than_the_copy_it_removes() {
+    // A copy stamped ahead of this device's clock (its maker's clock ran ahead) must not outlive
+    // the delete elsewhere.
+    let e = DeterministicEntropy::new(1);
+    let d = play(&fresh(), &e, album("a", 3), Some(0), false);
+    let mut d = play(&d, &e, album("b", 3), Some(0), false);
+    d.saved_queues[0].updated_at += 60_000.0;
+    let ahead = d.saved_queues[0].clone();
+    let x = doc_of(
+        QueueOp::DeleteSavedQueue {
+            id: ahead.id.clone(),
+        },
+        &d,
+        &e,
+    );
+    assert!(saved::is_buried(&ahead, &x.saved_queue_deletions));
+    let c = doc_of(QueueOp::ClearSavedQueues, &d, &e);
+    assert!(saved::is_buried(&ahead, &c.saved_queue_deletions));
+}
+
+#[test]
 fn a_merged_deletion_removes_the_queue_and_a_newer_copy_survives_it() {
     let e = DeterministicEntropy::new(1);
     let d = play(&fresh(), &e, album("a", 3), Some(0), false);

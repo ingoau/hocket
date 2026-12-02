@@ -1648,8 +1648,17 @@ impl Engine {
                     SavedSet::new(&self.saved_queues, &self.saved_queue_deletions),
                     now,
                 );
+                // The engine knew of deletions the local set lacks (or that bury queues it still
+                // holds, e.g. a document adopted from the room): hand them back. Queues it holds
+                // that the local set lacks don't count: the document trims what it keeps.
+                let local_behind = buried != deletions
+                    || queues.iter().any(|q| !merged.iter().any(|m| m.id == q.id));
                 self.saved_queues = merged;
                 self.saved_queue_deletions = buried;
+                if local_behind {
+                    let out = self.saved_merged_output();
+                    self.out.push(out);
+                }
                 let msg = self.saved_sync_msg();
                 self.upstream_send(msg);
             }

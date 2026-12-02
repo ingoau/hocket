@@ -1107,8 +1107,16 @@ impl Reducer<'_, '_> {
                 Ok(())
             }
             QueueOp::ClearSavedQueues => {
+                // Stamped no earlier than what it removes, so a copy stamped ahead (a device
+                // whose clock ran ahead) is buried too.
+                let at = self
+                    .doc
+                    .saved_queues
+                    .iter()
+                    .filter(|q| !q.pinned)
+                    .fold(self.ctx.now, |at, q| at.max(q.updated_at));
                 self.doc.saved_queues.retain(|q| q.pinned);
-                saved::clear(&mut self.doc.saved_queue_deletions, self.ctx.now);
+                saved::clear(&mut self.doc.saved_queue_deletions, at);
                 Ok(())
             }
             QueueOp::PinSavedQueue { id, pinned } => {
@@ -1131,11 +1139,17 @@ impl Reducer<'_, '_> {
                     .find(|q| q.id == id)
                     .map(saved::identity_of)
                     .ok_or(ReduceError::UnknownSavedQueue(id))?;
-                self.doc
-                    .saved_queues
-                    .retain(|q| saved::identity_of(q) != identity);
+                // Stamped no earlier than what it removes (see `ClearSavedQueues`).
+                let mut at = self.ctx.now;
+                self.doc.saved_queues.retain(|q| {
+                    let gone = saved::identity_of(q) == identity;
+                    if gone {
+                        at = at.max(q.updated_at);
+                    }
+                    !gone
+                });
                 let deletions = &mut self.doc.saved_queue_deletions;
-                saved::bury(deletions, &identity, self.ctx.now);
+                saved::bury(deletions, &identity, at);
                 saved::prune_deletions(deletions, self.ctx.now);
                 Ok(())
             }
