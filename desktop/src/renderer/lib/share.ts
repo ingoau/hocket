@@ -1,7 +1,7 @@
-// What Share offers, and doing it: Navidrome public links (createShare, one per item), a Squigly page the
-// core finds on Deezer, or the audio file itself. Open in Genius is a row of the menu, not of Share. The file never
+// What Share offers, and doing it: Navidrome public links (createShare) or Squigly pages the core finds on
+// Deezer, one per item, or the audio file itself. Open in Genius is a row of the menu, not of Share. The file never
 // comes back to the page as a path.
-import type { ActionTarget, ShareLink } from "@core/api";
+import type { ActionTarget, ShareLink, ShareService } from "@core/api";
 import { t } from "@shared/strings";
 import { bridge } from "../core/bridge";
 import { showToast, withBusyToast } from "./ui-toast";
@@ -22,9 +22,9 @@ export function shareChoices(facts: { kind?: MenuFacts["kind"]; count: number } 
   const one = facts.count === 1;
   switch (facts.kind) {
     case "song":
-      return { navidrome: true, songLink: one, file: one };
+      return { navidrome: true, songLink: true, file: one };
     case "album":
-      return { navidrome: true, songLink: one, file: false };
+      return { navidrome: true, songLink: true, file: false };
     case "artist":
     case "playlist":
       return { navidrome: true, songLink: false, file: false };
@@ -80,16 +80,6 @@ export function shareTarget(target: ActionTarget, facts: MenuFacts): ActionTarge
   return target;
 }
 
-/** What the core's `songLink` query looks up: one song, or one album. */
-export function songLinkIds(target: ActionTarget, facts: MenuFacts): { track_id?: string; album_id?: string } | undefined {
-  if (facts.kind === "song") {
-    const id = facts.trackIds?.[0] ?? (target.type === "tracks" ? target.data.tracks[0]?.id : undefined);
-    return id ? { track_id: id } : undefined;
-  }
-  if (facts.kind === "album" && target.type === "albums" && target.data.ids[0]) return { album_id: target.data.ids[0] };
-  return undefined;
-}
-
 function copied(url: string | undefined): void {
   if (!url) {
     showToast(t("toast.shareFailed"));
@@ -100,13 +90,13 @@ function copied(url: string | undefined): void {
 }
 
 /**
- * One Navidrome link per item of `target` (`shareLinks`). One link is copied as it is; several open
- * the share dialog, where they are put together and copied. With `wholeAlbums` (the stash), songs that
- * make up a whole album share as the album.
+ * One link per item of `target` (`shareLinks`): a public Navidrome link, or a Squigly page (songs and
+ * albums). One link is copied as it is; several open the share dialog, where they are put together and
+ * copied. With `wholeAlbums` (the stash), songs that make up a whole album share as the album.
  */
-export async function copyNavidromeShare(target: ActionTarget, opts: { wholeAlbums?: boolean } = {}): Promise<void> {
+export async function copyShareLinks(target: ActionTarget, service: ShareService, opts: { wholeAlbums?: boolean } = {}): Promise<void> {
   const r = await withBusyToast(t(targetCount(target) > 1 ? "toast.gettingLinks" : "toast.gettingLink"), () =>
-    bridge().query({ type: "shareLinks", data: { target, whole_albums: opts.wholeAlbums ?? false } }),
+    bridge().query({ type: "shareLinks", data: { target, whole_albums: opts.wholeAlbums ?? false, service } }),
   );
   const links = r.type === "shareLinks" ? r.data : [];
   const made = links.filter((l) => l.url);
@@ -116,17 +106,6 @@ export async function copyNavidromeShare(target: ActionTarget, opts: { wholeAlbu
     return;
   }
   useApp.getState().openDialog({ kind: "shareLinks", links });
-}
-
-/** Squigly takes another service's link, not a search: the core finds the song on Deezer first. */
-export async function copySongLink(target: ActionTarget, facts: MenuFacts): Promise<void> {
-  const ids = songLinkIds(target, facts);
-  if (!ids) {
-    copied(undefined);
-    return;
-  }
-  const r = await withBusyToast(t("toast.gettingLink"), () => bridge().query({ type: "songLink", data: ids }));
-  copied(r.type === "songLink" ? r.data : undefined);
 }
 
 /** Open Genius's search for this one song: `"title" "artist"`. */

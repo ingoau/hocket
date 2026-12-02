@@ -3662,27 +3662,21 @@ pub enum Query {
     /// to a new device when there is no coordinator to sync them
     /// (`Command::ApplySetupSettings`). Taken whether or not sync is on.
     SetupSettings,
-    /// One public Navidrome link (`createShare`) per song, album, artist or playlist of
-    /// `target`, in order and without repeats, each named by a label. Queue items count as
+    /// One link per song, album, artist or playlist of `target`, in order and without
+    /// repeats, each named by a label: a public Navidrome link (`createShare`), or a
+    /// Squigly link (songs and albums only: see `ShareService::Squigly`). Queue items count as
     /// their songs. With `whole_albums`, the songs that make up a whole album (two or more)
     /// share as that album's one link, where its first song was. The answer is
     /// `QueryResult::ShareLinks`.
     ShareLinks {
         target: ActionTarget,
         whole_albums: bool,
+        service: ShareService,
     },
     /// The original audio file for a track, on disk, so the platform can hand it to the share sheet.
     /// A completed download is reused; otherwise the original is fetched into the cache.
     ExportAudio {
         track_id: TrackId,
-    },
-    /// The Squigly link (`squigly.link/?link=<deezer link>`) for a track or an album, which
-    /// makes its page when opened. The Deezer item is found by the track's ISRC, else by
-    /// artist and title.
-    /// Exactly one of `track_id` and `album_id`. The answer is `QueryResult::SongLink`.
-    SongLink {
-        track_id: Option<TrackId>,
-        album_id: Option<AlbumId>,
     },
 }
 
@@ -3794,7 +3788,20 @@ pub enum ShareKind {
     Playlist,
 }
 
-/// One item's public Navidrome link (`Query::ShareLinks`).
+/// Which links `Query::ShareLinks` makes.
+#[typeshare]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ShareService {
+    /// Public Navidrome shares.
+    #[default]
+    Navidrome,
+    /// Squigly pages (`squigly.link/?link=<deezer link>`, which makes its page when opened).
+    /// The Deezer item is found by the track's ISRC, else by artist and title.
+    Squigly,
+}
+
+/// One item's link (`Query::ShareLinks`).
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -3804,7 +3811,8 @@ pub struct ShareLink {
     /// What the link is to, as a list names it: `Title – Artist` for a song or an album, the
     /// name for an artist or a playlist. Empty when the library doesn't know the item.
     pub label: String,
-    /// None when the server refused, or there is no Navidrome session for the item.
+    /// None when the server refused, there is no Navidrome session for the item, or (for
+    /// Squigly) Deezer has no match.
     pub url: Option<String>,
 }
 
@@ -3897,12 +3905,10 @@ pub enum QueryResult {
     Path(Option<String>),
     Source(Option<MediaSource>),
     Text(String),
-    /// Public Navidrome links, one per item (`Query::ShareLinks`).
+    /// Share links, one per item (`Query::ShareLinks`).
     ShareLinks(Vec<ShareLink>),
     /// A track's original file, ready to hand to the platform share sheet.
     AudioFile(Option<ExportedAudio>),
-    /// A Squigly URL. None when Deezer has no match, or offline.
-    SongLink(Option<String>),
     ReportUpload(Option<ReportUploadStatus>),
 }
 

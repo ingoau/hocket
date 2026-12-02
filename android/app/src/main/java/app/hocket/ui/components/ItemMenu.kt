@@ -132,6 +132,7 @@ import app.hocket.share.ShareFormat
 import app.hocket.share.ShareLinksBody
 import app.hocket.share.ShareRequest
 import app.hocket.share.made
+import app.hocket.share.service
 import app.hocket.share.shareChoices
 import app.hocket.share.shareTarget
 import app.hocket.ui.LocalCoreClient
@@ -397,8 +398,10 @@ fun MenuSheet(
     resetKey: Any? = null,
     /** One song's cover previews it ([PreviewArtwork]); false where that song is the one playing (the player's menu). */
     canPreview: Boolean = true,
-    /** Share's Navidrome links give the songs that make up a whole album as the album (the stash). */
+    /** Share's links give the songs that make up a whole album as the album (the stash). */
     wholeAlbums: Boolean = false,
+    /** Whether a sub-page (Share, Add to playlist…) is in view instead of the menu: the stash hides its songs for it. */
+    onSubPage: ((Boolean) -> Unit)? = null,
 ) {
     val client = LocalCoreClient.current
     val context = LocalContext.current
@@ -438,6 +441,9 @@ fun MenuSheet(
      */
     var page by remember { mutableStateOf(MenuPage.Main) }
     fun goTo(to: MenuPage) { page = to; scope.launch { pages.animateTo(to) } }
+    val onSubPageNow by rememberUpdatedState(onSubPage)
+    LaunchedEffect(page) { onSubPageNow?.invoke(page != MenuPage.Main) }
+    DisposableEffect(Unit) { onDispose { onSubPageNow?.invoke(false) } }
     /** Go to artist: straight there for one, the sub-page of them for several. */
     fun goToArtist() {
         val open = onGoToArtist ?: return
@@ -448,7 +454,7 @@ fun MenuSheet(
     val shareOptions = remember(subject.kind, subject.count) { shareChoices(subject.kind, subject.count) }
     /** The share being fetched (a link, the file): the sheet shows it loading, then hides as the share sheet opens. */
     var sharing by remember { mutableStateOf<ShareChoice?>(null) }
-    /** Several Navidrome links, made: the Share links page puts them together. */
+    /** Several Navidrome or Squigly links, made: the Share links page puts them together. */
     var shareLinks by remember { mutableStateOf<List<ShareLink>>(emptyList()) }
     /** The share being fetched, so closing an embedded menu (which stays composed) can give it up. */
     val shareJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
@@ -468,8 +474,8 @@ fun MenuSheet(
         goTo(MenuPage.Sharing)
         // On the sheet's scope: closing the sheet (a drag, the scrim; an embedded host's close) gives up on the share.
         shareJob[0] = scope.launch {
-            if (choice == ShareChoice.Navidrome) {
-                val links = ShareActions.links(client, shareTarget(subject, target), wholeAlbums)
+            if (choice == ShareChoice.Navidrome || choice == ShareChoice.SongLink) {
+                val links = ShareActions.links(client, shareTarget(subject, target), choice.service(), wholeAlbums)
                 currentCoroutineContext().ensureActive()
                 // Several asked for: how to put them together first (and which failed). One goes as it is.
                 if (links.size > 1 && links.made() > 0) {
@@ -690,7 +696,7 @@ fun MenuSheet(
             ) { shownPage ->
             when (shownPage) {
             MenuPage.Share -> SharePage(shareOptions, tag) { choice -> if (sharing != null) Unit else if (choice == null) goTo(MenuPage.Main) else share(choice) }
-            MenuPage.Sharing -> SharingPage(sharing, tag)
+            MenuPage.Sharing -> SharingPage(sharing, many = subject.count > 1 || wholeAlbums, tag)
             MenuPage.ShareLinks -> SubPage(pluralStringResource(R.plurals.share_title, shareLinks.made(), shareLinks.made()), "$tag.shareLinks", onBack = { goTo(MenuPage.Main) }, horizontal = 0.dp) {
                 ShareLinksBody(shareLinks, "$tag.shareLinks") { text -> hideThen { ShareActions.sendText(context, text) } }
             }
@@ -1065,8 +1071,14 @@ private fun RatingRow(rating: Int?, onRate: (Int) -> Unit) {
 /** A share on its way: the loading indicator and what it is getting, with no way back. Tag: `[tag].sharing`. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun SharingPage(choice: ShareChoice?, tag: String) {
-    val label = stringResource(if (choice == ShareChoice.File) R.string.share_busy_file else R.string.share_busy_link)
+private fun SharingPage(choice: ShareChoice?, many: Boolean, tag: String) {
+    val label = stringResource(
+        when {
+            choice == ShareChoice.File -> R.string.share_busy_file
+            many -> R.string.share_busy_links
+            else -> R.string.share_busy_link
+        },
+    )
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }.testTag("$tag.sharing"),
         horizontalAlignment = Alignment.CenterHorizontally,

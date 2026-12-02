@@ -1407,6 +1407,8 @@
     <string name="menu_song_info">Song info</string>
     <string name="menu_share_navidrome">Navidrome</string>
     <string name="menu_share_song_link">Squigly</string>
+    <string name="selection_share_navidrome">Share Navidrome links</string>
+    <string name="selection_share_squigly">Share Squigly links</string>
     <string name="menu_open_genius">Open in Genius</string>
     <string name="menu_share_file">File</string>
     <string name="toast_share_failed">Couldn\'t share</string>

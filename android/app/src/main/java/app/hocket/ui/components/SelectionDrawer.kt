@@ -105,6 +105,7 @@ import app.hocket.core.api.TrackSummary
 import app.hocket.core.client.CoreClient
 import app.hocket.core.client.Selection
 import app.hocket.core.client.SelectionKind
+import app.hocket.core.api.ShareService
 import app.hocket.core.toSummary
 import app.hocket.ui.DetailNavigator
 import app.hocket.ui.LocalCoreClient
@@ -187,7 +188,8 @@ private fun Drawer(
     val actions = remember(coreMenu) { coreMenu.items.flatMap { it.actions } }
     var playlistPicker by remember { mutableStateOf(false) }
     /** Share for several albums, artists or playlists (which have no item menu of their own here). */
-    var shareSheet by remember { mutableStateOf(false) }
+    /** The links the share sheet is making, while it's open. */
+    var shareSheet by remember { mutableStateOf<ShareService?>(null) }
     var rating by remember { mutableStateOf(false) }
     val navigator = LocalDetailNavigator.current
     val pins by client.pins.collectAsStateWithLifecycleCompat()
@@ -438,14 +440,20 @@ private fun Drawer(
                             )
                         }
                     } else if (m == null && fetched != null && (rest.isNotEmpty() || !songs)) {
-                        // Several albums, artists or playlists: the core's rows, then Share (a link each).
-                        val rows = rest.size + if (songs) 0 else 1
+                        // Several albums, artists or playlists: the core's rows, then Share (a link each): albums
+                        // as Navidrome or Squigly links, artists and playlists as Navidrome links.
+                        val squigly = kind == SelectionKind.Albums
+                        val rows = rest.size + when { songs -> 0; squigly -> 2; else -> 1 }
                         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             rest.forEachIndexed { i, a ->
                                 MenuRow(AnnotatedString(label(a)), icon(a), connectedShape(i, rows), enabled = a.enabled, destructive = a.destructive, tag = "selection.action.${a.id}") { run(a) }
                             }
                             if (!songs) {
-                                MenuRow(AnnotatedString(stringResource(R.string.action_share)), HocketIcons.Filled.Share, connectedShape(rest.size, rows), tag = "selection.share") { shareSheet = true }
+                                val share = stringResource(if (squigly) R.string.selection_share_navidrome else R.string.action_share)
+                                MenuRow(AnnotatedString(share), HocketIcons.Filled.Share, connectedShape(rest.size, rows), tag = "selection.share") { shareSheet = ShareService.Navidrome }
+                            }
+                            if (squigly) {
+                                MenuRow(AnnotatedString(stringResource(R.string.selection_share_squigly)), HocketIcons.Filled.MusicNote, connectedShape(rest.size + 1, rows), tag = "selection.shareSquigly") { shareSheet = ShareService.Squigly }
                             }
                         }
                     }
@@ -470,9 +478,9 @@ private fun Drawer(
         }
     }
     if (playlistPicker) PlaylistPicker(target = client.selectionTarget(), onDismiss = { playlistPicker = false; client.clearSelection() })
-    if (shareSheet) {
+    shareSheet?.let { service ->
         val target = remember { client.selectionTarget() }
-        ShareLinksSheet(target, onDismiss = { shareSheet = false; client.clearSelection() })
+        ShareLinksSheet(target, service, onDismiss = { shareSheet = null; client.clearSelection() })
     }
     if (rating) {
         // Applies to the whole selection, so 0 (clear) is offered alongside the stars.
