@@ -30,7 +30,7 @@ use typeshare::typeshare;
 use crate::api::{
     AnalysisRecord, AutoplayProvider, Command, DeviceId, DeviceInfo, DeviceVolume, EpochMs,
     LibraryItemState, Ms, PlayContextArgs, Playlist, PlaylistId, PositionStamp, QueueKey,
-    RepeatMode, SavedQueue, SavedQueueTombstone, SessionDocument, SessionId, Setting, StashEntry,
+    RepeatMode, SavedQueue, SavedQueueDeletions, SessionDocument, SessionId, Setting, StashEntry,
     TrackId, TrackRef, TransportLease, UndoEntry,
 };
 
@@ -301,9 +301,9 @@ pub struct ReplicaState {
     /// LWW set keyed on context identity.
     #[serde(default)]
     pub saved_queues: Vec<SavedQueue>,
-    /// Deleted saved queues, sorted by id; see [`merge_saved_sets`].
+    /// What was deleted from the saved queues; see [`merge_saved_sets`].
     #[serde(default)]
-    pub saved_queue_tombstones: Vec<SavedQueueTombstone>,
+    pub saved_queue_deletions: SavedQueueDeletions,
     /// LWW set keyed on setting key (account-synced keys only).
     #[serde(default)]
     pub settings: Vec<Setting>,
@@ -592,7 +592,7 @@ pub enum SessionOp {
     MergeSavedQueues {
         remote: Vec<SavedQueue>,
         #[serde(default)]
-        tombstones: Vec<SavedQueueTombstone>,
+        deletions: SavedQueueDeletions,
     },
     /// Whole-document replacement: undo snapshot restore, initial push into an
     /// empty room, a returning device's fast-forward. `revision`, `sessionId`
@@ -1237,9 +1237,9 @@ pub enum Msg {
     /// Either direction. Merged LWW on `updatedAt` per context identity.
     SavedQueuesSync {
         queues: Vec<SavedQueue>,
-        /// Deleted saved queues; see [`merge_saved_sets`].
+        /// What was deleted from them; see [`merge_saved_sets`].
         #[serde(default)]
-        tombstones: Vec<SavedQueueTombstone>,
+        deletions: SavedQueueDeletions,
     },
     /// Either direction. Merged LWW on `updatedAt` per key.
     SettingsSync {
@@ -1493,29 +1493,30 @@ impl Msg {
     }
 }
 
-/// A saved-queue set as it syncs: the queues and the tombstones of deleted ones.
+/// A saved-queue set as it syncs: the queues and what was deleted from them.
 #[derive(Debug, Clone, Copy)]
 pub struct SavedSet<'a> {
     pub queues: &'a [SavedQueue],
-    pub tombstones: &'a [SavedQueueTombstone],
+    pub deletions: &'a SavedQueueDeletions,
 }
 
 impl<'a> SavedSet<'a> {
-    pub fn new(queues: &'a [SavedQueue], tombstones: &'a [SavedQueueTombstone]) -> Self {
-        Self { queues, tombstones }
+    pub fn new(queues: &'a [SavedQueue], deletions: &'a SavedQueueDeletions) -> Self {
+        Self { queues, deletions }
     }
 }
 
 /// Merge two LWW saved-queue sets. Keyed on the saved queue `id`; the newer
-/// `updatedAt` wins, ties keep `ours`. Tombstones merge as a set (the later
-/// `deletedAt` per id), bury every queue no newer than theirs and expire after
-/// [`crate::session::saved::TOMBSTONE_TTL_MS`]. Returns the merged queues and
-/// tombstones and whether they differ from `ours`.
+/// `updatedAt` wins, ties keep `ours`. Deletions merge as a set (the later clear,
+/// the later `deletedAt` per context identity) and bury every queue no newer
+/// (see [`crate::session::saved::apply_deletions`]); single deletions expire
+/// after [`crate::session::saved::TOMBSTONE_TTL_MS`]. Returns the merged queues
+/// and deletions and whether they differ from `ours`.
 pub fn merge_saved_sets(
     ours: SavedSet<'_>,
     theirs: SavedSet<'_>,
     now: EpochMs,
-) -> (Vec<SavedQueue>, Vec<SavedQueueTombstone>, bool) {
+) -> (Vec<SavedQueue>, SavedQueueDeletions, bool) {
     use crate::session::saved;
     let mut merged: Vec<SavedQueue> = ours.queues.to_vec();
     for q in theirs.queues {
@@ -1528,11 +1529,11 @@ pub fn merge_saved_sets(
             None => merged.push(q.clone()),
         }
     }
-    let mut tombstones = saved::merge_tombstones(ours.tombstones, theirs.tombstones);
-    saved::prune_tombstones(&mut tombstones, now);
-    saved::apply_tombstones(&mut merged, &tombstones);
-    let changed = merged != ours.queues || tombstones != ours.tombstones;
-    (merged, tombstones, changed)
+    let mut deletions = saved::merge_deletions(ours.deletions, theirs.deletions);
+    saved::prune_deletions(&mut deletions, now);
+    saved::apply_deletions(&mut merged, &deletions);
+    let changed = merged != ours.queues || deletions != *ours.deletions;
+    (merged, deletions, changed)
 }
 
 /// Merge two LWW setting sets keyed on `key`. Newer `updatedAt` wins, ties keep `ours`.
@@ -1590,7 +1591,7 @@ mod tests {
             autoplay: false,
             transport: TransportState::default(),
             saved_queues: vec![],
-            saved_queue_tombstones: vec![],
+            saved_queue_deletions: Default::default(),
             extra: HashMap::new(),
         }
     }
@@ -1777,7 +1778,7 @@ mod tests {
             },
             Msg::SavedQueuesSync {
                 queues: vec![],
-                tombstones: vec![],
+                deletions: Default::default(),
             },
             Msg::SettingsSync { settings: vec![] },
             Msg::StashSync { entries: vec![] },
@@ -1842,7 +1843,7 @@ mod tests {
         let replica = ReplicaState {
             document: doc(),
             saved_queues: vec![],
-            saved_queue_tombstones: vec![],
+            saved_queue_deletions: Default::default(),
             settings: vec![],
             stash: vec![],
             devices: vec![],
@@ -1927,8 +1928,9 @@ mod tests {
         let ours = vec![sq("a", 10.0, false), sq("b", 5.0, true)];
         let theirs = vec![sq("a", 20.0, true), sq("c", 1.0, false)];
         let merge = |a: &[SavedQueue], b: &[SavedQueue]| {
+            let none = SavedQueueDeletions::default();
             let (m, _, changed) =
-                merge_saved_sets(SavedSet::new(a, &[]), SavedSet::new(b, &[]), 0.0);
+                merge_saved_sets(SavedSet::new(a, &none), SavedSet::new(b, &none), 0.0);
             (m, changed)
         };
         let (m1, changed) = merge(&ours, &theirs);
@@ -1953,48 +1955,83 @@ mod tests {
     }
 
     #[test]
-    fn a_tombstone_buries_older_copies_and_spreads() {
-        let t = |id: &str, at: f64| SavedQueueTombstone {
-            id: id.into(),
-            deleted_at: at,
+    fn a_deletion_buries_older_copies_and_spreads() {
+        use crate::session::saved;
+        let none = SavedQueueDeletions::default();
+        let deleted_a = |at: f64| {
+            let mut d = SavedQueueDeletions::default();
+            saved::bury(&mut d, &saved::identity_of(&sq("a", 0.0, false)), at);
+            d
         };
+        let ours_d = deleted_a(50.0);
         let now = 1_000.0;
         // Theirs still holds "a" from before we deleted it, and "b".
         let ours_q = vec![sq("b", 5.0, false)];
-        let ours_t = vec![t("a", 50.0)];
         let theirs_q = vec![sq("a", 10.0, false), sq("b", 5.0, false)];
-        let (q, buried, changed) = merge_saved_sets(
-            SavedSet::new(&ours_q, &ours_t),
-            SavedSet::new(&theirs_q, &[]),
+        let (q, d, changed) = merge_saved_sets(
+            SavedSet::new(&ours_q, &ours_d),
+            SavedSet::new(&theirs_q, &none),
             now,
         );
         assert!(!changed, "nothing new for us");
         assert_eq!(q.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), ["b"]);
-        assert_eq!(buried, ours_t);
-        // The other way round, they lose "a" and learn the tombstone.
-        let (q, buried, changed) = merge_saved_sets(
-            SavedSet::new(&theirs_q, &[]),
-            SavedSet::new(&ours_q, &ours_t),
+        assert_eq!(d, ours_d);
+        // The other way round, they lose "a" and learn the deletion.
+        let (q, d, changed) = merge_saved_sets(
+            SavedSet::new(&theirs_q, &none),
+            SavedSet::new(&ours_q, &ours_d),
             now,
         );
         assert!(changed);
         assert_eq!(q.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), ["b"]);
-        assert_eq!(buried, ours_t);
+        assert_eq!(d, ours_d);
+        // A copy of the same context saved apart, under another id, is buried too.
+        let mut twin = sq("a", 20.0, false);
+        twin.id = "a-filed-elsewhere".into();
+        let (q, _, _) = merge_saved_sets(
+            SavedSet::new(&ours_q, &ours_d),
+            SavedSet::new(&[twin], &none),
+            now,
+        );
+        assert_eq!(q.len(), 1);
         // A copy touched after the delete (pinned elsewhere, say) wins.
         let (q, _, _) = merge_saved_sets(
-            SavedSet::new(&ours_q, &ours_t),
-            SavedSet::new(&[sq("a", 60.0, true)], &[]),
+            SavedSet::new(&ours_q, &ours_d),
+            SavedSet::new(&[sq("a", 60.0, true)], &none),
             now,
         );
         assert!(q.iter().any(|q| q.id == "a"));
-        // Expired tombstones are forgotten.
-        let later = 50.0 + crate::session::saved::TOMBSTONE_TTL_MS;
-        let (_, buried, _) = merge_saved_sets(
-            SavedSet::new(&ours_q, &ours_t),
-            SavedSet::new(&[], &[]),
+        // Expired deletions are forgotten.
+        let later = 50.0 + saved::TOMBSTONE_TTL_MS;
+        let (_, d, _) = merge_saved_sets(
+            SavedSet::new(&ours_q, &ours_d),
+            SavedSet::new(&[], &none),
             later,
         );
-        assert!(buried.is_empty());
+        assert!(d.tombstones.is_empty());
+    }
+
+    #[test]
+    fn a_clear_buries_every_older_unpinned_copy_even_unseen_ones() {
+        let mut cleared = SavedQueueDeletions::default();
+        crate::session::saved::clear(&mut cleared, 100.0);
+        let none = SavedQueueDeletions::default();
+        let theirs = vec![
+            sq("never-seen", 10.0, false),
+            sq("pinned", 10.0, true),
+            sq("newer", 150.0, false),
+        ];
+        let (q, d, changed) = merge_saved_sets(
+            SavedSet::new(&[], &cleared),
+            SavedSet::new(&theirs, &none),
+            1_000.0,
+        );
+        assert!(changed);
+        assert_eq!(
+            q.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
+            ["pinned", "newer"]
+        );
+        assert_eq!(d.cleared_at, 100.0);
     }
 
     #[test]

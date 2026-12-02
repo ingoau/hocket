@@ -1555,3 +1555,53 @@ async fn cleared_saved_queues_stay_cleared_on_every_device() {
         assert!(left.is_empty(), "{} after restarts: {left:?}", c.device_id);
     }
 }
+
+/// Undoing a delete brings the queue back for good (it beats the deletion), and redoing it
+/// deletes it for good again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undoing_and_redoing_a_saved_queue_delete_sticks() {
+    let (a, b, net) = pair_on().await;
+    let saved = two_recent_queues(&a, &b).await;
+    let victim = saved
+        .iter()
+        .find(|q| q.context.kind == album("al0"))
+        .unwrap()
+        .id
+        .clone();
+    b.run(Command::DeleteSavedQueue { id: victim }).await;
+    TestCore::run_all_for(&[&a, &b], 2_000.0).await;
+    b.run(Command::Undo).await;
+    TestCore::run_all_for(&[&a, &b], 2_000.0).await;
+    let b = restart(b, &net).await;
+    TestCore::run_all_for(&[&a, &b], 3_000.0).await;
+    let a = restart(a, &net).await;
+    TestCore::run_all_for(&[&a, &b], 8_000.0).await;
+    for c in [&a, &b] {
+        let left = context_ids(&saved_queues(c).await);
+        assert_eq!(left, vec!["al0", "al1"], "{} after undo", c.device_id);
+    }
+
+    let (a, b) = (b, a);
+    // Redo needs the undo history the restart dropped, so delete again and undo and redo here.
+    let victim = saved_queues(&a)
+        .await
+        .into_iter()
+        .find(|q| q.context.kind == album("al0"))
+        .unwrap()
+        .id;
+    a.run(Command::DeleteSavedQueue { id: victim }).await;
+    TestCore::run_all_for(&[&a, &b], 2_000.0).await;
+    a.run(Command::Undo).await;
+    TestCore::run_all_for(&[&a, &b], 2_000.0).await;
+    assert_eq!(context_ids(&saved_queues(&b).await), vec!["al0", "al1"]);
+    a.run(Command::Redo).await;
+    TestCore::run_all_for(&[&a, &b], 2_000.0).await;
+    let a = restart(a, &net).await;
+    TestCore::run_all_for(&[&a, &b], 3_000.0).await;
+    let b = restart(b, &net).await;
+    TestCore::run_all_for(&[&a, &b], 8_000.0).await;
+    for c in [&a, &b] {
+        let left = context_ids(&saved_queues(c).await);
+        assert_eq!(left, vec!["al1"], "{} after redo", c.device_id);
+    }
+}

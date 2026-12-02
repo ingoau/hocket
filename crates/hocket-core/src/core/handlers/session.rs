@@ -126,15 +126,15 @@ impl Actor {
         engine.restore_known_scrobbled(known_scrobbled);
         engine.continue_connect_ids(self.connect_ids_used);
         self.last_saved_queues = doc.saved_queues.clone();
-        self.last_saved_tombstones = doc.saved_queue_tombstones.clone();
+        self.last_saved_deletions = doc.saved_queue_deletions.clone();
         self.last_doc = Some(doc.clone());
         self.engine = Some(engine);
         self.scope = Some(scope.clone());
         // Saved queues and synced settings ride the engine's LWW sets.
-        if !doc.saved_queues.is_empty() || !doc.saved_queue_tombstones.is_empty() {
+        if !doc.saved_queues.is_empty() || doc.saved_queue_deletions != Default::default() {
             self.engine_input(Input::SavedQueuesChanged {
                 queues: doc.saved_queues.clone(),
-                tombstones: doc.saved_queue_tombstones.clone(),
+                deletions: doc.saved_queue_deletions.clone(),
             });
         }
         // Defaults standing in for an unreadable settings document are never
@@ -548,7 +548,7 @@ impl Actor {
                     sq.cover_art = self.context_cover(&sq.context);
                     self.local_op(SessionOp::MergeSavedQueues {
                         remote: vec![sq],
-                        tombstones: vec![],
+                        deletions: Default::default(),
                     });
                 }
             }
@@ -587,15 +587,15 @@ impl Actor {
                 started_at,
                 allowed,
             } => self.on_scrobble_verdict(track_id, started_at, allowed),
-            Output::SavedQueuesMerged { queues, tombstones } => {
+            Output::SavedQueuesMerged { queues, deletions } => {
                 let (ours, buried) = self
                     .doc()
-                    .map(|d| (d.saved_queues.clone(), d.saved_queue_tombstones.clone()))
+                    .map(|d| (d.saved_queues.clone(), d.saved_queue_deletions.clone()))
                     .unwrap_or_default();
-                if !same_saved_set(&ours, &queues) || buried != tombstones {
+                if !same_saved_set(&ours, &queues) || buried != deletions {
                     self.local_op(SessionOp::MergeSavedQueues {
                         remote: queues,
-                        tombstones,
+                        deletions,
                     });
                 }
             }
@@ -825,33 +825,28 @@ impl Actor {
         }
         // Saved queues ride the engine's LWW set too.
         let queues_changed = !same_saved_set(&document.saved_queues, &self.last_saved_queues);
-        let tombstones_changed = document.saved_queue_tombstones != self.last_saved_tombstones;
+        let deletions_changed = document.saved_queue_deletions != self.last_saved_deletions;
         if queues_changed {
             self.last_saved_queues = document.saved_queues.clone();
             self.emit(Event::SavedQueuesChanged {
                 queues: self.visible_of(&document.saved_queues),
             });
         }
-        if tombstones_changed {
-            self.last_saved_tombstones = document.saved_queue_tombstones.clone();
+        if deletions_changed {
+            self.last_saved_deletions = document.saved_queue_deletions.clone();
         }
-        if queues_changed || tombstones_changed {
-            let (engine_queues, engine_tombstones) = self
+        if queues_changed || deletions_changed {
+            let (engine_queues, engine_deletions) = self
                 .engine
                 .as_ref()
-                .map(|e| {
-                    (
-                        e.saved_queues().to_vec(),
-                        e.saved_queue_tombstones().to_vec(),
-                    )
-                })
+                .map(|e| (e.saved_queues().to_vec(), e.saved_queue_deletions().clone()))
                 .unwrap_or_default();
             if !same_saved_set(&engine_queues, &document.saved_queues)
-                || engine_tombstones != document.saved_queue_tombstones
+                || engine_deletions != document.saved_queue_deletions
             {
                 self.queue_input(Input::SavedQueuesChanged {
                     queues: document.saved_queues.clone(),
-                    tombstones: document.saved_queue_tombstones.clone(),
+                    deletions: document.saved_queue_deletions.clone(),
                 });
             }
         }
@@ -1343,6 +1338,7 @@ impl Actor {
                 }
                 if let Some(live) = self.doc() {
                     doc.transport = live.transport.clone();
+                    restore_saved_set(&mut doc, live, self.session_now());
                 }
                 self.playback.want_playing = self.playback.playing;
                 self.local_op(SessionOp::Replace {
@@ -2033,4 +2029,35 @@ mod tests {
         assert_eq!(track.artists, summary.artists);
         assert_eq!(track.artist.as_deref(), Some("Marlowe Reed feat. Juno"));
     }
+}
+
+/// An undo (or redo) puts back the snapshot's saved queues, and their deletions must agree, or the
+/// next sync undoes it: queues the snapshot has that a later delete or clear buried are stamped
+/// now, so they beat the deletion everywhere; queues the snapshot had deleted that are back in the
+/// live set (an undone delete, now redone) are buried again, now. Queues saved since by other
+/// devices are left to sync as before.
+fn restore_saved_set(doc: &mut SessionDocument, live: &SessionDocument, now: EpochMs) {
+    let snapshot_deleted = doc.saved_queue_deletions.clone();
+    let mut deletions = saved::merge_deletions(&live.saved_queue_deletions, &snapshot_deleted);
+    let kept: HashSet<String> = doc.saved_queues.iter().map(saved::identity_of).collect();
+    for q in &live.saved_queues {
+        let identity = saved::identity_of(q);
+        if kept.contains(&identity) {
+            continue;
+        }
+        let deleted_in_snapshot = snapshot_deleted
+            .tombstones
+            .iter()
+            .any(|t| t.identity == identity)
+            || (!q.pinned && q.created_at <= snapshot_deleted.cleared_at);
+        if deleted_in_snapshot {
+            saved::bury(&mut deletions, &identity, now);
+        }
+    }
+    for q in doc.saved_queues.iter_mut() {
+        if saved::is_buried(q, &deletions) {
+            q.updated_at = now;
+        }
+    }
+    doc.saved_queue_deletions = deletions;
 }

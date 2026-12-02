@@ -610,9 +610,10 @@ impl Room {
             None => out.push_str("last stamp: none\n"),
         }
         out.push_str(&format!(
-            "replica: {} saved queues ({} deleted remembered), {} settings, {} stash entries, {} scrobbles in the dedupe log, {} known devices\n",
+            "replica: {} saved queues (deletions: cleared at {}, {} single), {} settings, {} stash entries, {} scrobbles in the dedupe log, {} known devices\n",
             r.saved_queues.len(),
-            r.saved_queue_tombstones.len(),
+            r.saved_queue_deletions.cleared_at,
+            r.saved_queue_deletions.tombstones.len(),
             r.settings.len(),
             r.stash.len(),
             r.scrobbles.len(),
@@ -1727,13 +1728,13 @@ impl Room {
             }
             Msg::ScrobbleDedupeAnswer { .. } => {}
 
-            Msg::SavedQueuesSync { queues, tombstones } => {
-                let changed = self.replica.merge_saved_queues(&queues, &tombstones, now);
+            Msg::SavedQueuesSync { queues, deletions } => {
+                let changed = self.replica.merge_saved_queues(&queues, &deletions, now);
                 let merged = self.replica.saved_queues.clone();
-                let buried = self.replica.saved_queue_tombstones.clone();
+                let merged_deletions = self.replica.saved_queue_deletions.clone();
                 let msg = Msg::SavedQueuesSync {
                     queues: merged.clone(),
-                    tombstones: buried.clone(),
+                    deletions: merged_deletions.clone(),
                 };
                 if changed {
                     self.dirty = true;
@@ -1741,8 +1742,8 @@ impl Room {
                 } else {
                     // The sender lacks something the room has: send it the whole set.
                     let (_, _, peer_behind) = merge_saved_sets(
-                        SavedSet::new(&queues, &tombstones),
-                        SavedSet::new(&merged, &buried),
+                        SavedSet::new(&queues, &deletions),
+                        SavedSet::new(&merged, &merged_deletions),
                         now,
                     );
                     if peer_behind {

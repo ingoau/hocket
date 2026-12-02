@@ -63,7 +63,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use crate::api::{
     AutoplayProvider, Command, ContextKind, EpochMs, Ms, PlayContextArgs, QueueContext, QueueItem,
-    QueueKey, QueueSource, QueueView, RepeatMode, SavedQueue, SavedQueueTombstone, SessionDocument,
+    QueueKey, QueueSource, QueueView, RepeatMode, SavedQueue, SavedQueueDeletions, SessionDocument,
     SortOrder, TrackId, TrackRef, TrackSummary,
 };
 
@@ -258,7 +258,7 @@ pub enum QueueOp {
     /// LWW merge of a peer's saved-queue set (and its deletions) into ours.
     MergeSavedQueues {
         remote: Vec<SavedQueue>,
-        tombstones: Vec<SavedQueueTombstone>,
+        deletions: SavedQueueDeletions,
     },
 }
 
@@ -892,7 +892,7 @@ pub fn reduce(
         );
     }
     if next.saved_queues != doc.saved_queues
-        || next.saved_queue_tombstones != doc.saved_queue_tombstones
+        || next.saved_queue_deletions != doc.saved_queue_deletions
     {
         effects.push(Effect::SavedQueuesChanged);
     }
@@ -1107,15 +1107,8 @@ impl Reducer<'_, '_> {
                 Ok(())
             }
             QueueOp::ClearSavedQueues => {
-                let now = self.ctx.now;
-                let tombstones = &mut self.doc.saved_queue_tombstones;
-                self.doc.saved_queues.retain(|q| {
-                    if !q.pinned {
-                        saved::bury(tombstones, &q.id, now);
-                    }
-                    q.pinned
-                });
-                saved::prune_tombstones(tombstones, now);
+                self.doc.saved_queues.retain(|q| q.pinned);
+                saved::clear(&mut self.doc.saved_queue_deletions, self.ctx.now);
                 Ok(())
             }
             QueueOp::PinSavedQueue { id, pinned } => {
@@ -1131,13 +1124,19 @@ impl Reducer<'_, '_> {
                 Ok(())
             }
             QueueOp::DeleteSavedQueue { id } => {
-                let before = self.doc.saved_queues.len();
-                self.doc.saved_queues.retain(|q| q.id != id);
-                if self.doc.saved_queues.len() == before {
-                    return Err(ReduceError::UnknownSavedQueue(id));
-                }
-                saved::bury(&mut self.doc.saved_queue_tombstones, &id, self.ctx.now);
-                saved::prune_tombstones(&mut self.doc.saved_queue_tombstones, self.ctx.now);
+                let identity = self
+                    .doc
+                    .saved_queues
+                    .iter()
+                    .find(|q| q.id == id)
+                    .map(saved::identity_of)
+                    .ok_or(ReduceError::UnknownSavedQueue(id))?;
+                self.doc
+                    .saved_queues
+                    .retain(|q| saved::identity_of(q) != identity);
+                let deletions = &mut self.doc.saved_queue_deletions;
+                saved::bury(deletions, &identity, self.ctx.now);
+                saved::prune_deletions(deletions, self.ctx.now);
                 Ok(())
             }
             QueueOp::RenameQueue { id, label } => self.rename(id, label),
@@ -1153,13 +1152,13 @@ impl Reducer<'_, '_> {
                 saved::enforce(&mut self.doc.saved_queues, &saved_policy(), self.ctx.now);
                 Ok(())
             }
-            QueueOp::MergeSavedQueues { remote, tombstones } => {
-                let mut buried =
-                    saved::merge_tombstones(&self.doc.saved_queue_tombstones, &tombstones);
-                saved::prune_tombstones(&mut buried, self.ctx.now);
+            QueueOp::MergeSavedQueues { remote, deletions } => {
+                let mut merged =
+                    saved::merge_deletions(&self.doc.saved_queue_deletions, &deletions);
+                saved::prune_deletions(&mut merged, self.ctx.now);
                 self.doc.saved_queues = saved::merge_saved_queues(&self.doc.saved_queues, &remote);
-                saved::apply_tombstones(&mut self.doc.saved_queues, &buried);
-                self.doc.saved_queue_tombstones = buried;
+                saved::apply_deletions(&mut self.doc.saved_queues, &merged);
+                self.doc.saved_queue_deletions = merged;
                 saved::enforce(&mut self.doc.saved_queues, &saved_policy(), self.ctx.now);
                 Ok(())
             }

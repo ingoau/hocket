@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::api::{
-    DeviceId, DeviceInfo, EpochMs, SavedQueue, SavedQueueTombstone, SessionDocument, Setting,
+    DeviceId, DeviceInfo, EpochMs, SavedQueue, SavedQueueDeletions, SessionDocument, Setting,
     StashEntry, TrackRef, TransportLease,
 };
 use crate::connect::wire::{
@@ -75,7 +75,7 @@ pub fn new_replica(document: SessionDocument, now: EpochMs) -> ReplicaState {
     ReplicaState {
         document,
         saved_queues: vec![],
-        saved_queue_tombstones: vec![],
+        saved_queue_deletions: Default::default(),
         settings: vec![],
         stash: vec![],
         devices: vec![],
@@ -97,7 +97,7 @@ pub trait ReplicaExt {
     fn merge_saved_queues(
         &mut self,
         theirs: &[SavedQueue],
-        tombstones: &[SavedQueueTombstone],
+        deletions: &SavedQueueDeletions,
         now: EpochMs,
     ) -> bool;
     fn merge_settings(&mut self, theirs: &[Setting], now: EpochMs) -> bool;
@@ -153,17 +153,17 @@ impl ReplicaExt for ReplicaState {
     fn merge_saved_queues(
         &mut self,
         theirs: &[SavedQueue],
-        tombstones: &[SavedQueueTombstone],
+        deletions: &SavedQueueDeletions,
         now: EpochMs,
     ) -> bool {
-        let (merged, buried, changed) = merge_saved_sets(
-            SavedSet::new(&self.saved_queues, &self.saved_queue_tombstones),
-            SavedSet::new(theirs, tombstones),
+        let (merged, deletions, changed) = merge_saved_sets(
+            SavedSet::new(&self.saved_queues, &self.saved_queue_deletions),
+            SavedSet::new(theirs, deletions),
             now,
         );
         if changed {
             self.saved_queues = merged;
-            self.saved_queue_tombstones = buried;
+            self.saved_queue_deletions = deletions;
             self.updated_at = now;
         }
         changed
@@ -529,7 +529,7 @@ mod tests {
             autoplay: false,
             transport: TransportState::default(),
             saved_queues: vec![],
-            saved_queue_tombstones: vec![],
+            saved_queue_deletions: Default::default(),
             extra: HashMap::new(),
         }
     }

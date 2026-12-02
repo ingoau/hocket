@@ -395,7 +395,7 @@ class FakeCore(
     )
 
     private fun sessionDocument() = SessionDocument(1u, "fake-session", "$serverId:ada", revision, now(), context, history.toList(), current,
-        upcoming.toList(), shuffle, repeat, autoplay, transport(), shownSaved(), emptyList(), null)
+        upcoming.toList(), shuffle, repeat, autoplay, transport(), shownSaved(), null, null)
 
     private fun transport(): TransportState {
         val target = volumeTarget()

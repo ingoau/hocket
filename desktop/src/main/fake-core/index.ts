@@ -1133,7 +1133,6 @@ export class FakeCore implements CoreHandle {
       autoplay: this.session.autoplay,
       transport: this.transport,
       savedQueues: this.savedQueues,
-      savedQueueTombstones: [],
     };
   }
 

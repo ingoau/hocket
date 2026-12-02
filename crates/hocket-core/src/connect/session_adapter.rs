@@ -164,9 +164,9 @@ pub fn to_queue_op(op: &SessionOp) -> Option<QueueOp> {
             label: label.clone(),
         },
         SessionOp::TouchSavedQueue { id } => QueueOp::TouchSavedQueue { id: id.clone() },
-        SessionOp::MergeSavedQueues { remote, tombstones } => QueueOp::MergeSavedQueues {
+        SessionOp::MergeSavedQueues { remote, deletions } => QueueOp::MergeSavedQueues {
             remote: remote.clone(),
-            tombstones: tombstones.clone(),
+            deletions: deletions.clone(),
         },
         SessionOp::Replace { .. } => return None,
     })
@@ -400,7 +400,7 @@ mod tests {
             SessionOp::TouchSavedQueue { id: "i".into() },
             SessionOp::MergeSavedQueues {
                 remote: vec![],
-                tombstones: vec![],
+                deletions: Default::default(),
             },
         ];
         for op in ops {

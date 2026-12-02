@@ -937,14 +937,31 @@ pub struct SavedQueue {
     pub cover_art: Option<String>,
 }
 
-/// A deleted saved queue, kept for a while (see `crate::session::saved::TOMBSTONE_TTL_MS`) so
-/// last-write-wins sync can't resurrect it. It buries a copy of the queue whose `updatedAt` is no
-/// later than `deletedAt`; a newer copy (pinned, renamed or played again elsewhere) wins.
+/// What was deleted from the saved queues, so last-write-wins sync can't resurrect it: every
+/// copy a device or room still holds is buried if its `updatedAt` is no later than the deletion.
+/// A newer copy (pinned, renamed or played again elsewhere since) wins. See
+/// `crate::session::saved::apply_deletions`.
+#[typeshare]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedQueueDeletions {
+    /// "Clear recent queues": every unpinned saved queue no newer than this is gone, including
+    /// ones this device never held. 0 when never cleared.
+    #[serde(default)]
+    pub cleared_at: EpochMs,
+    /// Single deletions, sorted by `identity`.
+    #[serde(default)]
+    pub tombstones: Vec<SavedQueueTombstone>,
+}
+
+/// A deleted saved queue, kept for `crate::session::saved::TOMBSTONE_TTL_MS`. Keyed on the
+/// context identity rather than the entry id: copies of one context saved apart (on devices
+/// that were offline, or filed as a diverged state) carry different ids.
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedQueueTombstone {
-    pub id: String,
+    pub identity: String,
     pub deleted_at: EpochMs,
 }
 
@@ -1045,9 +1062,9 @@ pub struct SessionDocument {
     pub transport: TransportState,
     pub saved_queues: Vec<SavedQueue>,
     /// Saved queues deleted or cleared, so syncing with a device or room that still holds one
-    /// can't bring it back. Sorted by `id`.
+    /// can't bring it back.
     #[serde(default)]
-    pub saved_queue_tombstones: Vec<SavedQueueTombstone>,
+    pub saved_queue_deletions: SavedQueueDeletions,
     /// Unknown fields from newer schema versions, preserved verbatim as JSON.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub extra: HashMap<String, String>,

@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{
     ConnectionState, ConnectionTier, DeviceId, DeviceInfo, DeviceVolume, EpochMs, LibraryItemState,
-    Ms, PositionStamp, QueueKey, SavedQueue, SavedQueueTombstone, SessionDocument, Setting,
+    Ms, PositionStamp, QueueKey, SavedQueue, SavedQueueDeletions, SessionDocument, Setting,
     StashEntry, TrackRef, TransportLease, TransportState, UndoEntry,
 };
 use crate::connect::auth::{self, Psk, Role};
@@ -391,10 +391,10 @@ pub enum Input {
         track_id: TrackRef,
         started_at: EpochMs,
     },
-    /// The local saved queues and the tombstones of deleted ones, whole.
+    /// The local saved queues and what was deleted from them, whole.
     SavedQueuesChanged {
         queues: Vec<SavedQueue>,
-        tombstones: Vec<SavedQueueTombstone>,
+        deletions: SavedQueueDeletions,
     },
     SettingChanged(Setting),
     /// The local stash, whole (tombstones included).
@@ -576,10 +576,10 @@ pub enum Output {
         started_at: EpochMs,
         allowed: bool,
     },
-    /// The saved queues (and tombstones) after merging a remote copy, whole.
+    /// The saved queues (and deletions) after merging a remote copy, whole.
     SavedQueuesMerged {
         queues: Vec<SavedQueue>,
-        tombstones: Vec<SavedQueueTombstone>,
+        deletions: SavedQueueDeletions,
     },
     SettingsMerged(Vec<Setting>),
     /// The stash after merging a remote copy (whole).
@@ -900,7 +900,7 @@ pub struct Engine {
     /// about them again.
     restored_waits: Vec<(TrackRef, EpochMs, EpochMs)>,
     saved_queues: Vec<SavedQueue>,
-    saved_queue_tombstones: Vec<SavedQueueTombstone>,
+    saved_queue_deletions: SavedQueueDeletions,
     settings: Vec<Setting>,
     stash: Vec<StashEntry>,
 
@@ -1050,7 +1050,7 @@ impl Engine {
             shared_plays: VecDeque::new(),
             restored_waits: vec![],
             saved_queues: vec![],
-            saved_queue_tombstones: vec![],
+            saved_queue_deletions: Default::default(),
             settings: vec![],
             stash: vec![],
             lan_peers: vec![],
@@ -1298,25 +1298,21 @@ impl Engine {
         &self.saved_queues
     }
 
-    pub fn saved_queue_tombstones(&self) -> &[SavedQueueTombstone] {
-        &self.saved_queue_tombstones
+    pub fn saved_queue_deletions(&self) -> &SavedQueueDeletions {
+        &self.saved_queue_deletions
     }
 
     /// Merges `theirs` into the engine's saved-queue set; true if that changed it.
-    fn merge_saved_in(
-        &mut self,
-        queues: &[SavedQueue],
-        tombstones: &[SavedQueueTombstone],
-    ) -> bool {
+    fn merge_saved_in(&mut self, queues: &[SavedQueue], deletions: &SavedQueueDeletions) -> bool {
         let now = self.now_session_ms();
         let (merged, buried, changed) = merge_saved_sets(
-            SavedSet::new(&self.saved_queues, &self.saved_queue_tombstones),
-            SavedSet::new(queues, tombstones),
+            SavedSet::new(&self.saved_queues, &self.saved_queue_deletions),
+            SavedSet::new(queues, deletions),
             now,
         );
         if changed {
             self.saved_queues = merged;
-            self.saved_queue_tombstones = buried;
+            self.saved_queue_deletions = buried;
         }
         changed
     }
@@ -1324,14 +1320,14 @@ impl Engine {
     fn saved_sync_msg(&self) -> Msg {
         Msg::SavedQueuesSync {
             queues: self.saved_queues.clone(),
-            tombstones: self.saved_queue_tombstones.clone(),
+            deletions: self.saved_queue_deletions.clone(),
         }
     }
 
     fn saved_merged_output(&self) -> Output {
         Output::SavedQueuesMerged {
             queues: self.saved_queues.clone(),
-            tombstones: self.saved_queue_tombstones.clone(),
+            deletions: self.saved_queue_deletions.clone(),
         }
     }
 
@@ -1644,16 +1640,16 @@ impl Engine {
                 track_id,
                 started_at,
             } => self.on_scrobble_reached(track_id, started_at),
-            Input::SavedQueuesChanged { queues, tombstones } => {
+            Input::SavedQueuesChanged { queues, deletions } => {
                 // Local wins ties: `theirs` here is what the engine held.
                 let now = self.now_session_ms();
                 let (merged, buried, _) = merge_saved_sets(
-                    SavedSet::new(&queues, &tombstones),
-                    SavedSet::new(&self.saved_queues, &self.saved_queue_tombstones),
+                    SavedSet::new(&queues, &deletions),
+                    SavedSet::new(&self.saved_queues, &self.saved_queue_deletions),
                     now,
                 );
                 self.saved_queues = merged;
-                self.saved_queue_tombstones = buried;
+                self.saved_queue_deletions = buried;
                 let msg = self.saved_sync_msg();
                 self.upstream_send(msg);
             }
@@ -3450,8 +3446,8 @@ impl Engine {
                     });
                 }
             }
-            Msg::SavedQueuesSync { queues, tombstones } => {
-                if self.merge_saved_in(&queues, &tombstones) {
+            Msg::SavedQueuesSync { queues, deletions } => {
+                if self.merge_saved_in(&queues, &deletions) {
                     let out = self.saved_merged_output();
                     self.out.push(out);
                 }
@@ -3835,7 +3831,7 @@ impl Engine {
                 .as_ref()
                 .and_then(|s| rep.device_last_seen(&s.device_id));
             self.maybe_offer_resume(last_seen);
-            if self.merge_saved_in(&rep.saved_queues, &rep.saved_queue_tombstones) {
+            if self.merge_saved_in(&rep.saved_queues, &rep.saved_queue_deletions) {
                 let out = self.saved_merged_output();
                 self.out.push(out);
             }
@@ -3853,8 +3849,8 @@ impl Engine {
             if remote {
                 let now = self.now_session_ms();
                 let (_, _, ours_has_more) = merge_saved_sets(
-                    SavedSet::new(&rep.saved_queues, &rep.saved_queue_tombstones),
-                    SavedSet::new(&self.saved_queues, &self.saved_queue_tombstones),
+                    SavedSet::new(&rep.saved_queues, &rep.saved_queue_deletions),
+                    SavedSet::new(&self.saved_queues, &self.saved_queue_deletions),
                     now,
                 );
                 if ours_has_more {
@@ -3875,7 +3871,7 @@ impl Engine {
             }
         } else if remote
             && (!self.saved_queues.is_empty()
-                || !self.saved_queue_tombstones.is_empty()
+                || self.saved_queue_deletions != SavedQueueDeletions::default()
                 || !self.settings.is_empty()
                 || !self.stash.is_empty())
         {

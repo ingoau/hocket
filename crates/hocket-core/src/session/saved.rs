@@ -6,17 +6,17 @@
 //! unpinned, dedupe on context identity, pinned entries are exempt from
 //! everything, snapshots of ID-referenced contexts omit their track list, and
 //! the whole set is bounded in bytes. Sync is a last-write-wins set keyed on
-//! context identity with `updated_at` as the clock. Deleting or clearing leaves
-//! a tombstone per entry ([`bury`]) so a device or room that still holds the
-//! entry can't sync it back.
+//! context identity with `updated_at` as the clock. Deleting leaves a tombstone
+//! on the context identity ([`bury`]) and clearing a watermark ([`clear`]), so a
+//! device or room that still holds an entry can't sync it back.
 
 use std::collections::HashMap;
 
 use md5::{Digest, Md5};
 
 use crate::api::{
-    ContextKind, EpochMs, Ms, QueueContext, SavedQueue, SavedQueueTombstone, SessionDocument,
-    TrackRef,
+    ContextKind, EpochMs, Ms, QueueContext, SavedQueue, SavedQueueDeletions, SavedQueueTombstone,
+    SessionDocument, TrackRef,
 };
 
 /// Unpinned entries the document keeps. A protocol constant (every replica
@@ -318,15 +318,17 @@ pub fn merge_saved_queues(local: &[SavedQueue], remote: &[SavedQueue]) -> Vec<Sa
     out
 }
 
-/// How long a deleted saved queue is remembered: as long as an unpinned one lives unused, so a
-/// copy held by a device that was away all that time has expired by itself.
+/// How long a single deletion is remembered: as long as an unpinned queue lives unused, so an
+/// unpinned copy held by a device that was away all that time has expired by itself. (A pinned
+/// copy held that long by a device that stayed away comes back.)
 pub const TOMBSTONE_TTL_MS: EpochMs = DEFAULT_EXPIRY_MS;
-/// How many deleted saved queues are remembered at most (the most recently deleted).
+/// How many single deletions are remembered at most (the most recent).
 pub const MAX_TOMBSTONES: usize = 200;
 
-/// Remember the saved queue `id` as deleted at `at`. Keeps the list sorted by id.
-pub fn bury(tombstones: &mut Vec<SavedQueueTombstone>, id: &str, at: EpochMs) {
-    match tombstones.binary_search_by(|t| t.id.as_str().cmp(id)) {
+/// Remember the context `identity` as deleted at `at`. Keeps the tombstones sorted.
+pub fn bury(deletions: &mut SavedQueueDeletions, identity: &str, at: EpochMs) {
+    let tombstones = &mut deletions.tombstones;
+    match tombstones.binary_search_by(|t| t.identity.as_str().cmp(identity)) {
         Ok(i) => {
             let t = &mut tombstones[i];
             t.deleted_at = t.deleted_at.max(at);
@@ -334,56 +336,70 @@ pub fn bury(tombstones: &mut Vec<SavedQueueTombstone>, id: &str, at: EpochMs) {
         Err(i) => tombstones.insert(
             i,
             SavedQueueTombstone {
-                id: id.to_string(),
+                identity: identity.to_string(),
                 deleted_at: at,
             },
         ),
     }
 }
 
-/// Union of two tombstone sets, the later `deleted_at` per id, sorted by id.
-pub fn merge_tombstones(
-    ours: &[SavedQueueTombstone],
-    theirs: &[SavedQueueTombstone],
-) -> Vec<SavedQueueTombstone> {
-    let mut out = ours.to_vec();
-    out.sort_by(|a, b| a.id.cmp(&b.id));
-    out.dedup_by(|b, a| {
-        let same = a.id == b.id;
-        if same {
-            a.deleted_at = a.deleted_at.max(b.deleted_at);
-        }
-        same
-    });
-    for t in theirs {
-        bury(&mut out, &t.id, t.deleted_at);
+/// "Clear recent queues" at `at`: buries every unpinned queue no newer.
+pub fn clear(deletions: &mut SavedQueueDeletions, at: EpochMs) {
+    deletions.cleared_at = deletions.cleared_at.max(at);
+}
+
+/// Union of two deletion sets: the later clear, and the later `deleted_at` per identity.
+pub fn merge_deletions(
+    ours: &SavedQueueDeletions,
+    theirs: &SavedQueueDeletions,
+) -> SavedQueueDeletions {
+    let mut out = SavedQueueDeletions {
+        cleared_at: ours.cleared_at.max(theirs.cleared_at),
+        tombstones: vec![],
+    };
+    for t in ours.tombstones.iter().chain(&theirs.tombstones) {
+        bury(&mut out, &t.identity, t.deleted_at);
     }
     out
 }
 
-/// Drop the saved queues a tombstone outdates (`updated_at` no later than its `deleted_at`).
-pub fn apply_tombstones(queues: &mut Vec<SavedQueue>, tombstones: &[SavedQueueTombstone]) {
-    if tombstones.is_empty() {
-        return;
+/// Whether `deletions` bury this copy of a saved queue.
+pub fn is_buried(q: &SavedQueue, deletions: &SavedQueueDeletions) -> bool {
+    if !q.pinned && q.updated_at <= deletions.cleared_at {
+        return true;
     }
-    queues.retain(
-        |q| match tombstones.binary_search_by(|t| t.id.as_str().cmp(q.id.as_str())) {
-            Ok(i) => q.updated_at > tombstones[i].deleted_at,
-            Err(_) => true,
-        },
-    );
+    if deletions.tombstones.is_empty() {
+        return false;
+    }
+    let identity = identity_of(q);
+    match deletions
+        .tombstones
+        .binary_search_by(|t| t.identity.as_str().cmp(&identity))
+    {
+        Ok(i) => q.updated_at <= deletions.tombstones[i].deleted_at,
+        Err(_) => false,
+    }
 }
 
-/// Forget tombstones older than [`TOMBSTONE_TTL_MS`] and all but the [`MAX_TOMBSTONES`] most
-/// recent. Keeps the order.
-pub fn prune_tombstones(tombstones: &mut Vec<SavedQueueTombstone>, now: EpochMs) {
+/// Drop the saved queues `deletions` bury.
+pub fn apply_deletions(queues: &mut Vec<SavedQueue>, deletions: &SavedQueueDeletions) {
+    if deletions.cleared_at > 0.0 || !deletions.tombstones.is_empty() {
+        queues.retain(|q| !is_buried(q, deletions));
+    }
+}
+
+/// Forget single deletions older than [`TOMBSTONE_TTL_MS`] and all but the [`MAX_TOMBSTONES`]
+/// most recent. Keeps the order.
+pub fn prune_deletions(deletions: &mut SavedQueueDeletions, now: EpochMs) {
+    let tombstones = &mut deletions.tombstones;
     tombstones.retain(|t| now - t.deleted_at < TOMBSTONE_TTL_MS);
     if tombstones.len() > MAX_TOMBSTONES {
         let mut times: Vec<EpochMs> = tombstones.iter().map(|t| t.deleted_at).collect();
         times.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
         let oldest_kept = times[MAX_TOMBSTONES - 1];
         tombstones.retain(|t| t.deleted_at >= oldest_kept);
-        // Ties at the cut can leave a few over; drop them by id, which every replica agrees on.
+        // Ties at the cut can leave a few over; drop them by identity, which every replica
+        // agrees on.
         while tombstones.len() > MAX_TOMBSTONES {
             let Some(i) = tombstones.iter().rposition(|t| t.deleted_at == oldest_kept) else {
                 break;
