@@ -433,16 +433,13 @@ impl Actor {
             Query::ShareLinks {
                 target,
                 whole_albums,
+                service,
             } => {
-                self.share_links_query(target, whole_albums, reply);
+                self.share_links_query(target, whole_albums, service, reply);
                 return;
             }
             Query::ExportAudio { track_id } => {
                 self.export_audio_query(track_id, reply);
-                return;
-            }
-            Query::SongLink { track_id, album_id } => {
-                self.song_link_query(track_id, album_id, reply);
                 return;
             }
         };
@@ -507,25 +504,92 @@ impl Actor {
         &mut self,
         target: ActionTarget,
         whole_albums: bool,
+        service: ShareService,
         reply: oneshot::Sender<QueryResult>,
     ) {
-        let jobs: Vec<_> = self
-            .share_items(&target, whole_albums)
-            .into_iter()
-            .map(|item| {
-                let api = item.source.as_deref().and_then(|s| self.subsonic_for(s));
-                share_link(item, api)
-            })
-            .collect();
-        self.spawn(async move {
-            use futures::StreamExt;
-            // A few at a time: a stash can be hundreds of songs.
-            let links = futures::stream::iter(jobs)
-                .buffered(4)
-                .collect::<Vec<_>>()
-                .await;
-            let _ = reply.send(QueryResult::ShareLinks(links));
-        });
+        let items = self.share_items(&target, whole_albums);
+        match service {
+            ShareService::Navidrome => {
+                let jobs: Vec<_> = items
+                    .into_iter()
+                    .map(|item| {
+                        let api = item.source.as_deref().and_then(|s| self.subsonic_for(s));
+                        share_link(item, api)
+                    })
+                    .collect();
+                self.spawn(async move {
+                    use futures::StreamExt;
+                    // A few at a time: a stash can be hundreds of songs.
+                    let links = futures::stream::iter(jobs)
+                        .buffered(4)
+                        .collect::<Vec<_>>()
+                        .await;
+                    let _ = reply.send(QueryResult::ShareLinks(links));
+                });
+            }
+            ShareService::Squigly => {
+                let http = if self.is_offline() {
+                    None
+                } else {
+                    self.shared_lyrics_http().map(|h| {
+                        std::sync::Arc::new(crate::songlink::Paced::new(h))
+                            as std::sync::Arc<dyn crate::lyrics::LyricsHttp>
+                    })
+                };
+                let jobs: Vec<_> = items
+                    .into_iter()
+                    .map(|item| {
+                        let want = http.as_ref().and_then(|_| match item.kind {
+                            ShareKind::Song => self.squigly_song(&item.id),
+                            ShareKind::Album => self.squigly_album(&item.id),
+                            ShareKind::Artist | ShareKind::Playlist => None,
+                        });
+                        let api = want.as_ref().and_then(|w| self.squigly_api(w));
+                        squigly_link(item, want, http.clone(), api)
+                    })
+                    .collect();
+                self.spawn(async move {
+                    use futures::StreamExt;
+                    // Two at a time, their requests paced to Deezer's limit.
+                    let lookup = futures::stream::iter(jobs).buffered(2).collect::<Vec<_>>();
+                    let mut reply = reply;
+                    let links = tokio::select! {
+                        _ = reply.closed() => return,
+                        links = lookup => links,
+                    };
+                    let _ = reply.send(QueryResult::ShareLinks(links));
+                });
+            }
+        }
+    }
+
+    /// What finds a track's Squigly link: its facts, and where to ask for its ISRC.
+    fn squigly_song(&self, id: &str) -> Option<SquiglyWant> {
+        let t = self.db.track(id).ok().flatten()?;
+        let facts = crate::songlink::SongFacts {
+            title: t.title.clone(),
+            artist: t.artist.clone().or(t.album_artist.clone()),
+            duration_ms: Some(t.duration_ms as u64).filter(|d| *d > 0),
+            isrc: vec![],
+        };
+        Some(SquiglyWant::Song(facts, Some((t.server_id, t.id))))
+    }
+
+    /// What finds an album's Squigly link: its name and artist.
+    fn squigly_album(&self, id: &str) -> Option<SquiglyWant> {
+        let a = self.db.album(id).ok().flatten()?;
+        Some(SquiglyWant::Album(a.name, a.artist))
+    }
+
+    /// The server to ask for a song's ISRC.
+    fn squigly_api(
+        &self,
+        want: &SquiglyWant,
+    ) -> Option<std::sync::Arc<dyn crate::subsonic::SubsonicApi>> {
+        match want {
+            SquiglyWant::Song(_, Some((sid, _))) => self.subsonic_for(sid),
+            _ => None,
+        }
     }
 
     /// What [`Query::ShareLinks`] makes a link to, in order, once each.
@@ -669,72 +733,6 @@ impl Actor {
                 .map(|a| a.server_id)
                 .or_else(|| self.source_of_any_id(id)),
         }
-    }
-
-    fn song_link_query(
-        &mut self,
-        track_id: Option<String>,
-        album_id: Option<String>,
-        reply: oneshot::Sender<QueryResult>,
-    ) {
-        enum Want {
-            Song(crate::songlink::SongFacts, Option<(String, String)>),
-            Album(String, Option<String>),
-        }
-        let want = if let Some(t) = track_id
-            .filter(|id| !id.is_empty())
-            .and_then(|id| self.db.track(&id).ok().flatten())
-        {
-            let facts = crate::songlink::SongFacts {
-                title: t.title.clone(),
-                artist: t.artist.clone().or(t.album_artist.clone()),
-                duration_ms: Some(t.duration_ms as u64).filter(|d| *d > 0),
-                isrc: vec![],
-            };
-            Some(Want::Song(facts, Some((t.server_id, t.id))))
-        } else if let Some(a) = album_id
-            .filter(|id| !id.is_empty())
-            .and_then(|id| self.db.album(&id).ok().flatten())
-        {
-            Some(Want::Album(a.name, a.artist))
-        } else {
-            None
-        };
-        let Some(want) = want.filter(|_| !self.is_offline()) else {
-            let _ = reply.send(QueryResult::SongLink(None));
-            return;
-        };
-        let api = match &want {
-            Want::Song(_, Some((sid, _))) => self.subsonic_for(sid),
-            _ => None,
-        };
-        let Some(http) = self.shared_lyrics_http() else {
-            let _ = reply.send(QueryResult::SongLink(None));
-            return;
-        };
-        self.spawn(async move {
-            let lookup = async {
-                match want {
-                    Want::Song(mut facts, id) => {
-                        // The mirror keeps no ISRC: ask the server for this one song.
-                        if let (Some(api), Some((_, id))) = (api, id) {
-                            match api.song(&id).await {
-                                Ok(child) => facts.isrc = child.isrc,
-                                Err(e) => tracing::debug!(target: "hocket_core", error = %e, "squigly: getSong failed"),
-                            }
-                        }
-                        crate::songlink::song_url(http.as_ref(), &facts).await
-                    }
-                    Want::Album(name, artist) => crate::songlink::album_url(http.as_ref(), &name, artist.as_deref()).await,
-                }
-            };
-            let mut reply = reply;
-            let url = tokio::select! {
-                _ = reply.closed() => return,
-                url = lookup => url,
-            };
-            let _ = reply.send(QueryResult::SongLink(url));
-        });
     }
 
     fn export_audio_query(&mut self, track_id: String, reply: oneshot::Sender<QueryResult>) {
@@ -1636,6 +1634,59 @@ fn titled(title: &str, artist: Option<&str>) -> String {
     match artist.map(str::trim).filter(|a| !a.is_empty()) {
         Some(artist) => format!("{} – {artist}", title.trim()),
         None => title.trim().to_owned(),
+    }
+}
+
+/// What a Squigly link is looked up from.
+pub(crate) enum SquiglyWant {
+    /// A song's facts, and its account and id to ask the server for its ISRC.
+    Song(crate::songlink::SongFacts, Option<(String, String)>),
+    /// An album's name and artist.
+    Album(String, Option<String>),
+}
+
+/// The Squigly link for `want`. None when Deezer has no match.
+async fn squigly_url(
+    want: SquiglyWant,
+    http: std::sync::Arc<dyn crate::lyrics::LyricsHttp>,
+    api: Option<std::sync::Arc<dyn crate::subsonic::SubsonicApi>>,
+) -> Option<String> {
+    match want {
+        SquiglyWant::Song(mut facts, id) => {
+            // The mirror keeps no ISRC: ask the server for this one song.
+            if let (Some(api), Some((_, id))) = (api, id) {
+                match api.song(&id).await {
+                    Ok(child) => facts.isrc = child.isrc,
+                    Err(e) => {
+                        tracing::debug!(target: "hocket_core", error = %e, "squigly: getSong failed")
+                    }
+                }
+            }
+            crate::songlink::song_url(http.as_ref(), &facts).await
+        }
+        SquiglyWant::Album(name, artist) => {
+            crate::songlink::album_url(http.as_ref(), &name, artist.as_deref()).await
+        }
+    }
+}
+
+/// [`ShareItem`]'s Squigly link. No link without `want` (an item Deezer can't be asked
+/// about, or offline).
+async fn squigly_link(
+    item: ShareItem,
+    want: Option<SquiglyWant>,
+    http: Option<std::sync::Arc<dyn crate::lyrics::LyricsHttp>>,
+    api: Option<std::sync::Arc<dyn crate::subsonic::SubsonicApi>>,
+) -> ShareLink {
+    let url = match (want, http) {
+        (Some(want), Some(http)) => squigly_url(want, http, api).await,
+        _ => None,
+    };
+    ShareLink {
+        kind: item.kind,
+        id: item.id,
+        label: item.label,
+        url,
     }
 }
 

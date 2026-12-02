@@ -55,6 +55,7 @@ import app.hocket.core.Commands
 import app.hocket.core.SettingKeys
 import app.hocket.core.api.ActionTarget
 import app.hocket.core.api.ShareLink
+import app.hocket.core.api.ShareService
 import app.hocket.ui.LocalCoreClient
 import app.hocket.ui.icons.HocketIcons
 
@@ -124,17 +125,18 @@ fun ShareLinksBody(links: List<ShareLink>, tag: String, onSend: (String) -> Unit
 }
 
 /**
- * Share for what has no item menu of its own (several albums, artists or playlists): gets one link
- * per item, then the share sheet for one, or [ShareLinksBody] for several. Tag: `shareLinks`.
+ * Share for what has no item menu of its own (several albums, artists or playlists): gets one
+ * Navidrome or Squigly link per item, then the share sheet for one, or [ShareLinksBody] for
+ * several. Tag: `shareLinks`.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ShareLinksSheet(target: ActionTarget, onDismiss: () -> Unit) {
+fun ShareLinksSheet(target: ActionTarget, service: ShareService, onDismiss: () -> Unit) {
     val client = LocalCoreClient.current
     val context = LocalContext.current
     var links by remember { mutableStateOf<List<ShareLink>?>(null) }
-    LaunchedEffect(target) {
-        val got = ShareActions.links(client, target)
+    LaunchedEffect(target, service) {
+        val got = ShareActions.links(client, target, service)
         if (got.size > 1 && got.made() > 0) links = got else { ShareActions.sendLinks(context, got, ShareFormat()); onDismiss() }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("shareLinks")) {

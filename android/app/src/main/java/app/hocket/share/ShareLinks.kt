@@ -11,11 +11,13 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import app.hocket.R
 import app.hocket.core.Queries
+import app.hocket.core.api.ActionTargetAlbumsInner
 import app.hocket.core.api.ActionTargetTracksInner
 import app.hocket.core.api.ShareLink
 import app.hocket.core.api.ActionTarget
 import app.hocket.core.api.Query
 import app.hocket.core.api.QueryResult
+import app.hocket.core.api.ShareService
 import app.hocket.core.client.CoreClient
 import app.hocket.ui.components.MenuKind
 import app.hocket.ui.components.MenuSubject
@@ -36,12 +38,13 @@ data class ShareChoices(val navidrome: Boolean, val songLink: Boolean, val file:
 
 /**
  * One song has every option. Songs, albums, artists and playlists, one or several, make
- * Navidrome links (one per item); one album also Squigly. Squigly gets no artist pages from us.
- * Open in Genius is a row of the song menu, not one of these.
+ * Navidrome links (one per item); songs and albums also Squigly links (one per item). Squigly
+ * gets no artist or playlist pages from us. Open in Genius is a row of the song menu, not one
+ * of these.
  */
 fun shareChoices(kind: MenuKind, count: Int = 1): ShareChoices = when (kind) {
-    MenuKind.Song -> ShareChoices(navidrome = true, songLink = count <= 1, file = count <= 1)
-    MenuKind.Songs -> ShareChoices(navidrome = true, songLink = false, file = false)
+    MenuKind.Song -> ShareChoices(navidrome = true, songLink = true, file = count <= 1)
+    MenuKind.Songs -> ShareChoices(navidrome = true, songLink = true, file = false)
     MenuKind.Album -> ShareChoices(navidrome = true, songLink = true, file = false)
     MenuKind.Artist -> ShareChoices(navidrome = true, songLink = false, file = false)
     MenuKind.Playlist -> ShareChoices(navidrome = true, songLink = false, file = false)
@@ -68,18 +71,6 @@ fun geniusSearch(title: String, artist: String?): String? {
     return "https://genius.com/search?q=" + URLEncoder.encode(q, Charsets.UTF_8.name()).replace("+", "%20")
 }
 
-/**
- * What the core's songLink query looks up: one song or one album. Squigly takes another
- * service's link, not a search, so the core finds the item on Deezer first.
- */
-fun songLinkQuery(subject: MenuSubject, target: ActionTarget): Query? = when (subject.kind) {
-    MenuKind.Song -> (subject.trackId ?: (target as? ActionTarget.Tracks)?.data?.tracks?.singleOrNull()?.id)
-        ?.takeIf { it.isNotEmpty() }?.let { Queries.songLink(trackId = it) }
-    MenuKind.Album -> ((target as? ActionTarget.Albums)?.data?.ids?.singleOrNull() ?: subject.albumId)
-        ?.takeIf { it.isNotEmpty() }?.let { Queries.songLink(albumId = it) }
-    else -> null
-}
-
 /** How several shared links are put together: the synced `share.separator` and `share.labels`. */
 data class ShareFormat(val oneLine: Boolean = false, val labels: Boolean = false) {
     companion object {
@@ -102,36 +93,34 @@ fun formatShareLinks(links: List<ShareLink>, format: ShareFormat): String = link
     .mapNotNull { l -> l.url?.takeIf { it.isNotBlank() }?.let { url -> if (format.labels && l.label.isNotBlank()) "${l.label.trim()}: $url" else url } }
     .joinToString(if (format.oneLine) " " else "\n")
 
-/** What ShareLinks makes links for: [target], or the menu's song when the target names none (the player's menu). */
+/** What ShareLinks makes links for: [target], or the menu's song or album when the target names none (the player's menu). */
 fun shareTarget(subject: MenuSubject, target: ActionTarget): ActionTarget {
     if (target != ActionTarget.None) return target
-    val ref = subject.trackRef?.takeIf { subject.kind == MenuKind.Song } ?: return target
-    return ActionTarget.Tracks(ActionTargetTracksInner(listOf(ref)))
+    subject.trackRef?.takeIf { subject.kind == MenuKind.Song }?.let { return ActionTarget.Tracks(ActionTargetTracksInner(listOf(it))) }
+    subject.albumId?.takeIf { subject.kind == MenuKind.Album && it.isNotEmpty() }?.let { return ActionTarget.Albums(ActionTargetAlbumsInner(listOf(it))) }
+    return target
 }
+
+/** The core's service for a link choice: Squigly for SongLink, else Navidrome. */
+fun ShareChoice.service(): ShareService = if (this == ShareChoice.SongLink) ShareService.Squigly else ShareService.Navidrome
 
 /** One share the menu asked for: which, of what. */
 data class ShareRequest(val choice: ShareChoice, val subject: MenuSubject, val target: ActionTarget)
 
-/** Makes Navidrome links (one per item), and opens the system share sheet for them, a Squigly link, or the audio file. */
+/** Makes Navidrome or Squigly links (one per item), and opens the system share sheet for them or the audio file. */
 object ShareActions {
     suspend fun perform(context: Context, client: CoreClient, request: ShareRequest) {
         when (request.choice) {
             // The menu makes these itself ([links]), to put several together on its own page first.
-            ShareChoice.Navidrome -> error("Navidrome links are made by the menu")
-            ShareChoice.SongLink -> {
-                val url = songLinkQuery(request.subject, request.target)
-                    ?.let { (client.query(it) as? QueryResult.SongLink)?.data }
-                currentCoroutineContext().ensureActive()
-                if (url.isNullOrBlank()) toast(context, R.string.toast_share_failed) else sendText(context, url)
-            }
+            ShareChoice.Navidrome, ShareChoice.SongLink -> error("Share links are made by the menu")
             ShareChoice.Genius -> openGenius(context, request.subject)
             ShareChoice.File -> shareFile(context, client, request)
         }
     }
 
-    /** One public Navidrome link per item of [target] (the core's ShareLinks), in order. */
-    suspend fun links(client: CoreClient, target: ActionTarget, wholeAlbums: Boolean = false): List<ShareLink> =
-        (client.query(Queries.shareLinks(target, wholeAlbums)) as? QueryResult.ShareLinks)?.data.orEmpty()
+    /** One Navidrome or Squigly link per item of [target] (the core's ShareLinks), in order. */
+    suspend fun links(client: CoreClient, target: ActionTarget, service: ShareService, wholeAlbums: Boolean = false): List<ShareLink> =
+        (client.query(Queries.shareLinks(target, wholeAlbums, service)) as? QueryResult.ShareLinks)?.data.orEmpty()
 
     /** The share sheet for the links that were made, put together as [format]; a toast when none were. */
     fun sendLinks(context: Context, links: List<ShareLink>, format: ShareFormat) {

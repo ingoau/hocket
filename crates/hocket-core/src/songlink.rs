@@ -17,6 +17,44 @@ use crate::lyrics::LyricsHttp;
 const DEEZER: &str = "https://api.deezer.com";
 const SQUIGLY: &str = "https://squigly.link";
 
+/// Deezer allows 50 requests in 5 seconds; a batch keeps under it with this much between requests.
+const DEEZER_GAP: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// [`LyricsHttp`] for a batch of lookups: its requests go out [`DEEZER_GAP`] apart, however many
+/// lookups run at once. Over the limit, Deezer answers 200 with an error, which would read as no match.
+pub struct Paced {
+    inner: std::sync::Arc<dyn LyricsHttp>,
+    next: parking_lot::Mutex<tokio::time::Instant>,
+}
+
+impl Paced {
+    pub fn new(inner: std::sync::Arc<dyn LyricsHttp>) -> Self {
+        Self {
+            inner,
+            next: parking_lot::Mutex::new(tokio::time::Instant::now()),
+        }
+    }
+}
+
+impl LyricsHttp for Paced {
+    fn get(
+        &self,
+        url: &str,
+    ) -> futures::future::BoxFuture<'_, Result<String, crate::lyrics::LyricsError>> {
+        let slot = {
+            let mut next = self.next.lock();
+            let slot = (*next).max(tokio::time::Instant::now());
+            *next = slot + DEEZER_GAP;
+            slot
+        };
+        let url = url.to_owned();
+        Box::pin(async move {
+            tokio::time::sleep_until(slot).await;
+            self.inner.get(&url).await
+        })
+    }
+}
+
 /// What is known about a song, for finding it on Deezer.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SongFacts {
@@ -484,5 +522,26 @@ mod tests {
             Some("https://squigly.link/?link=https%3A%2F%2Fwww.deezer.com%2Falbum%2F14879699")
         );
         assert_eq!(http.asked.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paced_requests_go_out_a_gap_apart_however_many_run_at_once() {
+        let http = std::sync::Arc::new(FakeHttp::new(vec![]));
+        let paced = Paced::new(http.clone());
+        let start = tokio::time::Instant::now();
+        let times = futures::future::join_all((0..4).map(|i| {
+            let paced = &paced;
+            async move {
+                let _ = paced.get(&format!("https://api.deezer.com/{i}")).await;
+                tokio::time::Instant::now() - start
+            }
+        }))
+        .await;
+        assert_eq!(
+            times,
+            (0..4).map(|i| DEEZER_GAP * i).collect::<Vec<_>>(),
+            "one request every gap"
+        );
+        assert_eq!(http.asked.lock().unwrap().len(), 4);
     }
 }

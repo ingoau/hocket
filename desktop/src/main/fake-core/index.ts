@@ -12,7 +12,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { join } from "node:path";
 import type {
   TrackRef, HomeShelf,
-  ActionTarget, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, ShareLink, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
+  ActionTarget, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, ShareLink, ShareService, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
 } from "@core/api";
 import type { CoreHandle } from "@shared/core-handle";
 import { accountIdFor } from "../account-id";
@@ -2998,13 +2998,19 @@ export class FakeCore implements CoreHandle {
   }
 
   /** As the core's `shareLinks`: one link per item, songs making up a whole album (two or more) as the album. */
-  private shareLinks(target: ActionTarget, wholeAlbums: boolean): ShareLink[] {
+  private shareLinks(target: ActionTarget, wholeAlbums: boolean, service: ShareService): ShareLink[] {
     const lib = this.lib;
-    const url = (id: string) => `https://navidrome.example/share/${id}`;
+    // Squigly pages are for songs and albums only.
+    const link = (kind: ShareLink["kind"], id: string) =>
+      service === "navidrome"
+        ? `https://navidrome.example/share/${id}`
+        : kind === "song" || kind === "album"
+          ? `https://squigly.link/?link=${encodeURIComponent(`https://www.deezer.com/${kind === "song" ? "track" : "album"}/${id}`)}`
+          : undefined;
     const titled = (title: string, artist?: string) => (artist ? `${title} – ${artist}` : title);
     const album = (id: string): ShareLink => {
       const a = lib?.albums.find((x) => x.id === id);
-      return { kind: "album", id, label: a ? titled(a.name, a.artist ?? undefined) : "", url: url(id) };
+      return { kind: "album", id, label: a ? titled(a.name, a.artist ?? undefined) : "", url: link("album", id) };
     };
     const out: ShareLink[] = [];
     const seen = new Set<string>();
@@ -3018,10 +3024,10 @@ export class FakeCore implements CoreHandle {
         target.data.ids.forEach((id) => push(album(id)));
         return out;
       case "artists":
-        target.data.ids.forEach((id) => push({ kind: "artist", id, label: lib?.artists.find((a) => a.id === id)?.name ?? "", url: url(id) }));
+        target.data.ids.forEach((id) => push({ kind: "artist", id, label: lib?.artists.find((a) => a.id === id)?.name ?? "", url: link("artist", id) }));
         return out;
       case "playlists":
-        target.data.ids.forEach((id) => push({ kind: "playlist", id, label: lib?.playlists.find((p) => p.playlist.id === id)?.playlist.name ?? "", url: url(id) }));
+        target.data.ids.forEach((id) => push({ kind: "playlist", id, label: lib?.playlists.find((p) => p.playlist.id === id)?.playlist.name ?? "", url: link("playlist", id) }));
         return out;
       default:
         break;
@@ -3035,7 +3041,7 @@ export class FakeCore implements CoreHandle {
     for (const id of ids) {
       const track = lib?.tracksById.get(id);
       if (track && whole(track.albumId)) push(album(track.albumId!));
-      else push({ kind: "song", id, label: track ? titled(track.title, track.artist ?? undefined) : "", url: url(id) });
+      else push({ kind: "song", id, label: track ? titled(track.title, track.artist ?? undefined) : "", url: link("song", id) });
     }
     return out;
   }
@@ -3134,7 +3140,7 @@ export class FakeCore implements CoreHandle {
     if (q.type === "roomDiagnostics") return { type: "text", data: await this.roomDiagnostics() };
     // Share links come from the server or Squigly; e2e can make them slow to see the busy toast.
     const shareDelay = Number(process.env.HOCKET_FAKE_SHARE_DELAY_MS) || 0;
-    if (shareDelay > 0 && (q.type === "shareLinks" || q.type === "songLink")) await new Promise((r) => setTimeout(r, shareDelay));
+    if (shareDelay > 0 && q.type === "shareLinks") await new Promise((r) => setTimeout(r, shareDelay));
     try {
       return this.answer(q);
     } catch (err) {
@@ -3344,13 +3350,9 @@ export class FakeCore implements CoreHandle {
       case "configDocument":
         return { type: "text", data: JSON.stringify(this.configDocument(q.data.include_secrets), null, 2) };
       case "shareLinks":
-        return { type: "shareLinks", data: this.shareLinks(q.data.target, q.data.whole_albums) };
+        return { type: "shareLinks", data: this.shareLinks(q.data.target, q.data.whole_albums, q.data.service) };
       case "exportAudio":
         return { type: "audioFile", data: undefined };
-      case "songLink": {
-        const id = q.data.track_id || q.data.album_id;
-        return { type: "songLink", data: id ? `https://squigly.link/?link=${encodeURIComponent(`https://www.deezer.com/${q.data.track_id ? "track" : "album"}/${id}`)}` : undefined };
-      }
       case "reportUpload":
         return { type: "reportUpload", data: this.reportUpload?.status };
       case "stash":

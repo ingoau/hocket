@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isRoot
@@ -24,6 +25,7 @@ import app.hocket.core.api.TrackRef
 import app.hocket.ui.nav.AppRoot
 import app.hocket.ui.nav.LocalFakeCoreBanner
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,7 +37,7 @@ import java.io.File
 
 /**
  * Sharing the stash: a whole album in it shares as the album's one link, the rest a link a song,
- * and several links open the page that puts them together (on their own lines or one line, named
+ * Navidrome's or Squigly's; the menu's pages take the songs' place; several links open the page that puts them together (on their own lines or one line, named
  * or bare) before the share sheet gets the text. With `HOCKET_SCREENSHOT_DIR` it also saves the page.
  */
 @RunWith(AndroidJUnit4::class)
@@ -73,6 +75,9 @@ class ShareLinksTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("stash.menu.shareLinks.preview").fetchSemanticsNodes().isNotEmpty() }
         settle()
 
+        // The page takes the songs' place.
+        assertEquals(0, compose.onAllNodesWithTag("stash.row").fetchSemanticsNodes().size)
+
         val albumUrl = "https://navidrome.example/share/${album.id}"
         val songUrl = "https://navidrome.example/share/${other.id}"
         assertEquals("$albumUrl\n$songUrl", preview())
@@ -96,6 +101,30 @@ class ShareLinksTest {
         @Suppress("DEPRECATION")
         val sent = chooser!!.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
         assertEquals(oneLine, sent.getStringExtra(Intent.EXTRA_TEXT))
+
+        // Squigly: a page each for the album and the song, put together as chosen before.
+        compose.onNodeWithTag("stash.list").performScrollToNode(hasTestTag("stash.menu.share"))
+        settle()
+        assertTrue(compose.onAllNodesWithTag("stash.row").fetchSemanticsNodes().isNotEmpty())
+        compose.onNodeWithTag("stash.menu.share").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        assertEquals(0, compose.onAllNodesWithTag("stash.row").fetchSemanticsNodes().size)
+        shot("share-links-4-choices", scrollTo = "stash.menu.share.songLink")
+        compose.onNodeWithTag("stash.menu.share.songLink").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("stash.menu.shareLinks.preview").fetchSemanticsNodes().isNotEmpty() }
+        settle()
+        val squiglyAlbum = "https://squigly.link/?link=https%3A%2F%2Fwww.deezer.com%2Falbum%2F${album.id}"
+        val squiglySong = "https://squigly.link/?link=https%3A%2F%2Fwww.deezer.com%2Ftrack%2F${other.id}"
+        assertEquals("${album.name} – ${album.artist}: $squiglyAlbum ${other.title} – ${other.artist}: $squiglySong", preview())
+        shot("share-links-5-squigly")
+
+        // Back to the menu: it's in view where it was, and the songs are back above it.
+        compose.onNodeWithTag("stash.menu.shareLinks.back").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        compose.onNodeWithTag("stash.menu.share").assertIsDisplayed()
+        compose.onNodeWithTag("stash.list").performScrollToNode(hasTestTag("stash.row"))
+        settle()
+        assertTrue(compose.onAllNodesWithTag("stash.row").fetchSemanticsNodes().isNotEmpty())
     }
 
     private fun preview(): String = compose.onNodeWithTag("stash.menu.shareLinks.preview").fetchSemanticsNode()
@@ -114,10 +143,10 @@ class ShareLinksTest {
     }
 
     /** The activity's window with every other window (the sheets) drawn over it; only with an output directory. */
-    private fun shot(name: String) {
+    private fun shot(name: String, scrollTo: String = "stash.menu.shareLinks.send") {
         val dir = outDir ?: return
         dir.mkdirs()
-        compose.onNodeWithTag("stash.list").performScrollToNode(hasTestTag("stash.menu.shareLinks.send"))
+        compose.onNodeWithTag("stash.list").performScrollToNode(hasTestTag(scrollTo))
         settle()
         val bitmap = compose.onAllNodes(isRoot())[0].captureToImage().asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, true)
         val canvas = android.graphics.Canvas(bitmap)

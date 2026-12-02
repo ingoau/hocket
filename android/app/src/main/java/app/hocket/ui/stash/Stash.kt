@@ -392,6 +392,15 @@ fun StashSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, navigator: 
     }
     // What its Song info opens, over the sheet.
     var songInfo by remember { mutableStateOf<app.hocket.core.api.TrackSummary?>(null) }
+    // A sub-page of the menu (Share, Add to playlist…) takes the songs' place, from the top. Back
+    // on the menu (still open), the list goes to it again, past the songs that came back.
+    var subPage by remember { mutableStateOf(false) }
+    val wasSubPage = remember { booleanArrayOf(false) }
+    LaunchedEffect(subPage) {
+        if (subPage) listState.scrollToItem(0)
+        else if (wasSubPage[0] && state.settledValue == StashAt.Open) listState.scrollToItem(items.size + 1)
+        wasSubPage[0] = subPage
+    }
     fun playAction(a: ActionDescriptor) {
         when (a.id) {
             ActionIds.PLAY, ActionIds.PLAY_SHUFFLED -> { client.dispatch(Commands.playTracks(refs, 0, title, a.id == ActionIds.PLAY_SHUFFLED)); close() }
@@ -534,6 +543,7 @@ fun StashSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, navigator: 
             StashList(
                 state = listState,
                 bottomPadding = 16.dp + with(density) { navBottom.toDp() },
+                showSongs = !subPage,
                 header = {
                 Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -592,6 +602,7 @@ fun StashSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, navigator: 
                         onPlay = ::playAction,
                         resetKey = menuResets,
                         wholeAlbums = true,
+                        onSubPage = { subPage = it },
                         playGroupModifier = Modifier.onGloballyPositioned { c ->
                             val sheet = sheetAt[0]
                             if (sheet != null && sheet.isAttached && c.isAttached && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
@@ -636,6 +647,8 @@ private fun StashList(
     picked: Set<String>,
     onToggle: (String) -> Unit,
     onMove: (String, Int) -> Unit,
+    /** False while the menu is on a sub-page, which takes the songs' place. */
+    showSongs: Boolean,
     /** Above the songs; it scrolls with them (the sheet keeps no fixed header). */
     header: @Composable () -> Unit,
     /** The menu after the songs. */
@@ -667,7 +680,7 @@ private fun StashList(
         contentPadding = PaddingValues(bottom = bottomPadding),
     ) {
         item(key = "stash.header") { header() }
-        itemsIndexed(shown, key = { _, it -> it.entryId }) { index, item ->
+        itemsIndexed(if (showSongs) shown else emptyList(), key = { _, it -> it.entryId }) { index, item ->
             ReorderableItem(reorder, key = item.entryId) { isDragging ->
                 val track = remember(item.track) { item.track.toSummary() }
                 val lift by animateDpAsState(if (isDragging) 8.dp else 0.dp, label = "stashRowLift")
