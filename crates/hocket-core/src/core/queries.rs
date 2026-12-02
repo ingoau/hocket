@@ -531,7 +531,10 @@ impl Actor {
                 let http = if self.is_offline() {
                     None
                 } else {
-                    self.shared_lyrics_http()
+                    self.shared_lyrics_http().map(|h| {
+                        std::sync::Arc::new(crate::songlink::Paced::new(h))
+                            as std::sync::Arc<dyn crate::lyrics::LyricsHttp>
+                    })
                 };
                 let jobs: Vec<_> = items
                     .into_iter()
@@ -547,7 +550,7 @@ impl Actor {
                     .collect();
                 self.spawn(async move {
                     use futures::StreamExt;
-                    // Two at a time: Deezer allows about ten requests a second.
+                    // Two at a time, their requests paced to Deezer's limit.
                     let lookup = futures::stream::iter(jobs).buffered(2).collect::<Vec<_>>();
                     let mut reply = reply;
                     let links = tokio::select! {

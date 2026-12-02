@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isRoot
@@ -117,8 +118,11 @@ class ShareLinksTest {
         assertEquals("${album.name} – ${album.artist}: $squiglyAlbum ${other.title} – ${other.artist}: $squiglySong", preview())
         shot("share-links-5-squigly")
 
-        // Back to the menu: the songs come back.
+        // Back to the menu: it's in view where it was, and the songs are back above it.
         compose.onNodeWithTag("stash.menu.shareLinks.back").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        compose.onNodeWithTag("stash.menu.share").assertIsDisplayed()
+        compose.onNodeWithTag("stash.list").performScrollToNode(hasTestTag("stash.row"))
         settle()
         assertTrue(compose.onAllNodesWithTag("stash.row").fetchSemanticsNodes().isNotEmpty())
     }

@@ -392,9 +392,15 @@ fun StashSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, navigator: 
     }
     // What its Song info opens, over the sheet.
     var songInfo by remember { mutableStateOf<app.hocket.core.api.TrackSummary?>(null) }
-    // A sub-page of the menu (Share, Add to playlist…) takes the songs' place, from the top.
+    // A sub-page of the menu (Share, Add to playlist…) takes the songs' place, from the top. Back
+    // on the menu (still open), the list goes to it again, past the songs that came back.
     var subPage by remember { mutableStateOf(false) }
-    LaunchedEffect(subPage) { if (subPage) listState.scrollToItem(0) }
+    val wasSubPage = remember { booleanArrayOf(false) }
+    LaunchedEffect(subPage) {
+        if (subPage) listState.scrollToItem(0)
+        else if (wasSubPage[0] && state.settledValue == StashAt.Open) listState.scrollToItem(items.size + 1)
+        wasSubPage[0] = subPage
+    }
     fun playAction(a: ActionDescriptor) {
         when (a.id) {
             ActionIds.PLAY, ActionIds.PLAY_SHUFFLED -> { client.dispatch(Commands.playTracks(refs, 0, title, a.id == ActionIds.PLAY_SHUFFLED)); close() }
