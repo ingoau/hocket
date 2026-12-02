@@ -30,7 +30,8 @@ use crate::connect::replica::{
 };
 use crate::connect::wire::Credential;
 use crate::connect::wire::{
-    negotiate, LastStamp, Msg, PlayRecord, RefuseReason, RejectReason, ReplicaState, WireMessage,
+    merge_saved_sets, negotiate, LastStamp, Msg, PlayRecord, RefuseReason, RejectReason,
+    ReplicaState, SavedSet, WireMessage,
 };
 use crate::connect::{apply_op, op_context, PeerId, ReducerHandle, LOOPBACK};
 use crate::util::Clock;
@@ -609,8 +610,10 @@ impl Room {
             None => out.push_str("last stamp: none\n"),
         }
         out.push_str(&format!(
-            "replica: {} saved queues, {} settings, {} stash entries, {} scrobbles in the dedupe log, {} known devices\n",
+            "replica: {} saved queues (deletions: cleared at {}, {} single), {} settings, {} stash entries, {} scrobbles in the dedupe log, {} known devices\n",
             r.saved_queues.len(),
+            r.saved_queue_deletions.cleared_at,
+            r.saved_queue_deletions.tombstones.len(),
             r.settings.len(),
             r.stash.len(),
             r.scrobbles.len(),
@@ -1725,14 +1728,27 @@ impl Room {
             }
             Msg::ScrobbleDedupeAnswer { .. } => {}
 
-            Msg::SavedQueuesSync { queues } => {
-                let changed = self.replica.merge_saved_queues(&queues, now);
+            Msg::SavedQueuesSync { queues, deletions } => {
+                let changed = self.replica.merge_saved_queues(&queues, &deletions, now);
                 let merged = self.replica.saved_queues.clone();
+                let merged_deletions = self.replica.saved_queue_deletions.clone();
+                let msg = Msg::SavedQueuesSync {
+                    queues: merged.clone(),
+                    deletions: merged_deletions.clone(),
+                };
                 if changed {
                     self.dirty = true;
-                    self.broadcast(Msg::SavedQueuesSync { queues: merged }, None);
-                } else if merged.len() != queues.len() {
-                    self.send(peer, Msg::SavedQueuesSync { queues: merged });
+                    self.broadcast(msg, None);
+                } else {
+                    // The sender lacks something the room has: send it the whole set.
+                    let (_, _, peer_behind) = merge_saved_sets(
+                        SavedSet::new(&queues, &deletions),
+                        SavedSet::new(&merged, &merged_deletions),
+                        now,
+                    );
+                    if peer_behind {
+                        self.send(peer, msg);
+                    }
                 }
             }
             Msg::SettingsSync { settings } => {

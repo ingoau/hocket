@@ -6,13 +6,18 @@
 //! unpinned, dedupe on context identity, pinned entries are exempt from
 //! everything, snapshots of ID-referenced contexts omit their track list, and
 //! the whole set is bounded in bytes. Sync is a last-write-wins set keyed on
-//! context identity with `updated_at` as the clock.
+//! context identity with `updated_at` as the clock. Deleting leaves a tombstone
+//! on the context identity ([`bury`]) and clearing a watermark ([`clear`]), so a
+//! device or room that still holds an entry can't sync it back.
 
 use std::collections::HashMap;
 
 use md5::{Digest, Md5};
 
-use crate::api::{ContextKind, EpochMs, Ms, QueueContext, SavedQueue, SessionDocument, TrackRef};
+use crate::api::{
+    ContextKind, EpochMs, Ms, QueueContext, SavedQueue, SavedQueueDeletions, SavedQueueTombstone,
+    SessionDocument, TrackRef,
+};
 
 /// Unpinned entries the document keeps. A protocol constant (every replica
 /// and the coordinator evict alike); the `queue.savedCap` setting only
@@ -313,9 +318,143 @@ pub fn merge_saved_queues(local: &[SavedQueue], remote: &[SavedQueue]) -> Vec<Sa
     out
 }
 
+/// How long a single deletion is remembered: as long as an unpinned queue lives unused, so an
+/// unpinned copy held by a device that was away all that time has expired by itself. (A pinned
+/// copy held that long by a device that stayed away comes back.)
+pub const TOMBSTONE_TTL_MS: EpochMs = DEFAULT_EXPIRY_MS;
+/// How many single deletions are remembered at most (the most recent).
+pub const MAX_TOMBSTONES: usize = 200;
+
+/// Remember the context `identity` as deleted at `at`. Keeps the tombstones sorted.
+pub fn bury(deletions: &mut SavedQueueDeletions, identity: &str, at: EpochMs) {
+    let tombstones = &mut deletions.tombstones;
+    match tombstones.binary_search_by(|t| t.identity.as_str().cmp(identity)) {
+        Ok(i) => {
+            let t = &mut tombstones[i];
+            t.deleted_at = t.deleted_at.max(at);
+        }
+        Err(i) => tombstones.insert(
+            i,
+            SavedQueueTombstone {
+                identity: identity.to_string(),
+                deleted_at: at,
+            },
+        ),
+    }
+}
+
+/// "Clear recent queues" at `at`: buries every unpinned queue no newer.
+pub fn clear(deletions: &mut SavedQueueDeletions, at: EpochMs) {
+    deletions.cleared_at = deletions.cleared_at.max(at);
+}
+
+/// Union of two deletion sets: the later clear, and the later `deleted_at` per identity.
+pub fn merge_deletions(
+    ours: &SavedQueueDeletions,
+    theirs: &SavedQueueDeletions,
+) -> SavedQueueDeletions {
+    let mut out = SavedQueueDeletions {
+        cleared_at: ours.cleared_at.max(theirs.cleared_at),
+        tombstones: vec![],
+    };
+    for t in ours.tombstones.iter().chain(&theirs.tombstones) {
+        bury(&mut out, &t.identity, t.deleted_at);
+    }
+    out
+}
+
+/// The deletions in `after` that `before` lacks: what one command deleted.
+pub fn added_deletions(
+    before: &SavedQueueDeletions,
+    after: &SavedQueueDeletions,
+) -> SavedQueueDeletions {
+    SavedQueueDeletions {
+        cleared_at: if after.cleared_at > before.cleared_at {
+            after.cleared_at
+        } else {
+            0.0
+        },
+        tombstones: after
+            .tombstones
+            .iter()
+            .filter(|t| {
+                !before
+                    .tombstones
+                    .iter()
+                    .any(|b| b.identity == t.identity && b.deleted_at >= t.deleted_at)
+            })
+            .cloned()
+            .collect(),
+    }
+}
+
+/// Whether `deletions` bury this copy of a saved queue.
+pub fn is_buried(q: &SavedQueue, deletions: &SavedQueueDeletions) -> bool {
+    if !q.pinned && q.updated_at <= deletions.cleared_at {
+        return true;
+    }
+    if deletions.tombstones.is_empty() {
+        return false;
+    }
+    let identity = identity_of(q);
+    match deletions
+        .tombstones
+        .binary_search_by(|t| t.identity.as_str().cmp(&identity))
+    {
+        Ok(i) => q.updated_at <= deletions.tombstones[i].deleted_at,
+        Err(_) => false,
+    }
+}
+
+/// Drop the saved queues `deletions` bury.
+pub fn apply_deletions(queues: &mut Vec<SavedQueue>, deletions: &SavedQueueDeletions) {
+    if deletions.cleared_at > 0.0 || !deletions.tombstones.is_empty() {
+        queues.retain(|q| !is_buried(q, deletions));
+    }
+}
+
+/// Forget single deletions older than [`TOMBSTONE_TTL_MS`] and all but the [`MAX_TOMBSTONES`]
+/// most recent. Keeps the order.
+pub fn prune_deletions(deletions: &mut SavedQueueDeletions, now: EpochMs) {
+    let tombstones = &mut deletions.tombstones;
+    tombstones.retain(|t| now - t.deleted_at < TOMBSTONE_TTL_MS);
+    if tombstones.len() > MAX_TOMBSTONES {
+        let mut times: Vec<EpochMs> = tombstones.iter().map(|t| t.deleted_at).collect();
+        times.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+        let oldest_kept = times[MAX_TOMBSTONES - 1];
+        tombstones.retain(|t| t.deleted_at >= oldest_kept);
+        // Ties at the cut can leave a few over; drop them by identity, which every replica
+        // agrees on.
+        while tombstones.len() > MAX_TOMBSTONES {
+            let Some(i) = tombstones.iter().rposition(|t| t.deleted_at == oldest_kept) else {
+                break;
+            };
+            tombstones.remove(i);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn added_deletions_are_what_one_command_deleted() {
+        let mut before = SavedQueueDeletions::default();
+        bury(&mut before, "old", 10.0);
+        let mut after = before.clone();
+        bury(&mut after, "new", 20.0);
+        let own = added_deletions(&before, &after);
+        assert_eq!(own.cleared_at, 0.0);
+        assert_eq!(own.tombstones.len(), 1);
+        assert_eq!(own.tombstones[0].identity, "new");
+        clear(&mut after, 30.0);
+        assert_eq!(added_deletions(&before, &after).cleared_at, 30.0);
+        assert_eq!(
+            added_deletions(&after, &after),
+            SavedQueueDeletions::default()
+        );
+    }
     use crate::api::{QueueItem, QueueSource, SortOrder};
 
     fn ctx(kind: ContextKind, tracks: &[&str]) -> QueueContext {

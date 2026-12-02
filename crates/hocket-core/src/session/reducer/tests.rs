@@ -1051,6 +1051,9 @@ fn saved_queue_management_ops() {
     assert!(!u.saved_queues[0].pinned);
     let x = doc_of(QueueOp::DeleteSavedQueue { id: id.clone() }, &d, &e);
     assert!(x.saved_queues.is_empty());
+    let buried = &x.saved_queue_deletions.tombstones;
+    assert_eq!(buried.len(), 1);
+    assert_eq!(buried[0].identity, saved::identity_of(&d.saved_queues[0]));
     assert_eq!(
         err(&x, &e, QueueOp::DeleteSavedQueue { id: id.clone() }),
         ReduceError::UnknownSavedQueue(id)
@@ -1095,6 +1098,76 @@ fn clear_saved_queues_keeps_the_pinned_ones() {
     assert_eq!(c.saved_queues.len(), 1);
     assert!(c.saved_queues[0].pinned);
     assert_eq!(c.context, d.context);
+    // The clear is remembered, so merging copies that still hold the cleared queue (or
+    // others never seen here) can't bring them back; the pinned one stays.
+    assert_eq!(c.saved_queue_deletions.cleared_at, c.updated_at);
+    let mut unseen = d.saved_queues.iter().find(|q| !q.pinned).unwrap().clone();
+    unseen.id = "unseen".into();
+    unseen.context = album("z", 3);
+    let mut remote = d.saved_queues.clone();
+    remote.push(unseen);
+    let m = doc_of(
+        QueueOp::MergeSavedQueues {
+            remote,
+            deletions: Default::default(),
+        },
+        &c,
+        &e,
+    );
+    assert_eq!(m.saved_queues, c.saved_queues);
+}
+
+#[test]
+fn a_delete_is_stamped_no_earlier_than_the_copy_it_removes() {
+    // A copy stamped ahead of this device's clock (its maker's clock ran ahead) must not outlive
+    // the delete elsewhere.
+    let e = DeterministicEntropy::new(1);
+    let d = play(&fresh(), &e, album("a", 3), Some(0), false);
+    let mut d = play(&d, &e, album("b", 3), Some(0), false);
+    d.saved_queues[0].updated_at += 60_000.0;
+    let ahead = d.saved_queues[0].clone();
+    let x = doc_of(
+        QueueOp::DeleteSavedQueue {
+            id: ahead.id.clone(),
+        },
+        &d,
+        &e,
+    );
+    assert!(saved::is_buried(&ahead, &x.saved_queue_deletions));
+    let c = doc_of(QueueOp::ClearSavedQueues, &d, &e);
+    assert!(saved::is_buried(&ahead, &c.saved_queue_deletions));
+}
+
+#[test]
+fn a_merged_deletion_removes_the_queue_and_a_newer_copy_survives_it() {
+    let e = DeterministicEntropy::new(1);
+    let d = play(&fresh(), &e, album("a", 3), Some(0), false);
+    let d = play(&d, &e, album("b", 3), Some(0), false);
+    let q = d.saved_queues[0].clone();
+    let mut deletions = SavedQueueDeletions::default();
+    saved::bury(&mut deletions, &saved::identity_of(&q), q.updated_at);
+    let m = doc_of(
+        QueueOp::MergeSavedQueues {
+            remote: vec![],
+            deletions: deletions.clone(),
+        },
+        &d,
+        &e,
+    );
+    assert!(m.saved_queues.is_empty());
+    assert_eq!(m.saved_queue_deletions, deletions);
+    // Touched after the delete elsewhere: the newer copy wins.
+    let mut newer = q.clone();
+    newer.updated_at = q.updated_at + 1.0;
+    let m = doc_of(
+        QueueOp::MergeSavedQueues {
+            remote: vec![newer],
+            deletions: Default::default(),
+        },
+        &m,
+        &e,
+    );
+    assert_eq!(m.saved_queues.len(), 1);
 }
 
 // -- limits and the view -------------------------------------------------------

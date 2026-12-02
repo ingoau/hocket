@@ -28,8 +28,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{
     ConnectionState, ConnectionTier, DeviceId, DeviceInfo, DeviceVolume, EpochMs, LibraryItemState,
-    Ms, PositionStamp, QueueKey, SavedQueue, SessionDocument, Setting, StashEntry, TrackRef,
-    TransportLease, TransportState, UndoEntry,
+    Ms, PositionStamp, QueueKey, SavedQueue, SavedQueueDeletions, SessionDocument, Setting,
+    StashEntry, TrackRef, TransportLease, TransportState, UndoEntry,
 };
 use crate::connect::auth::{self, Psk, Role};
 use crate::connect::channel::{self, Channel, End, Ephemeral};
@@ -42,9 +42,9 @@ use crate::connect::replica::ReplicaExt;
 use crate::connect::room::{Room, RoomAuth, RoomConfig, RoomInput, RoomOutput};
 use crate::connect::transport::Backoff;
 use crate::connect::wire::{
-    merge_saved_queues, merge_settings, AnalysisEntry, LastStamp, Msg, PlayLogMark, PlayRecord,
-    PlaylistEdit, RefuseReason, RejectReason, ReplicaState, TransportCommand, WireMessage,
-    PROTOCOL, PROTOCOL_MIN,
+    merge_saved_sets, merge_settings, AnalysisEntry, LastStamp, Msg, PlayLogMark, PlayRecord,
+    PlaylistEdit, RefuseReason, RejectReason, ReplicaState, SavedSet, TransportCommand,
+    WireMessage, PROTOCOL, PROTOCOL_MIN,
 };
 use crate::connect::{
     apply_op, doc_is_trivial, op_context, same_session_state, PeerId, ReducerHandle, SessionOp,
@@ -391,7 +391,11 @@ pub enum Input {
         track_id: TrackRef,
         started_at: EpochMs,
     },
-    SavedQueuesChanged(Vec<SavedQueue>),
+    /// The local saved queues and what was deleted from them, whole.
+    SavedQueuesChanged {
+        queues: Vec<SavedQueue>,
+        deletions: SavedQueueDeletions,
+    },
     SettingChanged(Setting),
     /// The local stash, whole (tombstones included).
     StashChanged(Vec<StashEntry>),
@@ -572,7 +576,11 @@ pub enum Output {
         started_at: EpochMs,
         allowed: bool,
     },
-    SavedQueuesMerged(Vec<SavedQueue>),
+    /// The saved queues (and deletions) after merging a remote copy, whole.
+    SavedQueuesMerged {
+        queues: Vec<SavedQueue>,
+        deletions: SavedQueueDeletions,
+    },
     SettingsMerged(Vec<Setting>),
     /// The stash after merging a remote copy (whole).
     StashMerged(Vec<StashEntry>),
@@ -892,6 +900,7 @@ pub struct Engine {
     /// about them again.
     restored_waits: Vec<(TrackRef, EpochMs, EpochMs)>,
     saved_queues: Vec<SavedQueue>,
+    saved_queue_deletions: SavedQueueDeletions,
     settings: Vec<Setting>,
     stash: Vec<StashEntry>,
 
@@ -1041,6 +1050,7 @@ impl Engine {
             shared_plays: VecDeque::new(),
             restored_waits: vec![],
             saved_queues: vec![],
+            saved_queue_deletions: Default::default(),
             settings: vec![],
             stash: vec![],
             lan_peers: vec![],
@@ -1286,6 +1296,39 @@ impl Engine {
 
     pub fn saved_queues(&self) -> &[SavedQueue] {
         &self.saved_queues
+    }
+
+    pub fn saved_queue_deletions(&self) -> &SavedQueueDeletions {
+        &self.saved_queue_deletions
+    }
+
+    /// Merges `theirs` into the engine's saved-queue set; true if that changed it.
+    fn merge_saved_in(&mut self, queues: &[SavedQueue], deletions: &SavedQueueDeletions) -> bool {
+        let now = self.now_session_ms();
+        let (merged, buried, changed) = merge_saved_sets(
+            SavedSet::new(&self.saved_queues, &self.saved_queue_deletions),
+            SavedSet::new(queues, deletions),
+            now,
+        );
+        if changed {
+            self.saved_queues = merged;
+            self.saved_queue_deletions = buried;
+        }
+        changed
+    }
+
+    fn saved_sync_msg(&self) -> Msg {
+        Msg::SavedQueuesSync {
+            queues: self.saved_queues.clone(),
+            deletions: self.saved_queue_deletions.clone(),
+        }
+    }
+
+    fn saved_merged_output(&self) -> Output {
+        Output::SavedQueuesMerged {
+            queues: self.saved_queues.clone(),
+            deletions: self.saved_queue_deletions.clone(),
+        }
     }
 
     pub fn settings(&self) -> &[Setting] {
@@ -1597,11 +1640,27 @@ impl Engine {
                 track_id,
                 started_at,
             } => self.on_scrobble_reached(track_id, started_at),
-            Input::SavedQueuesChanged(list) => {
-                let (merged, _) = merge_saved_queues(&list, &self.saved_queues);
+            Input::SavedQueuesChanged { queues, deletions } => {
+                // Local wins ties: `theirs` here is what the engine held.
+                let now = self.now_session_ms();
+                let (merged, buried, _) = merge_saved_sets(
+                    SavedSet::new(&queues, &deletions),
+                    SavedSet::new(&self.saved_queues, &self.saved_queue_deletions),
+                    now,
+                );
+                // The engine knew of deletions the local set lacks (or that bury queues it still
+                // holds, e.g. a document adopted from the room): hand them back. Queues it holds
+                // that the local set lacks don't count: the document trims what it keeps.
+                let local_behind = buried != deletions
+                    || queues.iter().any(|q| !merged.iter().any(|m| m.id == q.id));
                 self.saved_queues = merged;
-                let queues = self.saved_queues.clone();
-                self.upstream_send(Msg::SavedQueuesSync { queues });
+                self.saved_queue_deletions = buried;
+                if local_behind {
+                    let out = self.saved_merged_output();
+                    self.out.push(out);
+                }
+                let msg = self.saved_sync_msg();
+                self.upstream_send(msg);
             }
             Input::SettingChanged(setting) => {
                 let (merged, _) = merge_settings(&[setting], &self.settings);
@@ -3396,11 +3455,10 @@ impl Engine {
                     });
                 }
             }
-            Msg::SavedQueuesSync { queues } => {
-                let (merged, changed) = merge_saved_queues(&self.saved_queues, &queues);
-                if changed {
-                    self.saved_queues = merged.clone();
-                    self.out.push(Output::SavedQueuesMerged(merged));
+            Msg::SavedQueuesSync { queues, deletions } => {
+                if self.merge_saved_in(&queues, &deletions) {
+                    let out = self.saved_merged_output();
+                    self.out.push(out);
                 }
             }
             Msg::SettingsSync { settings } => {
@@ -3782,10 +3840,9 @@ impl Engine {
                 .as_ref()
                 .and_then(|s| rep.device_last_seen(&s.device_id));
             self.maybe_offer_resume(last_seen);
-            let (merged, changed) = merge_saved_queues(&self.saved_queues, &rep.saved_queues);
-            if changed {
-                self.saved_queues = merged.clone();
-                self.out.push(Output::SavedQueuesMerged(merged));
+            if self.merge_saved_in(&rep.saved_queues, &rep.saved_queue_deletions) {
+                let out = self.saved_merged_output();
+                self.out.push(out);
             }
             let (merged, changed) = merge_settings(&self.settings, &rep.settings);
             if changed {
@@ -3799,12 +3856,16 @@ impl Engine {
                 self.out.push(Output::StashMerged(merged));
             }
             if remote {
-                let (theirs_plus_ours, ours_has_more) =
-                    merge_saved_queues(&rep.saved_queues, &self.saved_queues);
+                let now = self.now_session_ms();
+                let (_, _, ours_has_more) = merge_saved_sets(
+                    SavedSet::new(&rep.saved_queues, &rep.saved_queue_deletions),
+                    SavedSet::new(&self.saved_queues, &self.saved_queue_deletions),
+                    now,
+                );
                 if ours_has_more {
-                    self.upstream_send(Msg::SavedQueuesSync {
-                        queues: theirs_plus_ours,
-                    });
+                    // Ours already holds theirs, merged in above.
+                    let msg = self.saved_sync_msg();
+                    self.upstream_send(msg);
                 }
                 let (_, ours_has_more) = merge_settings(&rep.settings, &self.settings);
                 if ours_has_more {
@@ -3819,11 +3880,12 @@ impl Engine {
             }
         } else if remote
             && (!self.saved_queues.is_empty()
+                || self.saved_queue_deletions != SavedQueueDeletions::default()
                 || !self.settings.is_empty()
                 || !self.stash.is_empty())
         {
-            let q = self.saved_queues.clone();
-            self.upstream_send(Msg::SavedQueuesSync { queues: q });
+            let msg = self.saved_sync_msg();
+            self.upstream_send(msg);
             let s = self.settings.clone();
             self.upstream_send(Msg::SettingsSync { settings: s });
             if !self.stash.is_empty() {

@@ -30,8 +30,8 @@ use typeshare::typeshare;
 use crate::api::{
     AnalysisRecord, AutoplayProvider, Command, DeviceId, DeviceInfo, DeviceVolume, EpochMs,
     LibraryItemState, Ms, PlayContextArgs, Playlist, PlaylistId, PositionStamp, QueueKey,
-    RepeatMode, SavedQueue, SessionDocument, SessionId, Setting, StashEntry, TrackId, TrackRef,
-    TransportLease, UndoEntry,
+    RepeatMode, SavedQueue, SavedQueueDeletions, SessionDocument, SessionId, Setting, StashEntry,
+    TrackId, TrackRef, TransportLease, UndoEntry,
 };
 
 /// Highest protocol version this build speaks.
@@ -301,6 +301,9 @@ pub struct ReplicaState {
     /// LWW set keyed on context identity.
     #[serde(default)]
     pub saved_queues: Vec<SavedQueue>,
+    /// What was deleted from the saved queues; see [`merge_saved_sets`].
+    #[serde(default)]
+    pub saved_queue_deletions: SavedQueueDeletions,
     /// LWW set keyed on setting key (account-synced keys only).
     #[serde(default)]
     pub settings: Vec<Setting>,
@@ -585,9 +588,11 @@ pub enum SessionOp {
     TouchSavedQueue {
         id: String,
     },
-    /// LWW merge of a saved-queue set into the document's.
+    /// LWW merge of a saved-queue set (and its deletions) into the document's.
     MergeSavedQueues {
         remote: Vec<SavedQueue>,
+        #[serde(default)]
+        deletions: SavedQueueDeletions,
     },
     /// Whole-document replacement: undo snapshot restore, initial push into an
     /// empty room, a returning device's fast-forward. `revision`, `sessionId`
@@ -1232,6 +1237,9 @@ pub enum Msg {
     /// Either direction. Merged LWW on `updatedAt` per context identity.
     SavedQueuesSync {
         queues: Vec<SavedQueue>,
+        /// What was deleted from them; see [`merge_saved_sets`].
+        #[serde(default)]
+        deletions: SavedQueueDeletions,
     },
     /// Either direction. Merged LWW on `updatedAt` per key.
     SettingsSync {
@@ -1485,28 +1493,47 @@ impl Msg {
     }
 }
 
-/// Merge two LWW saved-queue sets. Keyed on context identity (the saved
-/// queue `id`, which the session module derives from the context); the newer
-/// `updatedAt` wins, ties keep `ours`. Returns the merged set and whether
-/// `ours` changed.
-pub fn merge_saved_queues(ours: &[SavedQueue], theirs: &[SavedQueue]) -> (Vec<SavedQueue>, bool) {
-    let mut merged: Vec<SavedQueue> = ours.to_vec();
-    let mut changed = false;
-    for q in theirs {
+/// A saved-queue set as it syncs: the queues and what was deleted from them.
+#[derive(Debug, Clone, Copy)]
+pub struct SavedSet<'a> {
+    pub queues: &'a [SavedQueue],
+    pub deletions: &'a SavedQueueDeletions,
+}
+
+impl<'a> SavedSet<'a> {
+    pub fn new(queues: &'a [SavedQueue], deletions: &'a SavedQueueDeletions) -> Self {
+        Self { queues, deletions }
+    }
+}
+
+/// Merge two LWW saved-queue sets. Keyed on the saved queue `id`; the newer
+/// `updatedAt` wins, ties keep `ours`. Deletions merge as a set (the later clear,
+/// the later `deletedAt` per context identity) and bury every queue no newer
+/// (see [`crate::session::saved::apply_deletions`]); single deletions expire
+/// after [`crate::session::saved::TOMBSTONE_TTL_MS`]. Returns the merged queues
+/// and deletions and whether they differ from `ours`.
+pub fn merge_saved_sets(
+    ours: SavedSet<'_>,
+    theirs: SavedSet<'_>,
+    now: EpochMs,
+) -> (Vec<SavedQueue>, SavedQueueDeletions, bool) {
+    use crate::session::saved;
+    let mut merged: Vec<SavedQueue> = ours.queues.to_vec();
+    for q in theirs.queues {
         match merged.iter_mut().find(|m| m.id == q.id) {
             Some(existing) => {
                 if q.updated_at > existing.updated_at {
                     *existing = q.clone();
-                    changed = true;
                 }
             }
-            None => {
-                merged.push(q.clone());
-                changed = true;
-            }
+            None => merged.push(q.clone()),
         }
     }
-    (merged, changed)
+    let mut deletions = saved::merge_deletions(ours.deletions, theirs.deletions);
+    saved::prune_deletions(&mut deletions, now);
+    saved::apply_deletions(&mut merged, &deletions);
+    let changed = merged != ours.queues || deletions != *ours.deletions;
+    (merged, deletions, changed)
 }
 
 /// Merge two LWW setting sets keyed on `key`. Newer `updatedAt` wins, ties keep `ours`.
@@ -1564,6 +1591,7 @@ mod tests {
             autoplay: false,
             transport: TransportState::default(),
             saved_queues: vec![],
+            saved_queue_deletions: Default::default(),
             extra: HashMap::new(),
         }
     }
@@ -1748,7 +1776,10 @@ mod tests {
                 query_id: "q".into(),
                 duplicate: false,
             },
-            Msg::SavedQueuesSync { queues: vec![] },
+            Msg::SavedQueuesSync {
+                queues: vec![],
+                deletions: Default::default(),
+            },
             Msg::SettingsSync { settings: vec![] },
             Msg::StashSync { entries: vec![] },
             Msg::LibraryEdited {
@@ -1812,6 +1843,7 @@ mod tests {
         let replica = ReplicaState {
             document: doc(),
             saved_queues: vec![],
+            saved_queue_deletions: Default::default(),
             settings: vec![],
             stash: vec![],
             devices: vec![],
@@ -1895,12 +1927,18 @@ mod tests {
     fn saved_queue_merge_is_lww_and_commutative_in_result() {
         let ours = vec![sq("a", 10.0, false), sq("b", 5.0, true)];
         let theirs = vec![sq("a", 20.0, true), sq("c", 1.0, false)];
-        let (m1, changed) = merge_saved_queues(&ours, &theirs);
+        let merge = |a: &[SavedQueue], b: &[SavedQueue]| {
+            let none = SavedQueueDeletions::default();
+            let (m, _, changed) =
+                merge_saved_sets(SavedSet::new(a, &none), SavedSet::new(b, &none), 0.0);
+            (m, changed)
+        };
+        let (m1, changed) = merge(&ours, &theirs);
         assert!(changed);
         let a = m1.iter().find(|q| q.id == "a").unwrap();
         assert!(a.pinned && a.updated_at == 20.0);
         assert!(m1.iter().any(|q| q.id == "c"));
-        let (m2, _) = merge_saved_queues(&theirs, &ours);
+        let (m2, _) = merge(&theirs, &ours);
         let mut s1: Vec<_> = m1
             .iter()
             .map(|q| (q.id.clone(), q.updated_at, q.pinned))
@@ -1912,8 +1950,88 @@ mod tests {
         s1.sort_by(|x, y| x.0.cmp(&y.0));
         s2.sort_by(|x, y| x.0.cmp(&y.0));
         assert_eq!(s1, s2);
-        let (_, changed) = merge_saved_queues(&m1, &theirs);
+        let (_, changed) = merge(&m1, &theirs);
         assert!(!changed);
+    }
+
+    #[test]
+    fn a_deletion_buries_older_copies_and_spreads() {
+        use crate::session::saved;
+        let none = SavedQueueDeletions::default();
+        let deleted_a = |at: f64| {
+            let mut d = SavedQueueDeletions::default();
+            saved::bury(&mut d, &saved::identity_of(&sq("a", 0.0, false)), at);
+            d
+        };
+        let ours_d = deleted_a(50.0);
+        let now = 1_000.0;
+        // Theirs still holds "a" from before we deleted it, and "b".
+        let ours_q = vec![sq("b", 5.0, false)];
+        let theirs_q = vec![sq("a", 10.0, false), sq("b", 5.0, false)];
+        let (q, d, changed) = merge_saved_sets(
+            SavedSet::new(&ours_q, &ours_d),
+            SavedSet::new(&theirs_q, &none),
+            now,
+        );
+        assert!(!changed, "nothing new for us");
+        assert_eq!(q.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(d, ours_d);
+        // The other way round, they lose "a" and learn the deletion.
+        let (q, d, changed) = merge_saved_sets(
+            SavedSet::new(&theirs_q, &none),
+            SavedSet::new(&ours_q, &ours_d),
+            now,
+        );
+        assert!(changed);
+        assert_eq!(q.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(d, ours_d);
+        // A copy of the same context saved apart, under another id, is buried too.
+        let mut twin = sq("a", 20.0, false);
+        twin.id = "a-filed-elsewhere".into();
+        let (q, _, _) = merge_saved_sets(
+            SavedSet::new(&ours_q, &ours_d),
+            SavedSet::new(&[twin], &none),
+            now,
+        );
+        assert_eq!(q.len(), 1);
+        // A copy touched after the delete (pinned elsewhere, say) wins.
+        let (q, _, _) = merge_saved_sets(
+            SavedSet::new(&ours_q, &ours_d),
+            SavedSet::new(&[sq("a", 60.0, true)], &none),
+            now,
+        );
+        assert!(q.iter().any(|q| q.id == "a"));
+        // Expired deletions are forgotten.
+        let later = 50.0 + saved::TOMBSTONE_TTL_MS;
+        let (_, d, _) = merge_saved_sets(
+            SavedSet::new(&ours_q, &ours_d),
+            SavedSet::new(&[], &none),
+            later,
+        );
+        assert!(d.tombstones.is_empty());
+    }
+
+    #[test]
+    fn a_clear_buries_every_older_unpinned_copy_even_unseen_ones() {
+        let mut cleared = SavedQueueDeletions::default();
+        crate::session::saved::clear(&mut cleared, 100.0);
+        let none = SavedQueueDeletions::default();
+        let theirs = vec![
+            sq("never-seen", 10.0, false),
+            sq("pinned", 10.0, true),
+            sq("newer", 150.0, false),
+        ];
+        let (q, d, changed) = merge_saved_sets(
+            SavedSet::new(&[], &cleared),
+            SavedSet::new(&theirs, &none),
+            1_000.0,
+        );
+        assert!(changed);
+        assert_eq!(
+            q.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
+            ["pinned", "newer"]
+        );
+        assert_eq!(d.cleared_at, 100.0);
     }
 
     #[test]

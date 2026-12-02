@@ -63,8 +63,8 @@ use std::collections::{BTreeSet, HashSet};
 
 use crate::api::{
     AutoplayProvider, Command, ContextKind, EpochMs, Ms, PlayContextArgs, QueueContext, QueueItem,
-    QueueKey, QueueSource, QueueView, RepeatMode, SavedQueue, SessionDocument, SortOrder, TrackId,
-    TrackRef, TrackSummary,
+    QueueKey, QueueSource, QueueView, RepeatMode, SavedQueue, SavedQueueDeletions, SessionDocument,
+    SortOrder, TrackId, TrackRef, TrackSummary,
 };
 
 use super::document::{bump_revision, same_state};
@@ -255,9 +255,10 @@ pub enum QueueOp {
     TouchSavedQueue {
         id: String,
     },
-    /// LWW merge of a peer's saved-queue set into ours.
+    /// LWW merge of a peer's saved-queue set (and its deletions) into ours.
     MergeSavedQueues {
         remote: Vec<SavedQueue>,
+        deletions: SavedQueueDeletions,
     },
 }
 
@@ -890,7 +891,9 @@ pub fn reduce(
             },
         );
     }
-    if next.saved_queues != doc.saved_queues {
+    if next.saved_queues != doc.saved_queues
+        || next.saved_queue_deletions != doc.saved_queue_deletions
+    {
         effects.push(Effect::SavedQueuesChanged);
     }
     if !same_state(doc, &next) {
@@ -1104,7 +1107,16 @@ impl Reducer<'_, '_> {
                 Ok(())
             }
             QueueOp::ClearSavedQueues => {
+                // Stamped no earlier than what it removes, so a copy stamped ahead (a device
+                // whose clock ran ahead) is buried too.
+                let at = self
+                    .doc
+                    .saved_queues
+                    .iter()
+                    .filter(|q| !q.pinned)
+                    .fold(self.ctx.now, |at, q| at.max(q.updated_at));
                 self.doc.saved_queues.retain(|q| q.pinned);
+                saved::clear(&mut self.doc.saved_queue_deletions, at);
                 Ok(())
             }
             QueueOp::PinSavedQueue { id, pinned } => {
@@ -1120,11 +1132,25 @@ impl Reducer<'_, '_> {
                 Ok(())
             }
             QueueOp::DeleteSavedQueue { id } => {
-                let before = self.doc.saved_queues.len();
-                self.doc.saved_queues.retain(|q| q.id != id);
-                if self.doc.saved_queues.len() == before {
-                    return Err(ReduceError::UnknownSavedQueue(id));
-                }
+                let identity = self
+                    .doc
+                    .saved_queues
+                    .iter()
+                    .find(|q| q.id == id)
+                    .map(saved::identity_of)
+                    .ok_or(ReduceError::UnknownSavedQueue(id))?;
+                // Stamped no earlier than what it removes (see `ClearSavedQueues`).
+                let mut at = self.ctx.now;
+                self.doc.saved_queues.retain(|q| {
+                    let gone = saved::identity_of(q) == identity;
+                    if gone {
+                        at = at.max(q.updated_at);
+                    }
+                    !gone
+                });
+                let deletions = &mut self.doc.saved_queue_deletions;
+                saved::bury(deletions, &identity, at);
+                saved::prune_deletions(deletions, self.ctx.now);
                 Ok(())
             }
             QueueOp::RenameQueue { id, label } => self.rename(id, label),
@@ -1140,8 +1166,13 @@ impl Reducer<'_, '_> {
                 saved::enforce(&mut self.doc.saved_queues, &saved_policy(), self.ctx.now);
                 Ok(())
             }
-            QueueOp::MergeSavedQueues { remote } => {
+            QueueOp::MergeSavedQueues { remote, deletions } => {
+                let mut merged =
+                    saved::merge_deletions(&self.doc.saved_queue_deletions, &deletions);
+                saved::prune_deletions(&mut merged, self.ctx.now);
                 self.doc.saved_queues = saved::merge_saved_queues(&self.doc.saved_queues, &remote);
+                saved::apply_deletions(&mut self.doc.saved_queues, &merged);
+                self.doc.saved_queue_deletions = merged;
                 saved::enforce(&mut self.doc.saved_queues, &saved_policy(), self.ctx.now);
                 Ok(())
             }

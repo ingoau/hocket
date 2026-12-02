@@ -126,12 +126,16 @@ impl Actor {
         engine.restore_known_scrobbled(known_scrobbled);
         engine.continue_connect_ids(self.connect_ids_used);
         self.last_saved_queues = doc.saved_queues.clone();
+        self.last_saved_deletions = doc.saved_queue_deletions.clone();
         self.last_doc = Some(doc.clone());
         self.engine = Some(engine);
         self.scope = Some(scope.clone());
         // Saved queues and synced settings ride the engine's LWW sets.
-        if !doc.saved_queues.is_empty() {
-            self.engine_input(Input::SavedQueuesChanged(doc.saved_queues.clone()));
+        if !doc.saved_queues.is_empty() || doc.saved_queue_deletions != Default::default() {
+            self.engine_input(Input::SavedQueuesChanged {
+                queues: doc.saved_queues.clone(),
+                deletions: doc.saved_queue_deletions.clone(),
+            });
         }
         // Defaults standing in for an unreadable settings document are never
         // broadcast: they would win last-write-wins on every other device.
@@ -542,7 +546,10 @@ impl Actor {
                     sq.updated_at = self.session_now();
                     sq.label = format!("{} (from {})", sq.label, self.cfg.device_name);
                     sq.cover_art = self.context_cover(&sq.context);
-                    self.local_op(SessionOp::MergeSavedQueues { remote: vec![sq] });
+                    self.local_op(SessionOp::MergeSavedQueues {
+                        remote: vec![sq],
+                        deletions: Default::default(),
+                    });
                 }
             }
             Output::PreBuffer {
@@ -580,13 +587,16 @@ impl Actor {
                 started_at,
                 allowed,
             } => self.on_scrobble_verdict(track_id, started_at, allowed),
-            Output::SavedQueuesMerged(list) => {
-                let ours = self
+            Output::SavedQueuesMerged { queues, deletions } => {
+                let (ours, buried) = self
                     .doc()
-                    .map(|d| d.saved_queues.clone())
+                    .map(|d| (d.saved_queues.clone(), d.saved_queue_deletions.clone()))
                     .unwrap_or_default();
-                if !same_saved_set(&ours, &list) {
-                    self.local_op(SessionOp::MergeSavedQueues { remote: list });
+                if !same_saved_set(&ours, &queues) || buried != deletions {
+                    self.local_op(SessionOp::MergeSavedQueues {
+                        remote: queues,
+                        deletions,
+                    });
                 }
             }
             Output::SettingsMerged(list) => self.on_settings_merged(list),
@@ -814,19 +824,30 @@ impl Actor {
             self.prefetch_autoplay(&document);
         }
         // Saved queues ride the engine's LWW set too.
-        let saved_changed = !same_saved_set(&document.saved_queues, &self.last_saved_queues);
-        if saved_changed {
+        let queues_changed = !same_saved_set(&document.saved_queues, &self.last_saved_queues);
+        let deletions_changed = document.saved_queue_deletions != self.last_saved_deletions;
+        if queues_changed {
             self.last_saved_queues = document.saved_queues.clone();
             self.emit(Event::SavedQueuesChanged {
                 queues: self.visible_of(&document.saved_queues),
             });
-            let engine_has = self
+        }
+        if deletions_changed {
+            self.last_saved_deletions = document.saved_queue_deletions.clone();
+        }
+        if queues_changed || deletions_changed {
+            let (engine_queues, engine_deletions) = self
                 .engine
                 .as_ref()
-                .map(|e| e.saved_queues().to_vec())
+                .map(|e| (e.saved_queues().to_vec(), e.saved_queue_deletions().clone()))
                 .unwrap_or_default();
-            if !same_saved_set(&engine_has, &document.saved_queues) {
-                self.queue_input(Input::SavedQueuesChanged(document.saved_queues.clone()));
+            if !same_saved_set(&engine_queues, &document.saved_queues)
+                || engine_deletions != document.saved_queue_deletions
+            {
+                self.queue_input(Input::SavedQueuesChanged {
+                    queues: document.saved_queues.clone(),
+                    deletions: document.saved_queue_deletions.clone(),
+                });
             }
         }
         self.mark_doc_dirty();
@@ -860,7 +881,7 @@ impl Actor {
             }
             self.emit_media_session();
         }
-        if saved_changed || album_moved {
+        if queues_changed || album_moved {
             self.emit_album_resumes();
         }
         if let Some(tracks) = resolve_tracks {
@@ -1300,7 +1321,7 @@ impl Actor {
     fn perform_undo_action(&mut self, result: crate::undo::UndoResult, redo: bool) {
         let label = result.label.clone();
         match result.action {
-            UndoAction::RestoreDocument(doc) => {
+            UndoAction::RestoreDocument(doc, own_deletions) => {
                 let mut doc = *doc;
                 // An undo's snapshot holds the outgoing track's position
                 // (`undoable_op`). It travels on the op too, so the device that
@@ -1317,6 +1338,7 @@ impl Actor {
                 }
                 if let Some(live) = self.doc() {
                     doc.transport = live.transport.clone();
+                    restore_saved_set(&mut doc, live, &own_deletions, redo, self.session_now());
                 }
                 self.playback.want_playing = self.playback.playing;
                 self.local_op(SessionOp::Replace {
@@ -1982,6 +2004,105 @@ impl Actor {
 mod tests {
     use super::*;
 
+    fn saved_doc(queues: &[(&str, f64)], deletions: SavedQueueDeletions) -> SessionDocument {
+        let mut doc = crate::session::new_document("scope", "s".into(), 0.0);
+        doc.saved_queues = queues
+            .iter()
+            .map(|(album, at)| SavedQueue {
+                id: format!("sq-{album}"),
+                context: QueueContext {
+                    source: "srv".into(),
+                    kind: ContextKind::Album {
+                        id: (*album).into(),
+                    },
+                    label: (*album).into(),
+                    sort: SortOrder::Default,
+                    tracks: vec![],
+                },
+                label: (*album).into(),
+                history: vec![],
+                current: None,
+                upcoming: vec![],
+                shuffle: false,
+                repeat: RepeatMode::Off,
+                position_ms: 0,
+                pinned: false,
+                created_at: *at,
+                last_interacted_at: *at,
+                updated_at: *at,
+                track_count: 1,
+                cover_art: None,
+            })
+            .collect();
+        doc.saved_queue_deletions = deletions;
+        doc
+    }
+
+    fn deleted(album: &str, at: f64) -> SavedQueueDeletions {
+        let mut d = SavedQueueDeletions::default();
+        let q = &saved_doc(&[(album, 0.0)], Default::default()).saved_queues[0];
+        saved::bury(&mut d, &saved::identity_of(q), at);
+        d
+    }
+
+    fn albums(doc: &SessionDocument) -> Vec<String> {
+        doc.saved_queues.iter().map(|q| q.label.clone()).collect()
+    }
+
+    #[test]
+    fn undoing_something_else_keeps_a_delete_made_elsewhere_since() {
+        // The snapshot (before an unrelated edit) has x; another device deleted it since.
+        let mut snapshot = saved_doc(&[("x", 10.0), ("y", 10.0)], Default::default());
+        let live = saved_doc(&[("y", 10.0)], deleted("x", 20.0));
+        restore_saved_set(&mut snapshot, &live, &Default::default(), false, 30.0);
+        assert_eq!(albums(&snapshot), ["y"]);
+        assert_eq!(snapshot.saved_queue_deletions, live.saved_queue_deletions);
+    }
+
+    #[test]
+    fn undoing_a_delete_brings_the_queue_back_newer_than_the_delete() {
+        let own = deleted("x", 20.0);
+        let mut snapshot = saved_doc(&[("x", 10.0), ("y", 10.0)], Default::default());
+        let live = saved_doc(&[("y", 10.0)], own.clone());
+        restore_saved_set(&mut snapshot, &live, &own, false, 30.0);
+        assert_eq!(albums(&snapshot), ["x", "y"]);
+        let x = &snapshot.saved_queues[0];
+        assert_eq!(x.updated_at, 30.0);
+        assert!(!saved::is_buried(x, &snapshot.saved_queue_deletions));
+        assert_eq!(snapshot.saved_queues[1].updated_at, 10.0, "y untouched");
+    }
+
+    #[test]
+    fn redoing_a_delete_buries_the_restored_queue_again() {
+        let own = deleted("x", 20.0);
+        // The undo stamped x at 30; the redo snapshot (after the delete) lacks it.
+        let live = saved_doc(&[("x", 30.0), ("y", 10.0)], own.clone());
+        let mut snapshot = saved_doc(&[("y", 10.0)], own.clone());
+        restore_saved_set(&mut snapshot, &live, &own, true, 40.0);
+        assert!(saved::is_buried(
+            &live.saved_queues[0],
+            &snapshot.saved_queue_deletions
+        ));
+        assert_eq!(albums(&snapshot), ["y"]);
+    }
+
+    #[test]
+    fn undoing_and_redoing_a_clear() {
+        let mut own = SavedQueueDeletions::default();
+        saved::clear(&mut own, 20.0);
+        let mut snapshot = saved_doc(&[("x", 10.0), ("y", 10.0)], Default::default());
+        let live = saved_doc(&[], own.clone());
+        restore_saved_set(&mut snapshot, &live, &own, false, 30.0);
+        assert_eq!(albums(&snapshot), ["x", "y"]);
+        let undone = snapshot.clone();
+        let mut redo = saved_doc(&[], own.clone());
+        restore_saved_set(&mut redo, &undone, &own, true, 40.0);
+        assert!(undone
+            .saved_queues
+            .iter()
+            .all(|q| saved::is_buried(q, &redo.saved_queue_deletions)));
+    }
+
     #[test]
     fn a_cached_summary_keeps_every_artist() {
         // Autoplay caches picks the mirror doesn't have yet from their summaries: the queue then
@@ -2007,4 +2128,37 @@ mod tests {
         assert_eq!(track.artists, summary.artists);
         assert_eq!(track.artist.as_deref(), Some("Marlowe Reed feat. Juno"));
     }
+}
+
+/// An undo (or redo) puts back the snapshot's saved queues, and the deletions must agree, or the
+/// next sync takes it back. Only the deletions the command itself made (`own`) are taken back
+/// or made again; ones other devices made since stand.
+/// - Undo: the snapshot's queues the command deleted are stamped now, so they beat its deletion
+///   everywhere.
+/// - Redo: the command's deletions are made again, now (an undo stamped their queues later).
+fn restore_saved_set(
+    doc: &mut SessionDocument,
+    live: &SessionDocument,
+    own: &SavedQueueDeletions,
+    redo: bool,
+    now: EpochMs,
+) {
+    let mut deletions =
+        saved::merge_deletions(&live.saved_queue_deletions, &doc.saved_queue_deletions);
+    if redo {
+        for t in &own.tombstones {
+            saved::bury(&mut deletions, &t.identity, now);
+        }
+        if own.cleared_at > 0.0 {
+            saved::clear(&mut deletions, now);
+        }
+    } else {
+        for q in doc.saved_queues.iter_mut() {
+            if saved::is_buried(q, own) {
+                q.updated_at = now;
+            }
+        }
+    }
+    saved::apply_deletions(&mut doc.saved_queues, &deletions);
+    doc.saved_queue_deletions = deletions;
 }

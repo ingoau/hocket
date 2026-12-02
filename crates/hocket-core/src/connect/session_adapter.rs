@@ -164,8 +164,9 @@ pub fn to_queue_op(op: &SessionOp) -> Option<QueueOp> {
             label: label.clone(),
         },
         SessionOp::TouchSavedQueue { id } => QueueOp::TouchSavedQueue { id: id.clone() },
-        SessionOp::MergeSavedQueues { remote } => QueueOp::MergeSavedQueues {
+        SessionOp::MergeSavedQueues { remote, deletions } => QueueOp::MergeSavedQueues {
             remote: remote.clone(),
+            deletions: deletions.clone(),
         },
         SessionOp::Replace { .. } => return None,
     })
@@ -397,7 +398,10 @@ mod tests {
                 label: "l".into(),
             },
             SessionOp::TouchSavedQueue { id: "i".into() },
-            SessionOp::MergeSavedQueues { remote: vec![] },
+            SessionOp::MergeSavedQueues {
+                remote: vec![],
+                deletions: Default::default(),
+            },
         ];
         for op in ops {
             assert!(to_queue_op(&op).is_some(), "{op:?}");

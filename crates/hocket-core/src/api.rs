@@ -937,6 +937,34 @@ pub struct SavedQueue {
     pub cover_art: Option<String>,
 }
 
+/// What was deleted from the saved queues, so last-write-wins sync can't resurrect it: every
+/// copy a device or room still holds is buried if its `updatedAt` is no later than the deletion.
+/// A newer copy (pinned, renamed or played again elsewhere since) wins. See
+/// `crate::session::saved::apply_deletions`.
+#[typeshare]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedQueueDeletions {
+    /// "Clear recent queues": every unpinned saved queue no newer than this is gone, including
+    /// ones this device never held. 0 when never cleared.
+    #[serde(default)]
+    pub cleared_at: EpochMs,
+    /// Single deletions, sorted by `identity`.
+    #[serde(default)]
+    pub tombstones: Vec<SavedQueueTombstone>,
+}
+
+/// A deleted saved queue, kept for `crate::session::saved::TOMBSTONE_TTL_MS`. Keyed on the
+/// context identity rather than the entry id: copies of one context saved apart (on devices
+/// that were offline, or filed as a diverged state) carry different ids.
+#[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedQueueTombstone {
+    pub identity: String,
+    pub deleted_at: EpochMs,
+}
+
 /// Where an album was left off, as the album page shows it: read from the album's saved queue
 /// (or the playing queue while the album plays). See `crate::album_resume`. Absent when the album
 /// has no shown saved queue or it is finished.
@@ -1033,6 +1061,10 @@ pub struct SessionDocument {
     pub autoplay: bool,
     pub transport: TransportState,
     pub saved_queues: Vec<SavedQueue>,
+    /// Saved queues deleted or cleared, so syncing with a device or room that still holds one
+    /// can't bring it back.
+    #[serde(default)]
+    pub saved_queue_deletions: SavedQueueDeletions,
     /// Unknown fields from newer schema versions, preserved verbatim as JSON.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub extra: HashMap<String, String>,

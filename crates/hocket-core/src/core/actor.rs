@@ -242,6 +242,7 @@ pub(crate) struct Actor {
     pub pending_effects: Option<Vec<crate::session::Effect>>,
     pub last_doc: Option<SessionDocument>,
     pub last_saved_queues: Vec<SavedQueue>,
+    pub last_saved_deletions: SavedQueueDeletions,
     /// The signed-in account's song stash, tombstones included (`crate::stash`).
     pub stash: Vec<crate::api::StashEntry>,
     /// The last `TransportChanged`, `MediaSession` and `DevicesChanged`
@@ -597,6 +598,7 @@ impl Actor {
             pending_effects: None,
             last_doc: None,
             last_saved_queues: vec![],
+            last_saved_deletions: Default::default(),
             stash: vec![],
             emitted_transport: None,
             emitted_media_session: None,
