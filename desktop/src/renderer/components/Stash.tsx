@@ -13,11 +13,11 @@ import { bridge } from "../core/bridge";
 import { executeAction } from "../store/actions";
 import { usePresence } from "../lib/presence";
 import { showToast } from "../lib/ui-toast";
-import { copyNavidromeShare } from "../lib/share";
+import { copyShareLinks } from "../lib/share";
 import { fmtTime } from "../lib/format";
 import { Artwork } from "./Artwork";
 import { Icon } from "./Icon";
-import { openContextMenu } from "./ContextMenu";
+import { openContextMenu, openItemsMenuFromButton } from "./ContextMenu";
 import { refOf } from "../lib/track-ref";
 import { usePrefersReducedMotion } from "../lib/media";
 import { useSurfaceTuning } from "../lib/gesture-prefs";
@@ -241,7 +241,10 @@ function StashPopover({ items, exitProps, motion, close }: { items: StashItem[];
         <button type="button" className="btn icon" aria-label={t("action.addToPlaylist")} title={t("action.addToPlaylist")} aria-haspopup="menu" onClick={(e) => void executeAction("addToPlaylist", target, { anchor: e.currentTarget })} data-testid="stash-add-to-playlist"><Icon name="playlistAdd" size={18} /></button>
         <button type="button" className="btn icon" aria-label={t("stash.newPlaylist")} title={t("stash.newPlaylist")} onClick={() => void executeAction("ui.newPlaylist", target)} data-testid="stash-new-playlist"><Icon name="plus" size={18} /></button>
         <button type="button" className="btn icon" aria-label={t("action.download")} title={t("action.download")} onClick={() => void executeAction("download", target)}><Icon name="download" size={18} /></button>
-        <button type="button" className="btn icon" aria-label={t("stash.share")} title={t("stash.share")} onClick={() => void copyNavidromeShare(target, { wholeAlbums: true })} data-testid="stash-share"><Icon name="share" size={18} /></button>
+        <button type="button" className="btn icon" aria-label={t("stash.share")} title={t("stash.share")} aria-haspopup="menu" onClick={(e) => openItemsMenuFromButton(e, [
+          { id: "stash-share-navidrome", label: t("menu.shareNavidrome"), icon: "share", enabled: true, run: () => void copyShareLinks(target, "navidrome", { wholeAlbums: true }) },
+          { id: "stash-share-squigly", label: t("menu.shareSongLink"), icon: "song", enabled: true, run: () => void copyShareLinks(target, "squigly", { wholeAlbums: true }) },
+        ])} data-testid="stash-share"><Icon name="share" size={18} /></button>
       </div>
       <ul ref={listRef} className="plain-list stash-list" aria-label={t("stash.title")} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrag((d) => (d ? { ...d, over: dragFrom } : d)); }}>
         {items.map((item, i) => {

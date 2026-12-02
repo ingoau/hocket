@@ -1828,7 +1828,7 @@ impl LyricsHttp for FakeDeezer {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn song_link_finds_the_song_on_deezer_by_isrc_then_by_search() {
+async fn squigly_links_find_the_song_on_deezer_by_isrc_then_by_search() {
     let server = seeded_server(4, 180.0);
     server.state.lock().songs.get_mut("t0").unwrap().isrc = vec!["GBAYE9200070".into()];
     let asked = Arc::new(parking_lot::Mutex::new(Vec::new()));
@@ -1847,40 +1847,60 @@ async fn song_link_finds_the_song_on_deezer_by_isrc_then_by_search() {
         asked: asked.clone(),
     });
     let t = synced_with_http("songlink", server, http).await;
-    let link = |track: Option<&str>, album: Option<&str>| {
-        let q = Query::SongLink {
-            track_id: track.map(Into::into),
-            album_id: album.map(Into::into),
-        };
+    let link = |target: ActionTarget| {
         let t = &t;
         async move {
-            match t.query(q).await {
-                QueryResult::SongLink(url) => url,
+            match t
+                .query(Query::ShareLinks {
+                    target,
+                    whole_albums: false,
+                    service: ShareService::Squigly,
+                })
+                .await
+            {
+                QueryResult::ShareLinks(links) => {
+                    assert_eq!(links.len(), 1);
+                    links[0].url.clone()
+                }
                 other => panic!("unexpected {other:?}"),
             }
         }
+    };
+    let song = |id: &str| ActionTarget::Tracks {
+        tracks: vec![TrackRef::new("srv", id)],
     };
 
     // The mirror keeps no ISRC: the core asks the server for the song, then Deezer by ISRC.
     let before = t.server.calls_to("getSong");
     assert_eq!(
-        link(Some("t0"), None).await.as_deref(),
+        link(song("t0")).await.as_deref(),
         Some("https://squigly.link/?link=https%3A%2F%2Fwww.deezer.com%2Ftrack%2F111")
     );
     assert_eq!(t.server.calls_to("getSong"), before + 1);
     // No ISRC: search, and keep the result with this artist and title.
     assert_eq!(
-        link(Some("t1"), None).await.as_deref(),
+        link(song("t1")).await.as_deref(),
         Some("https://squigly.link/?link=https%3A%2F%2Fwww.deezer.com%2Ftrack%2F222")
     );
     // Track 2 is not in the search answer.
-    assert_eq!(link(Some("t2"), None).await, None);
+    assert_eq!(link(song("t2")).await, None);
     assert_eq!(
-        link(None, Some("al0")).await.as_deref(),
+        link(ActionTarget::Albums {
+            ids: vec!["al0".into()]
+        })
+        .await
+        .as_deref(),
         Some("https://squigly.link/?link=https%3A%2F%2Fwww.deezer.com%2Falbum%2F333")
     );
-    assert_eq!(link(Some("nope"), None).await, None);
-    assert_eq!(link(None, None).await, None);
+    assert_eq!(link(song("nope")).await, None);
+    // Squigly has no artist pages.
+    assert_eq!(
+        link(ActionTarget::Artists {
+            ids: vec!["ar0".into()]
+        })
+        .await,
+        None
+    );
     assert!(asked
         .lock()
         .iter()
@@ -2397,6 +2417,7 @@ async fn share_links_make_one_link_per_item_and_a_whole_album_one_link() {
                 .query(Query::ShareLinks {
                     target,
                     whole_albums,
+                    service: ShareService::Navidrome,
                 })
                 .await
             {
@@ -2492,4 +2513,74 @@ async fn share_links_make_one_link_per_item_and_a_whole_album_one_link() {
 
     // Nothing to share: no links.
     assert!(links(ActionTarget::None, true).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn share_links_make_squigly_links_per_song_and_whole_album() {
+    let server = seeded_server(8, 180.0);
+    let asked = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let http = Arc::new(FakeDeezer {
+        answers: vec![
+            (
+                "/search?".into(),
+                r#"{"data":[{"id":245,"title":"Track 4","duration":180,"artist":{"name":"Artist ar0"}}]}"#.into(),
+            ),
+            (
+                "/search/album?".into(),
+                r#"{"data":[{"id":333,"title":"Album al0","artist":{"name":"Artist ar0"}}]}"#.into(),
+            ),
+        ],
+        asked: asked.clone(),
+    });
+    let t = synced_with_http("sharesquigly", server, http).await;
+    let tracks = ActionTarget::Tracks {
+        tracks: ["t4", "t0", "t1", "t2", "t3", "t5"]
+            .iter()
+            .map(|id| TrackRef::new("srv", *id))
+            .collect(),
+    };
+    let before = t.server.calls_to("createShare");
+    let got = match t
+        .query(Query::ShareLinks {
+            target: tracks,
+            whole_albums: true,
+            service: ShareService::Squigly,
+        })
+        .await
+    {
+        QueryResult::ShareLinks(links) => links,
+        other => panic!("unexpected {other:?}"),
+    };
+    let shape: Vec<_> = got
+        .iter()
+        .map(|l| (l.kind, l.id.as_str(), l.label.as_str(), l.url.as_deref()))
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            (
+                ShareKind::Song,
+                "t4",
+                "Track 4 – Artist ar0",
+                Some("https://squigly.link/?link=https%3A%2F%2Fwww.deezer.com%2Ftrack%2F245")
+            ),
+            (
+                ShareKind::Album,
+                "al0",
+                "Album al0 – Artist ar0",
+                Some("https://squigly.link/?link=https%3A%2F%2Fwww.deezer.com%2Falbum%2F333")
+            ),
+            // Deezer's search has no Track 5: no link, still listed.
+            (ShareKind::Song, "t5", "Track 5 – Artist ar0", None),
+        ]
+    );
+    assert_eq!(
+        t.server.calls_to("createShare"),
+        before,
+        "no Navidrome shares"
+    );
+    assert!(asked
+        .lock()
+        .iter()
+        .all(|u| u.starts_with("https://api.deezer.com/")));
 }

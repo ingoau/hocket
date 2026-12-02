@@ -1840,14 +1840,20 @@ class FakeCore(
     }
 
     /** As the core's ShareLinks: one link per item, songs making up a whole album (two or more) as the album. */
-    private fun shareLinks(target: ActionTarget, wholeAlbums: Boolean): List<ShareLink> {
-        fun url(id: String) = "https://navidrome.example/share/$id"
+    private fun shareLinks(target: ActionTarget, wholeAlbums: Boolean, service: ShareService): List<ShareLink> {
+        // Squigly pages are for songs and albums only.
+        fun url(kind: ShareKind, id: String): String? = when {
+            service == ShareService.Navidrome -> "https://navidrome.example/share/$id"
+            kind == ShareKind.Song -> "https://squigly.link/?link=https%3A%2F%2Fwww.deezer.com%2Ftrack%2F$id"
+            kind == ShareKind.Album -> "https://squigly.link/?link=https%3A%2F%2Fwww.deezer.com%2Falbum%2F$id"
+            else -> null
+        }
         fun titled(title: String, artist: String?) = if (artist.isNullOrBlank()) title else "$title – $artist"
-        fun album(id: String) = ShareLink(ShareKind.Album, id, library.album(id)?.let { titled(it.name, it.artist) }.orEmpty(), url(id))
+        fun album(id: String) = ShareLink(ShareKind.Album, id, library.album(id)?.let { titled(it.name, it.artist) }.orEmpty(), url(ShareKind.Album, id))
         val items: List<ShareLink> = when (target) {
             is ActionTarget.Albums -> target.data.ids.map(::album)
-            is ActionTarget.Artists -> target.data.ids.map { ShareLink(ShareKind.Artist, it, library.artist(it)?.name.orEmpty(), url(it)) }
-            is ActionTarget.Playlists -> target.data.ids.map { ShareLink(ShareKind.Playlist, it, library.playlist(it)?.name.orEmpty(), url(it)) }
+            is ActionTarget.Artists -> target.data.ids.map { ShareLink(ShareKind.Artist, it, library.artist(it)?.name.orEmpty(), url(ShareKind.Artist, it)) }
+            is ActionTarget.Playlists -> target.data.ids.map { ShareLink(ShareKind.Playlist, it, library.playlist(it)?.name.orEmpty(), url(ShareKind.Playlist, it)) }
             is ActionTarget.Tracks, is ActionTarget.QueueItems -> {
                 val ids = if (target is ActionTarget.Tracks) target.data.tracks.map { it.id }
                     else (target as ActionTarget.QueueItems).data.keys.mapNotNull { k -> list.firstOrNull { it.key == k }?.trackId }
@@ -1859,7 +1865,7 @@ class FakeCore(
                 ids.map { id ->
                     val track = library.track(id)
                     if (track != null && whole(track.albumId)) album(track.albumId!!)
-                    else ShareLink(ShareKind.Song, id, track?.let { titled(it.title, it.artist) }.orEmpty(), url(id))
+                    else ShareLink(ShareKind.Song, id, track?.let { titled(it.title, it.artist) }.orEmpty(), url(ShareKind.Song, id))
                 }
             }
             is ActionTarget.SavedQueue, ActionTarget.None -> emptyList()
@@ -2129,12 +2135,8 @@ class FakeCore(
         Query.ReportUpload -> QueryResult.ReportUpload(reportUpload)
         is Query.ConfigDocument -> QueryResult.Text(configDocument(q.data.include_secrets))
         Query.SetupSettings -> QueryResult.Text(setupSettings())
-        is Query.ShareLinks -> QueryResult.ShareLinks(shareLinks(q.data.target, q.data.whole_albums))
+        is Query.ShareLinks -> QueryResult.ShareLinks(shareLinks(q.data.target, q.data.whole_albums, q.data.service))
         is Query.ExportAudio -> QueryResult.AudioFile(null)
-        is Query.SongLink -> QueryResult.SongLink(
-            q.data.track_id?.takeIf { it.isNotEmpty() }?.let { "https://squigly.link/?link=https%3A%2F%2Fwww.deezer.com%2Ftrack%2F$it" }
-                ?: q.data.album_id?.takeIf { it.isNotEmpty() }?.let { "https://squigly.link/?link=https%3A%2F%2Fwww.deezer.com%2Falbum%2F$it" },
-        )
     }
 
     /** As the native core: every playlist, in name order, with the indices holding any of [trackIds]. */
