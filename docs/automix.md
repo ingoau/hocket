@@ -32,6 +32,7 @@ src/automix/
   order.rs      mixability score and pick for AutoMix's order (pure)
   render.rs     pure DSP: render_tail(..), IncomingShaper, fade curves, shelving EQ automation
   stretch.rs    time-stretch wrapper used by render_tail
+  signalsmith/  feature "signalsmith-stretch": vendored Signalsmith Stretch C++ headers + shim (see NOTICE)
   loudness.rs   loudness envelope + silence edges from PCM (pure, no decoding)
   analysis/     feature "automix-analysis": decode + Beat This! + loudness -> AnalysisRecord
     mod.rs      Analyser (analyse_file / analyse_pcm), streaming accumulator
@@ -45,8 +46,10 @@ src/automix/
   store.rs      local SQLite table of records (core db migrations)
 ```
 
-- Everything outside `analysis/` is pure Rust over PCM buffers and plain data,
-  compiles on every target (Android included) and has no I/O.
+- Everything outside `analysis/` and `signalsmith/` is pure Rust over PCM
+  buffers and plain data, compiles on every target (Android included) and has
+  no I/O. (`signalsmith/` is compiled only under the `signalsmith-stretch`
+  feature, falling back to pure-Rust WSOLA when off.)
 - `analysis/` needs decoding (Symphonia) and the beat model. It sits behind a
   cargo feature `automix-analysis` (implies the feature `decode`: Symphonia
   and `audio::decoder`, no cpal/ALSA; `native-audio` implies `decode` too),
@@ -419,13 +422,19 @@ The planner is deterministic: same inputs → same plan on every device.
 - Mixing is a sum followed by the existing limiter.
 - Filter coefficients move every 32 frames of the absolute timeline and gains
   are per frame, so `IncomingShaper` output doesn't depend on block size.
-- Time-stretch (`stretch.rs`) is a pure-Rust WSOLA (40 ms Hann windows, 50 %
-  overlap, ±8 ms similarity search). `signalsmith-stretch` was tried and
-  rejected: its wrapper runs `bindgen` at build time, which needs libclang on
-  every build host (absent on the dev host; would be needed in CI and the
-  Android cross build) and links a C++ STL into the Android cdylib. For
-  ±8 % over a few bars WSOLA is good enough; revisit if the mixlab says
-  otherwise.
+- Time-stretch (`stretch.rs`) uses vendored Signalsmith Stretch (MIT, C++14
+  headers in `automix/signalsmith/`, compiled via `cc` behind a tiny
+  `extern "C"` shim with no `bindgen`/libclang; static `libc++` on Android)
+  under the `signalsmith-stretch` feature (enabled by desktop, Android and
+  mixlab). The start of the tail keeps a 10 ms dry prefix followed by a 20 ms
+  raised-cosine blend into the stretched signal so Android's crossfade-free
+  seam stays bit-exact. When the feature is off (plain `hocket-core` tests,
+  fuzzers, coordinator), it falls back to a pure-Rust WSOLA (60 ms Hann
+  windows, ±10 ms search with a 4 ms jump guard to avoid edge-riding comb
+  filtering). The crates.io `signalsmith-stretch` wrapper was previously
+  rejected because it runs `bindgen` at build time; vendoring the three MIT
+  headers with a hand-written shim removes that dependency while fixing
+  WSOLA's comb-filter/flanger sweep over long tempo ramps.
 - Rates: the tail is rendered at the output rate the backend will mix at
   (desktop: device rate after resampling; Android: B's sample rate).
 
