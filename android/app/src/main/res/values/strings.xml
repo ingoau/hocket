@@ -411,8 +411,6 @@
     <string name="settings_group_devices_and_controls">Devices and controls</string>
     <string name="settings_group_app">App</string>
     <string name="settings_account_on">%1$s on %2$s</string>
-    <string name="settings_account_stats">Listening stats</string>
-    <string name="settings_account_devices">Devices</string>
     <string name="handoff_settings">Connect &amp; devices</string>
     <string name="handoff_other_devices">Connect</string>
     <!-- The Connect sheet's group of Chromecasts (Google Cast receivers) this device can play through. -->
@@ -532,7 +530,6 @@
     <!-- Jobs / problems -->
     <string name="jobs_indicator_a11y">Activity: %1$d running</string>
     <string name="jobs_indicator_problems_a11y">Activity: finished with problems</string>
-    <string name="jobs_running">Running</string>
     <string name="jobs_done">Done</string>
     <string name="jobs_progress">%1$d of %2$d</string>
     <string name="jobs_failed">%1$d failed</string>
@@ -1202,16 +1199,21 @@
     <string name="bottom_bar_remove">Remove %1$s</string>
     <string name="bottom_bar_full">The bar holds at most 5 items. Remove one before adding another.</string>
     <string name="bottom_bar_minimum">The bar needs at least 2 items.</string>
-    <string name="bottom_bar_edit">Customise bottom bar</string>
     <string name="bottom_bar_position">%1$d of %2$d</string>
     <string name="account_button">Account and settings</string>
     <string name="account_settings">Settings</string>
     <string name="account_stats">Listening stats</string>
     <string name="account_devices">Devices</string>
-    <string name="account_more_places">More places</string>
-    <string name="account_signed_in">%1$s on %2$s</string>
+    <string name="account_open_account">Open account settings</string>
     <string name="account_server_unreachable">Can\'t reach the server</string>
     <string name="account_offline_mode_body">Only downloaded and cached music</string>
+    <string name="account_sync_title">Sync status</string>
+    <string name="account_sync_open">Open sync status</string>
+    <string name="jobs_activity_title">Activity</string>
+    <plurals name="account_sync_problems">
+        <item quantity="one">%1$d problem</item>
+        <item quantity="other">%1$d problems</item>
+    </plurals>
     <!-- Settings → Connect → Coordinator: its address and the join key from a join link (hocket://coordinator?url=…&key=…). -->
     <string name="coordinator_section">Coordinator</string>
     <string name="coordinator_url">Coordinator address</string>
@@ -1300,7 +1302,6 @@
     <!-- Home sections (home.sections) -->
     <string name="home_title">Home</string>
     <string name="home_customise">Customise Home</string>
-    <string name="home_customise_short">Customise</string>
     <string name="home_customise_sync">Choose sections and their order. Changes sync to your other devices.</string>
     <string name="home_customise_reset">Reset to default</string>
     <string name="home_section_options">Options for %1$s</string>
@@ -1506,9 +1507,6 @@
     <!-- Redesign: Play on -->
     <string name="handoff_bluetooth_short">Bluetooth</string>
     <string name="handoff_usb_short">USB</string>
-    <!-- Redesign: Settings -->
-    <string name="settings_syncing">Syncing…</string>
-    <string name="settings_last_sync_now">%1$s · Sync now</string>
     <!-- Redesign: Search -->
     <string name="search_kind_all">All</string>
     <string name="search_kind_count">%1$s %2$d</string>

@@ -89,8 +89,8 @@ import sh.calvin.reorderable.ReorderableColumn
 
 /*
  * The phone's bottom bar: which places it holds (a device-local preference), what is selected, and
- * the editor itself (Settings > Customise > Bottom bar, or the sheet the account sheet's "Customise
- * bottom bar" opens). Holding the bar does nothing special: a long press is not an editor shortcut.
+ * the editor itself (Settings > Customise > Bottom bar). Holding the bar does nothing special: a
+ * long press is not an editor shortcut.
  */
 
 /** The bar's storage for this composition; AppRoot provides one so every reader shares it. */
@@ -125,14 +125,13 @@ fun navItems(prefs: NavBarPrefs = rememberNavBarPrefs()): List<NavItem> {
 }
 
 /**
- * What the shell offers the screens inside it: switching to a place (as the bar does), the
- * account sheet and the bar editor. Null outside the main shell (setup, screens rendered alone).
+ * What the shell offers the screens inside it: switching to a place (as the bar does) and the
+ * account sheet. Null outside the main shell (setup, screens rendered alone).
  */
 class ShellNavigator(
     val items: List<NavItem>,
     val goTo: (NavItem) -> Unit,
     val openAccount: () -> Unit,
-    val openBarEditor: () -> Unit,
     /** The "Available offline" list (from the offline indicator). */
     val openAvailableOffline: () -> Unit = {},
 )

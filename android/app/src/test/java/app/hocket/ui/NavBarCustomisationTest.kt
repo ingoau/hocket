@@ -112,11 +112,13 @@ class NavBarCustomisationTest {
         await("itemMenu.bottomBar")
     }
 
-    /** The editor sheet, from the account sheet's "Customise bottom bar" (holding the bar does not open it). */
+    /** The editor page, from Settings → Customise → Bottom bar (holding the bar does not open it). */
     private fun openEditor() {
-        click("account.button")
-        click("account.editBar")
-        await("bottomBar.editor")
+        compose.openSettingsFromAccount()
+        compose.onNodeWithTag("settings.category.customise").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        click("setting.customise.bottomBar")
+        await("customise.bottomBar.editor")
     }
 
     @Test
@@ -201,10 +203,10 @@ class NavBarCustomisationTest {
         assertEquals(listOf("settings"), selected())
         click("navBar.home")
         compose.waitUntil(5_000) { !exists("settings.screen") && selected() == listOf("home") }
-        // The account sheet's Settings switches to the bar's Settings; More places leaves both out.
+        // The account sheet's Settings switches to the bar's Settings.
         click("account.button")
         await("account.sheet")
-        assertFalse(exists("account.place.settings") || exists("account.place.devices"))
+        assertFalse(exists("account.editBar"))
         click("account.settings")
         await("settings.categories")
         assertEquals(listOf("settings"), selected())
@@ -441,11 +443,11 @@ class NavBarCustomisationTest {
         click("settings.category.audio")
         await("settings.screen")
         assertEquals(listOf("library"), selected())
-        // A place from the account sheet's "More places" becomes the current stack (no bar item selected).
+        // Listening stats from the account sheet becomes the current stack (no bar item selected).
         click("navBar.home")
         click("account.button")
-        click("account.place.downloads")
-        await("downloads.availableOffline")
+        click("account.stats")
+        await("stats.period.30")
         assertEquals(emptyList<String>(), selected())
     }
 
@@ -488,9 +490,15 @@ class NavBarCustomisationTest {
         assertEquals("Account and settings", button.config[SemanticsProperties.ContentDescription].single())
         click("account.button")
         await("account.sheet")
-        // Every place not in the bar is reachable from here.
-        for (item in NavItem.PLACES.filter { it !in NavItem.DEFAULT && it != NavItem.Stats && it != NavItem.Settings && it != NavItem.Devices }) assertTrue(item.id, exists("account.place.${item.id}"))
-        assertFalse(exists("account.place.home"))
+        // Redesigned sheet: profile header, sync badge, stats, devices, offline mode, settings — no More places or bar editor.
+        assertTrue(exists("account.header"))
+        assertTrue(exists("account.sync"))
+        assertTrue(exists("account.stats"))
+        assertTrue(exists("account.devices"))
+        assertTrue(exists("account.offlineMode"))
+        assertTrue(exists("account.settings"))
+        assertFalse(exists("account.editBar"))
+        assertFalse(exists("account.place.downloads"))
         A11yChecks.assertAccessible(compose, "account sheet")
         click("account.settings")
         await("settings.categories")

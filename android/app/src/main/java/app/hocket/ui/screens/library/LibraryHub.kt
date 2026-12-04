@@ -80,11 +80,9 @@ import app.hocket.ui.components.AlbumCard
 import app.hocket.ui.components.AlbumCardSkeleton
 import app.hocket.ui.components.Artwork
 import app.hocket.ui.components.IconArt
-import app.hocket.ui.components.JobsIndicator
 import app.hocket.ui.nav.ArtworkShare
 import app.hocket.ui.nav.LocalSharedArtwork
 import app.hocket.ui.nav.rememberArtworkShareSource
-import app.hocket.ui.components.JobsSheet
 import app.hocket.ui.components.ShimmerHost
 import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.nav.AccountButton
@@ -112,7 +110,6 @@ fun LibraryScreen(nav: NavHostController) {
     val pins = rememberResolvedPins()
     var editing by rememberSaveable { mutableStateOf(false) }
     var pinMenu by remember { mutableStateOf<ResolvedPin?>(null) }
-    var jobs by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
@@ -137,7 +134,7 @@ fun LibraryScreen(nav: NavHostController) {
                     if (!pins.isNullOrEmpty()) IconButton(onClick = { editing = true }, modifier = Modifier.testTag("library.pins.edit")) {
                         Icon(HocketIcons.Filled.Edit, stringResource(R.string.library_pins_edit))
                     }
-                    JobsIndicator(onClick = { jobs = true }); AccountButton()
+                    AccountButton()
                 },
                 scrollBehavior = scroll,
             )
@@ -199,7 +196,6 @@ fun LibraryScreen(nav: NavHostController) {
     pinMenu?.let { pin ->
         PinMenuSheet(pin, pins.orEmpty().map { it.entry }, nav, serverId, onUnpinned = { entry, at -> unpinned(entry, at, pin.title) }, onDismiss = { pinMenu = null })
     }
-    if (jobs) JobsSheet { jobs = false }
     if (editing) PinEditor(pins.orEmpty(), onClose = { editing = false })
 }
 
