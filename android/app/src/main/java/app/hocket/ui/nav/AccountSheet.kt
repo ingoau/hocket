@@ -44,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -76,6 +77,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,9 +101,10 @@ import app.hocket.ui.components.SegmentedGroup
 import app.hocket.ui.components.SyncBadgeSummary
 import app.hocket.ui.components.SyncBadgeTone
 import app.hocket.ui.components.SyncStatusContent
+import app.hocket.ui.components.accountActivityStatus
 import app.hocket.ui.components.backPulled
 import app.hocket.ui.components.menuRowColor
-import app.hocket.ui.components.rememberSyncBadgeSummary
+import app.hocket.ui.components.syncBadgeSummary
 import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.screens.settings.setting
 import kotlinx.coroutines.CancellationException
@@ -135,29 +138,40 @@ fun AccountButton(modifier: Modifier = Modifier) {
     val shell = LocalShellNavigator.current ?: return
     val client = LocalCoreClient.current
     val server by client.account.collectAsStateWithLifecycle()
-    val active by client.activeJobs.collectAsStateWithLifecycle()
-    val finishedWithProblems by client.finishedWithProblems.collectAsStateWithLifecycle()
+    val jobs by client.jobs.collectAsStateWithLifecycle()
     val problems by client.problems.collectAsStateWithLifecycle()
-    val hasProblems = finishedWithProblems || problems.isNotEmpty()
+    val activity = accountActivityStatus(server, jobs, problems)
     val description = stringResource(R.string.account_button)
+    val statusDescription = when {
+        activity.runningCount > 0 -> stringResource(R.string.jobs_indicator_a11y, activity.runningCount)
+        activity.hasProblems -> stringResource(R.string.jobs_indicator_problems_a11y)
+        else -> null
+    }
+    val ringColor = LocalContentColor.current
     OfflineIndicator()
-    IconButton(onClick = shell.openAccount, modifier = modifier.semantics { contentDescription = description }.testTag("account.button")) {
+    IconButton(
+        onClick = shell.openAccount,
+        modifier = modifier.semantics {
+            contentDescription = description
+            if (statusDescription != null) stateDescription = statusDescription
+        }.testTag("account.button"),
+    ) {
         Box(contentAlignment = Alignment.Center) {
             Avatar(server, 32.dp)
-            if (active.isNotEmpty()) {
+            if (activity.runningCount > 0) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(38.dp).clearAndSetSemantics { },
                     strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = ringColor,
                     trackColor = Color.Transparent,
                 )
-            } else if (hasProblems) {
+            } else if (activity.hasProblems) {
                 Box(
                     Modifier
                         .align(Alignment.BottomEnd)
                         .size(10.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surface)
+                        .background(MaterialTheme.colorScheme.primaryContainer)
                         .padding(1.5.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.error)
@@ -239,16 +253,24 @@ fun AccountSheetContent(
         scope.launch { pages.animateTo(to) }
     }
     val settleSpec = remember { spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow) }
+    val scroll = rememberScrollState()
+    LaunchedEffect(page) { scroll.scrollTo(0) }
 
     // Same predictive-back scrub as the song context menu's sub-pages: scrubbing pulls the sheet
     // slightly in and peeks the main page; releasing finishes back, cancelling snaps back to Sync.
     PredictiveBackHandler(enabled = page != AccountPage.Main) { events ->
         val from = page
+        val midSlide = pages.currentState == AccountPage.Main
+        val startFraction = if (midSlide) pages.fraction else 1f
         try {
             events.collect { e ->
                 val p = PredictiveBackEasing.transform(e.progress)
                 backPull?.snapTo(p)
-                pages.seekTo(p * BACK_PEEK, AccountPage.Main)
+                if (midSlide) {
+                    pages.seekTo((startFraction * (1f - p * BACK_PEEK)).coerceIn(0f, 1f), from)
+                } else {
+                    pages.seekTo(p * BACK_PEEK, AccountPage.Main)
+                }
             }
             scope.launch { backPull?.animateTo(0f, settleSpec) }
             goTo(AccountPage.Main)
@@ -259,7 +281,7 @@ fun AccountSheetContent(
         }
     }
 
-    Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 20.dp).testTag("account.sheet.body")) {
+    Column(Modifier.verticalScroll(scroll).navigationBarsPadding().padding(bottom = 20.dp).testTag("account.sheet.body")) {
         pageTransition.AnimatedContent(
             transitionSpec = {
                 val forward = targetState != AccountPage.Main
@@ -315,24 +337,25 @@ private fun AccountMainPage(
         }
     }
     val scheme = MaterialTheme.colorScheme
-    val syncBadge = rememberSyncBadgeSummary(server, jobs, problems, syncProgress)
+    val syncBadge = syncBadgeSummary(server, jobs, problems, syncProgress)
 
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // Profile header lifted from Settings: cookie avatar, brand username, server host, opening Account & server.
-        val accountLabel = stringResource(R.string.settings_category_account)
+        val openAccountLabel = stringResource(R.string.account_open_account)
         Column(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
-                .clickable(onClickLabel = accountLabel, onClick = onAccount)
+                .clickable(onClickLabel = openAccountLabel, onClick = onAccount)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
                 .semantics(mergeDescendants = true) { }
                 .testTag("account.header"),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            val cookieLetterSize = with(LocalDensity.current) { (80.dp * 0.45f).toSp() }
             Box(
                 Modifier
                     .size(80.dp)
@@ -341,9 +364,11 @@ private fun AccountMainPage(
             ) {
                 Text(
                     initialOf(server),
-                    style = MaterialTheme.typography.displaySmall,
+                    fontSize = cookieLetterSize,
+                    lineHeight = cookieLetterSize,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onPrimary,
+                    maxLines = 1,
                     modifier = Modifier.clearAndSetSemantics { },
                 )
             }
@@ -480,7 +505,7 @@ private fun AccountTile(label: String, icon: ImageVector, shape: Shape, onClick:
         Column(
             Modifier.padding(horizontal = 12.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
         ) {
             Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
             Text(label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)

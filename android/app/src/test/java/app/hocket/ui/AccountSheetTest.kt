@@ -7,6 +7,8 @@ import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -16,12 +18,17 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.hocket.core.Commands
+import app.hocket.core.SettingKeys
 import app.hocket.core.api.Job
 import app.hocket.core.api.JobKind
 import app.hocket.core.api.JobState
+import app.hocket.core.api.JobWait
 import app.hocket.core.api.Problem
 import app.hocket.core.api.SyncProgress
 import app.hocket.ui.a11y.A11yChecks
+import app.hocket.ui.components.accountActivityStatus
+import app.hocket.ui.nav.AccountSheetContent
 import app.hocket.ui.nav.AppRoot
 import app.hocket.ui.nav.LocalFakeCoreBanner
 import org.junit.Assert.assertEquals
@@ -183,7 +190,7 @@ class AccountSheetTest {
     }
 
     @Test
-    fun syncBadgeReflectsLiveSyncAndFailureStates() {
+    fun syncBadgeReflectsAllSyncAndActivityStates() {
         val core = startApp()
         core.fake.stageSync(jobs = emptyList())
         core.fake.stageProblems(emptyList())
@@ -192,6 +199,7 @@ class AccountSheetTest {
         openAccountSheet()
         compose.onNodeWithText("Synced 1h ago").assertExists()
 
+        // Running tracks phase shows count.
         core.fake.stageSync(
             jobs = listOf(Job("job-sync", JobKind.LibrarySync, "Library sync", JobState.Running, 1820u, 4357u, 0u, now - 12_000.0, now - 12_000.0, true, null)),
             progress = SyncProgress("fake-server", "tracks", 1820u, 4357u, listOf("artists", "albums"), false),
@@ -199,12 +207,161 @@ class AccountSheetTest {
         compose.waitForIdle()
         compose.onNodeWithText("Syncing tracks · 1820 of 4357").assertExists()
 
+        // Running non-tracks phase omits track count.
+        core.fake.stageSync(
+            jobs = listOf(Job("job-sync", JobKind.LibrarySync, "Library sync", JobState.Running, 12u, 4357u, 0u, now - 12_000.0, now - 12_000.0, true, null)),
+            progress = SyncProgress("fake-server", "albums", 12u, 4357u, listOf("artists"), false),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("Syncing albums").assertExists()
+
+        // Paused sync.
+        core.fake.stageSync(
+            jobs = listOf(Job("job-sync", JobKind.LibrarySync, "Library sync", JobState.Paused, 12u, 4357u, 0u, now - 12_000.0, now - 12_000.0, true, null)),
+            progress = SyncProgress("fake-server", "tracks", 12u, 4357u, emptyList(), false),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("Sync paused").assertExists()
+
+        // Waiting for Wi-Fi / connection / offline mode.
+        core.fake.stageSync(
+            jobs = listOf(Job("job-sync", JobKind.LibrarySync, "Library sync", JobState.Queued, 0u, null, 0u, now - 1_000.0, now - 1_000.0, true, JobWait.Metered)),
+            progress = null,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("Waiting for Wi‑Fi").assertExists()
+
+        core.fake.stageSync(
+            jobs = listOf(Job("job-sync", JobKind.LibrarySync, "Library sync", JobState.Queued, 0u, null, 0u, now - 1_000.0, now - 1_000.0, true, JobWait.Offline)),
+            progress = null,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("Waiting for a connection").assertExists()
+
+        core.client.dispatch(Commands.setSetting(SettingKeys.NETWORK_OFFLINE_MODE, "true"))
+        compose.waitUntil(5_000) { core.client.settings.value[SettingKeys.NETWORK_OFFLINE_MODE]?.value == "true" }
+        compose.waitForIdle()
+        compose.onNodeWithText("Paused by offline mode").assertExists()
+        core.client.dispatch(Commands.setSetting(SettingKeys.NETWORK_OFFLINE_MODE, "false"))
+        compose.waitUntil(5_000) { core.client.settings.value[SettingKeys.NETWORK_OFFLINE_MODE]?.value == "false" }
+
+        // Active non-sync task when sync is idle.
+        core.fake.stageSync(
+            jobs = listOf(Job("job-dl", JobKind.Download, "Download", JobState.Running, 3u, 10u, 0u, now - 2_000.0, now - 1_000.0, true, null)),
+            progress = null,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("1 task running").assertExists()
+
+        // Failed sync newer than lastSync.
         core.fake.stageSync(
             jobs = listOf(Job("job-sync", JobKind.LibrarySync, "Library sync", JobState.Failed, 900u, 4357u, 0u, now - 400_000.0, now - 300_000.0, true, null)),
             progress = null,
         )
         compose.waitForIdle()
         compose.onNodeWithText("Sync failed 5m ago").assertExists()
+
+        // Failed non-sync job even with no problems list shows error badge.
+        core.fake.stageSync(
+            jobs = listOf(Job("job-dl", JobKind.Download, "Download", JobState.Failed, 1u, 10u, 9u, now - 400_000.0, now - 300_000.0, true, null)),
+            progress = null,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("1 problem").assertExists()
+
+        // Problems-only shows problem count.
+        core.fake.stageSync(jobs = emptyList(), progress = null)
+        core.fake.stageProblems(listOf(Problem("p-1", null, "Cover error", null, now - 60_000.0, true)))
+        compose.waitForIdle()
+        compose.onNodeWithText("1 problem").assertExists()
+        core.fake.stageProblems(emptyList())
+
+        // Cancelled sync newer than lastSync.
+        core.fake.stageSync(
+            jobs = listOf(Job("job-sync", JobKind.LibrarySync, "Library sync", JobState.Cancelled, 900u, 4357u, 0u, now - 400_000.0, now - 300_000.0, true, null)),
+            progress = null,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("Sync cancelled 5m ago").assertExists()
+
+        // Historical sync failure older than lastSync is ignored.
+        core.fake.stageSync(
+            jobs = listOf(Job("job-sync", JobKind.LibrarySync, "Library sync", JobState.Failed, 900u, 4357u, 0u, now - 7_300_000.0, now - 7_200_000.0, true, null)),
+            progress = null,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("Synced 1h ago").assertExists()
+
+        // Never synced.
+        core.fake.stageSync(jobs = emptyList(), account = core.client.account.value!!.copy(lastSync = null, lastSyncTracks = null))
+        compose.waitForIdle()
+        compose.onNodeWithText("Not synced yet").assertExists()
+    }
+
+    @Test
+    fun accountButtonStatusStaysConsistentWithSyncSheet() {
+        val core = startApp()
+        val now = System.currentTimeMillis().toDouble()
+        fun buttonState() = compose.onAllNodesWithTag("account.button").onFirst().fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)
+
+        // Historical sync failure older than lastSync: no error state on AccountButton.
+        core.fake.stageProblems(emptyList())
+        core.fake.stageSync(jobs = listOf(Job("job-sync", JobKind.LibrarySync, "Library sync", JobState.Failed, 900u, 4357u, 0u, now - 7_300_000.0, now - 7_200_000.0, true, null)))
+        compose.waitForIdle()
+        assertEquals(null, buttonState())
+        assertEquals(0, accountActivityStatus(core.client.account.value, core.client.jobs.value, core.client.problems.value).runningCount)
+        assertFalse(accountActivityStatus(core.client.account.value, core.client.jobs.value, core.client.problems.value).hasProblems)
+
+        // Paused job does not spin AccountButton.
+        core.fake.stageSync(jobs = listOf(Job("job-dl", JobKind.Download, "Download", JobState.Paused, 1u, 10u, 0u, now - 5_000.0, now - 5_000.0, true, null)))
+        compose.waitForIdle()
+        assertEquals(null, buttonState())
+
+        // Running job sets running stateDescription.
+        core.fake.stageSync(jobs = listOf(Job("job-sync", JobKind.LibrarySync, "Library sync", JobState.Running, 100u, 500u, 0u, now - 5_000.0, now - 5_000.0, true, null)))
+        compose.waitForIdle()
+        assertEquals("Activity: 1 running", buttonState())
+
+        // Failed job sets problem stateDescription.
+        core.fake.stageSync(jobs = listOf(Job("job-dl", JobKind.Download, "Download", JobState.Failed, 1u, 10u, 9u, now - 5_000.0, now - 5_000.0, true, null)))
+        compose.waitForIdle()
+        assertEquals("Activity: finished with problems", buttonState())
+    }
+
+    @Test
+    fun devicesTileOpensHandoffAndReopeningSheetResetsToMain() {
+        startApp()
+        openAccountSheet()
+        compose.onNodeWithTag("account.sync").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        assertTrue(has("account.sync.card"))
+        // Dismiss sheet by back twice (Sync -> Main -> close), then open Devices and verify HandoffSheet opens.
+        compose.runOnUiThread { dispatcher().onBackPressed() }
+        settle()
+        compose.onNodeWithTag("account.devices").performSemanticsAction(SemanticsActions.OnClick)
+        awaitTag("handoff.sheet")
+        assertFalse(has("account.sheet"))
+
+        // Close handoff, reopen account sheet: always starts on Main.
+        compose.runOnUiThread { dispatcher().onBackPressed() }
+        settle()
+        openAccountSheet()
+        assertTrue(has("account.header"))
+        assertFalse(has("account.sync.card"))
+    }
+
+    @Test
+    @Config(fontScale = 2.0f)
+    fun accountSheetHoldsAtLargeFontScale() {
+        val core = TestCore(startPlaying = false)
+        compose.setThemedContent(core) {
+            AccountSheetContent(onAccount = {}, onSettings = {}, onStats = {}, onDevices = {})
+        }
+        core.start()
+        awaitTag("account.header")
+        settle()
+        A11yChecks.assertAccessible(compose, "account sheet at 2.0x font")
+        A11yChecks.assertLayoutHolds(compose, "account sheet at 2.0x font")
     }
 
     @Test
@@ -276,8 +433,6 @@ class AccountSheetTest {
         val field = global.javaClass.getDeclaredField("mViews").apply { isAccessible = true }
         return (field.get(global) as List<android.view.View>).last { it !== compose.activity.window.decorView }
     }
-
-    private fun sheetView(): android.view.View = sheetWindowView()
 
     private fun dispatcher(): androidx.activity.OnBackPressedDispatcher =
         sheetWindowView().findViewTreeOnBackPressedDispatcherOwner()!!.onBackPressedDispatcher

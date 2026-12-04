@@ -39,7 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.hocket.ui.nav.AccountPage
 import app.hocket.ui.nav.AccountSheetContent
-import app.hocket.ui.nav.NavItem
 import app.hocket.InMemoryNavBarPrefs
 import app.hocket.ui.nav.LocalNavBarPrefs
 import kotlinx.coroutines.runBlocking
@@ -106,9 +105,10 @@ class SettingsScreenshotTest {
     fun barDark() = captureBar("dark")
 
     /**
-     * The bottom bar: the default bar (on Home), the account sheet, the bar editor, and a five-item
-     * bar. Robolectric draws a ModalBottomSheet's own window blank, so the two sheets' content is
-     * drawn in the app window in a sheet frame (scrim, rounded top, drag handle) as a device shows it.
+     * The bottom bar: the default bar (on Home), the account sheet, its sync sub-page, and a
+     * five-item bar. Robolectric draws a ModalBottomSheet's own window blank, so the sheet's
+     * content is drawn in the app window in a sheet frame (scrim, rounded top, drag handle) as a
+     * device shows it.
      */
     private fun captureBar(theme: String) {
         val dir = outDir

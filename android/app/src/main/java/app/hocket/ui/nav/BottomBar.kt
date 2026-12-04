@@ -89,8 +89,8 @@ import sh.calvin.reorderable.ReorderableColumn
 
 /*
  * The phone's bottom bar: which places it holds (a device-local preference), what is selected, and
- * the editor itself (Settings > Customise > Bottom bar, or the sheet the account sheet's "Customise
- * bottom bar" opens). Holding the bar does nothing special: a long press is not an editor shortcut.
+ * the editor itself (Settings > Customise > Bottom bar). Holding the bar does nothing special: a
+ * long press is not an editor shortcut.
  */
 
 /** The bar's storage for this composition; AppRoot provides one so every reader shares it. */

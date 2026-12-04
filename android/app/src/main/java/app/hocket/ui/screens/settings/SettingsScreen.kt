@@ -145,8 +145,8 @@ private fun SettingsList(nav: NavHostController, selected: SettingsCategory?, on
         // The scroll spans the screen; its rows stop at ContentMaxWidth, centred.
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = padding.calculateTopPadding(), bottom = BottomContentInset)) {
             Column(Modifier.contentMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                // Typing swaps the account card and categories for the matching settings; picking one
-                // opens its screen scrolled to it (SettingsJump). The query stays, so Back returns to the results.
+                // Typing swaps the categories for the matching settings; picking one opens its
+                // screen scrolled to it (SettingsJump). The query stays, so Back returns to the results.
                 var query by rememberSaveable { mutableStateOf("") }
                 val hits = rememberSettingsHits(query)
                 SettingsSearchField(query, { query = it }, onSubmit = { hits.firstOrNull()?.let(onJump) })

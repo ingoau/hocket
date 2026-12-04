@@ -52,11 +52,38 @@ data class SyncBadgeSummary(
 )
 
 /**
+ * Activity status shared between the top-bar account button and the account sheet's sync badge,
+ * ignoring historical library-sync failures superseded by a newer successful sync and excluding
+ * paused or network-waiting jobs from the running count.
+ */
+data class AccountActivityStatus(
+    val runningCount: Int,
+    val hasProblems: Boolean,
+)
+
+fun accountActivityStatus(
+    server: AccountInfo?,
+    jobs: List<Job>,
+    problems: List<Problem>,
+): AccountActivityStatus {
+    val lastSyncJob = jobs.filter { it.kind == JobKind.LibrarySync }.maxByOrNull { it.createdAt }
+    val runningSync = if (lastSyncJob != null && (lastSyncJob.state == JobState.Running || (lastSyncJob.state == JobState.Queued && lastSyncJob.waiting == null))) 1 else 0
+    val unsuccessfulSync = lastSyncJob?.takeIf { it.state == JobState.Failed && it.updatedAt > (server?.lastSync ?: 0.0) }
+    val otherRunning = jobs.count { it.kind != JobKind.LibrarySync && (it.state == JobState.Running || (it.state == JobState.Queued && it.waiting == null)) }
+    val otherFailed = jobs.any { it.kind != JobKind.LibrarySync && it.state == JobState.Failed }
+    return AccountActivityStatus(
+        runningCount = runningSync + otherRunning,
+        hasProblems = problems.isNotEmpty() || unsuccessfulSync != null || otherFailed,
+    )
+}
+
+/**
  * Derives the account sheet's compact sync badge state from the core's account, jobs, problems
- * and live sync progress, matching [SyncRow] so badge and detail sub-page always agree.
+ * and live sync progress, matching [SyncRow] and [accountActivityStatus] so button, badge and
+ * detail sub-page always agree.
  */
 @Composable
-fun rememberSyncBadgeSummary(
+fun syncBadgeSummary(
     server: AccountInfo?,
     jobs: List<Job>,
     problems: List<Problem>,
@@ -65,10 +92,11 @@ fun rememberSyncBadgeSummary(
     val lastSyncJob = jobs.filter { it.kind == JobKind.LibrarySync }.maxByOrNull { it.createdAt }
     val activeSync = lastSyncJob?.takeIf { it.state == JobState.Running || it.state == JobState.Queued || it.state == JobState.Paused }
     val otherActive = jobs.filter { it.kind != JobKind.LibrarySync && (it.state == JobState.Running || (it.state == JobState.Queued && it.waiting == null)) }
+    val otherFailed = jobs.filter { it.kind != JobKind.LibrarySync && it.state == JobState.Failed }
     val unsuccessful = lastSyncJob?.takeIf { (it.state == JobState.Failed || it.state == JobState.Cancelled) && it.updatedAt > (server?.lastSync ?: 0.0) }
     val live = progress?.takeIf { !it.finished && server != null && it.serverId == server.id && (activeSync?.state == JobState.Running || activeSync?.state == JobState.Paused) }
     val total = live?.total?.takeIf { it > 0u }
-    if (server == null && activeSync == null && otherActive.isEmpty() && problems.isEmpty()) return null
+    if (server == null && activeSync == null && otherActive.isEmpty() && otherFailed.isEmpty() && problems.isEmpty()) return null
 
     return when {
         activeSync?.state == JobState.Paused -> SyncBadgeSummary(stringResource(R.string.sync_paused), SyncBadgeTone.Idle, spinning = false)
@@ -92,6 +120,11 @@ fun rememberSyncBadgeSummary(
         )
         problems.isNotEmpty() -> SyncBadgeSummary(
             pluralStringResource(R.plurals.account_sync_problems, problems.size, problems.size),
+            SyncBadgeTone.Error,
+            spinning = false,
+        )
+        otherFailed.isNotEmpty() -> SyncBadgeSummary(
+            pluralStringResource(R.plurals.account_sync_problems, otherFailed.size, otherFailed.size),
             SyncBadgeTone.Error,
             spinning = false,
         )
