@@ -327,7 +327,7 @@ Symbols name in the script, list it under its group, and re-run; the output is c
   (`ui/nav/SharedArtwork.kt`, after Navic). The Library's Albums tile
   fans the same Recent covers as the albums page and those three fly into that row. Reduced
   motion makes it a crossfade. Holding the
-  bottom bar does nothing special: it is edited from Settings > Customise or the account sheet.
+  bottom bar does nothing special: it is edited from Settings > Customise.
 - Mini player: tap to expand, swipe left/right to skip with resistance past the threshold, a thin
   wavy progress line.
 - Hero artwork: horizontal swipe to skip (springs back); long-press toggles a whole-app dynamic

@@ -780,13 +780,13 @@ fun MenuSheet(
 enum class MenuPage { Main, Share, Sharing, ShareLinks, Playlist, Sleep, Artists }
 
 /** Material's predictive back easing: the gesture's progress as the sheet follows it. */
-private val PredictiveBackEasing = CubicBezierEasing(0.1f, 0.1f, 0f, 1f)
+internal val PredictiveBackEasing = CubicBezierEasing(0.1f, 0.1f, 0f, 1f)
 
 /**
  * Draws the sheet in from its bottom edge as a predictive back gesture pulls ([pull], 0 to 1), as
  * Material's sheets do: 48dp narrower and 24dp shorter at the full pull.
  */
-private fun Modifier.backPulled(pull: () -> Float): Modifier = graphicsLayer {
+internal fun Modifier.backPulled(pull: () -> Float): Modifier = graphicsLayer {
     val p = pull()
     if (p > 0f && size.width > 0f && size.height > 0f) {
         scaleX = 1f - p * 48.dp.toPx() / size.width
@@ -796,10 +796,10 @@ private fun Modifier.backPulled(pull: () -> Float): Modifier = graphicsLayer {
 }
 
 /** How much of the way back to the menu a full predictive back gesture scrubs before it is let go. */
-private const val BACK_PEEK = 0.5f
+internal const val BACK_PEEK = 0.5f
 
 /** How long a sub-page takes to slide in or out. */
-private const val PAGE_MS = 300
+internal const val PAGE_MS = 300
 
 /** Past this speed (px/s) a released drag finishes the way it was going. */
 private const val FLICK_VELOCITY = 1200f

@@ -122,8 +122,6 @@ import app.hocket.ui.components.Artwork
 import app.hocket.ui.components.EmptyState
 import app.hocket.ui.components.GridTitleStyle
 import app.hocket.ui.components.IconArt
-import app.hocket.ui.components.JobsIndicator
-import app.hocket.ui.components.JobsSheet
 import app.hocket.ui.components.ShimmerHost
 import app.hocket.ui.components.TrackRow
 import app.hocket.ui.components.TrackRowSkeleton
@@ -146,9 +144,9 @@ private val CellWidth = 150.dp
 
 /**
  * Home: the sections the user chose (`home.sections`, synced), each a header naming its topic over
- * a row, grid or list of albums, artists, songs, filters or queues. "Customise Home" (the top bar's
- * tune button, the button under the sections, or a section's own menu) switches sections on and
- * off, orders them and picks how each is shown.
+ * a row, grid or list of albums, artists, songs, filters or queues. "Customise Home" (the button
+ * under the sections, or a section's own menu) switches sections on and off, orders them and picks
+ * how each is shown.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -236,7 +234,6 @@ fun HomeScreen(nav: NavHostController) {
     val heroFirst = slides.isNotEmpty() && reveal.phase == RevealPhase.Shown
     var customising by remember { mutableStateOf(false) }
     var sectionMenu by remember { mutableStateOf<SectionPref?>(null) }
-    var jobs by remember { mutableStateOf(false) }
     val sheets = remember { HomeSheets() }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -306,8 +303,6 @@ fun HomeScreen(nav: NavHostController) {
                 onDrawBehind { if (scrimAlpha > 0f) drawRect(scrim, size = Size(size.width, reach), alpha = scrimAlpha) }
             }.testTag("home.barScrim")) {
             TopAppBar(title = { if (overArt) HeaderMark(wipe = markWipe) else HeaderMark() }, colors = barColors, actions = {
-                IconButton(onClick = { customising = true }, modifier = Modifier.testTag("home.customise")) { Icon(HocketIcons.Filled.Tune, stringResource(R.string.home_customise)) }
-                JobsIndicator(onClick = { jobs = true })
                 AccountButton()
             })
             }
@@ -427,7 +422,6 @@ fun HomeScreen(nav: NavHostController) {
     sheets.queue?.let { q -> ActionSheet(Commands.savedQueue(q.id), q.label, null, onDismiss = { sheets.queue = null }) }
     sheets.filter?.let { f -> FilterMenuSheet(f, nav, serverId, onDismiss = { sheets.filter = null }) }
     sheets.playlist?.let { p -> ActionSheet(Commands.playlists(listOf(p.id)), p.name, null, onDismiss = { sheets.playlist = null }) }
-    if (jobs) JobsSheet { jobs = false }
     }
     }
 }

@@ -542,7 +542,6 @@ private fun MainShell(snackbar: SnackbarHostState) {
             val scope = rememberCoroutineScope()
             val density = LocalDensity.current
             var accountOpen by rememberSaveable { mutableStateOf(false) }
-            var editorOpen by rememberSaveable { mutableStateOf(false) }
             var devicesOpen by rememberSaveable { mutableStateOf(false) }
             // The phone navigation bar's height (including the edge-to-edge navigation-bar inset), so
             // the content column ends above it and the sheet's collapsed anchor sits on it. Known from
@@ -619,7 +618,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     go(item)
                 }
             }
-            val shell = remember(items, nav) { ShellNavigator(items, goTo = go, openAccount = { accountOpen = true }, openBarEditor = { editorOpen = true }, openAvailableOffline = { nav.navigate(Route.AvailableOffline) { launchSingleTop = true } }) }
+            val shell = remember(items, nav) { ShellNavigator(items, goTo = go, openAccount = { accountOpen = true }, openAvailableOffline = { nav.navigate(Route.AvailableOffline) { launchSingleTop = true } }) }
             // Search opened from outside (a launcher shortcut, Assistant): the search screen takes the
             // query and consumes the link.
             LaunchedEffect(nav) {
@@ -929,17 +928,14 @@ private fun MainShell(snackbar: SnackbarHostState) {
             ) { data -> Snackbar(data) }
             if (accountOpen) {
                 AccountSheet(
-                    barItems = items,
+                    onAccount = { accountOpen = false; nav.navigate(Route.SettingsAccount) { launchSingleTop = true } },
                     // Settings in the bar: the account sheet's row switches to it, as the bar would.
                     onSettings = { accountOpen = false; if (NavItem.Settings in items) go(NavItem.Settings) else nav.navigate(Route.Settings) { launchSingleTop = true } },
                     onStats = { accountOpen = false; go(NavItem.Stats) },
                     onDevices = { accountOpen = false; devicesOpen = true },
-                    onPlace = { accountOpen = false; go(it) },
-                    onEditBar = { accountOpen = false; editorOpen = true },
                     onDismiss = { accountOpen = false },
                 )
             }
-            if (editorOpen) BottomBarEditorSheet(onDismiss = { editorOpen = false })
             if (devicesOpen) app.hocket.ui.player.HandoffSheet(onDismiss = { devicesOpen = false })
             }
         }

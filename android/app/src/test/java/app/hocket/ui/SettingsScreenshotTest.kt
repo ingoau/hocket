@@ -37,8 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import app.hocket.ui.nav.AccountPage
 import app.hocket.ui.nav.AccountSheetContent
-import app.hocket.ui.nav.BottomBarEditorSheetContent
 import app.hocket.ui.nav.NavItem
 import app.hocket.InMemoryNavBarPrefs
 import app.hocket.ui.nav.LocalNavBarPrefs
@@ -131,13 +131,13 @@ class SettingsScreenshotTest {
         compose.mainClock.advanceTimeBy(1_000)
         save(compose.onRoot().captureToImage().asAndroidBitmap(), File(dir, "$prefix-default.png"))
 
-        sheet = { AccountSheetContent(NavItem.DEFAULT, {}, {}, {}, {}, {}) }
+        sheet = { AccountSheetContent({}, {}, {}, {}) }
         awaitTag("account.settings")
         save(compose.onRoot().captureToImage().asAndroidBitmap(), File(dir, "$prefix-account-sheet.png"))
 
-        sheet = { BottomBarEditorSheetContent() }
-        awaitTag("bottomBar.editor")
-        save(compose.onRoot().captureToImage().asAndroidBitmap(), File(dir, "$prefix-editor.png"))
+        sheet = { AccountSheetContent({}, {}, {}, {}, initialPage = AccountPage.Sync) }
+        awaitTag("account.sync.card")
+        save(compose.onRoot().captureToImage().asAndroidBitmap(), File(dir, "$prefix-account-sync.png"))
         sheet = null
 
         runBlocking { prefs.setNavItems(listOf("home", "search", "library", "albums", "recentQueues")) }

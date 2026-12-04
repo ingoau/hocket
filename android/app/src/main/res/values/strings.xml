@@ -1208,10 +1208,16 @@
     <string name="account_settings">Settings</string>
     <string name="account_stats">Listening stats</string>
     <string name="account_devices">Devices</string>
-    <string name="account_more_places">More places</string>
     <string name="account_signed_in">%1$s on %2$s</string>
     <string name="account_server_unreachable">Can\'t reach the server</string>
     <string name="account_offline_mode_body">Only downloaded and cached music</string>
+    <string name="account_sync_title">Sync status</string>
+    <string name="account_sync_open">Open sync status</string>
+    <string name="jobs_activity_title">Activity</string>
+    <plurals name="account_sync_problems">
+        <item quantity="one">%1$d problem</item>
+        <item quantity="other">%1$d problems</item>
+    </plurals>
     <!-- Settings → Connect → Coordinator: its address and the join key from a join link (hocket://coordinator?url=…&key=…). -->
     <string name="coordinator_section">Coordinator</string>
     <string name="coordinator_url">Coordinator address</string>

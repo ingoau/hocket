@@ -21,7 +21,8 @@ import app.hocket.core.api.JobState
 import app.hocket.core.api.JobWait
 import app.hocket.core.api.Problem
 import app.hocket.core.api.SyncProgress
-import app.hocket.ui.components.JobsSheet
+import app.hocket.ui.nav.AccountPage
+import app.hocket.ui.nav.AccountSheet
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -206,7 +207,7 @@ class JobsSheetScreenshotTest {
         compose.setThemedContent(core) {
             // A screen behind the sheet, as in the app (and so the activity root has a size to capture).
             Surface(Modifier.fillMaxSize()) {}
-            JobsSheet(onDismiss = {})
+            AccountSheet(onAccount = {}, onSettings = {}, onStats = {}, onDevices = {}, onDismiss = {}, initialPage = AccountPage.Sync)
         }
         core.start()
         compose.waitUntil(5_000) { core.client.started.value }

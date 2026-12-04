@@ -95,7 +95,8 @@ class HomeLibraryScreenshotTest {
             dismissSheet()
         }
         step {
-            compose.onNodeWithTag("home.customise").performClick()
+            compose.onNodeWithTag("home.list").performScrollToNode(hasTestTag("home.customise.footer"))
+            compose.onNodeWithTag("home.customise.footer").performClick()
             awaitTag("home.customiseSheet")
             settle()
             shot(dir, "$prefix-03-customise")

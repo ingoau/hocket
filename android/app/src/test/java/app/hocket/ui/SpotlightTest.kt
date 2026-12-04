@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -131,7 +132,8 @@ class SpotlightTest {
             shot(dir, "$prefix-spotlight-${i + 2}")
         }
         if (prefix == "dark") {
-            compose.onNodeWithTag("home.customise").performClick()
+            compose.onNodeWithTag("home.list").performScrollToNode(androidx.compose.ui.test.hasTestTag("home.customise.footer"))
+            compose.onNodeWithTag("home.customise.footer").performClick()
             awaitTag("home.customiseSheet")
             realSettle()
             shot(dir, "$prefix-spotlight-customise")

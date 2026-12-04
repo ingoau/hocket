@@ -125,14 +125,13 @@ fun navItems(prefs: NavBarPrefs = rememberNavBarPrefs()): List<NavItem> {
 }
 
 /**
- * What the shell offers the screens inside it: switching to a place (as the bar does), the
- * account sheet and the bar editor. Null outside the main shell (setup, screens rendered alone).
+ * What the shell offers the screens inside it: switching to a place (as the bar does) and the
+ * account sheet. Null outside the main shell (setup, screens rendered alone).
  */
 class ShellNavigator(
     val items: List<NavItem>,
     val goTo: (NavItem) -> Unit,
     val openAccount: () -> Unit,
-    val openBarEditor: () -> Unit,
     /** The "Available offline" list (from the offline indicator). */
     val openAvailableOffline: () -> Unit = {},
 )
