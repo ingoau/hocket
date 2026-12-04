@@ -1373,6 +1373,7 @@ impl Engine {
                 muted: volume.muted,
                 volume_device: s.volume.map(|_| self.cfg.device.id.clone()),
                 renderer: s.renderer.clone(),
+                transition: None,
             }
         } else {
             let mut t = self.remote_transport.clone();

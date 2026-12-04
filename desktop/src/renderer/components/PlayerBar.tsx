@@ -22,7 +22,7 @@ import { useVolumeControl } from "../lib/volume";
 import { useConnectSyncing } from "../lib/connect-sync";
 import { NARROW, useMediaQuery } from "../lib/media";
 import { openContextMenu, openMenuFromButton } from "./ContextMenu";
-import { Artwork } from "./Artwork";
+import { AutomixArtwork } from "./Artwork";
 import { Icon } from "./Icon";
 import { isOfflineNotice, noticeText } from "../lib/notice";
 import { ArtistChooser } from "./ArtistChooser";
@@ -81,7 +81,7 @@ export function PlayerBar({ inert = false }: { inert?: boolean }) {
       <div className="now" onContextMenu={track ? (e) => void openContextMenu(e, { type: "queueItems", data: { keys: [now.item.key] } }, { screen: "nowPlaying" }) : undefined}
         // The song playing drags (art or title) to a playlist, or onto the queue to hear it again.
         {...dragSource(track ? { target: { type: "tracks", data: { tracks: [now.item.track] } }, label: track.title } : undefined, { allowControls: true })} data-testid="bar-now">
-        {track ? <Artwork id={track.coverArt} size={128} className="art" /> : <div className="art placeholder"><Icon name="music" /></div>}
+        {track ? <AutomixArtwork id={track.coverArt} size={128} className="art" /> : <div className="art placeholder"><Icon name="music" /></div>}
         <div className="text">
           {track ? (
             <>

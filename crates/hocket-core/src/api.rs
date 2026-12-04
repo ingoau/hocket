@@ -899,6 +899,39 @@ pub struct TransportState {
     /// name, not its own speaker: "Pixel → Living Room TV".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renderer: Option<String>,
+    /// Active AutoMix or crossfade transition currently playing out, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<ActiveTransition>,
+}
+
+/// An active AutoMix or crossfade transition between the outgoing track
+/// (`from_key`) and the incoming track (`to_key`).
+///
+/// Follows the same extrapolation model as [`PositionStamp`]: while `is_playing`
+/// is true, elapsed output time advances from `elapsed_ms` at `taken_at` (on the
+/// session clock, in ms) at 1× real time up to `end_ms`; while paused or
+/// buffering it holds at `elapsed_ms`. The audible fade runs across
+/// `start_ms..end_ms` (`incoming_at_ms..tail_len_ms`).
+#[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveTransition {
+    pub from_key: QueueKey,
+    pub to_key: QueueKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_cover_art: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_cover_art: Option<String>,
+    /// Output offset (ms from tail start) where the fade starts (`incoming_at_ms`).
+    pub start_ms: Ms,
+    /// Output offset (ms from tail start) where the fade ends (`tail_len_ms`).
+    pub end_ms: Ms,
+    /// Output offset (ms from tail start) at `taken_at`.
+    pub elapsed_ms: Ms,
+    /// Session clock timestamp when `elapsed_ms` was captured (same clock as `PositionStamp::taken_at`).
+    pub taken_at: EpochMs,
+    /// Whether the transition clock is advancing (true while playing and not buffering).
+    pub is_playing: bool,
 }
 
 /// A device's volume, as it travels with its transport stamps.

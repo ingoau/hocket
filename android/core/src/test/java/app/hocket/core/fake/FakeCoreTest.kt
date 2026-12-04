@@ -158,6 +158,48 @@ class FakeCoreTest {
     }
 
     @Test
+    fun transitionFadesAcrossTheHandoverAndASeekCutsIt() = runTest {
+        val core = core()
+        core.dispatchAndWait(Command.Start)
+        val before = core.queue()
+        val from = before.current!!.item.key
+        core.beginTransition(fadeMs = 8_000)
+        val started = core.snapshot().transport.transition!!
+        assertEquals(from, started.fromKey)
+        assertEquals(0u, started.startMs)
+        assertEquals(8_000u, started.endMs)
+        assertEquals(0u, started.elapsedMs)
+        assertTrue(started.isPlaying)
+
+        // Paused, its clock holds; resumed, it goes on.
+        clock += 1_000
+        core.dispatchAndWait(Command.Pause)
+        clock += 5_000
+        val paused = core.snapshot().transport.transition!!
+        assertFalse(paused.isPlaying)
+        assertEquals(1_000u, paused.elapsedMs)
+        core.dispatchAndWait(Command.Play)
+
+        clock += 3_000
+        core.handOverTransition()
+        // The incoming item plays; the transition carries on with its clock.
+        val handed = core.snapshot()
+        assertEquals(started.toKey, handed.queue.current!!.item.key)
+        assertEquals(4_000u, handed.transport.transition!!.elapsedMs)
+        assertEquals(from, handed.transport.transition!!.fromKey)
+
+        // Gone once the outgoing tail has faded out.
+        clock += 4_000
+        assertNull(core.snapshot().transport.transition)
+
+        core.dispatchAndWait(Command.Next)
+        core.beginTransition()
+        assertNotNull(core.snapshot().transport.transition)
+        core.dispatchAndWait(Commands.seekTo(10_000))
+        assertNull(core.snapshot().transport.transition)
+    }
+
+    @Test
     fun nextAndPreviousAreInverses() = runTest {
         val core = core()
         val before = core.queue()

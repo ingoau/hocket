@@ -13,6 +13,16 @@ describe("PositionTickFilter", () => {
     expect(sent).toEqual([0, 3000, 6000]);
   });
 
+  it("sends an AutoMix transition starting, pausing and ending at once, and drops its later stamps", () => {
+    const f = new PositionTickFilter();
+    const mix = { fromKey: "a", toKey: "b", fromCoverArt: "ca", toCoverArt: "cb", startMs: 0, endMs: 8000, elapsedMs: 0, takenAt: 1000, isPlaying: true };
+    expect(f.pass(at(0, 5000))).toBe(true);
+    expect(f.pass(at(1000, 6000, { transition: mix }))).toBe(true);
+    expect(f.pass(at(2000, 7000, { transition: { ...mix, elapsedMs: 1000, takenAt: 2000 } }))).toBe(false);
+    expect(f.pass(at(2100, 7100, { transition: { ...mix, elapsedMs: 1100, takenAt: 2100, isPlaying: false }, position: { positionMs: 7100, takenAt: 2100, rate: 1, isPlaying: false } }))).toBe(true);
+    expect(f.pass(at(2200, 7100, { position: { positionMs: 7100, takenAt: 2200, rate: 1, isPlaying: false } }))).toBe(true);
+  });
+
   it("sends seeks, pauses and volume changes at once", () => {
     const f = new PositionTickFilter();
     expect(f.pass(at(0, 5000))).toBe(true);

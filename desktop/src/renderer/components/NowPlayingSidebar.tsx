@@ -11,7 +11,7 @@
 // The player bar's lyrics and queue buttons open those views directly.
 // Resizable by its left edge; below 900px it is a drawer over the content.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { ArtworkEdge, ImmersiveArtwork, QueueEntry, Track, TrackRef } from "@core/api";
+import type { ActiveTransition, ArtworkEdge, ImmersiveArtwork, QueueEntry, Track, TrackRef } from "@core/api";
 import { t } from "@shared/strings";
 import { SK } from "@shared/settings-keys";
 import { showSideView, useApp, useSetting, type Route, type SideView } from "../store/app";
@@ -30,6 +30,7 @@ import { SavedQueues } from "./SavedQueues";
 import { LyricsView } from "./LyricsView";
 import { EmptyState } from "./EmptyState";
 import { Artwork } from "./Artwork";
+import { useActiveMix, useMixAlpha } from "../lib/automix-fade";
 import { useCoverSwipe } from "../lib/cover-swipe";
 import { AboutSong, formatLine } from "./AboutSong";
 import { ArtistChooser } from "./ArtistChooser";
@@ -175,8 +176,10 @@ function Overview() {
   const now = useApp((s) => s.nowPlaying);
   const navigate = useApp((s) => s.navigate);
   const track = now?.track;
-  const scene = useOverviewScene(track?.coverArt);
+  const { mix, clockOffsetMs } = useActiveMix();
+  const scene = useOverviewScene(track?.coverArt, mix);
   const overview = useRef<HTMLDivElement>(null);
+  useMixAlpha(overview, mix, clockOffsetMs);
   const art = useRef<HTMLDivElement>(null);
   const coverSwipe = useCoverSwipe(art);
   const immersive = !!scene.edge;
@@ -201,23 +204,32 @@ function Overview() {
     return () => ro.disconnect();
   }, [immersive]);
   if (!track || !now) return <div className="side-scroll"><EmptyState message={t("player.nothingPlaying")} icon="music" action={<span className="small muted">{t("player.nothingPlayingHint")}</span>} testId="sidebar-empty" /></div>;
-  const { layers, edge, fading, settle } = scene;
+  const { layers, edge, fading, mixing, settle } = scene;
   // The overview takes the cover's colour to the end of the scroll: an extension its own (under its
   // scrim), a reflection the colour it fades into, both toned for the text over them; every card
   // sits on it in the edge's tone.
-  const img = layers.at(-1)?.scene.img;
+  // Mid-mix, the edge is the playing scene's: its colour comes from that scene's image.
+  const img = (mixing ? layers.find((l) => l.edge === edge) : undefined)?.scene?.img ?? layers.at(-1)?.scene?.img;
   const style = edge ? ({ "--side-fill": fillOf(edge, img) } as CSSProperties) : undefined;
   const fill = !!edge;
+  const hasBackdrop = layers.some((l) => l.edge);
   return (
     <div className="side-scroll" data-fill={fill ? "" : undefined} style={style} data-testid="sidebar-scroll">
       <div ref={overview} className={`side-overview ${edge ? "immersive" : ""}`} data-style={edge?.style} data-tone={edge ? (edge.light ? "light" : "dark") : undefined} data-flat={edge && isFlat(edge) ? "" : undefined} data-fill={fill ? "" : undefined} data-testid="side-overview">
-      {edge ? (
+      {hasBackdrop ? (
         <div className="side-backdrop" aria-hidden="true">
-          {layers.map((l, i) => (l.edge ? <SideContinuation key={sceneKey(l.scene)} img={l.scene.img} edge={l.edge} entering={fading && i === layers.length - 1} /> : null))}
+          {layers.map((l, i) => (l.edge ? <SideContinuation key={l.key} img={l.scene?.img} edge={l.edge} entering={!mixing && fading && i === layers.length - 1} mixRole={l.mixRole} /> : null))}
         </div>
       ) : null}
-      <div ref={art} className={`side-art ${coverSwipe.className}`} style={coverSwipe.style} data-testid="sidebar-art" data-immersive={edge ? edge.style : undefined} {...dragSource(nowDrag(now.item.track, track.title), { allowControls: true })}>
-        {layers.length ? layers.map((l, i) => (l.scene.url ? <img key={sceneKey(l.scene)} src={l.scene.url} alt="" draggable={false} className={fading && i === layers.length - 1 ? "fade-in-art" : ""} onAnimationEnd={settle} /> : <div key={sceneKey(l.scene)} className="placeholder"><Icon name="music" size={48} /></div>)) : <div className="placeholder"><Icon name="music" size={48} /></div>}
+      <div ref={art} className={`side-art ${coverSwipe.className}`} style={coverSwipe.style} data-testid="sidebar-art" data-immersive={edge ? edge.style : undefined} data-automix-fade={mixing ? "true" : undefined} {...dragSource(nowDrag(now.item.track, track.title), { allowControls: true })}>
+        {layers.length ? layers.map((l, i) => {
+          const animClass = l.mixRole === "in" ? "side-mix-in" : !mixing && fading && i === layers.length - 1 ? "fade-in-art" : "";
+          return l.scene?.url ? (
+            <img key={l.key} src={l.scene.url} alt="" draggable={false} className={animClass} onAnimationEnd={mixing ? undefined : settle} />
+          ) : (
+            <div key={l.key} className={`placeholder ${animClass}`}><Icon name="music" size={48} /></div>
+          );
+        }) : <div className="placeholder"><Icon name="music" size={48} /></div>}
       </div>
       <div className="side-title-row">
         <div className="side-titles" {...dragSource(nowDrag(now.item.track, track.title), { allowControls: true })} data-testid="sidebar-titles">
@@ -257,12 +269,16 @@ const SCENE_FADE_MS = 2000;
  * The next cover's scene is prepared ahead; a new one fades in over the last, which stays beneath
  * only when laid out the same way.
  */
-function useOverviewScene(coverArt: string | undefined) {
+type MixRole = "base" | "in" | "out";
+
+function useOverviewScene(coverArt: string | undefined, mix: ActiveTransition | undefined) {
   const preference = useSetting<ImmersiveArtwork>(SK.displayImmersiveArtwork, "automatic");
   const themeSetting = useSetting<"system" | "light" | "dark">(SK.displayTheme, "system");
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
   const dark = themeSetting === "dark" || (themeSetting === "system" && systemDark);
   const scene = useScene(coverArt, preference, dark);
+  const mixFrom = useScene(mix?.fromCoverArt, preference, dark);
+  const mixTo = useScene(mix?.toCoverArt, preference, dark);
   const next = useApp((s) => upcomingEntries(s.queue)[0]?.track.coverArt);
   useEffect(() => {
     if (next) void prepareScene(next, preference, dark);
@@ -271,17 +287,42 @@ function useOverviewScene(coverArt: string | undefined) {
     const e = s?.layout?.bottom;
     return e && e.style !== "card" ? withTone(e, e.light, MUTED_ALPHA) : undefined;
   };
-  const [shown, setShown] = useState<Scene[]>([]);
-  if (scene ? shown.at(-1) !== scene : shown.length > 0) setShown(scene ? [...shown.slice(-1), scene] : []);
-  const settle = () => setShown((s) => s.slice(-1));
+  const [state, setState] = useState<{ shown: Scene[]; mixToCover?: string }>({ shown: [] });
+  if (mix) {
+    const target = scene ? [scene] : [];
+    const sameShown = state.shown.length === target.length && state.shown[0] === target[0];
+    if (!sameShown || state.mixToCover !== mix.toCoverArt) {
+      setState({ shown: target, mixToCover: mix.toCoverArt });
+    }
+  } else if (scene ? state.shown.at(-1) !== scene : state.shown.length > 0) {
+    const settledFromMix = state.mixToCover !== undefined && scene?.coverArt === state.mixToCover;
+    setState({
+      shown: scene ? (settledFromMix ? [scene] : [...state.shown.slice(-1), scene]) : [],
+      mixToCover: undefined,
+    });
+  } else if (state.mixToCover !== undefined) {
+    setState({ shown: state.shown, mixToCover: undefined });
+  }
+  const settle = () => setState((s) => ({ ...s, shown: s.shown.slice(-1) }));
   useEffect(() => {
-    if (shown.length < 2) return;
+    if (state.shown.length < 2) return;
     const id = window.setTimeout(settle, SCENE_FADE_MS);
     return () => window.clearTimeout(id);
-  }, [shown]);
+  }, [state.shown]);
   const edge = edgeOf(scene);
-  const layers = shown.filter((s, i) => i === shown.length - 1 || !edgeOf(s) === !edge).map((s) => ({ scene: s, edge: edgeOf(s) }));
-  return { layers, edge, fading: layers.length > 1, settle };
+  if (mix) {
+    const fromEdge = edgeOf(mixFrom);
+    const toEdge = edgeOf(mixTo);
+    const layers: { key: string; scene: Scene | undefined; edge: ArtworkEdge | undefined; mixRole: MixRole }[] = [
+      { key: mixFrom ? sceneKey(mixFrom) : "mix-from:none", scene: mixFrom, edge: fromEdge, mixRole: fromEdge ? "out" : "base" },
+      { key: mixTo ? sceneKey(mixTo) : "mix-to:none", scene: mixTo, edge: toEdge, mixRole: "in" },
+    ];
+    return { layers, edge: edge ?? fromEdge ?? toEdge, fading: false, mixing: true, settle };
+  }
+  const layers = state.shown
+    .filter((s, i) => i === state.shown.length - 1 || !edgeOf(s) === !edge)
+    .map((s) => ({ key: sceneKey(s), scene: s as Scene | undefined, edge: edgeOf(s), mixRole: undefined as MixRole | undefined }));
+  return { layers, edge, fading: layers.length > 1, mixing: false, settle };
 }
 
 /**
@@ -290,7 +331,7 @@ function useOverviewScene(coverArt: string | undefined) {
  * the overview carries on in the edge's base colour, and both fade into the pane below the
  * Lyrics card (CSS).
  */
-function SideContinuation({ img, edge, entering }: { img: HTMLImageElement | undefined; edge: ArtworkEdge; entering: boolean }) {
+function SideContinuation({ img, edge, entering, mixRole }: { img: HTMLImageElement | undefined; edge: ArtworkEdge; entering: boolean; mixRole?: MixRole }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(0);
   /** The width last drawn at. */
@@ -347,7 +388,8 @@ function SideContinuation({ img, edge, entering }: { img: HTMLImageElement | und
       ctx.fillRect(0, S * 0.7, el.width, S * 1.2);
     }
   }, [img, edge, width]);
-  return <canvas ref={ref} className={`side-continuation ${entering ? "fade-in-art" : ""}`} aria-hidden="true" data-testid="sidebar-continuation" data-style={edge.style} data-drawn={width || undefined} />;
+  const cls = mixRole === "in" ? "side-mix-in" : mixRole === "out" ? "side-mix-out" : entering ? "fade-in-art" : "";
+  return <canvas ref={ref} className={`side-continuation ${cls}`} aria-hidden="true" data-testid="sidebar-continuation" data-style={edge.style} data-drawn={width || undefined} />;
 }
 
 function Card({ id, title, link, linkLabel, onLink, children, testId, drill }: { id: string; title: string; link: string; linkLabel?: string; onLink: () => void; children: React.ReactNode; testId: string; drill: SideView }) {

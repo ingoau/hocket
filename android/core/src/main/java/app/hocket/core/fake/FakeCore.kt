@@ -139,6 +139,12 @@ class FakeCore(
     private var keyCounter = 0
     private var idCounter = 0
     private var advanceJob: kotlinx.coroutines.Job? = null
+    /** The AutoMix transition playing out, as [beginTransition] started it. */
+    private var mix: MixSim? = null
+    /** Set while [handOverTransition] moves to the incoming item, so that move keeps [mix]. */
+    private var handingOver = false
+
+    private class MixSim(val fromKey: QueueKey, val toKey: QueueKey, val fromCover: String?, val toCover: String?, val fadeMs: Long, var elapsedMs: Long, var at: Double, var handedOver: Boolean = false)
     private var storage = StorageSummary(
         downloadsBytes = 1.8e9, cacheBytes = 6.4e8, imagesBytes = 1.2e8, warnThresholdBytes = warnThreshold, freeBytes = 2.4e10,
         partialCacheBytes = 9.6e7, cacheBudgetBytes = AUTO_CACHE_BUDGET, cacheBudgetAuto = true,
@@ -400,7 +406,59 @@ class FakeCore(
     private fun transport(): TransportState {
         val target = volumeTarget()
         val (level, muted) = volumeOf(target)
-        return TransportState(TransportLease(transportOwner, epoch, now() + 20_000), stamp, buffering, playedMs.toUInt(), level, muted, target)
+        return TransportState(TransportLease(transportOwner, epoch, now() + 20_000), stamp, buffering, playedMs.toUInt(), level, muted, target, transition = mixTransition())
+    }
+
+    /** Before playing or pausing: the transition's clock up to now, from where it goes on (or holds). */
+    private fun syncMix() {
+        val m = mix ?: return
+        m.elapsedMs = mixElapsed(m); m.at = now()
+    }
+
+    private fun mixElapsed(m: MixSim): Long =
+        (if (stamp.isPlaying) m.elapsedMs + (now() - m.at).toLong().coerceAtLeast(0) else m.elapsedMs).coerceAtMost(m.fadeMs)
+
+    /** As the core's `active_transition_api`: gone once the outgoing tail has faded out after handover. */
+    private fun mixTransition(): ActiveTransition? {
+        val m = mix ?: return null
+        val elapsed = mixElapsed(m)
+        if (m.handedOver && elapsed >= m.fadeMs) return null
+        return ActiveTransition(m.fromKey, m.toKey, m.fromCover, m.toCover, 0u, m.fadeMs.toUInt(), elapsed.toUInt(), now(), stamp.isPlaying)
+    }
+
+    /**
+     * Test helper: starts an AutoMix transition into the next item, the way the core reports one
+     * once the backend starts mixing: the fade runs over [fadeMs] of output, and the next item
+     * becomes the one playing at [handOverTransition]. The fake plays no audio, so it never starts
+     * one on its own. Does nothing when nothing follows the current item.
+     */
+    fun beginTransition(fadeMs: Long = 8_000) {
+        scope.launch {
+            val from = current ?: return@launch
+            val to = list.getOrNull(ptr + 1) ?: return@launch
+            mix = MixSim(from.key, to.key, library.track(from.trackId)?.coverArt, library.track(to.trackId)?.coverArt, fadeMs, 0, now())
+            emitTransport()
+        }
+    }
+
+    /** Test helper: the handover of a transition [beginTransition] started; the incoming item takes over. */
+    fun handOverTransition() {
+        scope.launch {
+            val m = mix ?: return@launch
+            m.elapsedMs = mixElapsed(m); m.at = now(); m.handedOver = true
+            handingOver = true
+            try { advance(natural = true) } finally { handingOver = false }
+            emitQueue(); emitTransport()
+        }
+    }
+
+    /** Test helper: ends a transition once its outgoing tail has faded out. */
+    fun endTransition() {
+        scope.launch {
+            if (mix == null) return@launch
+            mix = null
+            emitTransport()
+        }
     }
 
     private fun entry(item: QueueItem, inGroup: Boolean = false): QueueEntry? =
@@ -633,7 +691,10 @@ class FakeCore(
         playedMs = 0
     }
 
-    private fun startPlayback(positionMs: Long = 0, play: Boolean = true) {
+    /** [keepMix]: pausing or resuming, which holds a transition's clock (see [syncMix]) rather than cutting it. */
+    private fun startPlayback(positionMs: Long = 0, play: Boolean = true, keepMix: Boolean = false) {
+        // Anything else but the handover itself (a seek, a skip) cuts the transition.
+        if (!handingOver && !keepMix) mix = null
         stamp = PositionStamp(positionMs.toUInt(), now(), 1.0, play)
         buffering = false
         scheduleAdvance()
@@ -888,12 +949,12 @@ class FakeCore(
             Command.Play -> if (current != null && !stamp.isPlaying) {
                 // As the core: playing here takes the lease when nobody holds it.
                 if (transportOwner == null) { transportOwner = deviceId; epoch++ }
-                startPlayback(positionNow(), true); emitTransport()
+                syncMix(); startPlayback(positionNow(), true, keepMix = true); emitTransport()
             }
-            Command.Pause -> if (stamp.isPlaying) { playedMs += now().toLong() - stamp.takenAt.toLong(); startPlayback(positionNow(), false); emitTransport() }
+            Command.Pause -> if (stamp.isPlaying) { playedMs += now().toLong() - stamp.takenAt.toLong(); syncMix(); startPlayback(positionNow(), false, keepMix = true); emitTransport() }
             Command.TogglePlay -> handle(if (stamp.isPlaying) Command.Pause else Command.Play)
             // As the core: Stop releases the lease (nobody holds it until Play).
-            Command.Stop -> { stamp = PositionStamp(0u, now(), 1.0, false); advanceJob?.cancel(); if (transportOwner == deviceId) { transportOwner = null; epoch++ }; emitTransport() }
+            Command.Stop -> { mix = null; stamp = PositionStamp(0u, now(), 1.0, false); advanceJob?.cancel(); if (transportOwner == deviceId) { transportOwner = null; epoch++ }; emitTransport() }
             Command.Next -> { advance(natural = false); emitQueue(); emitTransport() }
             Command.Previous -> { previous(); emitQueue(); emitTransport() }
             Command.PreviousTrack -> { previous(restartFromPosition = false); emitQueue(); emitTransport() }

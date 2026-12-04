@@ -138,6 +138,7 @@ import app.hocket.core.Commands
 import app.hocket.core.SettingKeys
 import app.hocket.core.has
 import app.hocket.core.SwipeOptions
+import app.hocket.core.api.ActiveTransition
 import app.hocket.core.api.ArtworkEdge
 import app.hocket.core.api.ArtworkLayout
 import app.hocket.core.api.Command
@@ -210,6 +211,9 @@ internal fun FullPlayer(
     neighbours: Neighbours = Neighbours.None,
     coverArt: String?,
     neighbourLayouts: Pair<ArtworkLayout?, ArtworkLayout?> = null to null,
+    mixTransition: ActiveTransition? = null,
+    mixProgress: () -> Float = { 0f },
+    mixLayouts: Pair<ArtworkLayout?, ArtworkLayout?> = null to null,
     headerAlpha: () -> Float = { 1f },
     swipeUp: SwipeUpPull? = null,
     swipeUpAction: String? = null,
@@ -416,6 +420,9 @@ internal fun FullPlayer(
             carousel = carousel,
             neighbours = neighbours,
             neighbourLayouts = neighbourLayouts,
+            mixTransition = mixTransition,
+            mixProgress = mixProgress,
+            mixLayouts = mixLayouts,
         )
         }
         // The handle over the artwork: over an immersive one (its colours following the artwork's
@@ -1466,6 +1473,9 @@ internal fun PlayerArtwork(
     carousel: SkipCarousel = remember { SkipCarousel() },
     neighbours: Neighbours = Neighbours.None,
     neighbourLayouts: Pair<ArtworkLayout?, ArtworkLayout?> = null to null,
+    mixTransition: ActiveTransition? = null,
+    mixProgress: () -> Float = { 0f },
+    mixLayouts: Pair<ArtworkLayout?, ArtworkLayout?> = null to null,
 ) {
     val client = LocalCoreClient.current
     val scope = rememberCoroutineScope()
@@ -1531,7 +1541,20 @@ internal fun PlayerArtwork(
                 shadowElevation = hero.elevationFor(f, this)
             },
         ) {
-            Artwork(coverArt, ArtworkSizes.FULL, null, Modifier.fillMaxSize().immersiveFade(immersive?.bottom, fraction = { 1f - modeFraction() }, top = immersive?.top), RectangleShape)
+            val fromLayout = if (mixTransition != null) mixLayouts.first else immersive
+            val toLayout = mixLayouts.second
+            AutomixArtwork(
+                coverArt = coverArt,
+                size = ArtworkSizes.FULL,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                shape = RectangleShape,
+                transition = mixTransition,
+                progress = mixProgress,
+                fromModifier = Modifier.immersiveFade(fromLayout?.bottom, fraction = { 1f - modeFraction() }, top = fromLayout?.top),
+                toModifier = Modifier.immersiveFade(toLayout?.bottom, fraction = { 1f - modeFraction() }, top = toLayout?.top),
+                fadeOutFrom = fromLayout != null,
+            )
         }
         // The neighbours, off screen at rest (so their covers are loaded before a swipe shows them).
         if (!thumbMode && !reduced) {

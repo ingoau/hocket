@@ -163,7 +163,7 @@ impl Actor {
     /// for a record on its way.
     fn mix_order_steps(&self, doc: &SessionDocument) -> (Vec<Step>, bool) {
         let mut look = Lookups::new(self);
-        let plan_fixed = self.locked_tail_start().is_some() || self.playback.transition.is_some();
+        let plan_fixed = self.locked_tail_start().is_some() || self.playback.transition_pending();
         let mut list: Vec<&QueueItem> = doc.upcoming.iter().collect();
         // What plays next (unavailable entries are skipped).
         let next = list.iter().position(|i| !i.unavailable);

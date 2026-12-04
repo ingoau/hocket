@@ -31,6 +31,8 @@ import { AVAILABLE_OFFLINE_FILTER_ID, OFFLINE_NOTICE_CODES } from "@shared/const
 
 const ARTWORK_SIZES = [64, 300, 1000];
 const SEEK_STEP_MS = 10_000;
+/** The fade an AutoMix transition reports in the fake (the core's comes from the analysis). */
+const AUTOMIX_FADE_MS = 8_000;
 /** How long a clipped preview (the menu's) plays before it stops by itself, like the core. */
 const PREVIEW_CLIP_MS = 30_000;
 /** The queue view's window: rows behind the pointer and past the current entry. */
@@ -167,6 +169,14 @@ export class FakeCore implements CoreHandle {
   private settingDefaults = new Map<string, string>();
   private audio: AudioSettings;
   private transitions: TransitionSettings = { mode: "off", crossfadeSeconds: 6 };
+  /**
+   * The AutoMix / crossfade transition playing out (see `mixTick`): started a fade's length before
+   * the end, handed over halfway, gone once the outgoing tail has faded out. The fake plays no
+   * audio; this only reports what the core would, so the UI can follow the fade.
+   */
+  private mix: { fromKey: string; toKey: string; fromCoverArt?: string; toCoverArt?: string; fadeMs: number; elapsedMs: number; at: number; handedOver: boolean } | undefined;
+  /** Set while `mixTick` moves to the incoming item, so that move keeps `mix`. */
+  private handingOver = false;
   private outputDevices: OutputDevice[] = [
     { id: "default", name: "System default", isDefault: true },
     { id: "hdmi", name: "HDMI / DisplayPort", isDefault: false },
@@ -1611,6 +1621,8 @@ export class FakeCore implements CoreHandle {
   }
 
   private loadCurrent(positionMs: number, play: boolean): void {
+    // Anything but the handover itself (a skip, playing something else) cuts the transition.
+    if (!this.handingOver) this.mix = undefined;
     const cur = this.cur();
     if (this.skipIfUnavailableOffline(cur, play)) return;
     this.transport = {
@@ -1682,6 +1694,8 @@ export class FakeCore implements CoreHandle {
       return;
     }
     const pos = this.positionNow();
+    // The transition's clock holds while paused, like the position's.
+    if (this.mix) this.mix = { ...this.mix, elapsedMs: this.mixElapsed(this.mix), at: Date.now() };
     this.transport.position = { positionMs: pos, takenAt: Date.now(), rate: 1, isPlaying: playing };
     if (!this.transport.lease.owner) this.transport.lease = { owner: this.config.deviceId, epoch: this.transport.lease.epoch + 1, expiresAt: Date.now() + 20_000 };
     if (!playing) this.albumMoved();
@@ -1689,6 +1703,7 @@ export class FakeCore implements CoreHandle {
   }
 
   private stop(): void {
+    this.mix = undefined;
     this.transport.position = { positionMs: 0, takenAt: Date.now(), rate: 1, isPlaying: false };
     this.emitTransport();
     this.emitNowPlaying();
@@ -1698,6 +1713,8 @@ export class FakeCore implements CoreHandle {
     const cur = this.currentTrack();
     const max = cur?.durationMs ?? 0;
     const pos = Math.max(0, Math.min(max, Math.round(ms)));
+    // A seek cuts the transition, as the core's does.
+    this.mix = undefined;
     this.transport.position = { ...this.transport.position, positionMs: pos, takenAt: Date.now() };
     if (!this.transport.position.isPlaying) this.albumMoved();
     this.emitTransport();
@@ -1716,6 +1733,7 @@ export class FakeCore implements CoreHandle {
     this.transport.playedMs += 250;
     if (this.transport.playedMs >= 3000 && this.playerNotice === "offlineSkipping" && !this.cur()?.unavailable) this.setNotice(undefined);
     this.fillCache();
+    if (this.mixTick(cur, pos)) return;
     if (this.sleepTimer?.endsAt !== undefined && Date.now() >= this.sleepTimer.endsAt) {
       this.sleepTimer = undefined;
       this.emit({ type: "sleepTimerChanged", data: { timer: undefined } });
@@ -1736,9 +1754,77 @@ export class FakeCore implements CoreHandle {
     const now = Date.now();
     if (now - this.lastPositionEmit >= 1000) {
       this.lastPositionEmit = now;
-      this.transport = { ...this.transport, position: { ...this.transport.position, positionMs: pos, takenAt: now } };
+      this.transport = { ...this.transport, position: { ...this.transport.position, positionMs: pos, takenAt: now }, transition: this.mixTransition() };
       this.emit({ type: "transportChanged", data: { transport: this.transport } });
     }
+  }
+
+  /** The fade length the transition settings ask for, or 0 for none. */
+  private mixFadeMs(): number {
+    if (this.transitions.mode === "autoMix") return AUTOMIX_FADE_MS;
+    if (this.transitions.mode === "crossfade") return Math.min(12, Math.max(1, this.transitions.crossfadeSeconds)) * 1000;
+    return 0;
+  }
+
+  private mixElapsed(m: NonNullable<FakeCore["mix"]>): number {
+    const e = this.transport.position.isPlaying ? m.elapsedMs + Math.max(0, Date.now() - m.at) : m.elapsedMs;
+    return Math.min(m.fadeMs, e);
+  }
+
+  /** As the core's `active_transition_api`: what `transport.transition` reports. */
+  private mixTransition(): TransportState["transition"] {
+    const m = this.mix;
+    if (!m) return undefined;
+    const elapsedMs = this.mixElapsed(m);
+    if (m.handedOver && elapsedMs >= m.fadeMs) return undefined;
+    return { fromKey: m.fromKey, toKey: m.toKey, fromCoverArt: m.fromCoverArt, toCoverArt: m.toCoverArt, startMs: 0, endMs: m.fadeMs, elapsedMs: Math.round(elapsedMs), takenAt: Date.now(), isPlaying: this.transport.position.isPlaying };
+  }
+
+  /**
+   * With a transition mode on, a fade's length before the end of the track: report a transition
+   * into the next item, hand over halfway through it, and drop it once it has run out. True when
+   * this tick handed over (the tick is done).
+   */
+  private mixTick(cur: Track, pos: number): boolean {
+    const m = this.mix;
+    if (m) {
+      const elapsed = this.mixElapsed(m);
+      // Before the handover, the queue or the settings changed under the mix (something else
+      // plays next, repeat one, stop at the end): the core cancels it, and the track ends as usual.
+      const next = this.session.list[this.session.ptr + 1];
+      if (!m.handedOver && (next?.key !== m.toKey || this.session.repeat === "one" || this.sleepTimer?.stopAtEndOfTrack)) {
+        this.mix = undefined;
+        this.emitTransport();
+        return false;
+      }
+      if (!m.handedOver && elapsed >= m.fadeMs / 2) {
+        this.mix = { ...m, elapsedMs: elapsed, at: Date.now(), handedOver: true };
+        this.handingOver = true;
+        try {
+          this.next(false);
+        } finally {
+          this.handingOver = false;
+        }
+        return true;
+      }
+      if (m.handedOver && elapsed >= m.fadeMs) {
+        this.mix = undefined;
+        this.emitTransport();
+      }
+      return false;
+    }
+    const fadeMs = this.mixFadeMs();
+    if (!fadeMs || this.session.repeat === "one" || this.sleepTimer?.stopAtEndOfTrack) return false;
+    if (pos < cur.durationMs - fadeMs || pos >= cur.durationMs - fadeMs / 2) return false;
+    const from = this.cur();
+    const to = this.session.list[this.session.ptr + 1];
+    if (!from || !to || to.unavailable) return false;
+    const cover = (item: QueueItem) => this.lib?.tracksById.get(item.track.id)?.coverArt;
+    // Started where the fade would have begun, so a late tick doesn't shorten it.
+    const elapsedMs = Math.max(0, pos - (cur.durationMs - fadeMs));
+    this.mix = { fromKey: from.key, toKey: to.key, fromCoverArt: cover(from), toCoverArt: cover(to), fadeMs, elapsedMs, at: Date.now(), handedOver: false };
+    this.emitTransport();
+    return false;
   }
 
   private currentTrack(): Track | undefined {
@@ -3087,7 +3173,7 @@ export class FakeCore implements CoreHandle {
   private emitTransport(): void {
     const target = this.volumeTarget();
     const v = this.volumeOf(target);
-    this.transport = { ...this.transport, volume: v.volume, muted: v.muted, volumeDevice: target };
+    this.transport = { ...this.transport, volume: v.volume, muted: v.muted, volumeDevice: target, transition: this.mixTransition() };
     this.emit({ type: "transportChanged", data: { transport: this.transport } });
     this.emitMediaSession();
   }
