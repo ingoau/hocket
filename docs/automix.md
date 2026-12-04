@@ -32,6 +32,7 @@ src/automix/
   order.rs      mixability score and pick for AutoMix's order (pure)
   render.rs     pure DSP: render_tail(..), IncomingShaper, fade curves, shelving EQ automation
   stretch.rs    time-stretch wrapper used by render_tail
+  signalsmith/  feature "signalsmith-stretch": vendored Signalsmith Stretch C++ headers + shim (see NOTICE)
   loudness.rs   loudness envelope + silence edges from PCM (pure, no decoding)
   analysis/     feature "automix-analysis": decode + Beat This! + loudness -> AnalysisRecord
     mod.rs      Analyser (analyse_file / analyse_pcm), streaming accumulator
@@ -45,8 +46,10 @@ src/automix/
   store.rs      local SQLite table of records (core db migrations)
 ```
 
-- Everything outside `analysis/` is pure Rust over PCM buffers and plain data,
-  compiles on every target (Android included) and has no I/O.
+- Everything outside `analysis/` and `signalsmith/` is pure Rust over PCM
+  buffers and plain data, compiles on every target (Android included) and has
+  no I/O. (`signalsmith/` is compiled only under the `signalsmith-stretch`
+  feature, falling back to pure-Rust WSOLA when off.)
 - `analysis/` needs decoding (Symphonia) and the beat model. It sits behind a
   cargo feature `automix-analysis` (implies the feature `decode`: Symphonia
   and `audio::decoder`, no cpal/ALSA; `native-audio` implies `decode` too),
@@ -427,7 +430,7 @@ The planner is deterministic: same inputs → same plan on every device.
   raised-cosine blend into the stretched signal so Android's crossfade-free
   seam stays bit-exact. When the feature is off (plain `hocket-core` tests,
   fuzzers, coordinator), it falls back to a pure-Rust WSOLA (60 ms Hann
-  windows, ±14 ms search with a 4 ms jump guard to avoid edge-riding comb
+  windows, ±10 ms search with a 4 ms jump guard to avoid edge-riding comb
   filtering). The crates.io `signalsmith-stretch` wrapper was previously
   rejected because it runs `bindgen` at build time; vendoring the three MIT
   headers with a hand-written shim removes that dependency while fixing
