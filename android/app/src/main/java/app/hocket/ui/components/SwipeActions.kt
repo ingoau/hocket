@@ -2,6 +2,7 @@ package app.hocket.ui.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -69,6 +70,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sign
+import kotlin.math.sqrt
 
 /** How far (of the row's width) a swipe has to travel before letting go runs its action. */
 private const val SWIPE_THRESHOLD = 0.3f
@@ -89,7 +91,7 @@ private val SWIPE_EXIT_OVERSHOOT = 8.dp
 private val DISMISS_SPRING = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 700f)
 
 /** Critically damped spring for returning a row to rest, done within a pixel. */
-private val RETURN_SPRING = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = 1f)
+private val RETURN_SPRING: SpringSpec<Float> = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = 1f)
 
 /** How long a dismissed row stays off screen waiting for the core to remove it before springing back. */
 private const val DISMISS_SETTLE_MS = 600L
@@ -288,20 +290,31 @@ fun SwipeActionBox(
                             haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                             if (action.dismisses) {
                                 val exit = width + exitOvershoot
-                                if (width > 0 && abs(from) < exit) {
-                                    // Aim slightly past [exit] while clamping at [exit], so the row
-                                    // glides cleanly off screen with the finger's momentum instead of
-                                    // braking at the edge or overshooting and bouncing back.
-                                    val target = dir * (exit * 1.15f)
-                                    val initialV = if (sign(velocity) == dir) velocity else 0f
-                                    settle.updateBounds(lowerBound = -exit, upperBound = exit)
-                                    settle.animateTo(target, animationSpec = DISMISS_SPRING, initialVelocity = initialV)
-                                    settle.updateBounds(null, null)
+                                var ran = false
+                                try {
+                                    if (width > 0 && abs(from) < exit) {
+                                        // Aim slightly past [exit] while clamping at [exit], so the row
+                                        // glides cleanly off screen with the finger's momentum instead of
+                                        // braking at the edge or overshooting and bouncing back.
+                                        val target = dir * (exit * 1.15f)
+                                        val initialV = if (sign(velocity) == dir) velocity else 0f
+                                        settle.updateBounds(lowerBound = -exit, upperBound = exit)
+                                        settle.animateTo(target, animationSpec = DISMISS_SPRING, initialVelocity = initialV)
+                                        settle.updateBounds(null, null)
+                                    }
+                                } finally {
+                                    // Also when the row leaves composition mid-glide (scrolled away, the
+                                    // sheet closed): the user saw it go. But only while this side still
+                                    // offers the same action: the row may have become the playing one.
+                                    val now = if (dir > 0f) start else end
+                                    if (now != null && now.id == action.id) {
+                                        now.onSwipe()
+                                        ran = true
+                                    }
                                 }
-                                action.onSwipe()
                                 // Stay off screen until the core removes the row; only return if
                                 // the row is still composed (e.g. the core refused the edit).
-                                delay(DISMISS_SETTLE_MS)
+                                if (ran) delay(DISMISS_SETTLE_MS)
                                 dismissing = false
                                 armed = false
                                 settle.animateTo(0f, animationSpec = RETURN_SPRING)
@@ -309,7 +322,13 @@ fun SwipeActionBox(
                             }
                             action.onSwipe()
                         }
-                        settle.animateTo(0f, animationSpec = RETURN_SPRING, initialVelocity = velocity)
+                        // Back to rest, keeping only momentum that heads there, and at most what a
+                        // critically damped spring absorbs without crossing it: no push off rest from
+                        // a side without an action, no overshoot past a capped side, no flash of the
+                        // other side's background.
+                        val towardRest = if (dir != 0f && sign(velocity) == -dir) velocity else 0f
+                        val maxReturnV = sqrt(RETURN_SPRING.stiffness) * abs(from)
+                        settle.animateTo(0f, animationSpec = RETURN_SPRING, initialVelocity = towardRest.coerceIn(-maxReturnV, maxReturnV))
                     }
                 },
             ),
