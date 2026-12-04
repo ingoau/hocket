@@ -12,7 +12,18 @@ function sameTransportUi(a: TransportState, b: TransportState): boolean {
     a.muted === b.muted &&
     a.volumeDevice === b.volumeDevice &&
     a.position.isPlaying === b.position.isPlaying &&
-    a.position.rate === b.position.rate;
+    a.position.rate === b.position.rate &&
+    sameTransition(a.transition, b.transition);
+}
+
+/**
+ * An AutoMix transition starting, ending or pausing is a change (the artwork fades on it); its
+ * clock otherwise runs with the position's, so a later stamp of the same one is a tick.
+ */
+function sameTransition(a: TransportState["transition"], b: TransportState["transition"]): boolean {
+  if (!a || !b) return a === b;
+  return a.fromKey === b.fromKey && a.toKey === b.toKey && a.fromCoverArt === b.fromCoverArt && a.toCoverArt === b.toCoverArt &&
+    a.startMs === b.startMs && a.endMs === b.endMs && a.isPlaying === b.isPlaying;
 }
 
 /**

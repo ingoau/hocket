@@ -750,6 +750,13 @@ impl Actor {
         self.playback.started_at = self.session_now();
         self.playback.started_local = self.now();
         self.playback.scrobbled = false;
+        // As a seek: the backend drops a transition's incoming side (before
+        // the handover) or the outgoing tail (after it), so none is shown.
+        if let Some(t) = self.playback.transition.take() {
+            if !t.handed_over {
+                self.mix_log.cancelled();
+            }
+        }
         if let Err(e) = self.backend.seek(0) {
             self.log("debug", format!("seek: {e}"));
         }

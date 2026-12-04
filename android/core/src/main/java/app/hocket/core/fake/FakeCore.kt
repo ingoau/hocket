@@ -409,6 +409,12 @@ class FakeCore(
         return TransportState(TransportLease(transportOwner, epoch, now() + 20_000), stamp, buffering, playedMs.toUInt(), level, muted, target, transition = mixTransition())
     }
 
+    /** Before playing or pausing: the transition's clock up to now, from where it goes on (or holds). */
+    private fun syncMix() {
+        val m = mix ?: return
+        m.elapsedMs = mixElapsed(m); m.at = now()
+    }
+
     private fun mixElapsed(m: MixSim): Long =
         (if (stamp.isPlaying) m.elapsedMs + (now() - m.at).toLong().coerceAtLeast(0) else m.elapsedMs).coerceAtMost(m.fadeMs)
 
@@ -685,9 +691,10 @@ class FakeCore(
         playedMs = 0
     }
 
-    private fun startPlayback(positionMs: Long = 0, play: Boolean = true) {
-        // Anything but the handover itself (a seek, a skip, pausing) cuts the transition.
-        if (!handingOver) mix = null
+    /** [keepMix]: pausing or resuming, which holds a transition's clock (see [syncMix]) rather than cutting it. */
+    private fun startPlayback(positionMs: Long = 0, play: Boolean = true, keepMix: Boolean = false) {
+        // Anything else but the handover itself (a seek, a skip) cuts the transition.
+        if (!handingOver && !keepMix) mix = null
         stamp = PositionStamp(positionMs.toUInt(), now(), 1.0, play)
         buffering = false
         scheduleAdvance()
@@ -942,9 +949,9 @@ class FakeCore(
             Command.Play -> if (current != null && !stamp.isPlaying) {
                 // As the core: playing here takes the lease when nobody holds it.
                 if (transportOwner == null) { transportOwner = deviceId; epoch++ }
-                startPlayback(positionNow(), true); emitTransport()
+                syncMix(); startPlayback(positionNow(), true, keepMix = true); emitTransport()
             }
-            Command.Pause -> if (stamp.isPlaying) { playedMs += now().toLong() - stamp.takenAt.toLong(); startPlayback(positionNow(), false); emitTransport() }
+            Command.Pause -> if (stamp.isPlaying) { playedMs += now().toLong() - stamp.takenAt.toLong(); syncMix(); startPlayback(positionNow(), false, keepMix = true); emitTransport() }
             Command.TogglePlay -> handle(if (stamp.isPlaying) Command.Pause else Command.Play)
             // As the core: Stop releases the lease (nobody holds it until Play).
             Command.Stop -> { mix = null; stamp = PositionStamp(0u, now(), 1.0, false); advanceJob?.cancel(); if (transportOwner == deviceId) { transportOwner = null; epoch++ }; emitTransport() }

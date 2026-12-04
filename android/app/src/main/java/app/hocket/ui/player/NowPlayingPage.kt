@@ -1553,6 +1553,7 @@ internal fun PlayerArtwork(
                 progress = mixProgress,
                 fromModifier = Modifier.immersiveFade(fromLayout?.bottom, fraction = { 1f - modeFraction() }, top = fromLayout?.top),
                 toModifier = Modifier.immersiveFade(toLayout?.bottom, fraction = { 1f - modeFraction() }, top = toLayout?.top),
+                fadeOutFrom = fromLayout != null,
             )
         }
         // The neighbours, off screen at rest (so their covers are loaded before a swipe shows them).

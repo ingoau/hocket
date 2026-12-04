@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
@@ -29,15 +30,19 @@ import app.hocket.ui.components.Artwork
 @Composable
 internal fun rememberAutomixTransition(nowPlayingKey: String?): Pair<ActiveTransition?, () -> Float> {
     val client = LocalCoreClient.current
-    val transport by client.transport.collectAsStateWithLifecycle()
-    val connection by client.connection.collectAsStateWithLifecycle()
-    val active = AutomixClock.activeFor(transport.transition, nowPlayingKey)
-    val clockOffsetMs = connection.clockOffsetMs
+    // Only the transition and the clock offset are read, through derived states: the caller (the
+    // whole now-playing sheet) must not recompose on every volume step or ping.
+    val transport = client.transport.collectAsStateWithLifecycle()
+    val connection = client.connection.collectAsStateWithLifecycle()
+    val transition by remember { derivedStateOf { transport.value.transition } }
+    val clockOffsetMs by remember { derivedStateOf { connection.value.clockOffsetMs } }
+    val active = AutomixClock.activeFor(transition, nowPlayingKey)
 
     val progressState = remember { mutableFloatStateOf(0f) }
     val pairGuard = remember { PairGuard() }
 
-    val pairKey = active?.let { "${it.fromKey}\u0000${it.toKey}" }
+    // A new transition between the same two items (after a cut the UI never saw, say) starts over.
+    val pairKey = active?.let { "${it.fromKey}\u0000${it.toKey}\u0000${it.startMs}\u0000${it.endMs}" }
     if (pairGuard.pairKey != pairKey) {
         pairGuard.pairKey = pairKey
         pairGuard.maxProgress = 0f
@@ -65,7 +70,8 @@ internal fun rememberAutomixTransition(nowPlayingKey: String?): Pair<ActiveTrans
         }
         fun sample(): Float {
             val raw = AutomixClock.progress(active, client.now(), clockOffsetMs)
-            val next = maxOf(pairGuard.maxProgress, raw)
+            // Monotonic against small resyncs (the handover's restamp); a big step back is a new fade.
+            val next = if (raw < pairGuard.maxProgress - RESTART_DROP) raw else maxOf(pairGuard.maxProgress, raw)
             pairGuard.maxProgress = next
             progressState.floatValue = next
             return next
@@ -81,6 +87,9 @@ internal fun rememberAutomixTransition(nowPlayingKey: String?): Pair<ActiveTrans
 
     return active to { progressState.floatValue }
 }
+
+/** A step back in progress at least this big is a new fade, not a resync. */
+private const val RESTART_DROP = 0.2f
 
 private class PairGuard {
     var pairKey: String? = null
@@ -103,6 +112,7 @@ internal fun AutomixArtwork(
     progress: () -> Float = { 0f },
     fromModifier: Modifier = Modifier,
     toModifier: Modifier = Modifier,
+    fadeOutFrom: Boolean = false,
 ) {
     if (transition == null) {
         Artwork(coverArt, size, contentDescription, modifier.then(fromModifier), shape)
@@ -114,7 +124,9 @@ internal fun AutomixArtwork(
                 transition.fromCoverArt,
                 size,
                 null,
-                Modifier.fillMaxSize().then(fromModifier),
+                // A see-through outgoing layer (an immersive artwork's feathered edges) fades out,
+                // or it shows through the incoming one and vanishes when the mix ends.
+                Modifier.fillMaxSize().then(if (fadeOutFrom) Modifier.graphicsLayer { alpha = 1f - progress() } else Modifier).then(fromModifier),
                 RectangleShape,
             )
         }

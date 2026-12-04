@@ -8,6 +8,12 @@ import { Icon } from "./Icon";
 
 const ARTWORK_CACHE_CAP = 400;
 const cache = new Map<string, Promise<string | undefined>>();
+/**
+ * The urls `cache` has settled on, read synchronously: a cover already resolved shows on a
+ * remount's first render instead of a placeholder for one frame (the AutoMix fade swaps the
+ * player's artwork for its two layers and back).
+ */
+const settled = new Map<string, string>();
 
 /**
  * Forget every resolved cover. Offline (or with the server away) the core answers with whatever
@@ -17,6 +23,7 @@ const cache = new Map<string, Promise<string | undefined>>();
  */
 export function forgetArtwork(): void {
   cache.clear();
+  settled.clear();
   for (const l of forgotten) l();
 }
 
@@ -39,6 +46,7 @@ export function resolveArtwork(id: string | undefined, size: number): Promise<st
     .then((u) => {
       // "No file" (offline, a failed fetch) is not remembered: the next view asks again.
       if (u === undefined && cache.get(key) === asked) cache.delete(key);
+      if (u !== undefined && cache.get(key) === asked) settled.set(key, u);
       return u;
     });
   p = asked;
@@ -47,6 +55,7 @@ export function resolveArtwork(id: string | undefined, size: number): Promise<st
     const oldest = cache.keys().next().value as string | undefined;
     if (oldest === undefined) break;
     cache.delete(oldest);
+    settled.delete(oldest);
   }
   return p;
 }
@@ -99,12 +108,13 @@ function useResolvedArtwork(id: string | undefined, size: number, dwell: boolean
   // leaves the placeholder.
   const onError = useCallback(() => {
     cache.delete(key);
+    settled.delete(key);
     setResolved({ key, url: undefined });
     if (retried.current === key) return;
     retried.current = key;
     setAttempt((n) => n + 1);
   }, [key]);
-  return { url: resolved.key === key ? resolved.url : undefined, onError };
+  return { url: resolved.key === key ? resolved.url : settled.get(key), onError };
 }
 
 export function useArtwork(id: string | undefined, size: number): string | undefined {

@@ -50,14 +50,14 @@ test.describe("AutoMix artwork", () => {
     test.setTimeout(60_000);
     const { page } = hocket;
     await completeSetup(page);
-    const tracks = await playMix(page, 1_000);
+    const tracks = await playMix(page, 3_000);
     const bar = page.getByTestId("bar-now");
 
     // Before the fade: the plain cover.
     expect(await barAlpha(page)).toBeUndefined();
 
     // Early in the fade: both covers, the incoming one faint, the outgoing song's title.
-    await expect.poll(() => barAlpha(page), { timeout: 5_000, intervals: [50] }).toBeGreaterThan(0.05);
+    await expect.poll(() => barAlpha(page), { timeout: 7_000, intervals: [50] }).toBeGreaterThan(0.05);
     const early = (await barAlpha(page))!;
     expect(early).toBeLessThan(0.5);
     await expect(bar).toContainText(tracks[0]!.title);

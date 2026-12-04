@@ -871,7 +871,10 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                 if (mixTransition != null) {
                     if (mixFromLayout != null) {
                         key(mixTransition.fromCoverArt) {
-                            Scene(mixTransition.fromCoverArt, mixFromLayout, 0f, mixAlpha = if (mixToLayout != null) null else ({ 1f - mixProgress() }))
+                            // Faded out too, even under an incoming continuation: both are
+                            // see-through, so one left at full strength shows through the
+                            // incoming one and then vanishes when the mix ends.
+                            Scene(mixTransition.fromCoverArt, mixFromLayout, 0f, mixAlpha = { 1f - mixProgress() })
                         }
                     }
                     if (mixToLayout != null) {
@@ -1324,6 +1327,7 @@ private fun FlyingArtwork(
             progress = mixProgress,
             fromModifier = fadeFor(if (mixTransition != null) mixLayouts.first else immersiveLayout, if (mixTransition != null) mixLayouts.first?.bottom else immersiveEdge),
             toModifier = fadeFor(mixLayouts.second, mixLayouts.second?.bottom),
+            fadeOutFrom = mixLayouts.first != null,
         )
     }
 }

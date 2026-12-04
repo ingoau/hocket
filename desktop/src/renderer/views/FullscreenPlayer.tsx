@@ -220,7 +220,9 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
   /** Dark controls on light glass over a light continuation; they keep it when a view opens. */
   const lightGlass = !!immersive?.edge.light;
   /** The scenes on screen: the current one last, over the one it is fading in from. */
-  const [sceneState, setSceneState] = useState<{ shown: Scene[]; mixToCover?: string }>({ shown: [] });
+  // `mixed`: the scene a mix faded in, already on screen when the mix ends (its continuation must
+  // not fade in again then).
+  const [sceneState, setSceneState] = useState<{ shown: Scene[]; mixToCover?: string; mixed?: Scene }>({ shown: [] });
   if (mix) {
     const target = scene ? [scene] : [];
     const sameShown = sceneState.shown.length === target.length && sceneState.shown[0] === target[0];
@@ -232,9 +234,10 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
     setSceneState({
       shown: scene ? (settledFromMix ? [scene] : [...sceneState.shown.slice(-1), scene]) : [],
       mixToCover: undefined,
+      mixed: settledFromMix ? scene : undefined,
     });
   } else if (sceneState.mixToCover !== undefined) {
-    setSceneState({ shown: sceneState.shown, mixToCover: undefined });
+    setSceneState({ shown: sceneState.shown, mixToCover: undefined, mixed: sceneState.shown.at(-1) });
   }
   const shown = sceneState.shown;
   // The one beneath goes when the new one has faded in (or, should no fade run, a little after).
@@ -390,8 +393,8 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
         <>
           {mixFrom && mixFromIm ? (
             <Fragment key={sceneKey(mixFrom)}>
-              <ImmersiveContinuation img={mixFrom.img} edge={mixFromIm.edge} orientation={mixFromIm.orientation} controls={mixFromIm.orientation === "right" ? pill : controls} split={!!mixFromIm.left} mixRole={mixToIm ? "base" : "out"} />
-              {mixFromIm.left ? <ImmersiveContinuation img={mixFrom.img} edge={mixFromIm.left} orientation="left" controls={pill} split shown={centred} mixRole={mixToIm ? "base" : "out"} /> : null}
+              <ImmersiveContinuation img={mixFrom.img} edge={mixFromIm.edge} orientation={mixFromIm.orientation} controls={mixFromIm.orientation === "right" ? pill : controls} split={!!mixFromIm.left} mixRole="out" />
+              {mixFromIm.left ? <ImmersiveContinuation img={mixFrom.img} edge={mixFromIm.left} orientation="left" controls={pill} split shown={centred} mixRole="out" /> : null}
             </Fragment>
           ) : null}
           {mixTo && mixToIm ? (
@@ -403,10 +406,12 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
         </>
       ) : layers.map((s) => {
         const im = immersiveOf(s);
+        // The one a mix just faded in is already showing: no fade in again.
+        const settledRole = s === sceneState.mixed ? "base" : undefined;
         return im ? (
           <Fragment key={sceneKey(s)}>
-            <ImmersiveContinuation img={s.img} edge={im.edge} orientation={im.orientation} controls={im.orientation === "right" ? pill : controls} split={!!im.left} />
-            {im.left ? <ImmersiveContinuation img={s.img} edge={im.left} orientation="left" controls={pill} split shown={centred} /> : null}
+            <ImmersiveContinuation img={s.img} edge={im.edge} orientation={im.orientation} controls={im.orientation === "right" ? pill : controls} split={!!im.left} mixRole={settledRole} />
+            {im.left ? <ImmersiveContinuation img={s.img} edge={im.left} orientation="left" controls={pill} split shown={centred} mixRole={settledRole} /> : null}
           </Fragment>
         ) : null;
       })}

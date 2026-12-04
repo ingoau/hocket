@@ -208,7 +208,8 @@ function Overview() {
   // The overview takes the cover's colour to the end of the scroll: an extension its own (under its
   // scrim), a reflection the colour it fades into, both toned for the text over them; every card
   // sits on it in the edge's tone.
-  const img = layers.at(-1)?.scene?.img;
+  // Mid-mix, the edge is the playing scene's: its colour comes from that scene's image.
+  const img = (mixing ? layers.find((l) => l.edge === edge) : undefined)?.scene?.img ?? layers.at(-1)?.scene?.img;
   const style = edge ? ({ "--side-fill": fillOf(edge, img) } as CSSProperties) : undefined;
   const fill = !!edge;
   const hasBackdrop = layers.some((l) => l.edge);
@@ -313,7 +314,7 @@ function useOverviewScene(coverArt: string | undefined, mix: ActiveTransition | 
     const fromEdge = edgeOf(mixFrom);
     const toEdge = edgeOf(mixTo);
     const layers: { key: string; scene: Scene | undefined; edge: ArtworkEdge | undefined; mixRole: MixRole }[] = [
-      { key: mixFrom ? sceneKey(mixFrom) : "mix-from:none", scene: mixFrom, edge: fromEdge, mixRole: fromEdge && !toEdge ? "out" : "base" },
+      { key: mixFrom ? sceneKey(mixFrom) : "mix-from:none", scene: mixFrom, edge: fromEdge, mixRole: fromEdge ? "out" : "base" },
       { key: mixTo ? sceneKey(mixTo) : "mix-to:none", scene: mixTo, edge: toEdge, mixRole: "in" },
     ];
     return { layers, edge: edge ?? fromEdge ?? toEdge, fading: false, mixing: true, settle };

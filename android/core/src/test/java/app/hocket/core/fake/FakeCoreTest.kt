@@ -171,7 +171,16 @@ class FakeCoreTest {
         assertEquals(0u, started.elapsedMs)
         assertTrue(started.isPlaying)
 
-        clock += 4_000
+        // Paused, its clock holds; resumed, it goes on.
+        clock += 1_000
+        core.dispatchAndWait(Command.Pause)
+        clock += 5_000
+        val paused = core.snapshot().transport.transition!!
+        assertFalse(paused.isPlaying)
+        assertEquals(1_000u, paused.elapsedMs)
+        core.dispatchAndWait(Command.Play)
+
+        clock += 3_000
         core.handOverTransition()
         // The incoming item plays; the transition carries on with its clock.
         val handed = core.snapshot()

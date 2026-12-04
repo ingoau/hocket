@@ -1789,6 +1789,14 @@ export class FakeCore implements CoreHandle {
     const m = this.mix;
     if (m) {
       const elapsed = this.mixElapsed(m);
+      // Before the handover, the queue or the settings changed under the mix (something else
+      // plays next, repeat one, stop at the end): the core cancels it, and the track ends as usual.
+      const next = this.session.list[this.session.ptr + 1];
+      if (!m.handedOver && (next?.key !== m.toKey || this.session.repeat === "one" || this.sleepTimer?.stopAtEndOfTrack)) {
+        this.mix = undefined;
+        this.emitTransport();
+        return false;
+      }
       if (!m.handedOver && elapsed >= m.fadeMs / 2) {
         this.mix = { ...m, elapsedMs: elapsed, at: Date.now(), handedOver: true };
         this.handingOver = true;

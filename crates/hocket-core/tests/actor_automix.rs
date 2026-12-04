@@ -755,3 +755,22 @@ async fn seek_and_next_clear_active_transition() {
     t.run_for(200.0).await;
     assert!(t.transport().await.transition.is_none());
 }
+
+/// Restarting the current track during a transition (tapping it in the
+/// queue) cuts the transition: the UI must not keep dissolving into the
+/// follow-up's art while the restarted track plays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restarting_the_current_track_clears_the_active_transition() {
+    let t = synced_core("txrestart").await;
+    set_mode(&t, TransitionMode::Crossfade).await;
+    play(&t, &["t0", "t4", "t1"]).await;
+    let plan = t.backend.next_source().unwrap().mix_in.clone().unwrap();
+
+    t.run_for(f64::from(plan.tail_start_ms) + 1_000.0).await;
+    assert!(t.transport().await.transition.is_some());
+    let key = t.snapshot().await.queue.current.expect("current").item.key;
+    t.run(Command::JumpToQueueItem { key }).await;
+    t.run_for(200.0).await;
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t0"));
+    assert!(t.transport().await.transition.is_none());
+}
