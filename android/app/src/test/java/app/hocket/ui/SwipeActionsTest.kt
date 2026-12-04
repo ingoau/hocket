@@ -6,9 +6,18 @@ import androidx.compose.ui.test.assertIsSelected
 import app.hocket.core.groupEntries
 import app.hocket.core.historyEntries
 import app.hocket.core.restEntries
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import app.hocket.ui.components.SwipeAction
+import app.hocket.ui.components.SwipeActionBox
+import app.hocket.ui.icons.HocketIcons
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.graphics.toArgb
@@ -231,5 +240,118 @@ class SwipeActionsTest {
         compose.waitUntil(5_000) { core.client.settings.value[SettingKeys.SWIPE_PLAYER_UP]?.value == "\"${SwipeOptions.PLAYER_UP_CONNECT}\"" }
         compose.onNodeWithTag("$playerUp.${SwipeOptions.PLAYER_UP_MENU}").performClick()
         compose.waitUntil(5_000) { core.client.settings.value[SettingKeys.SWIPE_PLAYER_UP]?.value == "\"${SwipeOptions.PLAYER_UP_MENU}\"" }
+    }
+
+    @Test
+    fun dismissingQueueRowContinuesSwipingOffScreenBeforeRemoving() {
+        val core = TestCore()
+        compose.setThemedContent(core) { QueuePanel() }
+        core.start()
+        compose.waitUntil(5_000) { core.client.started.value }
+        compose.waitForIdle()
+        val gone = core.client.queue.value.restEntries.first()
+        val tag = "queue.row.${gone.item.key}"
+        compose.onNodeWithTag("queue.list").performScrollToNode(hasTestTag(tag))
+        compose.waitForIdle()
+
+        compose.mainClock.autoAdvance = false
+        // Drag past the 30% threshold to ~45% of the row width, pause briefly, and release.
+        compose.onNodeWithTag(tag).performTouchInput {
+            val start = Offset(width * 0.75f, centerY)
+            down(start)
+            val steps = 6
+            val dx = -(width * 0.45f) / steps
+            repeat(steps) { moveBy(Offset(dx, 0f), delayMillis = 16L) }
+            up()
+        }
+        compose.mainClock.advanceTimeByFrame()
+        // Still in the queue while it finishes gliding off screen (removal hasn't cut the swipe short).
+        assertTrue("row should still be in queue right after release", core.client.queue.value.restEntries.any { it.item.key == gone.item.key })
+        val xAfterRelease = compose.onNodeWithTag(tag).fetchSemanticsNode().positionInRoot.x
+        assertTrue("row should already be shifted left ($xAfterRelease)", xAfterRelease < -100f)
+
+        repeat(2) { compose.mainClock.advanceTimeByFrame() }
+        val xLater = compose.onNodeWithTag(tag).fetchSemanticsNode().positionInRoot.x
+        assertTrue("row should continue moving off screen ($xLater < $xAfterRelease)", xLater < xAfterRelease - 20f)
+
+        compose.mainClock.autoAdvance = true
+        compose.waitUntil(5_000) { core.client.queue.value.restEntries.none { it.item.key == gone.item.key } }
+    }
+
+    @Test
+    fun briskFlickDismissesQueueRowEvenShortOfThreshold() {
+        val core = TestCore()
+        compose.setThemedContent(core) { QueuePanel() }
+        core.start()
+        compose.waitUntil(5_000) { core.client.started.value }
+        compose.waitForIdle()
+        val gone = core.client.queue.value.restEntries.first()
+        val tag = "queue.row.${gone.item.key}"
+        compose.onNodeWithTag("queue.list").performScrollToNode(hasTestTag(tag))
+        compose.waitForIdle()
+
+        // Short distance (~20% < 30% threshold), but high velocity (> 500 dp/s).
+        compose.onNodeWithTag(tag).performTouchInput {
+            swipeLeft(startX = width * 0.7f, endX = width * 0.5f, durationMillis = 40L)
+        }
+        compose.waitUntil(5_000) { core.client.queue.value.restEntries.none { it.item.key == gone.item.key } }
+    }
+
+    @Test
+    fun reverseFlickPastThresholdCancelsDismiss() {
+        val core = TestCore()
+        compose.setThemedContent(core) { QueuePanel() }
+        core.start()
+        compose.waitUntil(5_000) { core.client.started.value }
+        compose.waitForIdle()
+        val stays = core.client.queue.value.restEntries.first()
+        val tag = "queue.row.${stays.item.key}"
+        compose.onNodeWithTag("queue.list").performScrollToNode(hasTestTag(tag))
+        compose.waitForIdle()
+
+        // Drag left past 30%, then flick sharply back right towards rest.
+        compose.onNodeWithTag(tag).performTouchInput {
+            down(Offset(width * 0.8f, centerY))
+            repeat(8) { moveBy(Offset(-width * 0.06f, 0f), delayMillis = 16L) }
+            repeat(3) { moveBy(Offset(width * 0.06f, 0f), delayMillis = 10L) }
+            up()
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        assertTrue("reverse flick should keep row in queue", core.client.queue.value.restEntries.any { it.item.key == stays.item.key })
+        val left = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.left
+        assertTrue("row should settle back near rest ($left)", kotlin.math.abs(left) < 5f)
+    }
+
+    @Test
+    fun refusedDismissStaysOffScreenUntilSettleTimeoutThenReturns() {
+        val core = TestCore(startPlaying = false)
+        var fired = 0
+        compose.setThemedContent(core) {
+            SwipeActionBox(
+                startToEnd = null,
+                endToStart = SwipeAction("remove", "Remove", HocketIcons.Filled.Delete, Color.Red, Color.White, dismisses = true) { fired++ },
+                modifier = Modifier.fillMaxWidth().testTag("box"),
+            ) {
+                Box(Modifier.fillMaxWidth().height(64.dp).testTag("inner"))
+            }
+        }
+
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithTag("box").performTouchInput {
+            swipeLeft(startX = width * 0.8f, endX = width * 0.3f, durationMillis = 120L)
+        }
+        // Let the exit glide complete (~150 ms) and fire the action, without hitting the 600 ms fallback.
+        compose.mainClock.advanceTimeBy(300L)
+        assertEquals(1, fired)
+        val offRight = compose.onNodeWithTag("inner").fetchSemanticsNode().boundsInRoot.right
+        assertTrue("row must stay off screen while waiting for removal (right=$offRight)", offRight <= 0f)
+
+        // Core didn't remove it: after the settle grace period it springs back to rest.
+        compose.mainClock.autoAdvance = true
+        compose.mainClock.advanceTimeBy(1_500L)
+        compose.waitForIdle()
+        val backLeft = compose.onNodeWithTag("inner").fetchSemanticsNode().boundsInRoot.left
+        assertTrue("row should return to rest if not removed (left=$backLeft)", kotlin.math.abs(backLeft) < 5f)
     }
 }
