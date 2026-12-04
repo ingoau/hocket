@@ -171,7 +171,11 @@ pub fn transport_continues_within(
         && prev.muted == next.muted
         && prev.volume_device == next.volume_device
         && stamp_continues_within(&prev.position, &next.position, tolerance_ms)
-        && transition_continues_within(prev.transition.as_ref(), next.transition.as_ref(), tolerance_ms)
+        && transition_continues_within(
+            prev.transition.as_ref(),
+            next.transition.as_ref(),
+            tolerance_ms,
+        )
 }
 
 /// A `MediaSession` event with `next` would only repeat `prev`: everything

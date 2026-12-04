@@ -715,7 +715,10 @@ async fn transport_exposes_active_transition_through_handover_until_fade_ends() 
         .transition
         .expect("transition stays active after handover until tail ends");
     assert!(post.is_playing);
-    assert!(post.elapsed_ms >= plan.handover_ms && post.elapsed_ms < plan.tail_len_ms, "{post:?}");
+    assert!(
+        post.elapsed_ms >= plan.handover_ms && post.elapsed_ms < plan.tail_len_ms,
+        "{post:?}"
+    );
     assert_eq!(
         t.backend.next_source().map(|s| s.track.id),
         Some("t1".into()),
@@ -748,10 +751,14 @@ async fn seek_and_next_clear_active_transition() {
 
     // Enter the tail again and let it cross handover; seeking on B clears the
     // remaining tail transition.
-    t.run_for(5_000.0 + f64::from(plan.handover_ms) + 500.0).await;
+    t.run_for(5_000.0 + f64::from(plan.handover_ms) + 500.0)
+        .await;
     assert_eq!(t.current_track_id().await.as_deref(), Some("t4"));
     assert!(t.transport().await.transition.is_some());
-    t.run(Command::SeekTo { position_ms: 10_000 }).await;
+    t.run(Command::SeekTo {
+        position_ms: 10_000,
+    })
+    .await;
     t.run_for(200.0).await;
     assert!(t.transport().await.transition.is_none());
 }

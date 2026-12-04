@@ -1808,7 +1808,11 @@ impl Actor {
                 }
                 tracing::debug!(target: "hocket::player", %from, %to, tail_len_ms, incoming_at_ms, handover_ms, "transition started");
                 self.mix_log_with(|log, out| log.started(now, &from, &to, out));
-                let from_doc_key = self.playback.doc_key.clone().unwrap_or_else(|| from.clone());
+                let from_doc_key = self
+                    .playback
+                    .doc_key
+                    .clone()
+                    .unwrap_or_else(|| from.clone());
                 let to_doc_key = self
                     .playback
                     .next_doc_key
