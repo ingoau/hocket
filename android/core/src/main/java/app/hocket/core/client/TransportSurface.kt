@@ -16,7 +16,14 @@ fun TransportState.sameUiSurface(other: TransportState): Boolean =
         muted == other.muted &&
         volumeDevice == other.volumeDevice &&
         position.isPlaying == other.position.isPlaying &&
-        position.rate == other.position.rate
+        position.rate == other.position.rate &&
+        transition?.fromKey == other.transition?.fromKey &&
+        transition?.toKey == other.transition?.toKey &&
+        transition?.fromCoverArt == other.transition?.fromCoverArt &&
+        transition?.toCoverArt == other.transition?.toCoverArt &&
+        transition?.startMs == other.transition?.startMs &&
+        transition?.endMs == other.transition?.endMs &&
+        transition?.isPlaying == other.transition?.isPlaying
 
 /**
  * True when [next] is the ~1 Hz position report that follows [this], not a seek,

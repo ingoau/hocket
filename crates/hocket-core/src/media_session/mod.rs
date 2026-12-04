@@ -127,6 +127,37 @@ pub fn transport_continues(prev: &TransportState, next: &TransportState) -> bool
     transport_continues_within(prev, next, STAMP_TOLERANCE_MS)
 }
 
+/// True when `next` continues `prev`'s active transition without jumping.
+fn transition_continues_within(
+    prev: Option<&crate::api::ActiveTransition>,
+    next: Option<&crate::api::ActiveTransition>,
+    tolerance_ms: f64,
+) -> bool {
+    match (prev, next) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            if a.from_key != b.from_key
+                || a.to_key != b.to_key
+                || a.from_cover_art != b.from_cover_art
+                || a.to_cover_art != b.to_cover_art
+                || a.start_ms != b.start_ms
+                || a.end_ms != b.end_ms
+                || a.is_playing != b.is_playing
+            {
+                return false;
+            }
+            let dt = b.taken_at - a.taken_at;
+            if dt < 0.0 {
+                return false;
+            }
+            let rate = if a.is_playing { 1.0 } else { 0.0 };
+            let expected = (f64::from(a.elapsed_ms) + dt * rate).min(f64::from(a.end_ms));
+            (f64::from(b.elapsed_ms) - expected).abs() <= tolerance_ms
+        }
+        _ => false,
+    }
+}
+
 /// [`transport_continues`] with `tolerance_ms` for the stamp.
 pub fn transport_continues_within(
     prev: &TransportState,
@@ -140,6 +171,7 @@ pub fn transport_continues_within(
         && prev.muted == next.muted
         && prev.volume_device == next.volume_device
         && stamp_continues_within(&prev.position, &next.position, tolerance_ms)
+        && transition_continues_within(prev.transition.as_ref(), next.transition.as_ref(), tolerance_ms)
 }
 
 /// A `MediaSession` event with `next` would only repeat `prev`: everything
@@ -669,9 +701,31 @@ mod tests {
         let mut d = b.clone();
         d.volume = 0.5;
         assert!(!transport_continues(&a, &d));
-        let mut e = b;
+        let mut e = b.clone();
         e.buffering = true;
         assert!(!transport_continues(&a, &e));
+
+        let mut f = b;
+        f.transition = Some(crate::api::ActiveTransition {
+            from_key: "k1".into(),
+            to_key: "k2".into(),
+            from_cover_art: Some("c1".into()),
+            to_cover_art: Some("c2".into()),
+            start_ms: 0,
+            end_ms: 6_000,
+            elapsed_ms: 0,
+            taken_at: 6_000.0,
+            is_playing: true,
+        });
+        assert!(!transport_continues(&a, &f));
+        let mut g = f.clone();
+        g.position = stamp(16_000, 7_000.0, true);
+        g.transition.as_mut().unwrap().elapsed_ms = 1_000;
+        g.transition.as_mut().unwrap().taken_at = 7_000.0;
+        assert!(transport_continues(&f, &g));
+        let mut h = g.clone();
+        h.transition.as_mut().unwrap().is_playing = false;
+        assert!(!transport_continues(&f, &h));
     }
 
     #[test]

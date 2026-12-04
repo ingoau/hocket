@@ -99,6 +99,8 @@ internal fun MiniPlayerBar(
     liveNeighbours: Neighbours = Neighbours.None,
     start: Dp = HeroGeometry.MINI_MARGIN,
     end: Dp = HeroGeometry.MINI_MARGIN,
+    mixTransition: app.hocket.core.api.ActiveTransition? = null,
+    mixProgress: () -> Float = { 0f },
 ) {
     val client = LocalCoreClient.current
     val miniThumb = app.hocket.ui.nav.LocalMiniThumb.current
@@ -168,9 +170,11 @@ internal fun MiniPlayerBar(
                             .padding(start = MINI_START_PADDING),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Artwork(
-                            track?.coverArt, ArtworkSizes.LIST, null,
-                            Modifier
+                        AutomixArtwork(
+                            coverArt = track?.coverArt,
+                            size = ArtworkSizes.LIST,
+                            contentDescription = null,
+                            modifier = Modifier
                                 .size(HeroGeometry.THUMB_SIZE)
                                 .onGloballyPositioned {
                                     hero.thumb = hero.measure(it)
@@ -179,7 +183,9 @@ internal fun MiniPlayerBar(
                                 // The ring hides with the thumbnail while the artwork flies.
                                 .graphicsLayer { alpha = if (thumbHidden()) 0f else 1f }
                                 .border(1.dp, colours.content.copy(alpha = 0.14f), RoundedCornerShape(HeroGeometry.THUMB_CORNER)),
-                            RoundedCornerShape(HeroGeometry.THUMB_CORNER),
+                            shape = RoundedCornerShape(HeroGeometry.THUMB_CORNER),
+                            transition = mixTransition,
+                            progress = mixProgress,
                         )
                         Spacer(Modifier.width(12.dp))
                         Column(

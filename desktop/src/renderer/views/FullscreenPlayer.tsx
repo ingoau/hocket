@@ -38,7 +38,8 @@ import { useApp, useSetting, type NowPlayingMode } from "../store/app";
 import { executeAction } from "../store/actions";
 import { bridge } from "../core/bridge";
 import { FluidBackground } from "../components/FluidBackground";
-import { Artwork, useArtwork } from "../components/Artwork";
+import { AutomixArtwork, useArtwork } from "../components/Artwork";
+import { useActiveMix, useMixAlpha } from "../lib/automix-fade";
 import { Icon } from "../components/Icon";
 import { Seek } from "../components/Seek";
 import { QueuePanel } from "../components/QueuePanel";
@@ -184,9 +185,14 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
   const themeSetting = useSetting<"system" | "light" | "dark">(SK.displayTheme, "system");
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
   const dark = themeSetting === "dark" || (themeSetting === "system" && systemDark);
+  const { mix, clockOffsetMs } = useActiveMix();
   // The artwork, its layout and its continuation switch together, once the new cover's scene is
   // ready (the next track's is prepared ahead), and the new scene crossfades in over the last.
+  // During an AutoMix/crossfade transition, both covers stay stacked and dissolve continuously via
+  // `--mix-alpha` from `startMs` through handover to `endMs`.
   const scene = useScene(track?.coverArt, preference, dark);
+  const mixFrom = useScene(mix?.fromCoverArt, preference, dark);
+  const mixTo = useScene(mix?.toCoverArt, preference, dark);
   const next = upcomingEntries(queue)[0]?.track.coverArt;
   useEffect(() => {
     if (next) void prepareScene(next, preference, dark);
@@ -214,10 +220,25 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
   /** Dark controls on light glass over a light continuation; they keep it when a view opens. */
   const lightGlass = !!immersive?.edge.light;
   /** The scenes on screen: the current one last, over the one it is fading in from. */
-  const [shown, setShown] = useState<Scene[]>([]);
-  if (scene ? shown.at(-1) !== scene : shown.length > 0) setShown(scene ? [...shown.slice(-1), scene] : []);
+  const [sceneState, setSceneState] = useState<{ shown: Scene[]; mixToCover?: string }>({ shown: [] });
+  if (mix) {
+    const target = scene ? [scene] : [];
+    const sameShown = sceneState.shown.length === target.length && sceneState.shown[0] === target[0];
+    if (!sameShown || sceneState.mixToCover !== mix.toCoverArt) {
+      setSceneState({ shown: target, mixToCover: mix.toCoverArt });
+    }
+  } else if (scene ? sceneState.shown.at(-1) !== scene : sceneState.shown.length > 0) {
+    const settledFromMix = sceneState.mixToCover !== undefined && scene?.coverArt === sceneState.mixToCover;
+    setSceneState({
+      shown: scene ? (settledFromMix ? [scene] : [...sceneState.shown.slice(-1), scene]) : [],
+      mixToCover: undefined,
+    });
+  } else if (sceneState.mixToCover !== undefined) {
+    setSceneState({ shown: sceneState.shown, mixToCover: undefined });
+  }
+  const shown = sceneState.shown;
   // The one beneath goes when the new one has faded in (or, should no fade run, a little after).
-  const settle = () => setShown((s) => s.slice(-1));
+  const settle = () => setSceneState((s) => ({ ...s, shown: s.shown.slice(-1) }));
   useEffect(() => {
     if (shown.length < 2) return;
     const id = window.setTimeout(settle, SCENE_FADE_MS);
@@ -225,14 +246,21 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
   }, [shown]);
   // The one before stays beneath only when it is laid out the same way (both immersive, or both a
   // card); otherwise the new scene fades in from the background on its own.
-  const fading = shown.length > 1;
+  const fading = !mix && shown.length > 1;
   const layers = shown.filter((s, i) => i === shown.length - 1 || !immersiveOf(s) === !immersive);
-  const bigArtContent = layers.length ? (
+  const mixFromIm = mix ? immersiveOf(mixFrom) : undefined;
+  const mixToIm = mix ? immersiveOf(mixTo) : undefined;
+  const bigArtContent = mix ? (
+    <>
+      {mixFrom?.url ? <img key={sceneKey(mixFrom)} className="np-art-img np-scene" src={mixFrom.url} alt="" draggable={false} /> : <div key="mix-from:none" className="np-art-img np-scene placeholder"><Icon name="music" size={48} /></div>}
+      {mixTo?.url ? <img key={sceneKey(mixTo)} className="np-art-img np-scene np-mix-in" src={mixTo.url} alt="" draggable={false} /> : <div key="mix-to:none" className="np-art-img np-scene np-mix-in placeholder"><Icon name="music" size={48} /></div>}
+    </>
+  ) : layers.length ? (
     layers.map((s, i) => (s.url ? <img key={sceneKey(s)} className={`np-art-img np-scene${fading && i === layers.length - 1 ? " np-scene-in" : ""}`} src={s.url} alt="" draggable={false} onAnimationEnd={settle} /> : <div key={sceneKey(s)} className="np-art-img np-scene placeholder"><Icon name="music" size={48} /></div>))
   ) : (
     <div className="np-art-img placeholder"><Icon name="music" size={48} /></div>
   );
-  const smallArt = track ? <Artwork id={track.coverArt} size={largeArt} className="np-art-img" /> : <div className="np-art-img placeholder"><Icon name="music" size={48} /></div>;
+  const smallArt = track ? <AutomixArtwork id={track.coverArt} size={largeArt} className="np-art-img" /> : <div className="np-art-img placeholder"><Icon name="music" size={48} /></div>;
   /** With a view open, the stacked layout shows the artwork as a thumbnail by the title; the others keep it in its slot. */
   const thumbByTitle = shape === "stacked" && mode !== "art";
 
@@ -302,6 +330,7 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
   const canIdle = idleHide && shape === "immersive" && mode === "art" && playing && !menuOpen && !volumeOpen && !covered && !closing;
   const [idle, setIdle] = useState(false);
   const root = exitProps.ref;
+  useMixAlpha(root, mix, clockOffsetMs);
   useEffect(() => {
     if (!canIdle) {
       setIdle(false);
@@ -357,7 +386,22 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
     <div {...exitProps} className={`fullscreen np ${motion}`} data-mode={mode} data-layout={shape} data-immersive={immersive?.orientation} data-light={immersive?.edge.light && (mode === "art" || immersive.orientation === "bottom") ? "" : undefined} data-flat={immersive && isFlat(immersive.edge) ? "" : undefined} data-sides={immersive?.left ? "both" : undefined} data-centred={centred ? "" : undefined} data-left-flat={immersive?.left && isFlat(immersive.left) ? "" : undefined} data-top-light={immersive && layout?.topLight ? "" : undefined} data-idle={idle ? "" : undefined}
       style={{ ...MOTION, "--np-glass": glass } as CSSProperties} role="dialog" aria-modal="true" aria-labelledby="fs-title" inert={covered || closing} onKeyDown={onKey} data-testid="fullscreen-player">
       <FluidBackground coverArt={scene?.coverArt ?? track?.coverArt} />
-      {layers.map((s) => {
+      {mix ? (
+        <>
+          {mixFrom && mixFromIm ? (
+            <Fragment key={sceneKey(mixFrom)}>
+              <ImmersiveContinuation img={mixFrom.img} edge={mixFromIm.edge} orientation={mixFromIm.orientation} controls={mixFromIm.orientation === "right" ? pill : controls} split={!!mixFromIm.left} mixRole={mixToIm ? "base" : "out"} />
+              {mixFromIm.left ? <ImmersiveContinuation img={mixFrom.img} edge={mixFromIm.left} orientation="left" controls={pill} split shown={centred} mixRole={mixToIm ? "base" : "out"} /> : null}
+            </Fragment>
+          ) : null}
+          {mixTo && mixToIm ? (
+            <Fragment key={sceneKey(mixTo)}>
+              <ImmersiveContinuation img={mixTo.img} edge={mixToIm.edge} orientation={mixToIm.orientation} controls={mixToIm.orientation === "right" ? pill : controls} split={!!mixToIm.left} mixRole="in" />
+              {mixToIm.left ? <ImmersiveContinuation img={mixTo.img} edge={mixToIm.left} orientation="left" controls={pill} split shown={centred} mixRole="in" /> : null}
+            </Fragment>
+          ) : null}
+        </>
+      ) : layers.map((s) => {
         const im = immersiveOf(s);
         return im ? (
           <Fragment key={sceneKey(s)}>
@@ -379,11 +423,11 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
         <div className="np-col">
           {mode === "art" ? (
             <div className="np-art-slot">
-              <div ref={bigArt} className={`np-art ${coverSwipe.className}`} style={coverSwipe.style} data-testid="np-artwork" data-cover={layers.length === 1 ? scene?.coverArt : undefined}>{bigArtContent}</div>
+              <div ref={bigArt} className={`np-art ${coverSwipe.className}`} style={coverSwipe.style} data-testid="np-artwork" data-cover={!mix && layers.length === 1 ? scene?.coverArt : undefined} data-automix-fade={mix ? "true" : undefined}>{bigArtContent}</div>
             </div>
           ) : !thumbByTitle ? (
             <div className="np-art-slot">
-              <button ref={thumbArt} type="button" className="np-art np-art-button" aria-label={t("nowPlaying.showArtwork")} title={t("nowPlaying.showArtwork")} onClick={() => setMode("art")} data-cover={layers.length === 1 ? scene?.coverArt : undefined} data-testid="np-thumb">{bigArtContent}</button>
+              <button ref={thumbArt} type="button" className="np-art np-art-button" aria-label={t("nowPlaying.showArtwork")} title={t("nowPlaying.showArtwork")} onClick={() => setMode("art")} data-cover={!mix && layers.length === 1 ? scene?.coverArt : undefined} data-automix-fade={mix ? "true" : undefined} data-testid="np-thumb">{bigArtContent}</button>
             </div>
           ) : null}
 
@@ -456,7 +500,7 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
  * (and wherever what sits on it, whose fade covers it, ends up: the pill beside a full-height
  * artwork, the controls under a full-width one).
  */
-function ImmersiveContinuation({ img, edge, orientation, controls, split = false, shown = true }: { img: HTMLImageElement | undefined; edge: ArtworkEdge; orientation: Orientation; controls: RefObject<HTMLDivElement | null>; split?: boolean; shown?: boolean }) {
+function ImmersiveContinuation({ img, edge, orientation, controls, split = false, shown = true, mixRole }: { img: HTMLImageElement | undefined; edge: ArtworkEdge; orientation: Orientation; controls: RefObject<HTMLDivElement | null>; split?: boolean; shown?: boolean; mixRole?: "base" | "in" | "out" }) {
   const ref = useRef<HTMLCanvasElement>(null);
   // Off screen (the left continuation once a view has slid the artwork left) it keeps no
   // bitmap: released once the slide is over, drawn again as the artwork comes back.
@@ -504,7 +548,8 @@ function ImmersiveContinuation({ img, edge, orientation, controls, split = false
     el.height = Math.round(size.h * dpr);
     drawContinuation(el, img, edge, orientation, size.bottom > size.top ? { top: size.top * dpr, bottom: size.bottom * dpr } : undefined, { split });
   }, [img, edge, orientation, size, split, drawn]);
-  return <canvas ref={ref} className="np-continuation" aria-hidden="true" data-testid={orientation === "left" ? "np-continuation-left" : "np-continuation"} data-side={orientation} data-style={edge.style} data-drawn={drawn ? "" : undefined} />;
+  const mixClass = mixRole === "in" ? " np-mix-in" : mixRole === "out" ? " np-mix-out" : mixRole === "base" ? " np-mix-base" : "";
+  return <canvas ref={ref} className={`np-continuation${mixClass}`} aria-hidden="true" data-testid={orientation === "left" ? "np-continuation-left" : "np-continuation"} data-side={orientation} data-style={edge.style} data-drawn={drawn ? "" : undefined} />;
 }
 
 /**

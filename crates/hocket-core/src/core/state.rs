@@ -121,9 +121,10 @@ pub(crate) struct Playback {
     pub pending_load: Option<EpochMs>,
     /// AutoMix: the loaded source's `mix_out_ms` (as handed to the backend).
     pub mix_out_ms: Option<Ms>,
-    /// AutoMix: a transition into `next` the backend reported starting
-    /// (`TransitionStarted`) whose handover has not come yet.
-    pub transition: Option<ActiveTransition>,
+    /// AutoMix: a transition the backend reported starting (`TransitionStarted`),
+    /// kept through handover until the outgoing tail finishes (`end_ms`) or
+    /// playback leaves/seeks/cuts it.
+    pub transition: Option<PlaybackTransition>,
     /// Where the item adopted at the last boundary started: 0 after a gapless
     /// join, B's position at the handover after a mix.
     pub adopted_position_ms: Ms,
@@ -131,12 +132,105 @@ pub(crate) struct Playback {
 
 /// A transition the backend is playing (see `Playback::transition`).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ActiveTransition {
+pub(crate) struct PlaybackTransition {
+    /// Backend queue keys (used to correlate backend reports).
     pub from: QueueKey,
     pub to: QueueKey,
+    /// Document queue keys (matching `nowPlaying.item.key` in the UI).
+    pub from_doc_key: QueueKey,
+    pub to_doc_key: QueueKey,
+    pub from_cover_art: Option<String>,
+    pub to_cover_art: Option<String>,
+    pub start_ms: Ms,
+    pub end_ms: Ms,
+    pub handover_ms: Ms,
+    /// Output offset (ms from tail start) at `at`.
+    pub elapsed_ms: Ms,
+    /// Local clock timestamp when `elapsed_ms` was captured.
+    pub at: EpochMs,
+    /// True once the backend handed over `nowPlaying` from `from` to `to`.
+    pub handed_over: bool,
+}
+
+impl PlaybackTransition {
+    pub fn elapsed_now(&self, now: EpochMs, advancing: bool) -> Ms {
+        if advancing {
+            let dt = (now - self.at).max(0.0);
+            (f64::from(self.elapsed_ms) + dt).min(f64::from(self.end_ms)) as Ms
+        } else {
+            self.elapsed_ms.min(self.end_ms)
+        }
+    }
 }
 
 impl Playback {
+    pub fn is_advancing(&self) -> bool {
+        self.playing && self.loaded && !self.buffering
+    }
+
+    /// True while a transition has started and has not handed over yet.
+    pub fn transition_pending(&self) -> bool {
+        self.transition.as_ref().is_some_and(|t| !t.handed_over)
+    }
+
+    /// Snapshot the transition's elapsed time to `now` before changing
+    /// `playing`, `buffering`, or `loaded`. Clears it if already past `end_ms`
+    /// after handover.
+    pub fn sync_transition(&mut self, now: EpochMs) {
+        let advancing = self.is_advancing();
+        let finished = if let Some(t) = self.transition.as_mut() {
+            t.elapsed_ms = t.elapsed_now(now, advancing);
+            t.at = now;
+            t.handed_over && t.elapsed_ms >= t.end_ms
+        } else {
+            false
+        };
+        if finished {
+            self.transition = None;
+        }
+    }
+
+    /// Drop a post-handover transition once its outgoing tail has finished.
+    /// Returns true if a transition was cleared.
+    pub fn prune_finished_transition(&mut self, now: EpochMs) -> bool {
+        let advancing = self.is_advancing();
+        let finished = self
+            .transition
+            .as_ref()
+            .is_some_and(|t| t.handed_over && t.elapsed_now(now, advancing) >= t.end_ms);
+        if finished {
+            self.transition = None;
+        }
+        finished
+    }
+
+    pub fn active_transition_api(
+        &self,
+        now: EpochMs,
+        session_now: EpochMs,
+    ) -> Option<crate::api::ActiveTransition> {
+        let t = self.transition.as_ref()?;
+        if t.end_ms <= t.start_ms {
+            return None;
+        }
+        let advancing = self.is_advancing();
+        let elapsed_ms = t.elapsed_now(now, advancing);
+        if t.handed_over && elapsed_ms >= t.end_ms {
+            return None;
+        }
+        Some(crate::api::ActiveTransition {
+            from_key: t.from_doc_key.clone(),
+            to_key: t.to_doc_key.clone(),
+            from_cover_art: t.from_cover_art.clone(),
+            to_cover_art: t.to_cover_art.clone(),
+            start_ms: t.start_ms,
+            end_ms: t.end_ms,
+            elapsed_ms,
+            taken_at: session_now,
+            is_playing: advancing,
+        })
+    }
+
     pub fn position_now(&self, now: EpochMs) -> Ms {
         if self.playing && self.loaded && !self.buffering {
             let elapsed = (now - self.position_at).max(0.0);

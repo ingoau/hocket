@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { artworkUrl, ARTWORK_SIZES } from "@shared/constants";
 import { bridge } from "../core/bridge";
+import { useActiveMix, useMixAlpha } from "../lib/automix-fade";
 import { Icon } from "./Icon";
 
 const ARTWORK_CACHE_CAP = 400;
@@ -117,4 +118,26 @@ export function Artwork({ id, size = ARTWORK_SIZES.grid, className = "art", alt 
   if (!url) return <div className={`${cls} placeholder`} aria-hidden="true"><Icon name="music" size={size > 100 ? 28 : 14} /></div>;
   // A new element per url: one handed a new src keeps showing the old image until it decodes.
   return <img key={url} className={cls} src={url} alt={alt} loading="lazy" draggable={false} onError={onError} />;
+}
+
+/**
+ * Now-playing artwork slot that cross-dissolves gradually across an active
+ * AutoMix / crossfade transition (driven by `--mix-alpha` on the shared ticker),
+ * falling back to plain `<Artwork>` when no mix is active.
+ */
+export function AutomixArtwork({ id, size = ARTWORK_SIZES.grid, className = "art", alt = "", round = false }: { id: string | undefined; size?: number; className?: string; alt?: string; round?: boolean }) {
+  const { mix, clockOffsetMs } = useActiveMix();
+  const wrap = useRef<HTMLDivElement>(null);
+  useMixAlpha(wrap, mix, clockOffsetMs);
+  const from = useResolvedArtwork(mix?.fromCoverArt, size, false);
+  const to = useResolvedArtwork(mix?.toCoverArt, size, false);
+  if (!mix) return <Artwork id={id} size={size} className={className} alt={alt} round={round} />;
+  const cls = `${className}${round ? " round" : ""} automix-art`;
+  const iconSize = size > 100 ? 28 : 14;
+  return (
+    <div ref={wrap} className={cls} data-automix-fade="true">
+      {from.url ? <img key={from.url} className="automix-layer" src={from.url} alt="" draggable={false} onError={from.onError} /> : <div className="automix-layer placeholder" aria-hidden="true"><Icon name="music" size={iconSize} /></div>}
+      {to.url ? <img key={to.url} className="automix-layer automix-in" src={to.url} alt={alt} draggable={false} onError={to.onError} /> : <div className="automix-layer automix-in placeholder" aria-hidden="true"><Icon name="music" size={iconSize} /></div>}
+    </div>
+  );
 }

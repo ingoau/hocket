@@ -1637,20 +1637,23 @@ impl Actor {
         };
         if self.owns_transport() && self.playback.loaded {
             let now = self.now();
+            let session_now = self.session_now();
             t.position = PositionStamp {
                 position_ms: self.playback.position_now(now),
-                taken_at: self.session_now(),
+                taken_at: session_now,
                 rate: 1.0,
                 is_playing: self.playback.playing,
             };
             t.buffering = self.playback.buffering;
             t.played_ms = self.scrobbler.played_ms();
+            t.transition = self.playback.active_transition_api(now, session_now);
         } else if let Some(e) = &self.engine {
             // Extrapolate the remote stamp to now (never past the track end).
             let pos = e.position_ms();
             let duration = self.playback.duration_ms();
             t.position.position_ms = if duration > 0 { pos.min(duration) } else { pos };
             t.position.taken_at = e.now_session_ms();
+            t.transition = None;
         }
         let (device, v) = self.volume_control();
         t.volume = v.volume;

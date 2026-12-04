@@ -540,6 +540,7 @@ mod tests {
             muted: false,
             volume_device: Some(device.into()),
             renderer: None,
+            transition: None,
         };
         doc.saved_queues = queues;
         // Every entry marked unavailable while offline.

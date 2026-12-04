@@ -259,7 +259,7 @@ impl Actor {
             // deferred load hands over the follow-up with the item.
             return;
         }
-        if self.playback.transition.is_some() {
+        if self.playback.transition_pending() {
             // The backend is mixing into the follow-up and ignores a new one
             // until the handover, which rebuilds it for the item after.
             return;
@@ -409,7 +409,7 @@ impl Actor {
         let transitioned = is_next && self.playback.awaiting_transition;
         // Next pressed while the backend mixes into this track: it completes
         // the transition instead of loading it afresh.
-        let completes = is_next && !transitioned && self.playback.transition.is_some();
+        let completes = is_next && !transitioned && self.playback.transition_pending();
         let transitioned = transitioned || completes;
         // Leaving the current item for another, not by its end: what was
         // planned out of it (or just mixed into it) did not stand.
@@ -438,7 +438,7 @@ impl Actor {
                 self.playback
                     .transition
                     .as_ref()
-                    .is_some_and(|t| t.to == n.key)
+                    .is_some_and(|t| !t.handed_over && t.to == n.key)
             });
             position_ms = match next.as_ref().and_then(|n| n.mix_in.as_ref()) {
                 Some(plan) if mixed && completes => {
@@ -461,7 +461,24 @@ impl Actor {
             self.playback.position_at = now;
             self.playback.adopted_position_ms = position_ms;
             self.playback.mix_out_ms = next.as_ref().and_then(|n| n.mix_out_ms);
-            self.playback.transition = None;
+            if mixed && !completes {
+                // Keep the transition alive through the second half of the
+                // overlap (`handover_ms..end_ms`) while A's tail fades out.
+                let finished = if let Some(t) = self.playback.transition.as_mut() {
+                    t.handed_over = true;
+                    t.to_doc_key = item.key.clone();
+                    t.elapsed_ms = t.handover_ms.min(t.end_ms);
+                    t.at = now;
+                    t.elapsed_ms >= t.end_ms
+                } else {
+                    false
+                };
+                if finished {
+                    self.playback.transition = None;
+                }
+            } else {
+                self.playback.transition = None;
+            }
             self.playback.next_doc_key = None;
             self.playback.awaiting_transition = false;
             self.playback.adopted_at = Some(now);
@@ -1057,6 +1074,9 @@ impl Actor {
     /// Every tick: an item adopted at a gapless boundary that the backend
     /// never confirmed is loaded explicitly (see `Playback::adopted_at`).
     pub(crate) fn playback_tick(&mut self, now: f64) {
+        if self.playback.prune_finished_transition(now) {
+            self.emit_transport();
+        }
         let Some(at) = self.playback.adopted_at else {
             return;
         };
@@ -1102,6 +1122,7 @@ impl Actor {
         }
         self.playback.focus_suspended = false;
         let now = self.now();
+        self.playback.sync_transition(now);
         self.playback.position_ms = self.playback.position_now(now);
         self.playback.position_at = now;
         self.playback.playing = playing;
@@ -1165,10 +1186,12 @@ impl Actor {
             return;
         }
         self.playback.buffering = false;
-        // A seek cancels a transition still before its handover: the backend
-        // drops the incoming side and the follow-up stays preloaded.
-        if self.playback.transition.take().is_some() {
-            self.mix_log.cancelled();
+        // A seek cancels a transition before handover (dropping the incoming
+        // side) and flushes the outgoing tail after handover.
+        if let Some(t) = self.playback.transition.take() {
+            if !t.handed_over {
+                self.mix_log.cancelled();
+            }
         }
         if let Err(e) = self.backend.seek(position_ms) {
             self.error(ErrorKind::Playback, "seek", Some(e.to_string()));
@@ -1331,6 +1354,7 @@ impl Actor {
     /// and counts on from the moment it resumes.
     fn set_buffering(&mut self, buffering: bool) {
         let now = self.now();
+        self.playback.sync_transition(now);
         self.playback.position_ms = self.playback.position_now(now);
         self.playback.position_at = now;
         self.playback.buffering = buffering;
@@ -1498,6 +1522,7 @@ impl Actor {
                     return;
                 }
                 let now = self.now();
+                self.playback.sync_transition(now);
                 self.playback.position_ms = position_ms;
                 self.playback.position_at = now;
                 self.playback.buffering = false;
@@ -1514,11 +1539,13 @@ impl Actor {
                 if !current(&key, self) {
                     return;
                 }
+                let now = self.now();
+                self.playback.sync_transition(now);
                 self.playback.position_ms = position_ms;
-                self.playback.position_at = self.now();
+                self.playback.position_at = now;
                 if self.playback.playing {
                     self.playback.playing = false;
-                    self.remote.paused_at = Some(self.now());
+                    self.remote.paused_at = Some(now);
                     let actions = self.scrobbler.set_playing(false);
                     self.apply_scrobble_actions(actions);
                     self.save_position();
@@ -1551,8 +1578,10 @@ impl Actor {
                 if (i64::from(position_ms) - i64::from(expected)).abs() > POSITION_JUMP_LOG_MS {
                     tracing::debug!(target: "hocket::player", %key, position_ms, expected, "player position is not where it should be");
                 }
+                let now = self.now();
                 self.playback.position_ms = position_ms;
-                self.playback.position_at = self.now();
+                self.playback.position_at = now;
+                self.playback.prune_finished_transition(now);
                 if let Some(id) = self.playback.track_id().map(str::to_string) {
                     let actions = self.scrobbler.progress(&id, position_ms);
                     self.apply_scrobble_actions(actions);
@@ -1628,10 +1657,12 @@ impl Actor {
                 // in `load_item`. Late arrival means the doc did not follow
                 // (repeat one, queue edited): reload what the document says.
                 if self.playback.backend_key.as_ref() == Some(&key) {
+                    let now = self.now();
+                    self.playback.sync_transition(now);
                     self.playback.adopted_at = None;
                     self.playback.playing = true;
                     self.playback.position_ms = self.playback.adopted_position_ms;
-                    self.playback.position_at = self.now();
+                    self.playback.position_at = now;
                     self.refresh_next();
                     self.stamp();
                     self.emit_transport();
@@ -1673,7 +1704,10 @@ impl Actor {
                     self.mix_log_with(|log, out| log.failed(now, &key, out));
                     self.playback.next = None;
                     self.playback.next_doc_key = None;
-                    self.playback.transition = None;
+                    if self.playback.transition_pending() {
+                        self.playback.transition = None;
+                        self.emit_transport();
+                    }
                     if !self.playback.awaiting_transition {
                         // The current item is still playing: leave it alone.
                         return;
@@ -1757,17 +1791,47 @@ impl Actor {
                 from,
                 to,
                 tail_len_ms,
+                incoming_at_ms,
                 handover_ms,
-                ..
             } => {
                 let ours = current(&from, self)
                     && self.playback.next.as_ref().is_some_and(|n| n.key == to);
                 if !ours {
                     return;
                 }
-                tracing::debug!(target: "hocket::player", %from, %to, tail_len_ms, handover_ms, "transition started");
+                tracing::debug!(target: "hocket::player", %from, %to, tail_len_ms, incoming_at_ms, handover_ms, "transition started");
                 self.mix_log_with(|log, out| log.started(now, &from, &to, out));
-                self.playback.transition = Some(crate::core::state::ActiveTransition { from, to });
+                let from_doc_key = self.playback.doc_key.clone().unwrap_or_else(|| from.clone());
+                let to_doc_key = self
+                    .playback
+                    .next_doc_key
+                    .clone()
+                    .unwrap_or_else(|| to.clone());
+                let from_cover_art = self
+                    .playback
+                    .track
+                    .as_ref()
+                    .and_then(|t| t.cover_art.clone());
+                let to_cover_art = self
+                    .playback
+                    .next
+                    .as_ref()
+                    .and_then(|n| n.track.cover_art.clone());
+                self.playback.transition = Some(crate::core::state::PlaybackTransition {
+                    from,
+                    to,
+                    from_doc_key,
+                    to_doc_key,
+                    from_cover_art,
+                    to_cover_art,
+                    start_ms: incoming_at_ms,
+                    end_ms: tail_len_ms,
+                    handover_ms,
+                    elapsed_ms: 0,
+                    at: now,
+                    handed_over: false,
+                });
+                self.emit_transport();
             }
             BackendReport::PreBufferReady { key } => {
                 self.engine_input(Input::PreBufferReady { key });
@@ -1788,6 +1852,7 @@ impl Actor {
                 // Pausing it here would leave it paused for good, so only
                 // record that nothing is audible.
                 let now = self.now();
+                self.playback.sync_transition(now);
                 self.playback.position_ms = self.playback.position_now(now);
                 self.playback.position_at = now;
                 self.playback.playing = false;

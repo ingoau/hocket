@@ -4,7 +4,7 @@ import { t } from "@shared/strings";
 import { useApp } from "../store/app";
 import { bridge } from "../core/bridge";
 import { useTheme } from "../lib/theme";
-import { Artwork } from "../components/Artwork";
+import { AutomixArtwork } from "../components/Artwork";
 import { Icon } from "../components/Icon";
 import { SeekBar } from "../components/PlayerBar";
 import { Heart } from "../components/Stars";
@@ -19,7 +19,7 @@ export function MiniApp() {
   const track = now?.track;
   return (
     <main className="mini" aria-label={t("mini.title")} data-testid="mini-player">
-      <div className="art-wrap"><Artwork id={track?.coverArt} size={300} className="art" /></div>
+      <div className="art-wrap"><AutomixArtwork id={track?.coverArt} size={300} className="art" /></div>
       <div className="body">
         <h1 className="title">{track?.title ?? t("player.nothingPlaying")}</h1>
         <div className="artist">{track?.artist ?? ""}</div>

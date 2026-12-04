@@ -658,3 +658,100 @@ async fn a_skip_soon_after_the_handover_logs_skipped() {
     assert!(lines[0].contains("outcome=skipped"), "{lines:?}");
     assert!(lines[0].contains("after_handover_ms="), "{lines:?}");
 }
+
+/// Transport state exposes the active transition from `TransitionStarted`
+/// across pause/resume and through handover until `end_ms`, then clears it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transport_exposes_active_transition_through_handover_until_fade_ends() {
+    let t = synced_core("txview").await;
+    set_mode(&t, TransitionMode::Crossfade).await;
+    play(&t, &["t0", "t4", "t1"]).await;
+    let plan = t.backend.next_source().unwrap().mix_in.clone().unwrap();
+    assert_eq!(plan.tail_len_ms, 6_000);
+    assert_eq!(plan.handover_ms, 3_000);
+
+    // Before the tail starts: no active transition.
+    assert!(t.transport().await.transition.is_none());
+
+    // Enter the tail (1s into the 6s crossfade, before the 3s handover).
+    t.run_for(f64::from(plan.tail_start_ms) + 1_000.0).await;
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t0"));
+    let tr = t
+        .transport()
+        .await
+        .transition
+        .expect("transition exposed once started");
+    assert_eq!(tr.start_ms, plan.incoming_at_ms);
+    assert_eq!(tr.end_ms, plan.tail_len_ms);
+    assert!(tr.is_playing);
+    assert!(tr.elapsed_ms >= 500 && tr.elapsed_ms < 2_500, "{tr:?}");
+    assert_ne!(tr.from_key, tr.to_key);
+    assert!(tr.from_cover_art.is_some());
+    assert!(tr.to_cover_art.is_some());
+
+    // Pausing freezes the transition clock; resuming continues it.
+    t.run(Command::Pause).await;
+    t.run_for(1_500.0).await;
+    let paused = t
+        .transport()
+        .await
+        .transition
+        .expect("transition survives pause");
+    assert!(!paused.is_playing);
+    let frozen_elapsed = paused.elapsed_ms;
+    t.run_for(2_000.0).await;
+    let still_paused = t.transport().await.transition.expect("still paused");
+    assert_eq!(still_paused.elapsed_ms, frozen_elapsed);
+    t.run(Command::Play).await;
+
+    // Cross the handover (3s into the 6s overlap): nowPlaying switches to t4
+    // while the transition stays active for the second half of the fade, and
+    // t1 is still allowed to preload as the next track.
+    t.run_for(3_000.0).await;
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t4"));
+    let post = t
+        .transport()
+        .await
+        .transition
+        .expect("transition stays active after handover until tail ends");
+    assert!(post.is_playing);
+    assert!(post.elapsed_ms >= plan.handover_ms && post.elapsed_ms < plan.tail_len_ms, "{post:?}");
+    assert_eq!(
+        t.backend.next_source().map(|s| s.track.id),
+        Some("t1".into()),
+        "follow-up preloads after handover even while tail fades"
+    );
+
+    // Once past end_ms, the transition clears automatically.
+    t.run_for(4_000.0).await;
+    assert!(t.transport().await.transition.is_none());
+}
+
+/// Seeking before or after handover, or pressing Next during a transition,
+/// clears the exposed transition state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn seek_and_next_clear_active_transition() {
+    let t = synced_core("txclear").await;
+    set_mode(&t, TransitionMode::Crossfade).await;
+    play(&t, &["t0", "t4", "t1"]).await;
+    let plan = t.backend.next_source().unwrap().mix_in.clone().unwrap();
+
+    // Seek before handover cancels the transition.
+    t.run_for(f64::from(plan.tail_start_ms) + 1_000.0).await;
+    assert!(t.transport().await.transition.is_some());
+    t.run(Command::SeekTo {
+        position_ms: plan.tail_start_ms - 5_000,
+    })
+    .await;
+    t.run_for(200.0).await;
+    assert!(t.transport().await.transition.is_none());
+
+    // Enter the tail again and let it cross handover; seeking on B clears the
+    // remaining tail transition.
+    t.run_for(5_000.0 + f64::from(plan.handover_ms) + 500.0).await;
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t4"));
+    assert!(t.transport().await.transition.is_some());
+    t.run(Command::SeekTo { position_ms: 10_000 }).await;
+    t.run_for(200.0).await;
+    assert!(t.transport().await.transition.is_none());
+}

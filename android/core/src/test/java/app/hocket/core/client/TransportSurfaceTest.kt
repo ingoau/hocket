@@ -44,4 +44,27 @@ class TransportSurfaceTest {
         assertFalse(a.sameUiSurface(t(volume = 0.2)))
         assertFalse(a.isPositionTick(t(playing = false)))
     }
+
+    @Test
+    fun transitionStartOrPauseChangesSurface() {
+        val tr = app.hocket.core.api.ActiveTransition(
+            fromKey = "k1",
+            toKey = "k2",
+            fromCoverArt = "a1",
+            toCoverArt = "a2",
+            startMs = 0u,
+            endMs = 6_000u,
+            elapsedMs = 0u,
+            takenAt = 0.0,
+            isPlaying = true,
+        )
+        val plain = t()
+        val mixing = plain.copy(transition = tr)
+        val mixingLater = t(positionMs = 5_750u, takenAt = 750.0).copy(transition = tr.copy(elapsedMs = 750u, takenAt = 750.0))
+        val mixingPaused = mixing.copy(transition = tr.copy(isPlaying = false))
+        assertFalse(plain.sameUiSurface(mixing))
+        assertTrue(mixing.sameUiSurface(mixingLater))
+        assertTrue(mixing.isPositionTick(mixingLater))
+        assertFalse(mixing.sameUiSurface(mixingPaused))
+    }
 }

@@ -44,6 +44,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -681,6 +682,9 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         val nextLayout = rememberArtworkLayout(nextCover, preference, dark = appDark).value?.layout.immersiveOrNull()
         val previousSeed by artworkSeed(previousCover)
         val nextSeed by artworkSeed(nextCover)
+        val (mixTransition, mixProgress) = rememberAutomixTransition(entry?.item?.key)
+        val mixFromLayout = rememberArtworkLayout(mixTransition?.fromCoverArt, preference, dark = appDark).value?.layout.immersiveOrNull()
+        val mixToLayout = rememberArtworkLayout(mixTransition?.toCoverArt, preference, dark = appDark).value?.layout.immersiveOrNull()
         val swiping by remember(carousel) { derivedStateOf { carousel.offset != 0f } }
         // The swipe's fraction towards a neighbour in steps (1 = previous, -1 = next): the backdrop
         // and the colours follow it, recomposing a few times a swipe, not every frame.
@@ -855,13 +859,29 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                 val span = { carousel.span }
                 // Each with its top strip (the room under the status bar and the handle).
                 @Composable
-                fun Scene(cover: String?, layout: ArtworkLayout, offsetSpans: Float) {
-                    fun layer(feather: Boolean) = Modifier.fillMaxSize().continuationLayer(hero, state, { flying }, { modeAnim.value }, { artScale.value }, density, offsetSpans, span, feather)
+                fun Scene(cover: String?, layout: ArtworkLayout, offsetSpans: Float, mixAlpha: (() -> Float)? = null) {
+                    fun layer(feather: Boolean): Modifier {
+                        val base = Modifier.fillMaxSize().continuationLayer(hero, state, { flying }, { modeAnim.value }, { artScale.value }, density, offsetSpans, span, feather)
+                        return if (mixAlpha != null) base.graphicsLayer { alpha = mixAlpha() } else base
+                    }
                     ImmersiveContinuation(cover, layout.bottom, hero, modifier = layer(feather = true))
                     // Part of the artwork (it looks taller): crisp at a swipe's seam, as the artwork is.
                     ImmersiveTopStrip(cover, layout, hero, modifier = layer(feather = false))
                 }
-                if (artworkLayout != null) Scene(coverArt, artworkLayout, 0f)
+                if (mixTransition != null) {
+                    if (mixFromLayout != null) {
+                        key(mixTransition.fromCoverArt) {
+                            Scene(mixTransition.fromCoverArt, mixFromLayout, 0f, mixAlpha = if (mixToLayout != null) null else ({ 1f - mixProgress() }))
+                        }
+                    }
+                    if (mixToLayout != null) {
+                        key(mixTransition.toCoverArt) {
+                            Scene(mixTransition.toCoverArt, mixToLayout, 0f, mixAlpha = mixProgress)
+                        }
+                    }
+                } else if (artworkLayout != null) {
+                    Scene(coverArt, artworkLayout, 0f)
+                }
                 if (swiping) {
                     previousShown.second?.let { Scene(previousShown.first, it, -1f) }
                     nextLayout?.let { Scene(nextCover, it, 1f) }
@@ -910,6 +930,9 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                                 carousel = carousel,
                                 neighbours = neighbours,
                                 neighbourLayouts = previousLayout to nextLayout,
+                                mixTransition = mixTransition,
+                                mixProgress = mixProgress,
+                                mixLayouts = mixFromLayout to mixToLayout,
                                 headerAlpha = { HeroGeometry.headerAlpha(state.progress) },
                                 swipeUp = queuePull,
                                 swipeUpAction = swipeUp,
@@ -927,6 +950,7 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                         MiniPlayerBar(
                             onExpand = { scope.launch { state.expand() } }, position = readPosition, hero = hero, thumbHidden = { flying }, liveNeighbours = liveNeighbours,
                             start = with(density) { miniStart.toDp() }, end = with(density) { miniEnd.toDp() },
+                            mixTransition = mixTransition, mixProgress = mixProgress,
                         )
                     }
                 }
@@ -937,7 +961,7 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         // `flying`). Decorative. Laid out over the sheet's own box (where [HeroGeometry.root] is),
         // so it lands in the same place, but not clipped by the card.
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = appear.value; translationY = (1f - appear.value) * appearShift }) {
-            FlyingArtwork(coverArt, hero, progress = { state.progress }, flying = { flying }, modeFraction = { modeAnim.value }, scale = { artScale.value }, immersiveEdge = immersiveEdge, immersiveLayout = artworkLayout)
+            FlyingArtwork(coverArt, hero, progress = { state.progress }, flying = { flying }, modeFraction = { modeAnim.value }, scale = { artScale.value }, immersiveEdge = immersiveEdge, immersiveLayout = artworkLayout, mixTransition = mixTransition, mixProgress = mixProgress, mixLayouts = mixFromLayout to mixToLayout)
         }
         }
     }
@@ -1214,7 +1238,19 @@ private fun seamFeather(hero: HeroGeometry, offsetSpans: Float, flying: Boolean)
  * faded, then shrinks into the thumbnail, its corners rounding as it leaves the edges.
  */
 @Composable
-private fun FlyingArtwork(coverArt: String?, hero: HeroGeometry, progress: () -> Float, flying: () -> Boolean, modeFraction: () -> Float, scale: () -> Float, immersiveEdge: app.hocket.core.api.ArtworkEdge? = null, immersiveLayout: app.hocket.core.api.ArtworkLayout? = null) {
+private fun FlyingArtwork(
+    coverArt: String?,
+    hero: HeroGeometry,
+    progress: () -> Float,
+    flying: () -> Boolean,
+    modeFraction: () -> Float,
+    scale: () -> Float,
+    immersiveEdge: app.hocket.core.api.ArtworkEdge? = null,
+    immersiveLayout: app.hocket.core.api.ArtworkLayout? = null,
+    mixTransition: app.hocket.core.api.ActiveTransition? = null,
+    mixProgress: () -> Float = { 0f },
+    mixLayouts: Pair<ArtworkLayout?, ArtworkLayout?> = null to null,
+) {
     val density = LocalDensity.current
     val thumbSizePx = with(density) { HeroGeometry.THUMB_SIZE.toPx() }
     val fallback = fallbackThumb(density)
@@ -1264,16 +1300,30 @@ private fun FlyingArtwork(coverArt: String?, hero: HeroGeometry, progress: () ->
         // carries on crisply): its edge fades as the continuation does instead, so the opaque
         // artwork never ends in a hard line over a half-faded continuation; and, where the seam
         // shows, its own short fade, as on the page.
-        val flat = immersiveEdge?.isFlat() == true
-        Artwork(
-            coverArt, ArtworkSizes.FULL, null,
-            Modifier.fillMaxSize().immersiveFade(immersiveEdge, evenFlat = flat, fraction = {
-                val p = progress()
-                // A flat edge keeps the landed artwork's short crisp fade (below) over its opaque
-                // colour; any other, its landed seam, until the wipe reaches it.
-                if (flat) 0f else HeroGeometry.seamFraction(p)
-            }, top = immersiveLayout?.top, topFraction = { HeroGeometry.seamFraction(progress()) }, crispFraction = { HeroGeometry.seamFraction(progress()) }),
-            RectangleShape,
+        fun fadeFor(layout: ArtworkLayout?, edge: app.hocket.core.api.ArtworkEdge?): Modifier {
+            val flat = edge?.isFlat() == true
+            return Modifier.immersiveFade(
+                edge,
+                evenFlat = flat,
+                fraction = {
+                    val p = progress()
+                    if (flat) 0f else HeroGeometry.seamFraction(p)
+                },
+                top = layout?.top,
+                topFraction = { HeroGeometry.seamFraction(progress()) },
+                crispFraction = { HeroGeometry.seamFraction(progress()) },
+            )
+        }
+        AutomixArtwork(
+            coverArt = coverArt,
+            size = ArtworkSizes.FULL,
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            shape = RectangleShape,
+            transition = mixTransition,
+            progress = mixProgress,
+            fromModifier = fadeFor(if (mixTransition != null) mixLayouts.first else immersiveLayout, if (mixTransition != null) mixLayouts.first?.bottom else immersiveEdge),
+            toModifier = fadeFor(mixLayouts.second, mixLayouts.second?.bottom),
         )
     }
 }
