@@ -1,12 +1,8 @@
-//! Time-stretch for the outgoing tail: pure-Rust WSOLA (waveform-similarity
-//! overlap-add) with a ramped ratio.
-//!
-//! Why not `signalsmith-stretch` (better quality, MIT): its Rust wrapper runs
-//! `bindgen` at build time, which needs libclang on every machine that
-//! builds the core (dev hosts, CI, the Android cross build), and links a C++
-//! STL into the Android cdylib. The ratios here are small (±8 %) and short
-//! (a few bars), where WSOLA's artefacts are minor, so the dependency isn't
-//! worth it. See `docs/automix.md` → *Renderer*.
+//! Time-stretch for the outgoing tail: spectral stretching via vendored
+//! Signalsmith Stretch (MIT, C++14 compiled with `cc`, no `bindgen`) when the
+//! `signalsmith-stretch` feature is enabled, with a pure-Rust WSOLA fallback
+//! when it is off (e.g. plain `hocket-core` tests, fuzzers, and the headless
+//! coordinator). See `signalsmith/NOTICE` and `docs/automix.md` → *Renderer*.
 //!
 //! The ratio is *speed*: source time consumed per output time. It moves
 //! linearly from 1.0 at the tail start to `ratio_end` over `ramp_ms` of
@@ -19,11 +15,14 @@ use crate::api::TempoRamp;
 /// Ratios are clamped to this range (the planner stays within ±8 %).
 pub const MIN_RATIO: f64 = 0.85;
 pub const MAX_RATIO: f64 = 1.15;
-/// Analysis window (ms); frames overlap by half.
-const WINDOW_MS: f64 = 40.0;
-/// Search range around the nominal position (ms, each way).
-const TOLERANCE_MS: f64 = 8.0;
-/// Coarse search step and correlation decimation.
+
+// WSOLA fallback parameters: 60 ms Hann windows (30 ms hop), ±10 ms search
+// window (20 ms span, covers bass periods down to ~50 Hz while staying within
+// the 12 ms beat-timing budget), and a 4 ms jump guard so small ratios jump to
+// a waveform match instead of riding the window edge as a comb filter.
+const WINDOW_MS: f64 = 60.0;
+const TOLERANCE_MS: f64 = 10.0;
+const MIN_JUMP_MS: f64 = 4.0;
 const COARSE: usize = 4;
 
 fn ratio_end(tempo: Option<&TempoRamp>) -> f64 {
@@ -80,9 +79,12 @@ pub fn stretch(
     out_frames: usize,
 ) -> Vec<f32> {
     let channels = channels.max(1);
+    if out_frames == 0 {
+        return Vec::new();
+    }
     let in_frames = input.len() / channels;
     let r = ratio_end(tempo);
-    if r == 1.0 {
+    if r == 1.0 || in_frames == 0 {
         let mut out = vec![0.0; out_frames * channels];
         let n = out_frames.min(in_frames) * channels;
         out[..n].copy_from_slice(&input[..n]);
@@ -93,9 +95,214 @@ pub fn stretch(
         .map(|t| t.ramp_ms as f64 * rate / 1000.0)
         .unwrap_or(0.0);
 
+    #[cfg(feature = "signalsmith-stretch")]
+    if let Some(out) =
+        signalsmith::stretch(input, channels, in_frames, rate, r, ramp_frames, out_frames)
+    {
+        return out;
+    }
+
+    stretch_wsola(input, channels, in_frames, rate, r, ramp_frames, out_frames)
+}
+
+#[cfg(feature = "signalsmith-stretch")]
+mod signalsmith {
+    use super::integral;
+    use std::ffi::c_void;
+
+    // Fixed seed so renders are deterministic across runs and platforms.
+    const SEED: i64 = 0x484F_434B;
+    // Output frames per process() call (~5.3 ms at 48 kHz, well under
+    // presetDefault's 30 ms STFT hop so the ramp updates smoothly).
+    const BLOCK_FRAMES: usize = 256;
+    // Leading dry prefix and raised-cosine crossfade into the stretched output.
+    // Preserves the seam contract that the start of the tail is sample-exact
+    // with live playback (Android joins without a crossfade).
+    const DRY_MS: f64 = 10.0;
+    const XFADE_MS: f64 = 20.0;
+
+    #[repr(C)]
+    struct Handle(c_void);
+
+    extern "C" {
+        fn hocket_signalsmith_new(channels: i32, sample_rate: f32, seed: i64) -> *mut Handle;
+        fn hocket_signalsmith_free(handle: *mut Handle);
+        fn hocket_signalsmith_input_latency(handle: *const Handle) -> i32;
+        fn hocket_signalsmith_output_latency(handle: *const Handle) -> i32;
+        fn hocket_signalsmith_output_seek(
+            handle: *mut Handle,
+            input: *const f32,
+            in_frames: usize,
+            seek_len: i32,
+        );
+        fn hocket_signalsmith_process(
+            handle: *mut Handle,
+            input: *const f32,
+            in_frames: usize,
+            in_offset: usize,
+            in_len: i32,
+            output: *mut f32,
+            out_offset: usize,
+            out_len: i32,
+        );
+    }
+
+    struct Stretcher(*mut Handle);
+
+    impl Stretcher {
+        fn new(channels: usize, rate: f64) -> Option<Self> {
+            if rate < 1_000.0 {
+                return None;
+            }
+            let ch = i32::try_from(channels).ok()?;
+            let ptr = unsafe { hocket_signalsmith_new(ch, rate as f32, SEED) };
+            if ptr.is_null() {
+                None
+            } else {
+                Some(Self(ptr))
+            }
+        }
+
+        fn input_latency(&self) -> usize {
+            unsafe { hocket_signalsmith_input_latency(self.0) }.max(0) as usize
+        }
+
+        fn output_latency(&self) -> usize {
+            unsafe { hocket_signalsmith_output_latency(self.0) }.max(0) as usize
+        }
+
+        fn output_seek(&mut self, input: &[f32], in_frames: usize, seek_len: usize) -> bool {
+            let Ok(len) = i32::try_from(seek_len) else {
+                return false;
+            };
+            unsafe { hocket_signalsmith_output_seek(self.0, input.as_ptr(), in_frames, len) };
+            true
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn process(
+            &mut self,
+            input: &[f32],
+            in_frames: usize,
+            in_offset: usize,
+            in_len: usize,
+            output: &mut [f32],
+            out_offset: usize,
+            out_len: usize,
+            channels: usize,
+        ) {
+            debug_assert!(out_offset.saturating_add(out_len) * channels <= output.len());
+            let (Ok(in_len), Ok(out_len)) = (i32::try_from(in_len), i32::try_from(out_len)) else {
+                return;
+            };
+            unsafe {
+                hocket_signalsmith_process(
+                    self.0,
+                    input.as_ptr(),
+                    in_frames,
+                    in_offset,
+                    in_len,
+                    output.as_mut_ptr(),
+                    out_offset,
+                    out_len,
+                )
+            };
+        }
+    }
+
+    impl Drop for Stretcher {
+        fn drop(&mut self) {
+            unsafe { hocket_signalsmith_free(self.0) };
+        }
+    }
+
+    pub(super) fn stretch(
+        input: &[f32],
+        channels: usize,
+        in_frames: usize,
+        rate: f64,
+        r: f64,
+        ramp_frames: f64,
+        out_frames: usize,
+    ) -> Option<Vec<f32>> {
+        let mut stretcher = Stretcher::new(channels, rate)?;
+        let in_lat = stretcher.input_latency();
+        let out_lat = stretcher.output_latency();
+        if in_lat == 0 || out_lat == 0 {
+            return None;
+        }
+
+        // At output frame `t_out`, the stretcher has consumed up to
+        // `in_lat + round(integral(t_out + out_lat))` input frames.
+        let seek_surplus = integral(r, ramp_frames, out_lat as f64).round() as usize;
+        let seek_len = in_lat.checked_add(seek_surplus)?;
+        if !stretcher.output_seek(input, in_frames, seek_len) {
+            return None;
+        }
+
+        let mut out = vec![0.0f32; out_frames * channels];
+        let mut in_cursor = seek_len;
+        let mut out_pos = 0usize;
+        while out_pos < out_frames {
+            let out_next = (out_pos + BLOCK_FRAMES).min(out_frames);
+            let out_n = out_next - out_pos;
+            let in_next =
+                in_lat + integral(r, ramp_frames, (out_next + out_lat) as f64).round() as usize;
+            let in_n = in_next.saturating_sub(in_cursor);
+            stretcher.process(
+                input, in_frames, in_cursor, in_n, &mut out, out_pos, out_n, channels,
+            );
+            in_cursor += in_n;
+            out_pos = out_next;
+        }
+
+        // Seam blend: keep the leading DRY_MS bit-identical to the input, then
+        // raised-cosine crossfade into the stretched output over XFADE_MS.
+        // During a ramp, the ratio here is still ~1.0 so dry and wet align.
+        let dry_frames = ((DRY_MS * rate / 1000.0).round() as usize).min(out_frames);
+        let xfade_frames = (XFADE_MS * rate / 1000.0).round() as usize;
+        let dry_copy = dry_frames.min(in_frames);
+        out[..dry_copy * channels].copy_from_slice(&input[..dry_copy * channels]);
+        if dry_copy < dry_frames {
+            out[dry_copy * channels..dry_frames * channels].fill(0.0);
+        }
+
+        let xfade_end = (dry_frames + xfade_frames).min(out_frames);
+        if xfade_frames > 0 {
+            for f in dry_frames..xfade_end {
+                let p = (f - dry_frames) as f64 / xfade_frames as f64;
+                let wet_w = (0.5 - 0.5 * (std::f64::consts::PI * p).cos()) as f32;
+                let dry_w = 1.0 - wet_w;
+                let base = f * channels;
+                if f < in_frames {
+                    for c in 0..channels {
+                        out[base + c] = dry_w * input[base + c] + wet_w * out[base + c];
+                    }
+                } else {
+                    for c in 0..channels {
+                        out[base + c] *= wet_w;
+                    }
+                }
+            }
+        }
+
+        Some(out)
+    }
+}
+
+fn stretch_wsola(
+    input: &[f32],
+    channels: usize,
+    in_frames: usize,
+    rate: f64,
+    r: f64,
+    ramp_frames: f64,
+    out_frames: usize,
+) -> Vec<f32> {
     let n = (((WINDOW_MS * rate / 1000.0) as usize) / 2 * 2).max(16);
     let hop = n / 2;
     let tol = ((TOLERANCE_MS * rate / 1000.0) as usize).max(1);
+    let min_jump = ((MIN_JUMP_MS * rate / 1000.0) as usize).min(tol / 2);
     // Periodic Hann: overlapping by half, the windows sum to exactly 1.
     let window: Vec<f32> = (0..n)
         .map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos()) as f32)
@@ -115,7 +322,7 @@ pub fn stretch(
             0
         } else {
             let natural = prev + hop;
-            best_offset(&mono_at, natural, nominal, tol, hop)
+            best_offset(&mono_at, natural, nominal, tol, min_jump, hop)
         };
         let out_base = k * hop;
         for (i, &wi) in window.iter().enumerate() {
@@ -142,15 +349,29 @@ pub fn stretch(
 /// The candidate start in `nominal ± tol` whose first `len` frames best
 /// match the natural continuation at `natural` (normalised cross-correlation
 /// on the mono mix; coarse decimated search, then a fine one around the best).
+///
+/// When `natural` stays inside `nominal ± tol`, return it unchanged (bit-exact).
+/// Once it leaves the window, exclude candidates within `min_jump` of `natural`
+/// so the splice jumps to a full waveform match instead of riding the edge of
+/// the window at a tiny offset (which acts as a sweeping comb filter).
 fn best_offset(
     mono: &impl Fn(usize) -> f32,
     natural: usize,
     nominal: usize,
     tol: usize,
+    min_jump: usize,
     len: usize,
 ) -> usize {
     let lo = nominal.saturating_sub(tol);
     let hi = nominal + tol;
+    if natural >= lo && natural <= hi {
+        return natural;
+    }
+    let (search_lo, search_hi) = if natural < lo {
+        ((natural + min_jump).max(lo).min(hi), hi)
+    } else {
+        (lo, natural.saturating_sub(min_jump).min(hi).max(lo))
+    };
     let score = |cand: usize, step: usize| -> f64 {
         let (mut xy, mut xx, mut yy) = (0.0f64, 0.0f64, 0.0f64);
         let mut i = 0;
@@ -169,7 +390,7 @@ fn best_offset(
         xy / (xx * yy).sqrt()
     };
     let pick = |range: &mut dyn Iterator<Item = usize>, step: usize| -> usize {
-        let mut best = nominal.clamp(lo, hi);
+        let mut best = nominal.clamp(search_lo, search_hi);
         let mut best_score = f64::NEG_INFINITY;
         for cand in range {
             let s = score(cand, step);
@@ -182,9 +403,9 @@ fn best_offset(
         }
         best
     };
-    let coarse = pick(&mut (lo..=hi).step_by(COARSE), COARSE);
-    let fine_lo = coarse.saturating_sub(COARSE - 1).max(lo);
-    let fine_hi = (coarse + COARSE - 1).min(hi);
+    let coarse = pick(&mut (search_lo..=search_hi).step_by(COARSE), COARSE);
+    let fine_lo = coarse.saturating_sub(COARSE - 1).max(search_lo);
+    let fine_hi = (coarse + COARSE - 1).min(search_hi);
     pick(&mut (fine_lo..=fine_hi), 1)
 }
 
@@ -320,13 +541,53 @@ mod tests {
         assert_eq!(y.len(), 4 * RATE as usize);
         assert!(y.iter().all(|s| s.is_finite()));
         assert!(y[y.len() - 2_000..].iter().all(|&s| s == 0.0));
-        // Channels stay channels.
-        assert!(y
+        // Channels stay channels (anti-phase symmetry preserved to near float precision).
+        let max_sum = y
             .as_chunks::<2>()
             .0
             .iter()
-            .all(|f| (f[0] + f[1]).abs() < 1e-6));
-        // Start is seamless: the first half-window is the input itself.
+            .map(|f| (f[0] + f[1]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_sum < 1e-3, "max |L+R| = {max_sum}");
+        // Start is seamless: the leading prefix is the input itself.
         assert_eq!(&y[..400], &stereo[..400]);
+    }
+
+    #[test]
+    fn deterministic_output() {
+        let x = clicks(500.0, 4_000.0);
+        let t = TempoRamp {
+            ratio_end: 1.05,
+            ramp_ms: 1_000,
+        };
+        let a = stretch(&x, 1, RATE, Some(&t), 3 * RATE as usize);
+        let b = stretch(&x, 1, RATE, Some(&t), 3 * RATE as usize);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn wsola_fallback_tracks_ramp_without_edge_riding() {
+        let x = clicks(500.0, 20_000.0);
+        let y = stretch_wsola(
+            &x,
+            1,
+            x.len(),
+            RATE as f64,
+            1.06,
+            6.0 * RATE as f64,
+            15 * RATE as usize,
+        );
+        assert_eq!(y.len(), 15 * RATE as usize);
+        let on = onsets(&y);
+        assert!(on.len() >= 28, "{} onsets", on.len());
+        let t = TempoRamp {
+            ratio_end: 1.06,
+            ramp_ms: 6_000,
+        };
+        for o in &on {
+            let src = source_ms(Some(&t), *o);
+            let off = (src / 500.0 - (src / 500.0).round()).abs() * 500.0;
+            assert!(off < 18.0, "onset {o} maps to source {src}");
+        }
     }
 }

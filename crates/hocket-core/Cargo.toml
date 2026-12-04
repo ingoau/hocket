@@ -8,7 +8,10 @@ description = "Hocket shared core: session document, queue reducer, Connect prot
 [features]
 default = ["mdns"]
 # Symphonia decoding + cpal output. Used by desktop and the coordinator never needs it.
-native-audio = ["decode", "resample", "dep:cpal"]
+native-audio = ["decode", "resample", "signalsmith-stretch", "dep:cpal"]
+# Spectral time-stretcher for AutoMix tempo ramps (vendored Signalsmith Stretch, MIT, via cc).
+# Off => pure-Rust WSOLA fallback, keeping plain `hocket-core` / coordinator C++-free.
+signalsmith-stretch = []
 # Windowed-sinc sample-rate conversion (rubato), pure Rust. Native audio, and Android's AutoMix tails.
 resample = ["dep:rubato"]
 # Symphonia file decoding without an audio output (no cpal, no ALSA).
@@ -71,6 +74,9 @@ beat-this = { workspace = true, optional = true }
 rten = { workspace = true, optional = true }
 rten-tensor = { workspace = true, optional = true }
 realfft = { workspace = true, optional = true }
+
+[build-dependencies]
+cc = "1"
 
 [dev-dependencies]
 proptest.workspace = true

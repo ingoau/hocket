@@ -19,7 +19,7 @@ default = []
 bindgen = ["uniffi/cli"]
 
 [dependencies]
-hocket-core = { workspace = true, default-features = false, features = ["mdns", "resample"] }
+hocket-core = { workspace = true, default-features = false, features = ["mdns", "resample", "signalsmith-stretch"] }
 # Direct JNI for the per-buffer DSP calls of the ExoPlayer AudioProcessor (src/dsp.rs).
 jni = "0.21"
 uniffi.workspace = true

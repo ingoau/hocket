@@ -7,7 +7,7 @@ description = "AutoMix lab: analyse files, plan and render transitions, corpus s
 publish = false
 
 [dependencies]
-hocket-core = { workspace = true, features = ["automix-analysis"] }
+hocket-core = { workspace = true, features = ["automix-analysis", "signalsmith-stretch"] }
 anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true
