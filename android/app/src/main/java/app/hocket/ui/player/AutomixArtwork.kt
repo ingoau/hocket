@@ -42,7 +42,7 @@ internal fun rememberAutomixTransition(nowPlayingKey: String?): Pair<ActiveTrans
         pairGuard.pairKey = pairKey
         pairGuard.maxProgress = 0f
         progressState.floatValue = if (active != null) {
-            AutomixClock.progress(active, System.currentTimeMillis().toDouble(), clockOffsetMs).also {
+            AutomixClock.progress(active, client.now(), clockOffsetMs).also {
                 pairGuard.maxProgress = it
             }
         } else {
@@ -64,7 +64,7 @@ internal fun rememberAutomixTransition(nowPlayingKey: String?): Pair<ActiveTrans
             return@LaunchedEffect
         }
         fun sample(): Float {
-            val raw = AutomixClock.progress(active, System.currentTimeMillis().toDouble(), clockOffsetMs)
+            val raw = AutomixClock.progress(active, client.now(), clockOffsetMs)
             val next = maxOf(pairGuard.maxProgress, raw)
             pairGuard.maxProgress = next
             progressState.floatValue = next
