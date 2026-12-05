@@ -42,7 +42,7 @@ fun pickerSections(playlists: List<Playlist>, pinnedIds: List<String>, query: St
     val byName = compareBy<Playlist>({ namer.name(it).lowercase() }, { it.id })
     val all = rest.filter { p -> recent.none { it.id == p.id } }.sortedWith(byName)
     val needle = query.trim().lowercase()
-    val tree = if (namer.folders && needle.isEmpty()) PlaylistFolders.tree(playlists.sortedWith(byName)) { it.name } else null
+    val tree = if (namer.folders && needle.isEmpty()) pickerFolders(playlists.sortedWith(byName)) else null
     val level = folder.takeIf { it.isNotEmpty() }?.let { tree?.find(it) }
     val sections = when {
         needle.isNotEmpty() -> listOf(PickerSection(PickerGroup.Matches, (pinned + recent + all).filter { PlaylistFolders.matches(it.name, needle, namer.folders) }))
@@ -53,6 +53,9 @@ fun pickerSections(playlists: List<Playlist>, pinnedIds: List<String>, query: St
     }
     return sections.filter { it.playlists.isNotEmpty() || it.folders.isNotEmpty() }
 }
+
+/** [playlists] (already [addablePlaylists]) as the sheet's folder tree. */
+fun pickerFolders(playlists: List<Playlist>): PlaylistFolder<Playlist> = PlaylistFolders.tree(playlists) { it.name }
 
 /** A row's checkbox: in the playlist, not, or (several songs) holding only some of them. */
 enum class Tick { On, Off, Mixed }

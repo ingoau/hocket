@@ -34,9 +34,24 @@ object PlaylistFolders {
             i++
         }
         out += cur.toString()
-        val kept = out.map { it.trim() }.filter { it.isNotEmpty() }
+        val kept = out.map { it.trim(::isRustWhitespace) }.filter { it.isNotEmpty() }
         return kept.ifEmpty { listOf(name) }
     }
+
+    /**
+     * Rust's `char::is_whitespace` (Unicode White_Space), what the core trims segments by. Kotlin's
+     * own `trim` differs: it also strips U+001C–U+001F, and keeps U+0085.
+     */
+    private fun isRustWhitespace(c: Char): Boolean = when (c) {
+        in '\u0009'..'\u000D', ' ', '\u0085', '\u00A0', '\u1680', in '\u2000'..'\u200A', '\u2028', '\u2029', '\u202F', '\u205F', '\u3000' -> true
+        else -> false
+    }
+
+    /**
+     * The raw name for a playlist named [name] inside [folder] (the root: empty): each folder's
+     * slashes written `\/`, then all joined with `/`. [name] is taken as typed.
+     */
+    fun nameIn(folder: List<String>, name: String): String = (folder.map { it.replace("/", "\\/") } + name).joinToString("/")
 
     /** What to call the playlist [name]: its last segment with [folders] on, the whole name off. */
     fun displayName(name: String, folders: Boolean): String = if (folders) segments(name).last() else name
@@ -88,6 +103,9 @@ data class PlaylistFolder<T>(val name: String, val path: List<String>, val folde
     /** The folder at [path] below this one; null when there is none. */
     fun find(path: List<String>): PlaylistFolder<T>? =
         path.fold(this as PlaylistFolder<T>?) { folder, segment -> folder?.folders?.firstOrNull { it.name == segment } }
+
+    /** [path], or as much of it as is still here (a folder renamed or emptied meanwhile). */
+    fun nearest(path: List<String>): List<String> = path.indices.reversed().map { path.take(it + 1) }.firstOrNull { find(it) != null } ?: emptyList()
 
     /** Every playlist in this folder and its subfolders. */
     fun all(): List<T> = items + folders.flatMap { it.all() }

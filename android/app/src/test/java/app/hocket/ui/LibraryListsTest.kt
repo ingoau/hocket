@@ -212,6 +212,14 @@ class LibraryListsTest {
         assertFalse("Pinned and Recent are the root's", exists("library.group.recent"))
         compose.onAllNodesWithTag("library.playlistFolder")[0].performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) { labels("library.playlist").map { it.substringBefore(",") }.toSet() == setOf("Playlist Grunge", "Playlist Britpop") }
+        // Folders turned off elsewhere: the folder pages leave, back to the whole list under raw names.
+        core.client.dispatch(Commands.setSetting(SettingKeys.LIBRARY_PLAYLIST_FOLDERS, "false"))
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("90s").fetchSemanticsNodes().isEmpty() && compose.onAllNodesWithText("Rock").fetchSemanticsNodes().isEmpty() && exists("library.group.recent")
+        }
+        assertFalse(exists("library.playlistFolder"))
+        assertTrue(compose.onAllNodesWithText("Playlists").fetchSemanticsNodes().isNotEmpty())
     }
 
     @Test

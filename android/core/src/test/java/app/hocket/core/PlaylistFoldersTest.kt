@@ -35,6 +35,22 @@ class PlaylistFoldersTest {
     }
 
     @Test
+    fun trimsWhatRustCallsWhitespace() {
+        assertEquals(listOf("Rock", "x"), segments("Rock\u0085/x"))
+        assertEquals(listOf("Rock", "x"), segments("\u3000Rock\u00A0/\u2028x\u202F"))
+        // Kotlin's trim would strip these; Rust's doesn't.
+        assertEquals(listOf("\u001Cx"), segments("\u001Cx"))
+        assertEquals(listOf("a\u001F", "b"), segments("a\u001F/b"))
+    }
+
+    @Test
+    fun aNameInAFolderRoundTrips() {
+        assertEquals("Plain", PlaylistFolders.nameIn(emptyList(), "Plain"))
+        assertEquals("""Rock/AC\/DC/Live""", PlaylistFolders.nameIn(listOf("Rock", "AC/DC"), "Live"))
+        assertEquals(listOf("Rock", "AC/DC", "Live"), segments(PlaylistFolders.nameIn(listOf("Rock", "AC/DC"), "Live")))
+    }
+
+    @Test
     fun displayNameFollowsTheSetting() {
         assertEquals("Grunge", displayName("Rock/90s/Grunge", true))
         assertEquals("Rock/90s/Grunge", displayName("Rock/90s/Grunge", false))
@@ -59,6 +75,9 @@ class PlaylistFoldersTest {
         assertEquals(names.size, root.count)
         assertEquals(names.toSet(), root.all().toSet())
         assertNull(root.find(listOf("Rock", "nope")))
+        assertEquals(listOf("Rock", "90s"), root.nearest(listOf("Rock", "90s")))
+        assertEquals(listOf("Rock"), root.nearest(listOf("Rock", "nope", "deeper")))
+        assertEquals(emptyList<String>(), root.nearest(listOf("Gone")))
         assertEquals(root, root.find(emptyList()))
     }
 

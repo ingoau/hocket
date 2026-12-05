@@ -534,6 +534,18 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList, folder: List<St
     }
     // A playlist folder is always a page pushed over the list.
     val fromLibrary = folder != null || own !in barItems
+    // Playlist folders turned off (on another device, say) with a folder's page open: the page
+    // leaves, once the settings are in (not on a restore before they arrive) and while it shows.
+    if (folder != null) {
+        val settings by client.settings.collectAsStateWithLifecycle()
+        val off = settings[app.hocket.core.SettingKeys.LIBRARY_PLAYLIST_FOLDERS]?.let { !PlaylistFolders.enabled(settings) } == true
+        val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        LaunchedEffect(off, owner) {
+            if (off) owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                if (owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) nav.popBackStack()
+            }
+        }
+    }
     // Songs play where they are tapped: that list has nothing to show beside it.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val twoPane = list != LibraryList.Songs && maxWidth >= TwoPaneMinWidth

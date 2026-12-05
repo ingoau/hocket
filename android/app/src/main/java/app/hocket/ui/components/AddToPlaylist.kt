@@ -50,6 +50,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -204,7 +205,11 @@ fun PlaylistPickerBody(
     // Playlist folders: the folder open in the list (the root: empty).
     val namer = rememberPlaylistNamer()
     var folder by remember { mutableStateOf(emptyList<String>()) }
-    val inFolder = namer.folders && folder.isNotEmpty() && query.isBlank()
+    // The folder shown: the open one, or its nearest ancestor still there (renamed or emptied meanwhile).
+    val browsing = namer.folders && query.isBlank()
+    val shown = remember(data, folder, browsing) { if (!browsing) emptyList() else data?.let { d -> pickerFolders(d.playlists).nearest(folder) } ?: folder }
+    LaunchedEffect(shown) { if (browsing && data != null && shown != folder) folder = shown }
+    val inFolder = shown.isNotEmpty()
     val snackbar = LocalAppSnackbar.current
     val navigator = LocalDetailNavigator.current
     val undoLabel = stringResource(R.string.action_undo)
@@ -228,7 +233,8 @@ fun PlaylistPickerBody(
     fun create(name: String) {
         val tracks = data?.tracks ?: return
         apply()
-        client.dispatch(Commands.createPlaylist(name.trim(), tracks))
+        // Inside a folder, the new playlist goes in it.
+        client.dispatch(Commands.createPlaylist(PlaylistFolders.nameIn(if (inFolder) shown else emptyList(), name.trim()), tracks))
         onClose()
     }
 
@@ -267,7 +273,7 @@ fun PlaylistPickerBody(
             if (d == null || e == null) {
                 LoadingIndicator(Modifier.align(Alignment.Center))
             } else {
-                val sections = pickerSections(d.playlists, pinnedIds, query, namer, if (inFolder) folder else emptyList())
+                val sections = pickerSections(d.playlists, pinnedIds, query, namer, shown)
                 LazyColumn(Modifier.fillMaxWidth().testTag("picker.list"), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                     item(key = "new") {
                         NewPlaylistButton(query.trim()) {
@@ -280,7 +286,7 @@ fun PlaylistPickerBody(
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(20.dp).testTag("picker.empty"))
                         }
                     }
-                    if (inFolder) item(key = "up") { PickerFolderUp(folder) { folder = folder.dropLast(1) } }
+                    if (inFolder) item(key = "up") { PickerFolderUp(shown) { folder = shown.dropLast(1) } }
                     sections.forEach { section ->
                         if (section.group != PickerGroup.Folder) item(key = "h.${section.group}") { GroupLabel(section.group) }
                         val size = section.folders.size + section.playlists.size
@@ -337,7 +343,7 @@ fun PlaylistPickerBody(
         if (e != null) RemoveCopiesDialog(namer.name(p), e.copies(p.id), onRemoveAll = { edits = e.removeAll(p.id); asking = null }, onRemoveOne = { edits = e.removeOne(p.id); asking = null }, onDismiss = { asking = null })
     }
     // Back leaves a folder for the one above before it closes the sheet (added after the sheet's, so first).
-    BackHandler(enabled = inFolder) { folder = folder.dropLast(1) }
+    BackHandler(enabled = inFolder) { folder = shown.dropLast(1) }
     if (naming) NewPlaylistDialog(onCreate = { name -> naming = false; create(name) }, onDismiss = { naming = false })
 }
 
