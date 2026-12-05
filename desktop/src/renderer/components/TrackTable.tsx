@@ -46,7 +46,8 @@ const COLUMNS: Record<ColumnId, Column> = {
   index: { id: "index", label: t("col.track"), width: "40px", num: true },
   /** A list's own order (a playlist's position), where "index" is the album track number. */
   position: { id: "position", label: t("col.track"), width: "40px", num: true },
-  art: { id: "art", label: "", sr: t("col.art"), width: "34px" },
+  /** A 32px cover (m3-library.css `.tr .art`) and the cell's 6px padding either side. */
+  art: { id: "art", label: "", sr: t("col.art"), width: "44px" },
   title: { id: "title", label: t("col.title"), width: "minmax(140px, 3fr)", sort: "title" },
   artist: { id: "artist", label: t("col.artist"), width: "minmax(100px, 2fr)", sort: "artist" },
   album: { id: "album", label: t("col.album"), width: "minmax(100px, 2fr)", sort: "album" },
