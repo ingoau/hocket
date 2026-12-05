@@ -98,7 +98,7 @@ private enum class SetupStep { Welcome, Form, Summary, Ytm }
  * ([LogOutDialog]), as Settings does.
  */
 @Composable
-fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, summary: Boolean = existing != null && !needsRelogin, onConnecting: () -> Unit = {}, onContinue: () -> Unit = {}) {
+fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, summary: Boolean = existing != null && !needsRelogin, credentialError: String? = null, onConnecting: () -> Unit = {}, onContinue: () -> Unit = {}) {
     val client = LocalCoreClient.current
     var url by rememberSaveable { mutableStateOf(existing?.url ?: "") }
     var username by rememberSaveable { mutableStateOf(existing?.username ?: "") }
@@ -139,9 +139,12 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
     }
     // A YouTube Music sign-in is done once the core names a YouTube Music account, even the same one
     // as before (signing in again): `account` skips an unchanged value, these updates don't.
+    // Re-authenticating a server emits `reachable = false` first while the probe runs: stay busy
+    // until the account becomes reachable, logs out, or an error / credential-store failure arrives.
     LaunchedEffect(client) {
         client.accountUpdates.collect { a ->
             if (ytmBusy && a?.kind == app.hocket.core.api.AccountKind.YoutubeMusic) { ytmBusy = false; ytm = false }
+            if (connecting && (a == null || a.reachable)) connecting = false
         }
     }
     // ...or didn't go through (Google refused it, YouTube Music unreachable, another account signed
@@ -151,7 +154,9 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
             if (ytmBusy || onYtmStep) { ytmBusy = false; ytmError = false; error = message }
         }
     }
-    LaunchedEffect(existing) { if (existing != null) connecting = false }
+    LaunchedEffect(summary, credentialError) {
+        if (summary || credentialError != null) { connecting = false; ytmBusy = false }
+    }
     // Signing in again: the form is that account's, as it is.
     LaunchedEffect(reauthAccount?.id) {
         reauthAccount?.takeIf { it.kind == app.hocket.core.api.AccountKind.Navidrome }?.let { url = it.url; username = it.username }
@@ -168,6 +173,10 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
         val cleanUrl = normaliseServerUrl(url)
         urlError = cleanUrl == null
         if (cleanUrl == null || username.isBlank()) return
+        if (reauth && client.network.value?.kind == app.hocket.core.api.NetworkKind.Offline) {
+            error = context.getString(R.string.setup_error_unreachable)
+            return
+        }
         error = null
         connecting = true
         onConnecting()
@@ -259,7 +268,8 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
                     // Side by side as on the board when there's room; stacked on phones and when the text is large.
                     if (LocalDensity.current.fontScale < 1.3f && wideForm) Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { user(Modifier.weight(1f)); pass(Modifier.weight(1f)) }
                     else Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) { user(Modifier.fillMaxWidth()); pass(Modifier.fillMaxWidth()) }
-                    error?.let {
+                    val formError = error ?: credentialError?.let { stringResource(R.string.setup_error_credential_store, it) }
+                    formError?.let {
                         Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(top = 16.dp).testTag("setup.error")) {
                             Text(it, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
                         }
@@ -282,7 +292,7 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
                 Text(stringResource(R.string.setup_ytm_title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().semantics { heading() })
                 if (reauthAccount != null) ReauthNotice(if (needsRelogin) stringResource(R.string.setup_ytm_relogin_notice) else stringResource(R.string.setup_reauth_notice, reauthAccount.name))
                 else Text(stringResource(R.string.setup_ytm_body), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
-                val ytmMessage = if (ytmError) stringResource(R.string.setup_ytm_cancelled) else error
+                val ytmMessage = if (ytmError) stringResource(R.string.setup_ytm_cancelled) else error ?: credentialError?.let { stringResource(R.string.setup_error_credential_store, it) }
                 if (ytmMessage != null) Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().testTag("setup.error")) {
                     Text(ytmMessage, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
                 }

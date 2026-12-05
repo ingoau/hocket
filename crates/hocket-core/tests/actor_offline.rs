@@ -255,10 +255,26 @@ async fn add_server_rejects_urls_that_are_not_plain_http() {
             t.events.all()
         );
         assert!(
-            !t.events
-                .all()
-                .iter()
-                .any(|e| matches!(e, Event::AccountChanged { .. } | Event::Error { .. })),
+            t.events.all().iter().any(|e| matches!(
+                e,
+                Event::Error {
+                    kind: ErrorKind::Internal,
+                    message,
+                    ..
+                } if message == "Invalid server URL"
+            )),
+            "{url}: setup form needs Event::Error so it stops waiting: {:?}",
+            t.events.all()
+        );
+        assert!(
+            !t.events.all().iter().any(|e| matches!(
+                e,
+                Event::AccountChanged { .. }
+                    | Event::Error {
+                        kind: ErrorKind::Auth | ErrorKind::Network | ErrorKind::Protocol,
+                        ..
+                    }
+            )),
             "{url}: nothing was probed or installed"
         );
     }

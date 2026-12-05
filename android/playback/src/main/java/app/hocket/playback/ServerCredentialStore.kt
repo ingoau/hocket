@@ -2,10 +2,12 @@ package app.hocket.playback
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -32,6 +34,14 @@ sealed class CredentialLookup {
     data class Unavailable(val reason: String) : CredentialLookup()
 }
 
+/** Outcome of saving a login to the credential store. */
+sealed class CredentialSave {
+    object Saved : CredentialSave()
+
+    /** Secure storage refused to save the login (e.g. a broken or unavailable Android Keystore). */
+    data class Failed(val reason: String) : CredentialSave()
+}
+
 /**
  * Where passwords live on Android. The core persists server metadata only (design: credentials in
  * the platform keystore); the app replays `AddServer` from here on every core start.
@@ -54,13 +64,13 @@ interface ServerCredentialStore {
 
     /** Every stored key looked up once: what [all] and [unavailable] give, for one pass over the keystore. */
     fun lookupAll(): Map<Pair<String, String>, CredentialLookup> = keys().associateWith { (url, user) -> lookup(url, user) }
-    fun save(credential: ServerCredential)
+    fun save(credential: ServerCredential): CredentialSave
     fun remove(url: String, username: String)
 
-    /** Drops every credential whose (url, username) is not in [keep]. */
+    /** Drops every credential whose account id is not in [keep]. */
     fun retainOnly(keep: Collection<Pair<String, String>>) {
-        val keepSet = keep.map { (url, user) -> url.trimEnd('/') to user }.toSet()
-        keys().filter { it !in keepSet }.forEach { (url, user) -> remove(url, user) }
+        val keepIds = keep.map { (url, user) -> key(url, user) }.toSet()
+        keys().filter { (url, user) -> key(url, user) !in keepIds }.forEach { (url, user) -> remove(url, user) }
     }
 
     companion object {
@@ -75,9 +85,10 @@ class InMemoryCredentialStore : ServerCredentialStore {
     override fun keys() = map.values.map { it.url to it.username }
     override fun lookup(url: String, username: String): CredentialLookup =
         map[ServerCredentialStore.key(url, username)]?.let { CredentialLookup.Found(it) } ?: CredentialLookup.Missing
-    override fun save(credential: ServerCredential) {
+    override fun save(credential: ServerCredential): CredentialSave {
         val c = ServerCredential(credential.url.trimEnd('/'), credential.username, credential.password, credential.name)
         map[ServerCredentialStore.key(c.url, c.username)] = c
+        return CredentialSave.Saved
     }
     override fun remove(url: String, username: String) { map.remove(ServerCredentialStore.key(url, username)) }
 }
@@ -113,8 +124,7 @@ class AndroidKeystoreCrypto : CredentialCrypto {
 
     private fun key(): SecretKey = cachedKey ?: freshKey().also { cachedKey = it }
 
-    private fun freshKey(): SecretKey {
-        (keystore().getKey(ALIAS, null) as? SecretKey)?.let { return it }
+    private fun generateKey(): SecretKey {
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(
             KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -126,15 +136,36 @@ class AndroidKeystoreCrypto : CredentialCrypto {
         return gen.generateKey()
     }
 
+    private fun freshKey(): SecretKey =
+        (keystore().getKey(ALIAS, null) as? SecretKey) ?: generateKey()
+
+    private fun encryptWith(secretKey: SecretKey, plain: ByteArray): Pair<ByteArray, ByteArray> {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        return cipher.iv to cipher.doFinal(plain)
+    }
+
     // When the keystore itself cannot be opened nothing is known about the key: report it present so
     // the failure is treated as transient rather than as a reason to delete data.
     override fun keyPresent(): Boolean = try { keystoreCall { keystore().containsAlias(ALIAS) } } catch (e: Exception) { true }
 
     override fun encrypt(plain: ByteArray): Pair<ByteArray, ByteArray> = keystoreCall {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        // A fresh key for saves (rare): one that went away since it was cached is regenerated here.
-        cipher.init(Cipher.ENCRYPT_MODE, freshKey().also { cachedKey = it })
-        cipher.iv to cipher.doFinal(plain)
+        try {
+            // A fresh key for saves (rare): one that went away since it was cached is regenerated here.
+            encryptWith(freshKey().also { cachedKey = it }, plain)
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            // Only regenerate when the alias itself is permanently unusable (never on a transient
+            // Keystore/InvalidKeyException failure, which must not wipe an otherwise healthy key).
+            regenerateAndEncrypt(plain)
+        } catch (e: UnrecoverableKeyException) {
+            regenerateAndEncrypt(plain)
+        }
+    }
+
+    private fun regenerateAndEncrypt(plain: ByteArray): Pair<ByteArray, ByteArray> {
+        cachedKey = null
+        runCatching { keystore().deleteEntry(ALIAS) }
+        return encryptWith(generateKey().also { cachedKey = it }, plain)
     }
 
     override fun decrypt(iv: ByteArray, data: ByteArray): ByteArray = keystoreCall {
@@ -198,17 +229,26 @@ class KeystoreCredentialStore(context: Context, private val crypto: CredentialCr
         return CredentialLookup.Missing
     }
 
-    override fun save(credential: ServerCredential) {
+    override fun save(credential: ServerCredential): CredentialSave {
         val k = ServerCredentialStore.key(credential.url, credential.username)
-        try {
+        return try {
             val (iv, data) = crypto.encrypt(credential.password.toByteArray(Charsets.UTF_8))
             prefs.edit().putString(k, Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(data, Base64.NO_WRAP)).apply()
             logins.edit().putString(k, credential.url.trimEnd('/') + "|" + credential.username).apply()
             names.edit().apply { if (credential.name != null) putString(k, credential.name) else remove(k) }.apply()
+            CredentialSave.Saved
         } catch (e: Exception) {
             Log.e(TAG, "could not store credential", e)
+            CredentialSave.Failed(describeFailure(e))
         }
     }
+
+    private fun describeFailure(e: Throwable): String =
+        generateSequence(e) { it.cause }.take(4).map { t ->
+            val name = t.javaClass.simpleName.ifEmpty { t.javaClass.name }
+            val msg = t.message?.trim()?.takeIf { it.isNotEmpty() }
+            if (msg != null) "$name: $msg" else name
+        }.distinct().joinToString(" — ")
 
     override fun remove(url: String, username: String) = removeKey(ServerCredentialStore.key(url, username))
 

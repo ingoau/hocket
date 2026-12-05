@@ -453,3 +453,209 @@ async fn logging_out_wipes_the_account_and_keeps_device_settings() {
     assert!(snap.account.is_none());
     assert!(snap.session.is_some(), "the session opened again, empty");
 }
+
+/// A stub Subsonic server whose `/rest/ping` can block one request behind `gate`
+/// and return `blocked_body`, while answering all other requests immediately with `ok_body`.
+async fn gated_ping_server(
+    ok_body: &'static str,
+    blocked_body: &'static str,
+    gate_next_ping: Arc<std::sync::atomic::AtomicBool>,
+    ping_arrived: Arc<tokio::sync::Notify>,
+    release_ping: Arc<tokio::sync::Notify>,
+) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let gate_next_ping = gate_next_ping.clone();
+            let ping_arrived = ping_arrived.clone();
+            let release_ping = release_ping.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let mut read = 0;
+                loop {
+                    let Ok(n) = sock.read(&mut buf[read..]).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    read += n;
+                    if buf[..read].windows(4).any(|w| w == b"\r\n\r\n") || read == buf.len() {
+                        break;
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf[..read]);
+                let is_ping = req.starts_with("GET /rest/ping");
+                let body =
+                    if is_ping && gate_next_ping.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        ping_arrived.notify_one();
+                        release_ping.notified().await;
+                        blocked_body
+                    } else {
+                        ok_body
+                    };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    format!("http://{addr}/")
+}
+
+async fn wait_for_reachable(b: &Bare) {
+    for _ in 0..200 {
+        b.core.settle().await;
+        if b.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, Event::AccountChanged { account: Some(a) } if a.reachable))
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("account never became reachable: {:?}", b.events.all());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reauth_supersedes_inflight_probe_and_ignores_stale_answer() {
+    let ok = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.63.1","openSubsonic":true,"openSubsonicExtensions":[]}}"#;
+    let bad_auth = r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}"#;
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let url = gated_ping_server(ok, bad_auth, gate.clone(), arrived.clone(), release.clone()).await;
+
+    let b = bare_core("reauth-race").await;
+    // Initial sign-in installs the account.
+    b.core
+        .dispatch(Command::SignIn {
+            setup: AccountSetup::Navidrome {
+                url: url.clone(),
+                username: "alice".into(),
+                password: "first".into(),
+                name: None,
+            },
+        })
+        .unwrap();
+    wait_for_reachable(&b).await;
+
+    // First re-auth blocks in-flight on `/rest/ping`.
+    gate.store(true, std::sync::atomic::Ordering::SeqCst);
+    b.events.clear();
+    b.core
+        .dispatch(Command::SignIn {
+            setup: AccountSetup::Navidrome {
+                url: url.clone(),
+                username: "alice".into(),
+                password: "wrong".into(),
+                name: None,
+            },
+        })
+        .unwrap();
+    arrived.notified().await;
+
+    // Second re-auth while the first probe is still in flight must start a fresh probe and succeed.
+    b.events.clear();
+    b.core
+        .dispatch(Command::SignIn {
+            setup: AccountSetup::Navidrome {
+                url: url.clone(),
+                username: "alice".into(),
+                password: "good".into(),
+                name: None,
+            },
+        })
+        .unwrap();
+    wait_for_reachable(&b).await;
+
+    // Releasing the stale first probe's auth error must be ignored.
+    b.events.clear();
+    release.notify_one();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    b.core.settle().await;
+    assert!(
+        !b.events.all().iter().any(|e| matches!(
+            e,
+            Event::Error {
+                kind: ErrorKind::Auth,
+                ..
+            }
+        )),
+        "stale probe must not emit auth error: {:?}",
+        b.events.all()
+    );
+    match b.core.query(Query::Account).await.unwrap() {
+        QueryResult::Account(Some(a)) => assert!(a.reachable, "account stays reachable"),
+        other => panic!("{other:?}"),
+    }
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn newer_pending_sign_in_ignores_stale_probe_error() {
+    let ok = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.63.1","openSubsonic":true,"openSubsonicExtensions":[]}}"#;
+    let bad_auth = r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}"#;
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let url = gated_ping_server(ok, bad_auth, gate, arrived.clone(), release.clone()).await;
+
+    let b = bare_core("pending-race").await;
+    // First sign-in blocks in-flight on `/rest/ping`.
+    b.core
+        .dispatch(Command::SignIn {
+            setup: AccountSetup::Navidrome {
+                url: url.clone(),
+                username: "alice".into(),
+                password: "wrong".into(),
+                name: None,
+            },
+        })
+        .unwrap();
+    arrived.notified().await;
+
+    // Second sign-in replaces the pending attempt and succeeds immediately.
+    b.core
+        .dispatch(Command::SignIn {
+            setup: AccountSetup::Navidrome {
+                url: url.clone(),
+                username: "alice".into(),
+                password: "good".into(),
+                name: None,
+            },
+        })
+        .unwrap();
+    wait_for_reachable(&b).await;
+
+    // Releasing the stale first probe must not clobber the installed account or emit an auth error.
+    b.events.clear();
+    release.notify_one();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    b.core.settle().await;
+    assert!(
+        !b.events.all().iter().any(|e| matches!(
+            e,
+            Event::Error {
+                kind: ErrorKind::Auth,
+                ..
+            }
+        )),
+        "stale pending probe must not emit auth error: {:?}",
+        b.events.all()
+    );
+    match b.core.query(Query::Account).await.unwrap() {
+        QueryResult::Account(Some(a)) => assert!(a.reachable, "account stays reachable"),
+        other => panic!("{other:?}"),
+    }
+    b.core.shutdown().await;
+}
