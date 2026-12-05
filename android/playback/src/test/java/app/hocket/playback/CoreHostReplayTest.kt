@@ -379,4 +379,73 @@ class CoreHostReplayTest {
         core.emit(signedIn(ytm()))
         assertEquals("SAPISID=first", store.get(YtmLogin.URL, YtmLogin.USER)?.password)
     }
+
+    private class ScriptedStore : ServerCredentialStore {
+        private val delegate = InMemoryCredentialStore()
+        var saveResult: CredentialSave? = null
+        var lookupOverride: ((String, String) -> CredentialLookup)? = null
+        override fun keys() = delegate.keys()
+        override fun lookup(url: String, username: String) = lookupOverride?.invoke(url, username) ?: delegate.lookup(url, username)
+        override fun save(credential: ServerCredential): CredentialSave {
+            saveResult?.let { return it }
+            return delegate.save(credential)
+        }
+        override fun remove(url: String, username: String) = delegate.remove(url, username)
+    }
+
+    @Test
+    fun keystoreSaveFailureSurfacesErrorInsteadOfSilentReauthLoop() = runBlocking {
+        val failing = ScriptedStore()
+        failing.saveResult = CredentialSave.Failed("ProviderException: Keystore operation failed")
+        CoreHost.credentials = failing
+        replay = kotlinx.coroutines.CoroutineScope(coroutineContext + Job()).launch(start = CoroutineStart.UNDISPATCHED) { CoreHost.replayCredentials(core, failing) }
+        core.emit(started(null))
+        CoreHost.login(core::dispatch, credential)
+        core.emit(accountChanged(server(reachable = true)))
+        assertFalse(CoreHost.hasLogin(server(), CoreHost.logins.value))
+        assertEquals("ProviderException: Keystore operation failed", CoreHost.credentialSaveError.value)
+        // Retrying clears the old error first; succeeding keeps it cleared.
+        failing.saveResult = null
+        CoreHost.login(core::dispatch, credential)
+        assertNull(CoreHost.credentialSaveError.value)
+        core.emit(accountChanged(server(reachable = true)))
+        assertTrue(CoreHost.hasLogin(server(), CoreHost.logins.value))
+        assertNull(CoreHost.credentialSaveError.value)
+    }
+
+    @Test
+    fun unreadableReadbackAfterSaveSurfacesError() = runBlocking {
+        val flaky = ScriptedStore()
+        flaky.lookupOverride = { _, _ -> CredentialLookup.Missing }
+        CoreHost.credentials = flaky
+        replay = kotlinx.coroutines.CoroutineScope(coroutineContext + Job()).launch(start = CoroutineStart.UNDISPATCHED) { CoreHost.replayCredentials(core, flaky) }
+        core.emit(started(null))
+        CoreHost.login(core::dispatch, credential)
+        core.emit(accountChanged(server(reachable = true)))
+        assertFalse(CoreHost.hasLogin(server(), CoreHost.logins.value))
+        assertTrue(CoreHost.credentialSaveError.value?.isNotBlank() == true)
+        // Unavailable readback reports its specific reason.
+        flaky.lookupOverride = { _, _ -> CredentialLookup.Unavailable("KeyStoreException") }
+        CoreHost.login(core::dispatch, credential)
+        core.emit(accountChanged(server(reachable = true)))
+        assertEquals("KeyStoreException", CoreHost.credentialSaveError.value)
+        // Logging out clears the error.
+        CoreHost.signOut(core::dispatch)
+        assertNull(CoreHost.credentialSaveError.value)
+    }
+
+    @Test
+    fun youTubeMusicSaveFailureSurfacesErrorExceptForAnonymous() = runBlocking {
+        val failing = ScriptedStore()
+        failing.saveResult = CredentialSave.Failed("KeyStoreException: broken")
+        CoreHost.credentials = failing
+        replay = kotlinx.coroutines.CoroutineScope(coroutineContext + Job()).launch(start = CoroutineStart.UNDISPATCHED) { CoreHost.replayCredentials(core, failing) }
+        core.emit(started(null))
+        CoreHost.ytmLogin(core::dispatch, null)
+        core.emit(signedIn(ytm().copy(id = AccountIds.YTM_ANON)))
+        assertNull("anonymous YTM needs no stored credential", CoreHost.credentialSaveError.value)
+        CoreHost.ytmLogin(core::dispatch, "SAPISID=abc")
+        core.emit(signedIn(ytm()))
+        assertEquals("KeyStoreException: broken", CoreHost.credentialSaveError.value)
+    }
 }

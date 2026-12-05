@@ -150,6 +150,7 @@ impl Actor {
             Ok(u) => u,
             Err(e) => {
                 self.toast(format!("Invalid server URL: {e}"), None);
+                self.error(ErrorKind::Internal, "Invalid server URL", Some(e));
                 return;
             }
         };
@@ -209,20 +210,28 @@ impl Actor {
         };
         // Verify first: a new account is only persisted, announced and synced
         // once the probe accepts the credentials.
+        let attempt = self.spawn_probe(id, client.clone());
         self.pending_account = Some(PendingAccount {
             info,
-            client: client.clone(),
+            client,
             password,
+            attempt,
         });
-        self.spawn_probe(id, client);
     }
 
-    fn spawn_probe(&mut self, account_id: AccountId, client: Arc<Client>) {
+    fn spawn_probe(&mut self, account_id: AccountId, client: Arc<Client>) -> u64 {
+        self.probe_attempts += 1;
+        let attempt = self.probe_attempts;
         let tx = self.tx.clone();
         self.spawn(async move {
             let result = client.probe().await.map_err(|e| (e.kind(), e.to_string()));
-            let _ = tx.send(ActorMsg::Internal(Internal::Probed { account_id, result }));
+            let _ = tx.send(ActorMsg::Internal(Internal::Probed {
+                account_id,
+                attempt,
+                result,
+            }));
         });
+        attempt
     }
 
     /// A server supplied at construction (tests): already authenticated.
@@ -352,6 +361,11 @@ impl Actor {
         state.info.reachable = reachable;
         state.provider = Some(provider);
         state.client = client;
+        // Any in-flight probe belongs to an earlier client/password: drop it so a fresh re-auth
+        // probe can start at once and the old probe's answer is ignored.
+        state.probing = false;
+        self.probe_attempts += 1;
+        state.probe_attempt = self.probe_attempts;
         let password_checked = password.is_some();
         if password_checked {
             state.password = password;
@@ -544,54 +558,62 @@ impl Actor {
         };
         s.probing = true;
         let id = s.info.id.clone();
-        self.spawn_probe(id, client);
+        let attempt = self.spawn_probe(id, client);
+        if let Some(s) = self.account.as_mut() {
+            s.probe_attempt = attempt;
+        }
     }
 
     pub(crate) fn on_probed(
         &mut self,
         account_id: AccountId,
+        attempt: u64,
         result: Result<ServerCapabilities, (ErrorKind, String)>,
     ) {
-        if self
-            .pending_account
-            .as_ref()
-            .is_some_and(|p| p.info.id == account_id)
-        {
-            let pending = self.pending_account.take().expect("pending account");
-            match result {
-                Ok(caps) => {
-                    // Signed in to another account meanwhile.
-                    if !self.may_sign_in(AccountKind::Navidrome, Some(&account_id)) {
-                        return;
-                    }
-                    let mut info = pending.info;
-                    info.capabilities = caps;
-                    info.reachable = true;
-                    if !info.capabilities.meets_floor {
-                        self.log(
-                            "warn",
-                            format!(
-                                "server version {:?} is below the Navidrome 0.63 floor",
-                                info.capabilities.server_version
-                            ),
+        if let Some(p) = &self.pending_account {
+            if p.info.id == account_id {
+                if p.attempt != attempt {
+                    return;
+                }
+                let pending = self.pending_account.take().expect("pending account");
+                match result {
+                    Ok(caps) => {
+                        // Signed in to another account meanwhile.
+                        if !self.may_sign_in(AccountKind::Navidrome, Some(&account_id)) {
+                            return;
+                        }
+                        let mut info = pending.info;
+                        info.capabilities = caps;
+                        info.reachable = true;
+                        if !info.capabilities.meets_floor {
+                            self.log(
+                                "warn",
+                                format!(
+                                    "server version {:?} is below the Navidrome 0.63 floor",
+                                    info.capabilities.server_version
+                                ),
+                            );
+                        }
+                        let client = pending.client;
+                        self.install_account(
+                            info,
+                            client.clone() as Arc<dyn SubsonicApi>,
+                            Some(client),
+                            Some(pending.password),
+                            true,
                         );
                     }
-                    let client = pending.client;
-                    self.install_account(
-                        info,
-                        client.clone() as Arc<dyn SubsonicApi>,
-                        Some(client),
-                        Some(pending.password),
-                        true,
-                    );
+                    Err((kind, e)) => self.probe_failed(&account_id, kind, e),
                 }
-                Err((kind, e)) => self.probe_failed(&account_id, kind, e),
+                return;
             }
-            return;
         }
         let Some(s) = self.account_with_id_mut(&account_id) else {
             return;
         };
+        if s.probe_attempt != attempt {
+            return;
+        }
         s.probing = false;
         let was_reachable = s.info.reachable;
         match result {

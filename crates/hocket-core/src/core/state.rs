@@ -20,6 +20,8 @@ pub(crate) struct AccountState {
     pub password: Option<crate::api::Secret>,
     pub sync: Option<Arc<LibrarySync>>,
     pub probing: bool,
+    /// Monotonic probe attempt id; stale in-flight probes from earlier credentials are ignored.
+    pub probe_attempt: u64,
     pub sync_job: Option<JobId>,
     /// Syncs that failed in a row; each waits longer before the next try.
     pub sync_failures: u32,
@@ -37,6 +39,7 @@ impl AccountState {
             password: None,
             sync: None,
             probing: false,
+            probe_attempt: 0,
             sync_job: None,
             sync_failures: 0,
             sync_retry_at: 0.0,

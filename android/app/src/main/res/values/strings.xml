@@ -137,6 +137,7 @@
     <string name="setup_error_auth">Wrong username or password.</string>
     <string name="setup_error_unreachable">Couldn\'t reach the server. Check the address and that this device is online.</string>
     <string name="setup_error_not_subsonic">That address doesn\'t answer like a Navidrome or Subsonic server. Check the URL, including any path after the host.</string>
+    <string name="setup_error_credential_store">Signed in, but this device’s secure storage couldn’t save your login.\n%1$s</string>
     <string name="setup_too_old">This server runs Navidrome %1$s. Hocket needs 0.63.0 or newer for synced lyrics and fast library sync.</string>
     <string name="setup_caps_title">Server capabilities</string>
     <string name="setup_caps_version">Navidrome %1$s</string>

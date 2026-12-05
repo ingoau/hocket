@@ -85,6 +85,10 @@ object CoreHost {
     private val _unreadableLogins = MutableStateFlow<Set<String>>(emptySet())
     val unreadableLogins: StateFlow<Set<String>> = _unreadableLogins.asStateFlow()
 
+    /** Why the last sign-in's credential could not be stored in Android Keystore, or null. */
+    private val _credentialSaveError = MutableStateFlow<String?>(null)
+    val credentialSaveError: StateFlow<String?> = _credentialSaveError.asStateFlow()
+
     /** Why the native core could not be created (release builds only); the UI shows the fatal screen. */
     private val _fatalError = MutableStateFlow<String?>(null)
     val fatalError: StateFlow<String?> = _fatalError.asStateFlow()
@@ -287,14 +291,18 @@ object CoreHost {
                     lastAccount = known
                     if (!replayed) {
                         replayed = true
+                        _credentialSaveError.value = null
                         // One keystore pass serves the replay and the login flows.
                         var lookups = store.lookupAll()
                         val stored = lookups.values.mapNotNull { (it as? CredentialLookup.Found)?.credential }
                         val login = if (known != null) stored.firstOrNull { matches(known, it) }
                             else stored.firstOrNull { !YtmLogin.isYtm(it) } ?: stored.firstOrNull()
-                        if (known != null && lookups.keys.any { it !in loginKeys(known) }) {
-                            store.retainOnly(loginKeys(known))
-                            lookups = store.lookupAll()
+                        if (known != null) {
+                            val keepIds = loginKeys(known).map { (u, usr) -> ServerCredentialStore.key(u, usr) }.toSet()
+                            if (lookups.keys.any { (u, usr) -> ServerCredentialStore.key(u, usr) !in keepIds }) {
+                                store.retainOnly(loginKeys(known))
+                                lookups = store.lookupAll()
+                            }
                         }
                         login?.let { c ->
                             if (YtmLogin.isYtm(c)) {
@@ -315,19 +323,23 @@ object CoreHost {
                 is Event.AccountChanged -> {
                     val account = event.data.account
                     lastAccount = account
+                    if (account == null) _credentialSaveError.value = null
                     // A server login is confirmed here; YouTube Music's only by its YtmSignedIn (an
                     // account update alone could be the account already signed in, unchanged, while
                     // the core refuses these cookies).
+                    var savedAccount: Pair<AccountInfo, CredentialSave>? = null
                     pendingLogin?.takeUnless(YtmLogin::isYtm)?.let { p ->
                         if (account != null && account.reachable && matches(account, p)) {
-                            store.save(p)
+                            savedAccount = account to store.save(p)
                             pendingLogin = null
                         }
                     }
                     // Only after the replay: the start-up account is what the replay is keyed on.
                     // Signed out (no account) drops everything.
                     if (replayed) store.retainOnly(account?.let(::loginKeys).orEmpty())
-                    refreshLogins(store)
+                    val lookups = store.lookupAll()
+                    refreshLogins(lookups)
+                    savedAccount?.let { (acct, result) -> reportSaveOutcome(acct, result, lookups) }
                 }
                 is Event.Error -> if (event.data.kind == ErrorKind.Auth) {
                     val pending = pendingLogin
@@ -335,6 +347,7 @@ object CoreHost {
                     // A setup login is refused unless the error names another account.
                     if (pending != null && (event.data.account_id == null || refused == null || matches(refused, pending))) {
                         pendingLogin = null // refused: never saved
+                        _credentialSaveError.value = null
                     } else if (refused != null) {
                         Log.i(TAG, "stored login for ${refused.username}@${refused.url} was refused; removing it")
                         if (refused.kind == AccountKind.YoutubeMusic) store.remove(YtmLogin.KEY.first, YtmLogin.KEY.second)
@@ -344,9 +357,13 @@ object CoreHost {
                 }
                 // The core checked these cookies (or none) and is signed in with them: kept from now on.
                 is Event.YtmSignedIn -> pendingLogin?.takeIf(YtmLogin::isYtm)?.let { p ->
-                    store.save(p)
+                    val result = store.save(p)
                     pendingLogin = null
-                    refreshLogins(store)
+                    val lookups = store.lookupAll()
+                    refreshLogins(lookups)
+                    // Anonymous YouTube Music needs no stored login (hasLogin is true without one).
+                    if (p.password.isNotEmpty()) reportYtmSaveOutcome(result, lookups)
+                    else _credentialSaveError.value = null
                 }
                 // The core dropped a YouTube Music sign-in, or a new one didn't go through: a sign-in
                 // still held for it is void too.
@@ -377,6 +394,32 @@ object CoreHost {
     private fun refreshLogins(lookups: Map<Pair<String, String>, CredentialLookup>) {
         _logins.value = lookups.filterValues { it is CredentialLookup.Found }.keys.map { (url, user) -> ServerCredentialStore.key(url, user) }.toSet()
         _unreadableLogins.value = lookups.filterValues { it is CredentialLookup.Unavailable }.keys.map { (url, user) -> ServerCredentialStore.key(url, user) }.toSet()
+    }
+
+    private fun reportSaveOutcome(account: AccountInfo, result: CredentialSave, lookups: Map<Pair<String, String>, CredentialLookup>) {
+        _credentialSaveError.value = when {
+            result is CredentialSave.Failed -> result.reason
+            hasLogin(account, _logins.value) -> null
+            else -> {
+                val unavailable = lookups.entries.firstOrNull { (k, v) ->
+                    ServerCredentialStore.key(k.first, k.second) == account.id && v is CredentialLookup.Unavailable
+                }?.value as? CredentialLookup.Unavailable
+                unavailable?.reason ?: "Saved credential could not be read back from secure storage"
+            }
+        }
+    }
+
+    private fun reportYtmSaveOutcome(result: CredentialSave, lookups: Map<Pair<String, String>, CredentialLookup>) {
+        _credentialSaveError.value = when {
+            result is CredentialSave.Failed -> result.reason
+            ytmLoginKey in _logins.value -> null
+            else -> {
+                val unavailable = lookups.entries.firstOrNull { (k, v) ->
+                    ServerCredentialStore.key(k.first, k.second) == ytmLoginKey && v is CredentialLookup.Unavailable
+                }?.value as? CredentialLookup.Unavailable
+                unavailable?.reason ?: "Saved credential could not be read back from secure storage"
+            }
+        }
     }
 
     /**
@@ -420,6 +463,7 @@ object CoreHost {
      * mistyped password or url is never stored and replayed on every later launch.
      */
     fun login(dispatch: (Command) -> Unit, credential: ServerCredential) {
+        _credentialSaveError.value = null
         pendingLogin = credential
         dispatch(Commands.addNavidrome(credential.url, credential.username, credential.password, credential.name))
     }
@@ -430,6 +474,7 @@ object CoreHost {
      * once per core anyway) nothing can sign the account back in.
      */
     fun signOut(dispatch: (Command) -> Unit) {
+        _credentialSaveError.value = null
         pendingLogin = null
         credentials?.let { store ->
             store.retainOnly(emptyList())
@@ -444,6 +489,7 @@ object CoreHost {
      * kept under one fixed key (its account id, a channel id, is only known once the core checked it).
      */
     fun ytmLogin(dispatch: (Command) -> Unit, cookies: String?) {
+        _credentialSaveError.value = null
         pendingLogin = YtmLogin.credential(cookies)
         dispatch(Commands.addYoutubeMusic(cookies))
     }
@@ -454,6 +500,7 @@ object CoreHost {
         lastAccount = null
         _logins.value = emptySet()
         _unreadableLogins.value = emptySet()
+        _credentialSaveError.value = null
         _credentialsReplayed.value = false
         _fatalError.value = null
     }

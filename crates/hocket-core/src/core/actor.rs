@@ -215,6 +215,8 @@ pub(crate) struct Actor {
     pub account: Option<AccountState>,
     /// An account signed in to but not yet verified by a probe.
     pub pending_account: Option<super::PendingAccount>,
+    /// The last Navidrome capability probe attempt number.
+    pub probe_attempts: u64,
     /// The Google sign-in whose session check is in flight (its attempt
     /// number); a logout or a newer sign-in drops it, and the check's
     /// answer with it.
@@ -584,6 +586,7 @@ impl Actor {
             lyrics_http: deps.lyrics_http,
             account: None,
             pending_account: None,
+            probe_attempts: 0,
             pending_ytm_sign_in: None,
             ytm_sign_in_attempts: 0,
             ytm_js_pending: HashMap::new(),
@@ -750,7 +753,11 @@ impl Actor {
                 }
             },
             Internal::SyncProgress(p) => self.on_sync_progress(p),
-            Internal::Probed { account_id, result } => self.on_probed(account_id, result),
+            Internal::Probed {
+                account_id,
+                attempt,
+                result,
+            } => self.on_probed(account_id, attempt, result),
             Internal::YtmProbed {
                 attempt,
                 cookies,

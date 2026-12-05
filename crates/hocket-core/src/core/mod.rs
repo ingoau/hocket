@@ -137,6 +137,7 @@ pub enum Internal {
     },
     Probed {
         account_id: AccountId,
+        attempt: u64,
         result: Result<ServerCapabilities, (ErrorKind, String)>,
     },
     /// Connect I/O reports.
@@ -392,6 +393,7 @@ pub(crate) struct PendingAccount {
     pub info: AccountInfo,
     pub client: Arc<crate::subsonic::Client>,
     pub password: crate::api::Secret,
+    pub attempt: u64,
 }
 
 /// A server the core is attached to from construction (tests): the fake

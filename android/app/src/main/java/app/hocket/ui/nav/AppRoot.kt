@@ -159,6 +159,7 @@ fun AppRoot(
     credentialsReady: StateFlow<Boolean> = CoreHost.credentialsReplayed,
     logins: StateFlow<Set<String>> = CoreHost.logins,
     unreadableLogins: StateFlow<Set<String>> = CoreHost.unreadableLogins,
+    credentialError: StateFlow<String?> = CoreHost.credentialSaveError,
     fatalError: StateFlow<String?> = CoreHost.fatalError,
     onFirstScreen: () -> Unit = {},
 ) {
@@ -175,6 +176,7 @@ fun AppRoot(
         // when a setup login is confirmed, a stored one is refused, or the server list is pruned.
         val loginKeys by logins.collectAsStateWithLifecycle()
         val unreadable by unreadableLogins.collectAsStateWithLifecycle()
+        val credError by credentialError.collectAsStateWithLifecycle()
         val snackbar = remember { SnackbarHostState() }
         val snackbarScope = rememberCoroutineScope()
         val appSnackbar = remember(snackbar, snackbarScope) { app.hocket.ui.components.AppSnackbar(snackbar, snackbarScope) }
@@ -201,7 +203,7 @@ fun AppRoot(
                     if (started && ready) SideEffect(onFirstScreen)
                     when {
                         !started || !ready -> LoadingScreen()
-                        !inShell -> ServerSetupScreen(existing = server, summary = server?.let { !needsRelogin && (hasLogin || !CoreHost.meetsFloor(it)) } == true, needsRelogin = needsRelogin, onConnecting = { holdSetup = true }, onContinue = { holdSetup = false })
+                        !inShell -> ServerSetupScreen(existing = server, summary = server?.let { !needsRelogin && (hasLogin || !CoreHost.meetsFloor(it)) } == true, needsRelogin = needsRelogin, credentialError = credError, onConnecting = { holdSetup = true }, onContinue = { holdSetup = false })
                         else -> MainShell(snackbar)
                     }
                 }

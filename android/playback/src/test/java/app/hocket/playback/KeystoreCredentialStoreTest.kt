@@ -22,8 +22,12 @@ class KeystoreCredentialStoreTest {
     private class FakeCrypto : CredentialCrypto {
         var present = true
         var failWith: Exception? = null
+        var encryptFailWith: Exception? = null
         override fun keyPresent() = present
-        override fun encrypt(plain: ByteArray) = byteArrayOf(1, 2, 3) to ByteArray(plain.size) { (plain[it] + 1).toByte() }
+        override fun encrypt(plain: ByteArray): Pair<ByteArray, ByteArray> {
+            encryptFailWith?.let { throw it }
+            return byteArrayOf(1, 2, 3) to ByteArray(plain.size) { (plain[it] + 1).toByte() }
+        }
         override fun decrypt(iv: ByteArray, data: ByteArray): ByteArray {
             failWith?.let { throw it }
             return ByteArray(data.size) { (data[it] - 1).toByte() }
@@ -103,9 +107,22 @@ class KeystoreCredentialStoreTest {
     fun retainOnlyDropsEverythingElse() {
         store.save(ServerCredential(url, "alice", "pw", null))
         store.save(ServerCredential("https://other.example.net", "bob", "pw2", null))
-        store.retainOnly(listOf("$url/" to "alice"))
+        store.retainOnly(listOf("HTTPS://Music.Example.Net/" to "alice"))
         assertEquals(listOf(url to "alice"), store.keys())
         store.retainOnly(emptyList())
         assertTrue(store.keys().isEmpty())
+    }
+
+    @Test
+    fun encryptFailureReturnsFailedReasonAndWritesNothing() {
+        crypto.encryptFailWith = java.security.ProviderException("Keystore operation failed", KeyStoreException("keymaster -1000"))
+        val result = store.save(ServerCredential(url, "alice", "pw", "Home"))
+        assertTrue(result is CredentialSave.Failed)
+        val reason = (result as CredentialSave.Failed).reason
+        assertTrue(reason, reason.contains("ProviderException: Keystore operation failed"))
+        assertTrue(reason, reason.contains("KeyStoreException: keymaster -1000"))
+        assertTrue(prefs(KeystoreCredentialStore.PREFS).all.isEmpty())
+        assertTrue(prefs(KeystoreCredentialStore.LOGINS_PREFS).all.isEmpty())
+        assertTrue(prefs(KeystoreCredentialStore.NAMES_PREFS).all.isEmpty())
     }
 }

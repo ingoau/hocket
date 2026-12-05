@@ -305,6 +305,47 @@ class ServerSetupFlowTest {
         compose.onNodeWithTag("setup.ytm.signIn").assertIsEnabled()
         assertEquals(app.hocket.core.api.AccountKind.Navidrome, core.client.account.value?.kind)
     }
+
+    @Test
+    fun credentialSaveFailureShowsTheErrorOnTheReauthForm() {
+        val core = TestCore(startPlaying = false)
+        compose.setThemedContent(core) {
+            val account by core.client.account.collectAsState()
+            app.hocket.ui.screens.setup.ServerSetupScreen(
+                existing = account,
+                summary = false,
+                credentialError = "ProviderException: Keystore operation failed",
+            )
+        }
+        core.start()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.error") == 1 }
+        compose.onNode(
+            androidx.compose.ui.test.hasTestTag("setup.error") and
+                androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText("ProviderException: Keystore operation failed", substring = true)),
+            useUnmergedTree = true,
+        ).assertExists()
+        compose.onNodeWithTag("setup.connect").assertIsEnabled()
+    }
+
+    @Test
+    fun reauthWhileOfflineShowsUnreachableInsteadOfStalling() {
+        val core = TestCore(startPlaying = false)
+        compose.setThemedContent(core) { SigningInAgain(core) }
+        core.start()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.relogin") == 1 }
+        core.client.dispatch(
+            app.hocket.core.api.Command.SetNetworkState(
+                app.hocket.core.api.CommandSetNetworkStateInner(
+                    app.hocket.core.api.NetworkState(app.hocket.core.api.NetworkKind.Offline, false, null),
+                ),
+            ),
+        )
+        compose.waitUntil(5_000) { core.client.network.value?.kind == app.hocket.core.api.NetworkKind.Offline }
+        compose.onNodeWithTag("setup.password").performTextInput("secret")
+        compose.onNodeWithTag("setup.connect").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.error") == 1 }
+        compose.onNodeWithTag("setup.connect").assertIsEnabled()
+    }
 }
 
 fun androidx.compose.ui.test.junit4.ComposeContentTestRule.onAllNodesWithTagCount(tag: String): Int =

@@ -16,7 +16,7 @@ object AccountIds {
         val start = u.indexOf("://").let { if (it >= 0) it + 3 else 0 }
         val rest = u.substring(start).indexOfFirst { it == '/' || it == '?' || it == '#' }
         val end = if (rest < 0) u.length else start + rest
-        return u.substring(0, end).lowercase() + u.substring(end)
+        return u.substring(0, end).lowercase(java.util.Locale.ROOT) + u.substring(end)
     }
 
     fun navidrome(url: String, username: String): String {
