@@ -1,6 +1,8 @@
 //! Playlist folders: a playlist named `Rock/90s/Grunge` is the playlist `Grunge` in the folder
 //! `90s` inside the folder `Rock`, when the `library.playlistFolders` setting is on. `\/` is a
-//! literal slash in a name rather than a separator. Segments are trimmed and empty ones dropped, so
+//! literal slash in a name rather than a separator. Segments are trimmed of Unicode `White_Space`
+//! (what [`str::trim`] strips: U+0009–000D, 0020, 0085, 00A0, 1680, 2000–200A, 2028, 2029, 202F,
+//! 205F, 3000) and empty ones dropped, so
 //! `Rock / 90s` and `Rock//90s` both mean `Rock` › `90s`; a name with no non-empty segment (`/`)
 //! stays whole.
 //!
@@ -70,6 +72,8 @@ mod tests {
         assert_eq!(segments("/"), ["/"]);
         assert_eq!(segments(""), [""]);
         assert_eq!(segments("  "), ["  "]);
+        assert_eq!(segments("Rock\u{85}/\u{3000}x"), ["Rock", "x"]);
+        assert_eq!(segments("\u{1c}x\u{feff}"), ["\u{1c}x\u{feff}"]);
     }
 
     #[test]

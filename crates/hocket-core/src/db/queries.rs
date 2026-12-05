@@ -1337,8 +1337,10 @@ impl Db {
             results.artists = rows.collect::<Result<Vec<_>, _>>()?;
 
             let mut st = c.prepare_cached(&format!(
-                "SELECT {PLAYLIST_COLUMNS} FROM playlists WHERE (?1 = '' OR server_id = ?1) AND name LIKE '%' || ?2 || '%' ESCAPE '\\' ORDER BY name COLLATE NOCASE LIMIT ?3"
+                "SELECT {PLAYLIST_COLUMNS} FROM playlists WHERE (?1 = '' OR server_id = ?1) AND (name LIKE '%' || ?2 || '%' ESCAPE '\\' OR REPLACE(name, '\\/', '/') LIKE '%' || ?2 || '%' ESCAPE '\\') ORDER BY name COLLATE NOCASE LIMIT ?3"
             ))?;
+            // The unescaped name too, so "AC/DC" finds a playlist named `AC\/DC`
+            // ([`crate::playlist_folders`]).
             let like = query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
             let rows = st.query_map(params![server_id, like, lim], playlist_from_row)?;
             results.playlists = rows.collect::<Result<Vec<_>, _>>()?;
@@ -2839,6 +2841,33 @@ mod tests {
             .playlist_membership("s", &[(api::TrackRef::new("s", "9"), "9".into())])
             .unwrap();
         assert!(none.iter().all(|p| p.entries.is_empty()));
+    }
+
+    #[test]
+    fn playlist_search_matches_an_escaped_slash_as_a_slash() {
+        let db = seeded();
+        db.upsert_playlists(
+            &[Playlist {
+                id: "acdc".into(),
+                server_id: "s".into(),
+                name: r"Rock/AC\/DC".into(),
+                ..Default::default()
+            }],
+            1,
+        )
+        .unwrap();
+        let ids = |q: &str| {
+            db.search("s", q, 10)
+                .unwrap()
+                .playlists
+                .into_iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("AC/DC"), ["acdc"]);
+        assert_eq!(ids(r"AC\/DC"), ["acdc"]);
+        assert_eq!(ids("Rock/AC"), ["acdc"]);
+        assert!(ids("DC/AC").is_empty());
     }
 
     /// Every entry lists, in place, even one the mirror lacks (another

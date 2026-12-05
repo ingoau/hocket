@@ -126,6 +126,9 @@ impl Actor {
                 self.apply_transcoding_settings();
                 self.mark_prefetch_check();
             }
+            keys::LIBRARY_PLAYLIST_FOLDERS => self
+                .downloads
+                .set_playlist_folders(self.settings.get_bool(key)),
             keys::STORAGE_PREFETCH_ON_MOBILE_DATA => {
                 self.apply_storage_settings();
                 self.mark_prefetch_check();
@@ -225,6 +228,8 @@ impl Actor {
             self.settings
                 .get_bool(keys::STORAGE_PREFETCH_ON_MOBILE_DATA),
         );
+        self.downloads
+            .set_playlist_folders(self.settings.get_bool(keys::LIBRARY_PLAYLIST_FOLDERS));
         self.apply_cache_budget();
     }
 
