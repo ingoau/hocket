@@ -2,10 +2,10 @@ package app.hocket.playback
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
-import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
@@ -153,8 +153,9 @@ class AndroidKeystoreCrypto : CredentialCrypto {
         try {
             // A fresh key for saves (rare): one that went away since it was cached is regenerated here.
             encryptWith(freshKey().also { cachedKey = it }, plain)
-        } catch (e: InvalidKeyException) {
-            // A permanently invalidated or corrupted alias can never encrypt again; replace it once.
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            // Only regenerate when the alias itself is permanently unusable (never on a transient
+            // Keystore/InvalidKeyException failure, which must not wipe an otherwise healthy key).
             regenerateAndEncrypt(plain)
         } catch (e: UnrecoverableKeyException) {
             regenerateAndEncrypt(plain)

@@ -307,18 +307,13 @@ class ServerSetupFlowTest {
     }
 
     @Test
-    fun credentialSaveFailureShowsTheErrorOnTheReauthForm() {
+    fun appRootHoldsSetupAndShowsCredentialSaveError() {
         val core = TestCore(startPlaying = false)
-        compose.setThemedContent(core) {
-            val account by core.client.account.collectAsState()
-            app.hocket.ui.screens.setup.ServerSetupScreen(
-                existing = account,
-                summary = false,
-                credentialError = "ProviderException: Keystore operation failed",
-            )
-        }
+        val credError = kotlinx.coroutines.flow.MutableStateFlow<String?>("ProviderException: Keystore operation failed")
+        compose.setThemedContent(core) { AppRoot(core.client, credentialError = credError) }
         core.start()
         compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.error") == 1 }
+        assertEquals(0, compose.onAllNodesWithTagCount("home.screen"))
         compose.onNode(
             androidx.compose.ui.test.hasTestTag("setup.error") and
                 androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText("ProviderException: Keystore operation failed", substring = true)),
@@ -329,6 +324,7 @@ class ServerSetupFlowTest {
 
     @Test
     fun reauthWhileOfflineShowsUnreachableInsteadOfStalling() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val core = TestCore(startPlaying = false)
         compose.setThemedContent(core) { SigningInAgain(core) }
         core.start()
@@ -344,6 +340,11 @@ class ServerSetupFlowTest {
         compose.onNodeWithTag("setup.password").performTextInput("secret")
         compose.onNodeWithTag("setup.connect").performScrollTo().performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.error") == 1 }
+        compose.onNode(
+            androidx.compose.ui.test.hasTestTag("setup.error") and
+                androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText(context.getString(app.hocket.R.string.setup_error_unreachable))),
+            useUnmergedTree = true,
+        ).assertExists()
         compose.onNodeWithTag("setup.connect").assertIsEnabled()
     }
 }

@@ -339,7 +339,7 @@ object CoreHost {
                     if (replayed) store.retainOnly(account?.let(::loginKeys).orEmpty())
                     val lookups = store.lookupAll()
                     refreshLogins(lookups)
-                    savedAccount?.let { (acct, result) -> reportSaveOutcome(acct, result, lookups) }
+                    savedAccount?.let { (acct, result) -> reportSaveOutcome(acct.id, result, lookups) }
                 }
                 is Event.Error -> if (event.data.kind == ErrorKind.Auth) {
                     val pending = pendingLogin
@@ -362,7 +362,7 @@ object CoreHost {
                     val lookups = store.lookupAll()
                     refreshLogins(lookups)
                     // Anonymous YouTube Music needs no stored login (hasLogin is true without one).
-                    if (p.password.isNotEmpty()) reportYtmSaveOutcome(result, lookups)
+                    if (p.password.isNotEmpty()) reportSaveOutcome(ytmLoginKey, result, lookups)
                     else _credentialSaveError.value = null
                 }
                 // The core dropped a YouTube Music sign-in, or a new one didn't go through: a sign-in
@@ -396,26 +396,13 @@ object CoreHost {
         _unreadableLogins.value = lookups.filterValues { it is CredentialLookup.Unavailable }.keys.map { (url, user) -> ServerCredentialStore.key(url, user) }.toSet()
     }
 
-    private fun reportSaveOutcome(account: AccountInfo, result: CredentialSave, lookups: Map<Pair<String, String>, CredentialLookup>) {
+    private fun reportSaveOutcome(loginKey: String, result: CredentialSave, lookups: Map<Pair<String, String>, CredentialLookup>) {
         _credentialSaveError.value = when {
             result is CredentialSave.Failed -> result.reason
-            hasLogin(account, _logins.value) -> null
+            loginKey in _logins.value -> null
             else -> {
                 val unavailable = lookups.entries.firstOrNull { (k, v) ->
-                    ServerCredentialStore.key(k.first, k.second) == account.id && v is CredentialLookup.Unavailable
-                }?.value as? CredentialLookup.Unavailable
-                unavailable?.reason ?: "Saved credential could not be read back from secure storage"
-            }
-        }
-    }
-
-    private fun reportYtmSaveOutcome(result: CredentialSave, lookups: Map<Pair<String, String>, CredentialLookup>) {
-        _credentialSaveError.value = when {
-            result is CredentialSave.Failed -> result.reason
-            ytmLoginKey in _logins.value -> null
-            else -> {
-                val unavailable = lookups.entries.firstOrNull { (k, v) ->
-                    ServerCredentialStore.key(k.first, k.second) == ytmLoginKey && v is CredentialLookup.Unavailable
+                    ServerCredentialStore.key(k.first, k.second) == loginKey && v is CredentialLookup.Unavailable
                 }?.value as? CredentialLookup.Unavailable
                 unavailable?.reason ?: "Saved credential could not be read back from secure storage"
             }
