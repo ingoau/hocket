@@ -27,6 +27,16 @@ describe("collecting the sidebar library", () => {
     expect(all.some((e) => e.id === "Folk")).toBe(false);
   });
 
+  it("calls a playlist what the namer does, with its folders, and filters on them", () => {
+    const names = { name: (raw: string) => raw.split("/").at(-1) ?? raw, folder: (raw: string) => raw.split("/").slice(0, -1).join(" › ") };
+    const all = collectLibrary([playlist("p1", "Rock/90s/Grunge", 100), playlist("p2", "Top", 50)], [queue("playlist", "p1", "Rock/90s/Grunge", 700)], [], undefined, names);
+    expect(all.find((e) => e.id === "p1")).toMatchObject({ title: "Grunge", folder: "Rock › 90s" });
+    expect(all.find((e) => e.id === "p2")?.folder).toBeUndefined();
+    expect(keys(viewLibrary(all, new Set(), { sort: "alpha", query: "rock" }))).toEqual(["playlist:p1"]);
+    // Without a namer, the name as it is.
+    expect(collectLibrary([playlist("p1", "Rock/90s/Grunge")], [], [])[0]?.title).toBe("Rock/90s/Grunge");
+  });
+
   it("counts the queue playing now, and names an album from its songs before a queue's label", () => {
     const all = collectLibrary([], [queue("album", "a1", "Road trip", 100)], [played("a1", "Tidewater", "ar1", "Marlowe Reed", 50)], { kind: { type: "album", data: { id: "a2" } }, label: "Copper Hours", coverArt: "c-a2", at: 2000 });
     expect(all.find((e) => e.id === "a1")).toMatchObject({ title: "Tidewater", playedAt: 100 });

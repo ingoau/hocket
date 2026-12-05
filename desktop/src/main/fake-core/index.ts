@@ -2597,6 +2597,7 @@ export class FakeCore implements CoreHandle {
       ["library.syncIntervalMinutes", 60, "deviceLocal"],
       ["library.fullReconcileDays", 7, "deviceLocal"],
       ["search.includeServer", true, "accountSynced"],
+      ["library.playlistFolders", false, "accountSynced"],
       ["network.offlineMode", false, "deviceLocal"],
       ["network.dataSaver", true, "deviceLocal"],
     ];

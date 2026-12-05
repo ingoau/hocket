@@ -14,6 +14,7 @@ import { usePrefersReducedMotion } from "../lib/media";
 import { useCarouselScroll } from "../lib/carousel-scroll";
 import { accentTokens, type ThemeName } from "../lib/contrast";
 import { loadSpotlight, slideCover, slideKey, slideTitle, spotlightSeed, type SpotlightSlide } from "../lib/spotlight";
+import { usePlaylistNamer } from "../lib/playlist-names";
 
 /** The theme in force (`data-theme` on the root, set by useTheme), following its changes. */
 export function useResolvedTheme(): ThemeName {
@@ -165,6 +166,7 @@ export function HomeSpotlight({ stats, statsReady, dynamic, onAccent, onEmpty }:
 
 function Slide({ slide, active, position, accent, theme, serverId, onOpen }: { slide: SpotlightSlide; active: boolean; position: string; accent?: string; theme: ThemeName; serverId: string; onOpen: () => void }) {
   const cover = slideCover(slide);
+  const names = usePlaylistNamer();
   const [url, setUrl] = useState<string | undefined>(undefined);
   const size = useLargeArtworkSize();
   useEffect(() => {
@@ -178,7 +180,7 @@ function Slide({ slide, active, position, accent, theme, serverId, onOpen }: { s
     const tk = accentTokens(accent, theme);
     return { "--spot-accent": tk.accent, "--spot-accent-fg": tk.accentFg, "--spot-tint": tk.accentTint } as React.CSSProperties;
   }, [accent, theme]);
-  const title = slideTitle(slide);
+  const title = slideTitle(slide, names.name);
   const eyebrow = eyebrowOf(slide);
   const sub = subtitleOf(slide);
   const tab = active ? undefined : -1;
@@ -193,8 +195,8 @@ function Slide({ slide, active, position, accent, theme, serverId, onOpen }: { s
         <h2 className="spot-title"><button type="button" className="spot-open" data-spot="open" tabIndex={tab} onClick={onOpen} title={title}>{title}</button></h2>
         {sub ? <p className="spot-sub">{sub}</p> : null}
         <div className="spot-actions">
-          <button type="button" className="btn spot-play" data-spot="play" tabIndex={tab} onClick={() => playSlide(serverId, slide, false)} data-testid="spotlight-play"><Icon name="play" size={18} /> {slide.resume ? t("album.resume") : t("album.play")}</button>
-          <button type="button" className="btn icon spot-shuffle" data-spot="shuffle" tabIndex={tab} aria-label={`${t("album.shuffle")}: ${title}`} onClick={() => playSlide(serverId, slide, true)}><Icon name="shuffle" size={18} /></button>
+          <button type="button" className="btn spot-play" data-spot="play" tabIndex={tab} onClick={() => playSlide(serverId, slide, title, false)} data-testid="spotlight-play"><Icon name="play" size={18} /> {slide.resume ? t("album.resume") : t("album.play")}</button>
+          <button type="button" className="btn icon spot-shuffle" data-spot="shuffle" tabIndex={tab} aria-label={`${t("album.shuffle")}: ${title}`} onClick={() => playSlide(serverId, slide, title, true)}><Icon name="shuffle" size={18} /></button>
           {target ? <button type="button" className="btn icon spot-more" data-spot="more" tabIndex={tab} aria-label={`${t("misc.more")}: ${title}`} onClick={(e) => void openContextMenu(e, target)}><Icon name="moreVert" size={18} /></button> : null}
         </div>
       </div>
@@ -220,12 +222,12 @@ function subtitleOf(s: SpotlightSlide): string {
 }
 
 /** Play (or shuffle) a slide's album, artist or playlist; Resume carries on from the saved point. */
-function playSlide(serverId: string, s: SpotlightSlide, shuffle: boolean): void {
+function playSlide(serverId: string, s: SpotlightSlide, title: string, shuffle: boolean): void {
   if (s.resume && !shuffle) {
     bridge().dispatch({ type: "resumeAlbum", data: { album_id: s.resume.albumId } });
     return;
   }
   const kind = s.album ? { type: "album", data: { id: s.album.id } } : s.artist ? { type: "artist", data: { id: s.artist.id } } : s.playlist ? { type: "playlist", data: { id: s.playlist.id } } : undefined;
   if (!kind) return;
-  bridge().dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: kind as never, label: slideTitle(s), sort: "default", tracks: [] }, shuffle, saveOutgoing: true } } });
+  bridge().dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: kind as never, label: title, sort: "default", tracks: [] }, shuffle, saveOutgoing: true } } });
 }

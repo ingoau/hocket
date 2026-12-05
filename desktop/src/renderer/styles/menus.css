@@ -123,7 +123,8 @@
 .cm-plus:hover { background: color-mix(in srgb, var(--accent) 16%, var(--state-selected)); color: var(--fg); }
 .cm-empty { flex: 0 0 auto; height: 34px; display: flex; align-items: center; padding: 0 10px; color: var(--fg-muted); }
 /* Remove both / Remove one, under its row. */
-.menu.cm-ask { width: 150px; min-width: 0; padding: 6px; border-radius: 14px; z-index: 3; }
+/* Drawn after the submenus (PlaylistSubmenu), at their level, so it sits over the one its row is in. */
+.menu.cm-ask { width: 150px; min-width: 0; padding: 6px; border-radius: 14px; z-index: 100; }
 .menu.cm-ask .mi { height: 32px; padding: 0 10px; }
 
 /* ---- Forced colours: the fills and inset rings above are dropped, so the states get system colours. */
@@ -251,3 +252,6 @@
 .btn.si-ext { height: 36px; padding: 0 14px; gap: 6px; border-radius: var(--shape-sm); border: 1px solid var(--border-strong, var(--border)); background: var(--bg-elev); color: var(--fg); font-weight: 600; text-decoration: none; }
 .si-source { margin: 20px 0 0; }
 @media (max-width: 900px) { .si-cards { grid-template-columns: minmax(0, 1fr); } .si-around-grid { grid-template-columns: minmax(0, 1fr); } }
+/* Playlist folders in Add to playlist: a folder row's icon, and the folders a flat row's playlist is in. */
+.cm-folder-icon { flex: 0 0 auto; margin-left: 1px; color: var(--fg-muted); }
+.cm-prow-folder { color: var(--fg-muted); font-size: var(--fs-xs); }

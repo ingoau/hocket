@@ -85,7 +85,7 @@ export type DialogState =
   | { kind: "connect" }
   | { kind: "trackInfo"; track: TrackRef }
   /** Name a new playlist (it goes to the account). */
-  | { kind: "newPlaylist"; tracks: TrackRef[]; initial?: string }
+  | { kind: "newPlaylist"; tracks: TrackRef[]; initial?: string; /** The playlist folder to make it in (shared/playlist-folders.ts). */ folder?: string[] }
   | { kind: "albumInfo"; albumId: string }
   /** Save to Coordinator; `allDevices` as the diagnostics page's bundle options. */
   | { kind: "report"; allDevices: boolean }

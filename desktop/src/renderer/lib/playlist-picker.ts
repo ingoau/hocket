@@ -1,8 +1,11 @@
 // The add to playlist submenu's model: which playlists it lists, in which groups (Pinned, Recent,
 // All playlists; one Matches group while searching), and what each row shows and does for the
 // songs being added, from the core's playlist membership (the indices where a playlist holds them).
+// With playlist folders on, All playlists opens with the top-level folders, each a submenu of its own.
 import type { Playlist, PlaylistMembership, TrackRef } from "@core/api";
+import { folderTree, type PlaylistFolder } from "@shared/playlist-folders";
 import type { Check } from "./menu-model";
+import type { PlaylistNamer } from "./playlist-names";
 import { refKey } from "./track-ref";
 import type { LibraryPin } from "./library-pins";
 
@@ -23,11 +26,15 @@ export function canAddTo(p: Playlist): boolean {
   return !p.isSmart && p.isMine;
 }
 
+/** How the picker names playlists (lib/playlist-names.ts). */
+export type PickerNames = Pick<PlaylistNamer, "folders" | "name" | "folder">;
+const PLAIN: PickerNames = { folders: false, name: (n) => n, folder: () => "" };
+
 /**
  * Pinned: the playlist pins, in pin order. Recent: the [RECENT_COUNT] most recently changed of the
- * rest. All playlists: the others, by name.
+ * rest. All playlists: the others, by name (as [names] calls them).
  */
-export function layoutPlaylists(playlists: readonly Playlist[], pins: readonly LibraryPin[], recentCount = RECENT_COUNT): PickerLayout {
+export function layoutPlaylists(playlists: readonly Playlist[], pins: readonly LibraryPin[], recentCount = RECENT_COUNT, names: PickerNames = PLAIN): PickerLayout {
   const addable = playlists.filter(canAddTo);
   const byId = new Map(addable.map((p) => [p.id, p]));
   const pinned = pins.filter((p) => p.kind === "playlist" && byId.has(p.id)).map((p) => p.id);
@@ -35,12 +42,12 @@ export function layoutPlaylists(playlists: readonly Playlist[], pins: readonly L
   const others = addable.filter((p) => !pinnedSet.has(p.id));
   const recent = [...others].filter((p) => p.changed !== undefined).sort((a, b) => (b.changed ?? 0) - (a.changed ?? 0)).slice(0, recentCount).map((p) => p.id);
   const recentSet = new Set(recent);
-  const all = others.filter((p) => !recentSet.has(p.id)).sort(byName).map((p) => p.id);
+  const all = others.filter((p) => !recentSet.has(p.id)).sort(byName(names)).map((p) => p.id);
   return { pinned, recent, all };
 }
 
-function byName(a: Playlist, b: Playlist): number {
-  return a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id);
+function byName(names: PickerNames): (a: Playlist, b: Playlist) => number {
+  return (a, b) => names.name(a.name).localeCompare(names.name(b.name), undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id);
 }
 
 /**
@@ -62,21 +69,36 @@ export function keepLayout(prev: PickerLayout, next: PickerLayout): PickerLayout
 
 export interface PickerGroup {
   id: PickerGroupId;
+  /** The folders to open, before the playlists (All playlists, with playlist folders on). */
+  folders?: PlaylistFolder<Playlist>[];
   playlists: Playlist[];
 }
 
-/** The groups to draw: the three, or, while searching, one Matches group in the same order. Empty groups are left out. */
-export function pickerGroups(layout: PickerLayout, byId: ReadonlyMap<string, Playlist>, query: string): PickerGroup[] {
-  const pick = (ids: string[]) => ids.map((id) => byId.get(id)).filter((p): p is Playlist => !!p);
+const pickFrom = (byId: ReadonlyMap<string, Playlist>, ids: string[]) => ids.map((id) => byId.get(id)).filter((p): p is Playlist => !!p);
+
+/** Every playlist the picker offers, in folders (with playlist folders on), each folder's by name. */
+export function pickerTree(layout: PickerLayout, byId: ReadonlyMap<string, Playlist>, names: PickerNames = PLAIN): PlaylistFolder<Playlist> {
+  return folderTree(pickFrom(byId, [...layout.pinned, ...layout.recent, ...layout.all]).sort(byName(names)), names.folders);
+}
+
+/**
+ * The groups to draw: the three, or, while searching, one Matches group in the same order (matching
+ * a playlist's name or its folders'). With playlist folders on, All playlists holds the top-level
+ * folders and the playlists in none. Empty groups are left out.
+ */
+export function pickerGroups(layout: PickerLayout, byId: ReadonlyMap<string, Playlist>, query: string, names: PickerNames = PLAIN): PickerGroup[] {
+  const pick = (ids: string[]) => pickFrom(byId, ids);
   const q = query.trim().toLocaleLowerCase();
+  const matches = (p: Playlist) => names.name(p.name).toLocaleLowerCase().includes(q) || names.folder(p.name).toLocaleLowerCase().includes(q);
+  const folders = !q && names.folders ? pickerTree(layout, byId, names).folders : [];
   const groups: PickerGroup[] = q
-    ? [{ id: "matches", playlists: pick([...layout.pinned, ...layout.recent, ...layout.all]).filter((p) => p.name.toLocaleLowerCase().includes(q)) }]
+    ? [{ id: "matches", playlists: pick([...layout.pinned, ...layout.recent, ...layout.all]).filter(matches) }]
     : [
         { id: "pinned", playlists: pick(layout.pinned) },
         { id: "recent", playlists: pick(layout.recent) },
-        { id: "all", playlists: pick(layout.all) },
+        { id: "all", ...(folders.length ? { folders } : null), playlists: pick(layout.all).filter((p) => !names.folder(p.name)) },
       ];
-  return groups.filter((g) => g.playlists.length);
+  return groups.filter((g) => g.playlists.length || g.folders?.length);
 }
 
 /** One playlist's row for the songs being added. */

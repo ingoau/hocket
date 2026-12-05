@@ -45,6 +45,7 @@ fn defaults_match_the_design() {
     assert!(s.get_bool(keys::DISPLAY_ANIMATED_BACKGROUND));
     assert_eq!(s.get_i64(keys::QUEUE_SAVED_CAP), 10);
     assert!(s.get_bool(keys::QUEUE_SECTION));
+    assert!(!s.get_bool(keys::LIBRARY_PLAYLIST_FOLDERS));
     assert_eq!(s.get_string(keys::CONNECT_COORDINATOR_URL), None);
     assert!(s.get_bool(keys::CONNECT_HEADPHONE_HANDOFF));
     let ap: AutoplaySettings = s.get_typed(keys::AUTOPLAY_SETTINGS).unwrap();

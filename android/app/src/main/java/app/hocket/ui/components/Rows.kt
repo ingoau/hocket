@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.ripple
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -63,6 +64,7 @@ import app.hocket.core.api.ActionTarget
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.hocket.ui.LocalCoreClient
 import app.hocket.ui.LocalDetailNavigator
+import app.hocket.ui.rememberPlaylistNamer
 import app.hocket.ui.nav.ArtworkShare
 import app.hocket.ui.nav.rememberArtworkShareSource
 import app.hocket.ui.nav.sharedArtworkDestination
@@ -498,10 +500,18 @@ fun ArtistRow(artist: Artist, onClick: () -> Unit, modifier: Modifier = Modifier
     }
 }
 
+/**
+ * A playlist under its shown name ([PlaylistNamer]). [showFolder]: a flat list mixing folders (search,
+ * a filtered picker), so the folder it is in leads the second line ("Rock › 90s · 12 songs").
+ */
 @Composable
-fun PlaylistRow(playlist: Playlist, onClick: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false, selectionActive: Boolean = false, onToggleSelect: () -> Unit = {}, segment: Pair<Int, Int>? = null) {
+fun PlaylistRow(playlist: Playlist, onClick: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false, selectionActive: Boolean = false, onToggleSelect: () -> Unit = {}, segment: Pair<Int, Int>? = null, showFolder: Boolean = false) {
+    val namer = rememberPlaylistNamer()
+    val name = namer.name(playlist)
+    val folder = if (showFolder) namer.folderLabel(playlist) else null
     val label = listOfNotNull(
-        stringResource(R.string.row_playlist_a11y, playlist.name, playlist.songCount.toInt()),
+        stringResource(R.string.row_playlist_a11y, name, playlist.songCount.toInt()),
+        folder?.let { stringResource(R.string.row_playlist_in_folder_a11y, it) },
         if (playlist.isSmart) stringResource(R.string.badge_smart) else null,
     ).joinToString(", ")
     val share = rememberArtworkShareSource(ArtworkShare.playlist(playlist.id), playlist.coverArt)
@@ -511,15 +521,37 @@ fun PlaylistRow(playlist: Playlist, onClick: () -> Unit, modifier: Modifier = Mo
             Artwork(playlist.coverArt, ArtworkSizes.THUMB, null, Modifier.size(48.dp).then(share.modifier), RoundedCornerShape(ListArtCorner))
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(playlist.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OfflineBadge(playlist.offline, describe = false)
-                    Text(pluralStringResource(R.plurals.library_count_songs, playlist.songCount.toInt(), playlist.songCount.toInt()), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val songs = pluralStringResource(R.plurals.library_count_songs, playlist.songCount.toInt(), playlist.songCount.toInt())
+                    Text(folder?.let { it + stringResource(R.string.dot_separator) + songs } ?: songs, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     if (playlist.isSmart) Badge(stringResource(R.string.badge_smart))
                 }
             }
             if (selected) Icon(HocketIcons.Filled.Check, null, tint = MaterialTheme.colorScheme.primary)
             else if (segment != null) Icon(HocketIcons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** A playlist folder ([app.hocket.core.PlaylistFolder]): its name and how many playlists are in it, all the way down. */
+@Composable
+fun PlaylistFolderRow(name: String, count: Int, onClick: () -> Unit, modifier: Modifier = Modifier, segment: Pair<Int, Int>? = null) {
+    val playlists = pluralStringResource(R.plurals.library_count_playlists, count, count)
+    SelectableRow(false, false, onClick, {}, stringResource(R.string.row_playlist_folder_a11y, name, playlists), modifier,
+        shape = segment?.let { (i, n) -> segmentedShape(i, n) } ?: androidx.compose.ui.graphics.RectangleShape, color = if (segment != null) segmentColor() else MaterialTheme.colorScheme.surface) {
+        Row(Modifier.heightIn(min = 64.dp).padding(start = if (segment != null) 8.dp else 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp).clip(RoundedCornerShape(ListArtCorner)).background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
+                Icon(HocketIcons.Filled.Folder, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(playlists, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(HocketIcons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

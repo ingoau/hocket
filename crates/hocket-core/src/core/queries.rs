@@ -641,7 +641,7 @@ impl Actor {
                             id: id.clone(),
                             label: playlist
                                 .as_ref()
-                                .map(|p| p.name.clone())
+                                .map(|p| self.playlist_display_name(&p.name))
                                 .unwrap_or_default(),
                             source: playlist.map(|p| p.server_id),
                         },

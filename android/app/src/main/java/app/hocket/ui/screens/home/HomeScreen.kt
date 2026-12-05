@@ -155,6 +155,7 @@ fun HomeScreen(nav: NavHostController) {
     val server by client.account.collectAsStateWithLifecycle()
     val serverId = server?.id ?: return
     val settings by client.settings.collectAsStateWithLifecycle()
+    val namer = app.hocket.ui.rememberPlaylistNamer()
     val libraryGen = rememberSettledGeneration()
     val filters by client.filters.collectAsStateWithLifecycle()
     val saved by client.savedQueues.collectAsStateWithLifecycle()
@@ -333,7 +334,7 @@ fun HomeScreen(nav: NavHostController) {
                             SpotlightCarousel(
                                 slides, pager, slideSchemes ?: slides.map { appScheme },
                                 onOpen = { s -> openSlide(nav, s) },
-                                onPlay = { s, shuffle -> playSlide(client, serverId, s, shuffle) },
+                                onPlay = { s, shuffle -> playSlide(client, serverId, s, shuffle, namer) },
                                 onMenu = { s -> s.album?.let { sheets.album = it } ?: s.artist?.let { sheets.artist = it } ?: s.playlist?.let { sheets.playlist = it } },
                                 modifier = Modifier.homeEntrance(reveal, step, hero = true).onGloballyPositioned { spotlightLeft.floatValue = it.positionInWindow().x },
                             )
@@ -421,7 +422,7 @@ fun HomeScreen(nav: NavHostController) {
     sheets.artist?.let { a -> ActionSheet(Commands.artists(listOf(a.id)), a.name, null, onDismiss = { sheets.artist = null }) }
     sheets.queue?.let { q -> ActionSheet(Commands.savedQueue(q.id), q.label, null, onDismiss = { sheets.queue = null }) }
     sheets.filter?.let { f -> FilterMenuSheet(f, nav, serverId, onDismiss = { sheets.filter = null }) }
-    sheets.playlist?.let { p -> ActionSheet(Commands.playlists(listOf(p.id)), p.name, null, onDismiss = { sheets.playlist = null }) }
+    sheets.playlist?.let { p -> ActionSheet(Commands.playlists(listOf(p.id)), namer.name(p), null, onDismiss = { sheets.playlist = null }) }
     }
     }
 }
@@ -435,7 +436,7 @@ private fun openSlide(nav: NavHostController, s: SpotlightSlide) {
 }
 
 /** Play (or shuffle) a slide's album, artist or playlist; Resume carries on from the saved point. */
-private fun playSlide(client: app.hocket.core.client.CoreClient, serverId: String, s: SpotlightSlide, shuffle: Boolean) {
+private fun playSlide(client: app.hocket.core.client.CoreClient, serverId: String, s: SpotlightSlide, shuffle: Boolean, namer: app.hocket.core.PlaylistNamer) {
     if (s.resume != null && !shuffle) {
         client.dispatch(Commands.resumeAlbum(s.resume.albumId))
         return
@@ -443,7 +444,7 @@ private fun playSlide(client: app.hocket.core.client.CoreClient, serverId: Strin
     val context = when {
         s.album != null -> Commands.albumContext(serverId, s.album.id, s.album.name)
         s.artist != null -> Commands.artistContext(serverId, s.artist.id, s.artist.name)
-        s.playlist != null -> Commands.playlistContext(serverId, s.playlist.id, s.playlist.name)
+        s.playlist != null -> Commands.playlistContext(serverId, s.playlist.id, namer.name(s.playlist))
         else -> return
     }
     client.dispatch(Commands.playContext(context, shuffle = shuffle))

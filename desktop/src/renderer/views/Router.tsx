@@ -1,5 +1,6 @@
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { useApp, type Route } from "../store/app";
+import { decodeFolder } from "@shared/playlist-folders";
 import { Home } from "./Home";
 import { Library } from "./Library";
 import { Albums } from "./Albums";
@@ -29,7 +30,8 @@ const DETAIL = new Set<Route["view"]>(["album", "artist", "playlist", "genre"]);
  */
 export function Router() {
   const route = useApp((s) => s.route);
-  const key = DETAIL.has(route.view) ? `${route.view}:${route.id ?? ""}` : route.view;
+  // Each playlist folder (Playlists' param) is a page of its own too.
+  const key = DETAIL.has(route.view) ? `${route.view}:${route.id ?? ""}` : route.view === "playlists" && route.param ? `playlists:${route.param}` : route.view;
   // A page that fails to render shows its error in place; another page starts afresh.
   return <ErrorBoundary key={key} name={`the ${route.view} page`}><RouteView route={route} /></ErrorBoundary>;
 }
@@ -45,7 +47,7 @@ function RouteView({ route }: { route: Route }) {
     case "artists":
       return <Artists />;
     case "playlists":
-      return <Playlists />;
+      return <Playlists folder={decodeFolder(route.param)} />;
     case "songs":
       return <Songs />;
     case "genres":

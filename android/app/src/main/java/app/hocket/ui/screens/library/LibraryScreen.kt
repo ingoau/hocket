@@ -84,7 +84,10 @@ import app.hocket.ui.rememberCachedState
 import app.hocket.ui.components.AlbumCard
 import app.hocket.ui.components.EmptyState
 import app.hocket.ui.components.GenreRow
+import app.hocket.ui.components.PlaylistFolderRow
 import app.hocket.ui.components.PlaylistRow
+import app.hocket.ui.rememberPlaylistNamer
+import app.hocket.core.PlaylistFolders
 import app.hocket.ui.components.SelectionDrawer
 import app.hocket.ui.components.TrackRow
 import app.hocket.ui.components.AlbumCardSkeleton
@@ -294,9 +297,13 @@ internal fun ArtistsTab(serverId: String, control: SortControl, open: (DetailTar
     }
 }
 
-/** Playlists (one whole list, sorted here), the pinned ones first, then the ones changed last. */
+/**
+ * Playlists (one whole list, sorted here), the pinned ones first, then the ones changed last. With
+ * playlist folders on ([rememberPlaylistNamer]) the list is one [folder] of the tree: its folders
+ * (opened with [openFolder]), then its playlists in the list's sort; Pinned and Recent only at the root.
+ */
 @Composable
-internal fun PlaylistsTab(serverId: String, control: SortControl, open: (DetailTarget) -> Unit, topPadding: Dp = 0.dp) {
+internal fun PlaylistsTab(serverId: String, control: SortControl, open: (DetailTarget) -> Unit, topPadding: Dp = 0.dp, folder: List<String> = emptyList(), openFolder: (List<String>) -> Unit = {}) {
     val client = LocalCoreClient.current
     val libraryGen = rememberSettledGeneration()
     var playlists by rememberCachedState<List<Playlist>?>(listOf("library.playlists", serverId)) { null }
@@ -309,21 +316,34 @@ internal fun PlaylistsTab(serverId: String, control: SortControl, open: (DetailT
     val selecting = selection.active && kind == SelectionKind.Playlists
     val list = playlists
     val pinnedIds = rememberPinnedIds(PinKind.Playlist)
-    val sorted = remember(list, control.sort) { list?.let { sortPlaylists(it, control.sort) } }
-    val groups = remember(list, pinnedIds) {
+    val namer = rememberPlaylistNamer()
+    val folders = namer.folders
+    val atRoot = !folders || folder.isEmpty()
+    val sorted = remember(list, control.sort, namer) { list?.let { sortPlaylists(it, control.sort, namer) } }
+    // With folders on: this folder of the tree (null once nothing is left in it).
+    val level = remember(sorted, folders, folder) { if (folders && sorted != null) PlaylistFolders.tree(sorted) { it.name }.find(folder) else null }
+    val groups = remember(list, pinnedIds, atRoot) {
         val byId = list.orEmpty().associateBy { it.id }
-        ListGroups(pinnedIds.take(PINNED_LIMIT).mapNotNull { byId[it] }, recentPlaylists(list.orEmpty(), RECENT_ROWS, pinnedIds))
+        if (!atRoot) ListGroups(emptyList(), emptyList())
+        else ListGroups(pinnedIds.take(PINNED_LIMIT).mapNotNull { byId[it] }, recentPlaylists(list.orEmpty(), RECENT_ROWS, pinnedIds))
     }
-    if (list != null && list.isEmpty()) { EmptyState(stringResource(R.string.empty_playlists_title), stringResource(R.string.empty_playlists_body), Modifier.padding(top = topPadding)); return }
+    if (list != null && (list.isEmpty() || (folders && level == null))) { EmptyState(stringResource(R.string.empty_playlists_title), stringResource(R.string.empty_playlists_body), Modifier.padding(top = topPadding)); return }
     val listState = rememberLazyListState()
     ScrollToTopOnReselect(listState)
     KeepTopForGroups(groups, { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }) { listState.requestScrollToItem(0) }
-    @Composable fun Item(p: Playlist, modifier: Modifier) = PlaylistRow(p, onClick = { open(DetailTarget.Playlist(p.id)) }, modifier = modifier, selected = selecting && selection.contains(p.id),
-        selectionActive = selecting, onToggleSelect = { client.toggleSelected(SelectionKind.Playlists, p.id) })
+    @Composable fun Item(p: Playlist, modifier: Modifier, showFolder: Boolean = false) = PlaylistRow(p, onClick = { open(DetailTarget.Playlist(p.id)) }, modifier = modifier, selected = selecting && selection.contains(p.id),
+        selectionActive = selecting, onToggleSelect = { client.toggleSelected(SelectionKind.Playlists, p.id) }, showFolder = showFolder)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         LazyColumn(state = listState, contentPadding = maxWidthListPadding(maxWidth, topPadding, BottomContentInset), modifier = Modifier.fillMaxSize().testTag("library.playlists")) {
-            listGroups(groups, R.string.library_all_playlists, control, { it.id }) { p, _ -> Item(p, Modifier) }
+            // Pinned and Recent mix folders: each row says which it is in.
+            listGroups(groups, if (atRoot) R.string.library_all_playlists else R.string.library_playlists, control, { it.id }) { p, _ -> Item(p, Modifier, showFolder = true) }
             if (sorted == null) items(SKELETON_COUNT, contentType = { "skeleton" }) { TrackRowSkeleton() }
+            else if (level != null) {
+                items(level.folders, key = { "folder." + PlaylistFolders.encodePath(it.path) }, contentType = { "folder" }) { f ->
+                    PlaylistFolderRow(f.name, f.count, onClick = { openFolder(f.path) }, modifier = Modifier.animateItem().testTag("library.playlistFolder"))
+                }
+                items(level.items, key = { it.id }, contentType = { "playlist" }) { p -> Item(p, Modifier.animateItem().testTag("library.playlist")) }
+            }
             else items(sorted, key = { it.id }, contentType = { "playlist" }) { p -> Item(p, Modifier.animateItem().testTag("library.playlist")) }
         }
         FastScrollbar(listState, Modifier.align(Alignment.TopEnd), top = topPadding, bottom = BottomContentInset)
@@ -481,11 +501,12 @@ enum class LibraryList(@StringRes val title: Int) {
 /**
  * One library list on its own screen (a bottom-bar place): its top app bar (the title in the word
  * mark, the account button), then the list: Pinned, Recent and the full list under its sort chip.
- * The sort is this device's last for the list ([rememberListSort]).
+ * The sort is this device's last for the list ([rememberListSort]). [folder]: a playlist folder's
+ * page (Playlists only), titled with the folder's name.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryListScreen(nav: NavHostController, list: LibraryList) {
+fun LibraryListScreen(nav: NavHostController, list: LibraryList, folder: List<String>? = null) {
     val client = LocalCoreClient.current
     val server by client.account.collectAsStateWithLifecycle()
     val serverId = server?.id ?: return
@@ -511,7 +532,20 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList) {
         LibraryList.Songs -> NavItem.Songs
         LibraryList.Genres -> NavItem.Genres
     }
-    val fromLibrary = own !in barItems
+    // A playlist folder is always a page pushed over the list.
+    val fromLibrary = folder != null || own !in barItems
+    // Playlist folders turned off (on another device, say) with a folder's page open: the page
+    // leaves, once the settings are in (not on a restore before they arrive) and while it shows.
+    if (folder != null) {
+        val settings by client.settings.collectAsStateWithLifecycle()
+        val off = settings[app.hocket.core.SettingKeys.LIBRARY_PLAYLIST_FOLDERS]?.let { !PlaylistFolders.enabled(settings) } == true
+        val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        LaunchedEffect(off, owner) {
+            if (off) owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                if (owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) nav.popBackStack()
+            }
+        }
+    }
     // Songs play where they are tapped: that list has nothing to show beside it.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val twoPane = list != LibraryList.Songs && maxWidth >= TwoPaneMinWidth
@@ -540,7 +574,7 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList) {
                 modifier = (if (twoPane) Modifier.width(ListPaneWidth).fillMaxHeight() else Modifier.fillMaxSize()).nestedScroll(scroll.nestedScrollConnection).testTag("libraryList.${list.name.lowercase()}"),
                 topBar = {
                     app.hocket.ui.components.ContentWidthTopBar { insets -> MediumFlexibleTopAppBar(windowInsets = insets,
-                        title = { Text(stringResource(list.title), style = app.hocket.ui.brand.brandTitleStyle(), maxLines = 1, modifier = Modifier.semantics { heading() }) },
+                        title = { Text(folder?.lastOrNull() ?: stringResource(list.title), style = app.hocket.ui.brand.brandTitleStyle(), maxLines = 1, modifier = Modifier.semantics { heading() }) },
                         navigationIcon = { if (fromLibrary) IconButton(onClick = { nav.popBackStack() }) { Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
                         actions = { AccountButton() },
                         scrollBehavior = scroll,
@@ -555,7 +589,7 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList) {
                         when (list) {
                             LibraryList.Albums -> AlbumsTab(source, control, ::open, top)
                             LibraryList.Artists -> ArtistsTab(source, control, ::open, top)
-                            LibraryList.Playlists -> PlaylistsTab(source, control, ::open, top)
+                            LibraryList.Playlists -> PlaylistsTab(source, control, ::open, top, folder.orEmpty()) { path -> nav.navigate(Route.PlaylistFolder(PlaylistFolders.encodePath(path))) }
                             LibraryList.Songs -> {
                                 var offlineOnly by rememberSaveable { mutableStateOf(false) }
                                 SongsTab(source, sort.order, sort.coreDescending, nav, offlineOnly, onOfflineOnlyChange = { offlineOnly = it }, topPadding = top, control = control)

@@ -3,6 +3,7 @@
 // out (the pins sit just above), the chips narrow it to one kind and the inline field filters it
 // by name. Pure, so the rules are tested apart from the component (components/SidebarLibrary.tsx).
 import type { PlayHistoryEntry, Playlist, QueueContext, SavedQueue } from "@core/api";
+import type { PlaylistNamer } from "./playlist-names";
 
 export type LibraryKind = "playlist" | "album" | "artist";
 export const LIBRARY_KINDS: readonly LibraryKind[] = ["playlist", "album", "artist"];
@@ -16,6 +17,8 @@ export interface LibraryEntry {
   title: string;
   /** The playlist's owner or the album's artist (artists have none). */
   owner?: string;
+  /** The folders a playlist is in, as text (`Rock › 90s`), with playlist folders on. */
+  folder?: string;
   coverArt?: string;
   /** When it was last played (a queue from it, or one of its songs). */
   playedAt?: number;
@@ -40,9 +43,10 @@ export interface CurrentContext {
 /**
  * The list before filtering: playlists, then what the play history, the saved queues and the queue
  * playing now add, one entry per item with the latest play it has. Names come from the library
- * (playlists, the songs' album and artist) before a queue's label, which can be anything.
+ * (playlists, the songs' album and artist) before a queue's label, which can be anything. A playlist
+ * is called what [names] calls it (lib/playlist-names.ts), with the folders it is in alongside.
  */
-export function collectLibrary(playlists: readonly Playlist[], queues: readonly SavedQueue[], history: readonly PlayHistoryEntry[], current?: CurrentContext): LibraryEntry[] {
+export function collectLibrary(playlists: readonly Playlist[], queues: readonly SavedQueue[], history: readonly PlayHistoryEntry[], current?: CurrentContext, names?: Pick<PlaylistNamer, "name" | "folder">): LibraryEntry[] {
   const out = new Map<string, LibraryEntry>();
   const seen = (e: LibraryEntry) => {
     const key = entryKey(e);
@@ -60,7 +64,7 @@ export function collectLibrary(playlists: readonly Playlist[], queues: readonly 
       playedAt: Math.max(had.playedAt ?? 0, e.playedAt ?? 0) || undefined,
     });
   };
-  for (const p of playlists) seen({ kind: "playlist", id: p.id, title: p.name, owner: p.owner, coverArt: p.coverArt, addedAt: p.created ?? p.changed });
+  for (const p of playlists) seen({ kind: "playlist", id: p.id, title: names ? names.name(p.name) : p.name, folder: names?.folder(p.name) || undefined, owner: p.owner, coverArt: p.coverArt, addedAt: p.created ?? p.changed });
   let albums = 0;
   let artists = 0;
   for (const h of history) {
@@ -98,7 +102,7 @@ export interface LibraryView {
 /** What the list shows: without [pinned] keys (kind:id), of one kind, matching the filter, sorted. */
 export function viewLibrary(entries: readonly LibraryEntry[], pinned: ReadonlySet<string>, view: LibraryView): LibraryEntry[] {
   const q = view.query?.trim().toLocaleLowerCase() ?? "";
-  const list = entries.filter((e) => !pinned.has(entryKey(e)) && (!view.kind || e.kind === view.kind) && (!q || e.title.toLocaleLowerCase().includes(q) || (e.owner ?? "").toLocaleLowerCase().includes(q)));
+  const list = entries.filter((e) => !pinned.has(entryKey(e)) && (!view.kind || e.kind === view.kind) && (!q || e.title.toLocaleLowerCase().includes(q) || (e.owner ?? "").toLocaleLowerCase().includes(q) || (e.folder ?? "").toLocaleLowerCase().includes(q)));
   const byTitle = (a: LibraryEntry, b: LibraryEntry) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }) || entryKey(a).localeCompare(entryKey(b));
   // Recents: the last play, else when it was added (a playlist never played sits by its date).
   const recent = (e: LibraryEntry) => e.playedAt ?? e.addedAt ?? 0;

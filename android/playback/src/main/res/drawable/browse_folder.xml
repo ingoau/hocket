@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Browse icon for Android Auto and other media browsers (they tint it): a playlist folder. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M4,20Q3.175,20 2.588,19.413Q2.001,18.826 2,18L2,6Q2,5.175 2.588,4.588Q3.176,4.001 4,4L9.175,4Q9.575,4 9.938,4.15Q10.301,4.3 10.575,4.575L12,6L20,6Q20.825,6 21.413,6.588Q22.001,7.176 22,8L22,18Q22,18.825 21.413,19.413Q20.826,20.001 20,20Z" />
+</vector>

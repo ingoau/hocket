@@ -8,6 +8,7 @@ import { t } from "@shared/strings";
 import { bridge } from "../core/bridge";
 import { resolveTrackRefs, type ActionContext } from "../store/actions";
 import { fmtDuration } from "./format";
+import { playlistNamer } from "./playlist-names";
 import type { MenuFacts } from "./menu-model";
 import { trackArtists } from "../components/ArtistChooser";
 
@@ -27,7 +28,7 @@ export async function fetchMenuFacts(target: ActionTarget, context?: ActionConte
     const facts = await factsFor(target);
     if (facts && context?.playlistId) {
       const p = await one<Playlist>({ type: "playlist", data: { id: context.playlistId } }, "playlistDetail");
-      if (p) facts.playlistName = p.name;
+      if (p) facts.playlistName = playlistNamer().name(p.name);
     }
     return facts;
   } catch {
@@ -107,13 +108,14 @@ async function factsFor(target: ActionTarget): Promise<MenuFacts | undefined> {
       const lists = (await Promise.all(target.data.ids.slice(0, 50).map((id) => one<Playlist>({ type: "playlist", data: { id } }, "playlistDetail")))).filter((p): p is Playlist => !!p);
       if (!lists.length) return undefined;
       const first = lists[0] as Playlist;
+      const names = playlistNamer();
       return {
         kind: "playlist",
         count: target.data.ids.length,
         downloaded: lists.length === target.data.ids.length ? lists.filter((p) => isDownloaded(p.offline)).length : undefined,
         header: lists.length === 1
-          ? { covers: [first.coverArt], title: first.name, subtitle: joined([songs(first.songCount), first.durationMs ? fmtDuration(first.durationMs) : undefined]) }
-          : { covers: lists.slice(0, 3).map((p) => p.coverArt), title: t("menu.playlists", { n: target.data.ids.length }), subtitle: lists.slice(0, 12).map((p) => p.name).join(", ") },
+          ? { covers: [first.coverArt], title: names.name(first.name), subtitle: joined([songs(first.songCount), first.durationMs ? fmtDuration(first.durationMs) : undefined]) }
+          : { covers: lists.slice(0, 3).map((p) => p.coverArt), title: t("menu.playlists", { n: target.data.ids.length }), subtitle: lists.slice(0, 12).map((p) => names.name(p.name)).join(", ") },
       };
     }
     default:

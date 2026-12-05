@@ -200,6 +200,8 @@ class PlaybackService : MediaLibraryService() {
             is Event.AudioSettingsChanged -> backend.onAudioSettings(event.data.settings)
             is Event.SettingChanged -> when (event.data.setting.key) {
                 SettingKeys.MEDIA_EXTERNAL_CONTROL -> bridge.setExternalControl(event.data.setting.value.trim() == "true")
+                // The browse tree's playlists regroup (folders, shown names).
+                SettingKeys.LIBRARY_PLAYLIST_FOLDERS -> scheduleLibraryNotify()
             }
             else -> Unit
         }

@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -48,6 +50,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -86,6 +89,8 @@ import androidx.compose.ui.unit.dp
 import app.hocket.R
 import app.hocket.core.ArtworkSizes
 import app.hocket.core.Commands
+import app.hocket.core.PlaylistFolders
+import app.hocket.core.PlaylistNamer
 import app.hocket.core.ref
 import app.hocket.core.api.TrackRef
 import app.hocket.core.Queries
@@ -96,6 +101,7 @@ import app.hocket.core.api.QueryResult
 import app.hocket.core.client.CoreClient
 import app.hocket.ui.LocalCoreClient
 import app.hocket.ui.LocalDetailNavigator
+import app.hocket.ui.rememberPlaylistNamer
 import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.screens.library.LibraryPins
 import app.hocket.ui.screens.library.PinKind
@@ -196,6 +202,14 @@ fun PlaylistPickerBody(
     var query by remember { mutableStateOf("") }
     var asking by remember { mutableStateOf<Playlist?>(null) }
     var naming by remember { mutableStateOf(false) }
+    // Playlist folders: the folder open in the list (the root: empty).
+    val namer = rememberPlaylistNamer()
+    var folder by remember { mutableStateOf(emptyList<String>()) }
+    // The folder shown: the open one, or its nearest ancestor still there (renamed or emptied meanwhile).
+    val browsing = namer.folders && query.isBlank()
+    val shown = remember(data, folder, browsing) { if (!browsing) emptyList() else data?.let { d -> pickerFolders(d.playlists).nearest(folder) } ?: folder }
+    LaunchedEffect(shown) { if (browsing && data != null && shown != folder) folder = shown }
+    val inFolder = shown.isNotEmpty()
     val snackbar = LocalAppSnackbar.current
     val navigator = LocalDetailNavigator.current
     val undoLabel = stringResource(R.string.action_undo)
@@ -204,7 +218,7 @@ fun PlaylistPickerBody(
         val e = edits ?: return
         val commands = e.commands(data!!::refOf)
         if (commands.isEmpty()) return
-        val text = e.outcome(data!!.playlists.associate { it.id to it.name })?.let { outcomeText(resources, it) }
+        val text = e.outcome(data!!.playlists.associate { it.id to namer.name(it) })?.let { outcomeText(resources, it) }
         val before = client.undo.value.history.map { it.id }.toSet()
         commands.forEach(client::dispatch)
         if (snackbar != null && text != null) snackbar.launch {
@@ -219,7 +233,8 @@ fun PlaylistPickerBody(
     fun create(name: String) {
         val tracks = data?.tracks ?: return
         apply()
-        client.dispatch(Commands.createPlaylist(name.trim(), tracks))
+        // Inside a folder, the new playlist goes in it.
+        client.dispatch(Commands.createPlaylist(PlaylistFolders.nameIn(if (inFolder) shown else emptyList(), name.trim()), tracks))
         onClose()
     }
 
@@ -258,7 +273,7 @@ fun PlaylistPickerBody(
             if (d == null || e == null) {
                 LoadingIndicator(Modifier.align(Alignment.Center))
             } else {
-                val sections = pickerSections(d.playlists, pinnedIds, query)
+                val sections = pickerSections(d.playlists, pinnedIds, query, namer, shown)
                 LazyColumn(Modifier.fillMaxWidth().testTag("picker.list"), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                     item(key = "new") {
                         NewPlaylistButton(query.trim()) {
@@ -271,13 +286,21 @@ fun PlaylistPickerBody(
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(20.dp).testTag("picker.empty"))
                         }
                     }
+                    if (inFolder) item(key = "up") { PickerFolderUp(shown) { folder = shown.dropLast(1) } }
                     sections.forEach { section ->
-                        item(key = "h.${section.group}") { GroupLabel(section.group) }
+                        if (section.group != PickerGroup.Folder) item(key = "h.${section.group}") { GroupLabel(section.group) }
+                        val size = section.folders.size + section.playlists.size
+                        itemsIndexed(section.folders, key = { _, f -> "${section.group}.folder." + PlaylistFolders.encodePath(f.path) }) { i, f ->
+                            PickerFolderRow(f.name, f.count, connectedShape(i, size), onOpen = { folder = f.path }, modifier = Modifier.padding(bottom = 2.dp))
+                        }
                         itemsIndexed(section.playlists, key = { _, p -> "${section.group}.${p.id}" }) { i, p ->
                             PickerRowItem(
                                 playlist = p,
+                                name = namer.name(p),
+                                // Groups that mix folders say which each is in.
+                                folder = namer.folderLabel(p).takeIf { section.group == PickerGroup.Pinned || section.group == PickerGroup.Recent || section.group == PickerGroup.Matches },
                                 row = e.row(p),
-                                shape = connectedShape(i, section.playlists.size),
+                                shape = connectedShape(section.folders.size + i, size),
                                 onTap = {
                                     when (val r = e.tap(p.id)) {
                                         is PickerTap.Changed -> edits = r.edits
@@ -317,8 +340,10 @@ fun PlaylistPickerBody(
     }
     asking?.let { p ->
         val e = edits
-        if (e != null) RemoveCopiesDialog(p.name, e.copies(p.id), onRemoveAll = { edits = e.removeAll(p.id); asking = null }, onRemoveOne = { edits = e.removeOne(p.id); asking = null }, onDismiss = { asking = null })
+        if (e != null) RemoveCopiesDialog(namer.name(p), e.copies(p.id), onRemoveAll = { edits = e.removeAll(p.id); asking = null }, onRemoveOne = { edits = e.removeOne(p.id); asking = null }, onDismiss = { asking = null })
     }
+    // Back leaves a folder for the one above before it closes the sheet (added after the sheet's, so first).
+    BackHandler(enabled = inFolder) { folder = shown.dropLast(1) }
     if (naming) NewPlaylistDialog(onCreate = { name -> naming = false; create(name) }, onDismiss = { naming = false })
 }
 
@@ -376,10 +401,46 @@ private fun GroupLabel(group: PickerGroup) {
         PickerGroup.Recent -> R.string.picker_group_recent
         PickerGroup.All -> R.string.picker_group_all
         PickerGroup.Matches -> R.string.picker_group_matches
+        PickerGroup.Folder -> return
     }
     Row(Modifier.padding(start = 4.dp, end = 4.dp, top = 14.dp, bottom = 8.dp).semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (group == PickerGroup.Pinned) Icon(HocketIcons.Filled.PushPin, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(stringResource(label), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Up from the open folder: its path ("Rock › 90s") behind a back arrow. */
+@Composable
+private fun PickerFolderUp(path: List<String>, onUp: () -> Unit) {
+    Surface(onClick = onUp, shape = RoundedCornerShape(20.dp), color = menuRowColor(), modifier = Modifier.fillMaxWidth().padding(top = 10.dp).testTag("picker.folder.up")) {
+        Row(Modifier.heightIn(min = 52.dp).padding(start = 12.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
+            Text(path.joinToString(PlaylistNamer.FOLDER_SEPARATOR), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() })
+        }
+    }
+}
+
+/** A playlist folder in the sheet: opened in place, its subfolders and playlists then the list. */
+@Composable
+private fun PickerFolderRow(name: String, count: Int, shape: Shape, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    val playlists = pluralStringResource(R.plurals.library_count_playlists, count, count)
+    val label = stringResource(R.string.row_playlist_folder_a11y, name, playlists)
+    Row(
+        modifier.fillMaxWidth().height(68.dp).clip(shape).background(menuRowColor())
+            .clickable(onClick = onOpen).semantics(mergeDescendants = true) { contentDescription = label }
+            .padding(start = 10.dp, end = 16.dp).testTag("picker.folder"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
+            Icon(HocketIcons.Filled.Folder, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(playlists, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
+        Icon(HocketIcons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -389,7 +450,7 @@ private fun GroupLabel(group: PickerGroup) {
  * reader gets as the row's actions (and its long-press).
  */
 @Composable
-private fun PickerRowItem(playlist: Playlist, row: PickerRow, shape: Shape, onTap: () -> Unit, onAddCopy: () -> Unit, onOpen: (() -> Unit)?, modifier: Modifier = Modifier) {
+private fun PickerRowItem(playlist: Playlist, name: String, folder: String?, row: PickerRow, shape: Shape, onTap: () -> Unit, onAddCopy: () -> Unit, onOpen: (() -> Unit)?, modifier: Modifier = Modifier) {
     var menu by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     val on = row.tick != Tick.Off
@@ -427,7 +488,7 @@ private fun PickerRowItem(playlist: Playlist, row: PickerRow, shape: Shape, onTa
             Artwork(playlist.coverArt, ArtworkSizes.THUMB, null, Modifier.size(48.dp), RoundedCornerShape(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(Modifier.height(22.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(playlist.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Text(name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     row.copies?.let { n ->
                         val copies = pluralStringResource(R.plurals.picker_copies, n, n)
                         Text(
@@ -445,6 +506,7 @@ private fun PickerRowItem(playlist: Playlist, row: PickerRow, shape: Shape, onTa
                 val note = when (row.note) { PickerNote.Adding -> stringResource(R.string.picker_adding); PickerNote.Removing -> stringResource(R.string.picker_removing); PickerNote.None -> null }
                 Text(
                     buildAnnotatedString {
+                        folder?.let { append(it); append(stringResource(R.string.dot_separator)) }
                         append(pluralStringResource(R.plurals.menu_songs, row.songCount, row.songCount))
                         note?.let { withStyle(SpanStyle(color = noteColor, fontWeight = FontWeight.Medium)) { append(stringResource(R.string.dot_separator)); append(it) } }
                     },

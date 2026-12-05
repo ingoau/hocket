@@ -121,6 +121,9 @@ pub mod keys {
     /// `[{"kind", "id", "tap"}]` in display order. `tap` is what a tap does: `open`, `play` or
     /// `shuffle` (the last two only for albums, artists and playlists).
     pub const LIBRARY_PINS: &str = "library.pins";
+    /// Playlists whose names hold `/` sit in folders, and are called by their last segment
+    /// ([`crate::playlist_folders`]). Off by default. Synced: one library on every device.
+    pub const LIBRARY_PLAYLIST_FOLDERS: &str = "library.playlistFolders";
     pub const SWIPE_QUEUE_START_TO_END: &str = "swipe.queue.startToEnd";
     pub const SWIPE_QUEUE_END_TO_START: &str = "swipe.queue.endToStart";
     pub const SWIPE_LIST_START_TO_END: &str = "swipe.list.startToEnd";
@@ -699,6 +702,9 @@ pub static REGISTRY: &[SettingDef] = &[
     json_def(NAV_MOBILE_BAR, Synced, || json!([]), string_list_valid),
     json_def(HOME_SECTIONS, Synced, || json!([]), home_sections_valid),
     json_def(LIBRARY_PINS, Synced, || json!([]), library_pins_valid),
+    def(LIBRARY_PLAYLIST_FOLDERS, Synced, SettingKind::Bool, || {
+        json!(false)
+    }),
     // Swipe actions on song rows. `love` toggles (love / unlove by the row's
     // state); the platform runs the chosen id through `RunAction`.
     def(

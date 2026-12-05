@@ -223,6 +223,7 @@ function General() {
         </Select>
       </Row>
       <Toggle anchor="searchServer" settingKey={SK.searchIncludeServer} title={t("settings.searchServer")} desc={t("settings.searchServerDesc")} fallback />
+      <Toggle anchor="playlistFolders" settingKey={SK.libraryPlaylistFolders} title={t("settings.playlistFolders")} desc={t("settings.playlistFoldersDesc")} />
       <Row anchor="closeToTray" title={t("settings.closeToTray")} local>
         <Switch checked={prefs.closeToTray} onChange={(checked) => setPrefs({ closeToTray: checked })} aria-label={t("settings.closeToTray")} data-testid="pref-closeToTray" />
       </Row>

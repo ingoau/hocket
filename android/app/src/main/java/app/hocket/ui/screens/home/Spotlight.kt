@@ -2,6 +2,7 @@ package app.hocket.ui.screens.home
 
 import androidx.annotation.StringRes
 import app.hocket.R
+import app.hocket.core.PlaylistNamer
 import app.hocket.core.Queries
 import app.hocket.core.api.Album
 import app.hocket.core.api.AlbumResumePoint
@@ -51,7 +52,8 @@ data class SpotlightSlide(
     val fallbackCover: String? = null,
 ) {
     val key: String get() = kind.name + ":" + (album?.id ?: artist?.id ?: playlist?.id)
-    val title: String get() = album?.name ?: artist?.name ?: playlist?.name ?: ""
+    /** The slide's name: a playlist's as [namer] shows it (playlist folders). */
+    fun title(namer: PlaylistNamer): String = album?.name ?: artist?.name ?: playlist?.let(namer::name) ?: ""
     val coverArt: String? get() = album?.coverArt ?: artist?.coverArt ?: playlist?.coverArt ?: fallbackCover
 }
 

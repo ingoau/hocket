@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Album, DeviceInfo, ShareLink, TrackRef } from "@core/api";
 import { t } from "@shared/strings";
+import { folderLabel, nameInFolder } from "@shared/playlist-folders";
 import { useApp, useSetting } from "../store/app";
 import { SK } from "@shared/settings-keys";
 import { formatShareLinks, shareFormatOf } from "../lib/share";
@@ -54,7 +55,7 @@ export function Dialogs() {
     <div className={`overlay ${dialog.kind === "connect" ? "overlay-popover" : ""} ${closing ? "closing" : ""}`} style={popoverStyle} inert={closing} onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div {...exitProps} className={`dialog ${dialog.kind === "trackInfo" ? "dialog-wide" : ""} ${dialog.kind === "shareLinks" ? "dialog-share" : ""} ${dialog.kind === "report" ? "dialog-report" : ""} ${dialog.kind === "connect" ? "dialog-popover connect-popover" : ""} ${motion}`} role={dialog.kind === "confirm" ? "alertdialog" : "dialog"} aria-modal="true" aria-labelledby="dialog-title" aria-describedby={dialog.kind === "confirm" ? "dialog-message" : undefined} onKeyDown={onKey} data-testid={`dialog-${dialog.kind}`}>
         {dialog.kind === "prompt" ? <Prompt {...dialog} /> : null}
-        {dialog.kind === "newPlaylist" ? <NewPlaylist tracks={dialog.tracks} initial={dialog.initial} /> : null}
+        {dialog.kind === "newPlaylist" ? <NewPlaylist tracks={dialog.tracks} initial={dialog.initial} folder={dialog.folder} /> : null}
         {dialog.kind === "confirm" ? <Confirm {...dialog} /> : null}
         {dialog.kind === "sleepTimer" ? <SleepTimerDialog /> : null}
         {dialog.kind === "connect" ? <ConnectDialog /> : null}
@@ -92,19 +93,21 @@ function Prompt({ title, label, initial, confirmLabel, onConfirm }: { title: str
   );
 }
 
-function NewPlaylist({ tracks, initial }: { tracks: TrackRef[]; initial?: string }) {
+/** New playlist; from inside a playlist folder ([folder]), it goes in that folder. */
+function NewPlaylist({ tracks, initial, folder }: { tracks: TrackRef[]; initial?: string; folder?: string[] }) {
   const close = useApp((s) => s.closeDialog);
   const signedIn = useApp((s) => !!s.account);
   const [value, setValue] = useState(initial ?? "");
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!value.trim() || !signedIn) return;
-    bridge().dispatch({ type: "createPlaylist", data: { name: value.trim(), tracks } });
+    bridge().dispatch({ type: "createPlaylist", data: { name: folder ? nameInFolder(folder, value.trim()) : value.trim(), tracks } });
     close();
   };
   return (
     <form onSubmit={submit}>
       <h2 className="dialog-title" id="dialog-title">{t("dialog.newPlaylist")}</h2>
+      {folder ? <p className="dialog-body" data-testid="new-playlist-folder">{t("dialog.newPlaylistIn", { folder: folderLabel(folder) })}</p> : null}
       <label>
         {t("dialog.playlistName")}
         <input className="input" value={value} onChange={(e) => setValue(e.target.value)} data-testid="prompt-input" />

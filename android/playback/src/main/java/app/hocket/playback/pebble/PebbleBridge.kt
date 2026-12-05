@@ -8,6 +8,7 @@ import app.hocket.core.QueueWindows
 import app.hocket.core.entryAt
 import app.hocket.core.HocketJson
 import app.hocket.core.Queries
+import app.hocket.core.PlaylistNamer
 import app.hocket.core.SettingKeys
 import app.hocket.core.api.AccountInfo
 import app.hocket.core.api.Command
@@ -471,7 +472,7 @@ class PebbleBridge(
             "queues" -> savedQueueId(item)?.let { dispatch(Command.RestoreSavedQueue(CommandRestoreSavedQueueInner(it))) }
             // Each list names its item's source: an album, playlist or artist is played from its own `serverId`.
             "album" -> album(id)?.let { a -> playIn(Commands.albumContext(a.serverId, a.id, a.name), item) }
-            "playlist" -> playlist(id)?.let { p -> playIn(Commands.playlistContext(p.serverId, p.id, p.name), item) }
+            "playlist" -> playlist(id)?.let { p -> playIn(Commands.playlistContext(p.serverId, p.id, namer().name(p)), item) }
             "artist" -> artist(id)?.let { a -> playIn(Commands.artistContext(a.serverId, a.id, a.name), item) }
             "search" -> if (item == "top") playTopResult(id) else playRow(item)
             else -> playRow(item)
@@ -497,7 +498,7 @@ class PebbleBridge(
         r.tracks.firstOrNull()?.let { dispatch(Commands.playTracks(listOf(TrackRef(it.serverId, it.id)), 0, it.title)); return }
         r.albums.firstOrNull()?.let { dispatch(Commands.playContext(Commands.albumContext(it.serverId, it.id, it.name))); return }
         r.artists.firstOrNull()?.let { dispatch(Commands.playContext(Commands.artistContext(it.serverId, it.id, it.name))); return }
-        r.playlists.firstOrNull()?.let { dispatch(Commands.playContext(Commands.playlistContext(it.serverId, it.id, it.name))) }
+        r.playlists.firstOrNull()?.let { dispatch(Commands.playContext(Commands.playlistContext(it.serverId, it.id, namer().name(it)))) }
     }
 
     /** The song a `track:` row names, in the account it came from. */
@@ -604,7 +605,7 @@ class PebbleBridge(
                 if (server == null) return Triple(0, emptyList(), title)
                 when (kind) {
                     "playlists" -> whole((query(Queries.playlists("")) as? QueryResult.Playlists)?.data.orEmpty()
-                        .map { Row("playlist:${it.id}", it.name, "${it.songCount} songs", RowFlag.BROWSABLE) })
+                        .map { Row("playlist:${it.id}", namer().name(it), "${it.songCount} songs", RowFlag.BROWSABLE) })
                     "albums" -> {
                         val page = (query(Queries.albums("", Page(offset.toUInt(), PAGE.toUInt()))) as? QueryResult.Albums)?.data
                         Triple(page?.total?.toInt() ?: 0, page?.items.orEmpty().map { Row("album:${it.id}", it.name, it.artist ?: "", RowFlag.BROWSABLE) }, title)
@@ -624,7 +625,7 @@ class PebbleBridge(
                     "downloads" -> whole((query(app.hocket.core.api.Query.Pins) as? QueryResult.Pins)?.data.orEmpty().map { pin ->
                         when (val t = pin.target) {
                             is PinTarget.Album -> Row("album:${t.data.id}", pin.label, "Album", RowFlag.BROWSABLE)
-                            is PinTarget.Playlist -> Row("playlist:${t.data.id}", pin.label, "Playlist", RowFlag.BROWSABLE)
+                            is PinTarget.Playlist -> Row("playlist:${t.data.id}", namer().label(pin), "Playlist", RowFlag.BROWSABLE)
                             is PinTarget.Track -> Row(trackRowId(TrackRef(defaultSource(), t.data.id)), pin.label, "", RowFlag.TRACK)
                         }
                     })
@@ -653,7 +654,7 @@ class PebbleBridge(
                             r.tracks.forEach { add(trackRow(it)) }
                             r.albums.forEach { add(Row("album:${it.id}", it.name, it.artist ?: "Album", RowFlag.BROWSABLE)) }
                             r.artists.forEach { add(Row("artist:${it.id}", it.name, "Artist", RowFlag.BROWSABLE)) }
-                            r.playlists.forEach { add(Row("playlist:${it.id}", it.name, "Playlist", RowFlag.BROWSABLE)) }
+                            r.playlists.forEach { add(Row("playlist:${it.id}", namer().name(it), "Playlist", RowFlag.BROWSABLE)) }
                         }
                         Triple(rows.size, rows.drop(offset).take(PAGE), "“$id”")
                     }
@@ -866,6 +867,9 @@ class PebbleBridge(
         )
         return mapOf(Key.TYPE to u8(Type.SETTINGS), Key.SETTINGS to PebbleDictionaryItem.Bytes(PebbleProtocol.encodeSettings(s)))
     }
+
+    /** Playlists by their shown names (playlist folders); the watch lists them flat. */
+    private fun namer() = PlaylistNamer(bool(SettingKeys.LIBRARY_PLAYLIST_FOLDERS, false))
 
     private fun bool(key: String, default: Boolean): Boolean = when (settings[key]?.trim()) {
         "true" -> true

@@ -33,6 +33,8 @@ export interface GridItem {
   round?: boolean;
   /** Icon name shown in the tile corner (e.g. "download" for offline items). */
   badge?: string;
+  /** A playlist folder: its icon for artwork; it opens, but isn't selected, played, dragged or given a menu. */
+  folder?: boolean;
 }
 
 export interface AlbumGridProps {
@@ -143,10 +145,13 @@ export function AlbumGrid({ items, total, scope, targetKind, onOpen, onPlay, onN
     onNeedRange((vrows[0]?.index ?? 0) * cols, ((vrows[vrows.length - 1]?.index ?? 0) + 1) * cols - 1);
   }, [vrows, cols, onNeedRange]);
   const ids = useMemo(() => items.map((x) => x?.id ?? ""), [items]);
+  const folderIds = useMemo(() => new Set(items.filter((x) => x?.folder).map((x) => x?.id ?? "")), [items]);
 
-  const publish = useCallback((sel: typeof selection) => setSelection(sel, scope, targetKind), [setSelection, scope, targetKind]);
+  // Folders are never part of the selection (they aren't playlists to act on).
+  const publish = useCallback((sel: typeof selection) => setSelection(folderIds.size && !sel.all ? { ...sel, ids: new Set([...sel.ids].filter((id) => !folderIds.has(id))) } : sel, scope, targetKind), [setSelection, scope, targetKind, folderIds]);
   const click = (e: React.MouseEvent, i: number, it: GridItem) => {
     setFocusIdx(i);
+    if (it.folder) { publish(clearSelection()); return; }
     if (e.shiftKey) publish(selectRange(selection, it.id, ids, e.ctrlKey || e.metaKey));
     else if (e.ctrlKey || e.metaKey) publish(toggle(selection, it.id));
     else publish(selectOnly(it.id));
@@ -202,6 +207,18 @@ export function AlbumGrid({ items, total, scope, targetKind, onOpen, onPlay, onN
                 const it = items[i];
                 if (!it) return <div key={c} className="tile" role="gridcell" aria-busy="true" tabIndex={focusIdx === i ? 0 : -1} data-index={i}><div className="art" /><div className="t1 faint">…</div></div>;
                 const selected = isSelected(selection, it.id);
+                if (it.folder) {
+                  return (
+                    <div key={c} className={`tile folder-tile ${focusIdx === i ? "focused" : ""}`} role="gridcell" aria-label={`${t("playlists.folder")}: ${it.title}${it.subtitle ? `, ${it.subtitle}` : ""}`} aria-colindex={c + 1} tabIndex={focusIdx === i ? 0 : -1} data-index={i}
+                      onFocus={(e) => { if (e.target === e.currentTarget && focusIdx !== i) setFocusIdx(i); }}
+                      onClick={(e) => click(e, i, it)} onDoubleClick={() => onOpen(it)} onContextMenu={(e) => e.preventDefault()}
+                      data-testid="grid-folder" data-id={it.id}>
+                      <div className="art placeholder folder-art" aria-hidden="true"><Icon name="folder" size={48} /></div>
+                      <div className="t1" title={it.title}>{it.title}</div>
+                      {it.subtitle ? <div className="t2" title={it.subtitle}>{it.subtitle}</div> : null}
+                    </div>
+                  );
+                }
                 return (
                   <div
                     // Keyed by column, like the placeholder it replaces, so a tile that loads while focused keeps focus.

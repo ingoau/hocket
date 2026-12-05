@@ -16,6 +16,7 @@ import { bridge } from "../core/bridge";
 import { loadLocal, saveLocal } from "../lib/local-settings";
 import { libraryDragProps } from "../lib/queue-drag";
 import { playlistDropZone } from "../lib/playlist-drop";
+import { usePlaylistNamer } from "../lib/playlist-names";
 import { NARROW, useMediaQuery } from "../lib/media";
 import { LIBRARY_KINDS, LIBRARY_SORTS, collectLibrary, entryKey, parseLibraryView, viewLibrary, type CurrentContext, type LibraryEntry, type LibraryKind, type LibrarySort, type LibraryView } from "../lib/sidebar-library";
 import { openContextMenu, openItemsMenuFromButton } from "./ContextMenu";
@@ -95,7 +96,8 @@ export function useLibraryEntries(): LibraryEntry[] {
   if (started.current.key !== contextKey) started.current = { key: contextKey, at: Date.now() };
   const startedAt = started.current.at;
   const current = useMemo<CurrentContext | undefined>(() => (context ? { kind: context.kind, label: context.label, coverArt: cover, at: startedAt } : undefined), [contextKey, context?.label, cover, startedAt]); // eslint-disable-line react-hooks/exhaustive-deps
-  const entries = useMemo(() => collectLibrary(playlists ?? [], queues, history ?? [], current), [playlists, queues, history, current]);
+  const names = usePlaylistNamer();
+  const entries = useMemo(() => collectLibrary(playlists ?? [], queues, history ?? [], current, names), [playlists, queues, history, current, names]);
   const artistIds = useMemo(() => entries.filter((e) => e.kind === "artist" && !e.coverArt).map((e) => e.id), [entries]);
   const [coverOf, tick] = useArtistCovers(serverId, artistIds);
   return useMemo(
@@ -290,7 +292,8 @@ const LibraryRow = memo(function LibraryRow({ entry: e, index, count, tabStop, o
   const navigate = useApp((s) => s.navigate);
   const key = entryKey(e);
   const kind = t(`library.kind.${e.kind}` as never);
-  const sub = e.owner ? `${kind} · ${e.owner}` : kind;
+  // A playlist in a folder names it first: the list mixes playlists from every folder.
+  const sub = [e.folder, kind, e.owner].filter(Boolean).join(" · ");
   const target = useMemo(() => targetOf(e), [e]);
   return (
     <li data-index={index} aria-setsize={count} aria-posinset={index + 1} style={{ position: "absolute", top: 0, left: 0, right: 0, height, transform: `translateY(${top}px)` }}>

@@ -103,6 +103,8 @@ object SettingKeys {
     const val LIBRARY_SYNC_INTERVAL_MINUTES = "library.syncIntervalMinutes"
     const val LIBRARY_FULL_RECONCILE_DAYS = "library.fullReconcileDays"
     const val SEARCH_INCLUDE_SERVER = "search.includeServer"
+    /** Playlists grouped into folders by the slashes in their names (synced, off by default; [PlaylistFolders]). */
+    const val LIBRARY_PLAYLIST_FOLDERS = "library.playlistFolders"
     /** Swipe actions on song rows: an [ActionIds] id or [SwipeOptions.NONE] (see [SwipeOptions]). */
     const val SWIPE_QUEUE_START_TO_END = "swipe.queue.startToEnd"
     const val SWIPE_QUEUE_END_TO_START = "swipe.queue.endToStart"

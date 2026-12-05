@@ -53,7 +53,7 @@ const SYMBOLS = {
   OpenInNew: "open_in_new", Laptop: "laptop_windows", DesktopWindows: "desktop_windows", Warning: "warning", Equalizer: "equalizer",
   QrCode2: "qr_code_2", QrCodeScanner: "qr_code_scanner",
   AutoAwesome: "auto_awesome", SwipeLeft: "swipe_left",
-  SwipeRight: "swipe_right", Eco: "eco", Block: "block", AddCircle: "add_circle",
+  SwipeRight: "swipe_right", Eco: "eco", Block: "block", AddCircle: "add_circle", Folder: "folder",
 };
 
 /** Which glyphs each group emits. AutoMirrored ones flip in right-to-left layouts. */
@@ -72,6 +72,8 @@ const GROUPS = [
     "OpenInNew", "Laptop", "DesktopWindows", "Warning", "Equalizer",
     // The song stash (#150).
     "Inventory2",
+    // Playlist folders.
+    "Folder",
     // Large screens: the player panel's full-screen toggle and the navigation rail's menu.
     "OpenInFull", "CloseFullscreen", "Menu", "MenuOpen",
     // What this phone plays out of: the connect button and the Connect sheet.

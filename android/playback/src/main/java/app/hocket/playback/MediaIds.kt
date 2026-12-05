@@ -17,6 +17,7 @@ import java.net.URLEncoder
  *   playing the album from there; the index is into `Query.AlbumTracks`, as the UI's)
  * - `artist/<server>/<id>` (its albums; playable: the artist)
  * - `playlist/<server>/<id>`, `playlist/<server>/<id>/<index>` (the index is into `PlaylistTracks`)
+ * - `playlistFolder/<server>/<segment>/…` (a playlist folder, with playlist folders on: its path)
  * - `genre/<server>/<name>` (its albums; playable: the genre)
  * - `track/<server>/<id>` (a lone track: search results)
  * - `offline/<server>/<index>` (a track in the `offline` section, playing what is available offline
@@ -34,6 +35,7 @@ sealed class MediaId {
     data class Artist(val serverId: String, val id: String) : MediaId()
     data class Playlist(val serverId: String, val id: String) : MediaId()
     data class PlaylistTrack(val serverId: String, val playlistId: String, val index: Int) : MediaId()
+    data class PlaylistFolder(val serverId: String, val path: List<String>) : MediaId()
     data class Genre(val serverId: String, val name: String) : MediaId()
     data class Track(val serverId: String, val id: String) : MediaId()
     data class OfflineTrack(val serverId: String, val index: Int) : MediaId()
@@ -50,6 +52,7 @@ sealed class MediaId {
         is Artist -> join("artist", serverId, id)
         is Playlist -> join("playlist", serverId, id)
         is PlaylistTrack -> join("playlist", serverId, playlistId, index.toString())
+        is PlaylistFolder -> join("playlistFolder", serverId, *path.toTypedArray())
         is Genre -> join("genre", serverId, name)
         is Track -> join("track", serverId, id)
         is OfflineTrack -> join("offline", serverId, index.toString())
@@ -85,6 +88,7 @@ sealed class MediaId {
                     4 -> parts[3].toIntOrNull()?.takeIf { it >= 0 }?.let { PlaylistTrack(parts[1], parts[2], it) }
                     else -> null
                 }
+                "playlistFolder" -> if (parts.size >= 3) PlaylistFolder(parts[1], parts.drop(2)) else null
                 "artist" -> if (parts.size == 3) Artist(parts[1], parts[2]) else null
                 "genre" -> if (parts.size == 3) Genre(parts[1], parts[2]) else null
                 "track" -> if (parts.size == 3) Track(parts[1], parts[2]) else null

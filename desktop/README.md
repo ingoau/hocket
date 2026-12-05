@@ -160,7 +160,7 @@ Settings keys are the registry's (`crates/hocket-core/src/settings/registry.rs`)
 `src/shared/settings-keys.ts`: `display.theme`, `display.accent`, `display.dynamicColour`,
 `display.animatedBackground`, `display.lyricsFps`, `display.playerRating`, `display.albumTrackArtists`,
 `battery.{level,autoEngage,autoLevel,lyricsFps}`, `lyrics.external.enabled`, `ratings.loveBridge.{enabled,threshold}`,
-`storage.warnThresholdBytes`, `queue.{mode,savedCap}`, `sync.enabled`, `connect.*`,
+`storage.warnThresholdBytes`, `queue.{mode,savedCap}`, `library.playlistFolders`, `sync.enabled`, `connect.*`,
 `actions.order.*`, `shortcuts`. Close-to-tray is not a registry key; it is a device-local
 preference in main's state file, exposed as `window.hocket.prefs`.
 

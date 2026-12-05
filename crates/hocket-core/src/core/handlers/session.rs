@@ -1815,6 +1815,15 @@ impl Actor {
         }
     }
 
+    /// What the UI calls the playlist `name` ([`crate::playlist_folders`]).
+    pub(crate) fn playlist_display_name(&self, name: &str) -> String {
+        crate::playlist_folders::display_name(
+            name,
+            self.settings
+                .get_bool(crate::settings::keys::LIBRARY_PLAYLIST_FOLDERS),
+        )
+    }
+
     pub(crate) fn context_label(&self, _server_id: &str, kind: &ContextKind) -> String {
         match kind {
             ContextKind::Album { id } => self
@@ -1836,7 +1845,7 @@ impl Actor {
                 .playlist(id)
                 .ok()
                 .flatten()
-                .map(|p| p.name)
+                .map(|p| self.playlist_display_name(&p.name))
                 .unwrap_or_else(|| id.clone()),
             ContextKind::Genre { name } => name.clone(),
             ContextKind::Filter { filter } => filter.name.clone(),

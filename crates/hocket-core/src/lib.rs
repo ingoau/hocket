@@ -30,6 +30,7 @@ pub mod jobs;
 pub mod lyrics;
 pub mod media_session;
 pub mod outbox;
+pub mod playlist_folders;
 pub mod provider;
 pub mod reports;
 pub mod saver;

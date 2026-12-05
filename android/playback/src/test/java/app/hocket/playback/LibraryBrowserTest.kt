@@ -7,7 +7,9 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.core.Commands
 import app.hocket.core.CoreHandle
+import app.hocket.core.Queries
 import app.hocket.core.QuickPlay
+import app.hocket.core.SettingKeys
 import app.hocket.core.api.Command
 import app.hocket.core.api.ContextKind
 import app.hocket.core.api.FilterField
@@ -142,6 +144,33 @@ class LibraryBrowserTest {
         assertTrue(browser.playNow(listOf(MediaId.QueueItem("k1").format()), 0))
         assertEquals("k1", (sent.last() as Command.JumpToQueueItem).data.key)
         assertFalse("a section is not playable", browser.playNow(listOf("albums"), 0))
+    }
+
+    @Test
+    fun playlistFoldersBrowseAsFolders() = runBlocking {
+        val base = fake.library.playlists.first()
+        fake.library.playlists += base.copy(id = "f1", name = "Rock/90s/Grunge")
+        fake.library.playlists += base.copy(id = "f2", name = "Rock/Classics")
+        fake.library.playlists += base.copy(id = "f3", name = "AC\\/DC essentials")
+        // Off: one flat list under the raw names.
+        assertTrue(browser.children("playlists", 0, 100)!!.any { it.mediaMetadata.title.toString() == "Rock/Classics" })
+        fake.dispatch(Commands.setSetting(SettingKeys.LIBRARY_PLAYLIST_FOLDERS, "true"))
+        kotlinx.coroutines.withTimeout(5_000) {
+            while ((fake.query(Queries.setting(SettingKeys.LIBRARY_PLAYLIST_FOLDERS)) as? QueryResult.SettingDetail)?.data?.value != "true") kotlinx.coroutines.delay(10)
+        }
+        val root = browser.children("playlists", 0, 100)!!
+        val rock = root.first()
+        assertEquals("Rock", rock.mediaMetadata.title.toString())
+        assertEquals(MediaId.PlaylistFolder(server, listOf("Rock")).format(), rock.mediaId)
+        assertTrue(rock.mediaMetadata.isBrowsable == true && rock.mediaMetadata.isPlayable == false)
+        assertTrue(root.any { it.mediaMetadata.title.toString() == "AC/DC essentials" })
+        assertTrue(root.none { it.mediaMetadata.title.toString().contains("Classics") })
+        assertEquals(listOf("90s", "Classics"), browser.children(rock.mediaId, 0, 100)!!.map { it.mediaMetadata.title.toString() })
+        assertEquals("Rock", browser.item(rock.mediaId)!!.mediaMetadata.title.toString())
+        assertEquals(listOf("Grunge"), browser.children(MediaId.PlaylistFolder(server, listOf("Rock", "90s")).format(), 0, 100)!!.map { it.mediaMetadata.title.toString() })
+        // Played, the queue says where from under the shown name.
+        assertTrue(browser.playNow(listOf(MediaId.Playlist(server, "f2").format()), 0))
+        assertEquals("Classics", (sent.last() as Command.PlayContext).data.args.context.label)
     }
 
     @Test

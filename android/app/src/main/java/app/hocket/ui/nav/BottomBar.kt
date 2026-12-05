@@ -362,13 +362,14 @@ fun rememberBarPins(pins: List<NavItem.Pinned>): Map<NavItem.Pinned, BarPin> {
     val filters by client.filters.collectAsStateWithLifecycle()
     val serverId = rememberServerId()
     val libraryGen = rememberLibraryGeneration(pins) { change -> touches(change, DETAIL_IGNORED) { false } }
+    val namer = app.hocket.ui.rememberPlaylistNamer()
     var resolved by rememberCachedState(listOf("barPins", serverId)) { emptyMap<NavItem.Pinned, BarPin>() }
-    LaunchedEffect(pins, filters, libraryGen, serverId) {
+    LaunchedEffect(pins, filters, libraryGen, serverId, namer) {
         resolved = pins.mapNotNull { pin ->
             when (pin.kind) {
                 PinKind.Album -> (client.query(Queries.album(pin.target)) as? QueryResult.AlbumDetail)?.data?.let { BarPin(it.name, it.coverArt) }
                 PinKind.Artist -> (client.query(Queries.artist(pin.target)) as? QueryResult.ArtistDetail)?.data?.let { BarPin(it.name, it.coverArt) }
-                PinKind.Playlist -> (client.query(Queries.playlist(pin.target)) as? QueryResult.PlaylistDetail)?.data?.let { BarPin(it.name, it.coverArt) }
+                PinKind.Playlist -> (client.query(Queries.playlist(pin.target)) as? QueryResult.PlaylistDetail)?.data?.let { BarPin(namer.name(it), it.coverArt) }
                 PinKind.Filter -> filters.firstOrNull { it.id == pin.target }?.let { BarPin(it.name, null) }
                 PinKind.Genre -> BarPin(pin.target, null)
                 PinKind.Track -> null

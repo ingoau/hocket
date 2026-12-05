@@ -375,6 +375,8 @@ struct Inner {
     network: RwLock<Option<api::NetworkState>>,
     /// `storage.prefetchOnMobileData`.
     prefetch_on_mobile_data: RwLock<bool>,
+    /// `library.playlistFolders`: a playlist's download job is titled by its last name segment.
+    playlist_folders: RwLock<bool>,
     cache_use: parking_lot::Mutex<CacheUse>,
     traffic: Traffic,
     /// The traffic totals last persisted.
@@ -488,6 +490,7 @@ impl Downloads {
             provider_gain: RwLock::new(HashMap::new()),
             network: RwLock::new(None),
             prefetch_on_mobile_data: RwLock::new(false),
+            playlist_folders: RwLock::new(false),
             cache_use: parking_lot::Mutex::new(CacheUse::default()),
             traffic: Traffic::default(),
             traffic_saved: parking_lot::Mutex::new(None),
@@ -865,6 +868,10 @@ impl Downloads {
         *self.inner.prefetch_on_mobile_data.write() = on;
     }
 
+    pub fn set_playlist_folders(&self, on: bool) {
+        *self.inner.playlist_folders.write() = on;
+    }
+
     /// On a metered network without `storage.prefetchOnMobileData`, or
     /// offline (offline mode switched on under an open stream): fetch only a
     /// little ahead of what plays (the rest may never be heard).
@@ -1169,7 +1176,12 @@ impl Downloads {
                 .set_track_offline(server_id, m, OfflineState::Downloading)?;
         }
         let missing: Vec<String> = missing.into_iter().map(|(m, _)| m).collect();
-        let (label, _) = self.describe(server_id, target)?;
+        let (mut label, _) = self.describe(server_id, target)?;
+        // The pin keeps the raw name (the UI names it); the job's title is shown as is.
+        if matches!(target, PinTarget::Playlist { .. }) {
+            label =
+                crate::playlist_folders::display_name(&label, *self.inner.playlist_folders.read());
+        }
         let payload = serde_json::to_string(&DownloadJobPayload {
             server_id: server_id.into(),
             target: target.clone(),
@@ -4124,6 +4136,33 @@ mod tests {
         f.dl.unpin("srv", &song).unwrap();
         assert!(f.dl.pins("srv").unwrap().is_empty());
         assert_eq!(f.dl.downloads_bytes().unwrap(), 0.0);
+    }
+
+    #[test]
+    fn a_playlist_download_job_is_titled_by_its_folder_display_name() {
+        let f = fixture();
+        f.db.upsert_playlists(
+            &[api::Playlist {
+                id: "pl".into(),
+                server_id: "srv".into(),
+                name: r"Rock/AC\/DC".into(),
+                ..Default::default()
+            }],
+            2,
+        )
+        .unwrap();
+        let pl = PinTarget::Playlist { id: "pl".into() };
+        let spec = f.dl.pin("srv", &pl, false).unwrap().unwrap();
+        assert_eq!(spec.label, r"Download Rock/AC\/DC");
+        assert_eq!(f.dl.pins("srv").unwrap()[0].label, r"Rock/AC\/DC");
+        f.dl.set_playlist_folders(true);
+        let spec = f.dl.plan("srv", &pl, false).unwrap().unwrap();
+        assert_eq!(spec.label, "Download AC/DC");
+        assert_eq!(
+            f.dl.pins("srv").unwrap()[0].label,
+            r"Rock/AC\/DC",
+            "the pin keeps the raw name"
+        );
     }
 
     #[tokio::test]

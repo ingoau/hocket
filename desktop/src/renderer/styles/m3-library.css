@@ -433,3 +433,5 @@
 .top-song-sub { font-size: var(--fs-md); color: var(--fg-muted); }
 .top-song .heart:not(.on) { opacity: 0; }
 .top-song:hover .heart, .top-song:focus-within .heart { opacity: 1; }
+/* A playlist folder's tile: its icon on a tonal square where a playlist has its cover. */
+.tile .art.folder-art { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 14%, var(--bg-sunken)); }
