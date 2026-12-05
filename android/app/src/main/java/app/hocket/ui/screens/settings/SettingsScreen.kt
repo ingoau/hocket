@@ -115,9 +115,10 @@ fun SettingsScreen(nav: NavHostController) {
                 nav, selected = shown.takeIf { twoPane }, onOpen = ::open,
                 onJump = { h ->
                     SettingsJump.request(h.tag)
+                    if (twoPane) picked = h.category.id
                     when {
                         h.route != null -> nav.navigate(h.route)
-                        twoPane -> { jumps++; picked = h.category.id }
+                        twoPane -> jumps++
                         else -> nav.navigate(h.category.route)
                     }
                 },

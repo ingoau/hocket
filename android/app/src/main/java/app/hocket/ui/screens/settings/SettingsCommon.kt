@@ -24,6 +24,7 @@ import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -176,10 +177,13 @@ fun SwitchRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, subt
     }
 }
 
+/** One item queued inside a [SettingsGroupScope], with an optional Compose [key] for conditional siblings. */
+internal class SettingsGroupItem(val key: Any?, val content: @Composable () -> Unit)
+
 /** Collects the items of one [SettingsGroup], so conditional items get the right segment corners automatically. */
 class SettingsGroupScope {
-    internal val items = mutableListOf<@Composable () -> Unit>()
-    fun item(content: @Composable () -> Unit) { items += content }
+    internal val items = mutableListOf<SettingsGroupItem>()
+    fun item(key: Any? = null, content: @Composable () -> Unit) { items += SettingsGroupItem(key, content) }
 }
 
 /**
@@ -197,7 +201,7 @@ fun SettingsGroup(
     content: SettingsGroupScope.() -> Unit,
 ) {
     val scope = SettingsGroupScope().apply(content)
-    if (scope.items.isEmpty() && title == null) return
+    if (scope.items.isEmpty()) return
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
         if (title != null) {
             GroupLabel(
@@ -214,8 +218,10 @@ fun SettingsGroup(
                 modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 6.dp),
             )
         }
-        scope.items.forEachIndexed { index, itemContent ->
-            Segment(index, scope.items.size) { itemContent() }
+        scope.items.forEachIndexed { index, item ->
+            key(item.key ?: index) {
+                Segment(index, scope.items.size) { item.content() }
+            }
         }
     }
 }

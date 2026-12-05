@@ -53,7 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.hocket.R
 import app.hocket.core.api.SettingScope
-import app.hocket.ui.theme.LocalDarkTheme
+import app.hocket.ui.components.segmentInsetColor
 
 /**
  * One choice of an [OptionCards] row: its value, its name, and what it looks like ([preview], drawn
@@ -79,8 +79,7 @@ fun PreviewIcon(icon: ImageVector, selected: Boolean) {
  */
 @Composable
 fun <T> OptionCards(options: List<VisualOption<T>>, isSelected: (T) -> Boolean, onSelect: (T) -> Unit, modifier: Modifier = Modifier, tag: String? = null, previewHeight: Dp = 64.dp) {
-    // Contrasts against `segmentColor()` in both themes (high -> highest in dark; lowest -> default in light).
-    val cardColor = if (LocalDarkTheme.current) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer
+    val cardColor = segmentInsetColor()
     Row(
         modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 0.dp, bottom = 12.dp).height(IntrinsicSize.Min).selectableGroup()
             .let { if (tag != null) it.testTag(tag) else it },
@@ -178,7 +177,7 @@ fun NavRow(title: String, summary: String? = null, scope: SettingScope? = null, 
  */
 @Composable
 fun StepperRow(title: String, value: String, onLess: () -> Unit, onMore: () -> Unit, lessLabel: String, moreLabel: String, scope: SettingScope? = null, tag: String? = null, onReset: (() -> Unit)? = null, resetLabel: String? = null) {
-    val pillColor = if (LocalDarkTheme.current) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer
+    val pillColor = segmentInsetColor()
     SettingRow(title, scope = scope, tag = tag) {
         Row(Modifier.clip(CircleShape).background(pillColor), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onLess, modifier = Modifier.testTag("${tag ?: "stepper"}.less").semantics { contentDescription = lessLabel }) { Icon(app.hocket.ui.icons.HocketIcons.Filled.Remove, null) }

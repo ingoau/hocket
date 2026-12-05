@@ -242,7 +242,7 @@ fun DeveloperDiagnosticsScreen(
             modifier = Modifier.padding(horizontal = 4.dp),
         )
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(app.hocket.ui.components.SegmentOuter),
             color = if (on) MaterialTheme.colorScheme.secondaryContainer else app.hocket.ui.components.segmentColor(),
             modifier = Modifier.fillMaxWidth().testTag("developer.modeCard"),
         ) {
@@ -341,7 +341,7 @@ private fun RoomCard(on: Boolean, collecting: Boolean, status: RoomDiagnosticsSt
             String.format(Locale.getDefault(), "%.1f", status.elapsedMs / 1000),
         )
     }
-    Surface(shape = RoundedCornerShape(20.dp), color = app.hocket.ui.components.segmentColor(), modifier = Modifier.fillMaxWidth().testTag("developer.room")) {
+    Surface(shape = RoundedCornerShape(app.hocket.ui.components.SegmentOuter), color = app.hocket.ui.components.segmentColor(), modifier = Modifier.fillMaxWidth().testTag("developer.room")) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.developer_others), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.semantics(mergeDescendants = true) { if (!running) liveRegion = LiveRegionMode.Polite }.testTag("developer.roomStatus")) {
@@ -450,7 +450,7 @@ private fun StateChip(label: String, tone: ChipTone, progress: Float?) {
 /** A titled card of monospace text that scrolls sideways rather than wrapping log lines. */
 @Composable
 private fun Block(title: String, text: String, tag: String, note: String? = null) {
-    Surface(shape = RoundedCornerShape(20.dp), color = app.hocket.ui.components.segmentColor(), modifier = Modifier.fillMaxWidth()) {
+    Surface(shape = RoundedCornerShape(app.hocket.ui.components.SegmentOuter), color = app.hocket.ui.components.segmentColor(), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
             note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }

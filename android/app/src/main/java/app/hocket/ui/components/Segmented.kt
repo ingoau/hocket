@@ -50,6 +50,10 @@ val SegmentInner = 4.dp
 @Composable
 fun segmentColor(): Color = if (LocalDarkTheme.current) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLowest
 
+/** A control sitting inside a [Segment] (option cards, steppers): lifted in dark, softly tinted in light. */
+@Composable
+fun segmentInsetColor(): Color = if (LocalDarkTheme.current) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer
+
 /** [ListItemDefaults.segmentedColors] on [segmentColor]. */
 @Composable
 fun segmentedListColors(container: Color = segmentColor()): ListItemColors = ListItemDefaults.segmentedColors(containerColor = container)

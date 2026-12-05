@@ -98,7 +98,7 @@ fun ColumnScope.CoordinatorSettings() {
 
     // The search's "coordinator" entry lands here.
     SettingsGroup(stringResource(R.string.coordinator_section), tag = "connect.coordinator") {
-        item {
+        item("url") {
             val changed = url.trim() != saved.orEmpty()
             OutlinedTextField(
                 value = url, onValueChange = { url = it },
@@ -111,9 +111,9 @@ fun ColumnScope.CoordinatorSettings() {
             )
         }
         if (saved != null) {
-            item { CoordinatorStatus(connection) }
+            item("status") { CoordinatorStatus(connection) }
         }
-        item {
+        item("joinKey") {
             Column {
                 SettingRow(
                     stringResource(if (hasKey) R.string.coordinator_join_key_set else R.string.coordinator_join_key_none),
