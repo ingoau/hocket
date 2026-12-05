@@ -46,6 +46,7 @@ fn defaults_match_the_design() {
     assert_eq!(s.get_i64(keys::QUEUE_SAVED_CAP), 10);
     assert!(s.get_bool(keys::QUEUE_SECTION));
     assert_eq!(s.get_string(keys::CONNECT_COORDINATOR_URL), None);
+    assert!(s.get_bool(keys::CONNECT_HEADPHONE_HANDOFF));
     let ap: AutoplaySettings = s.get_typed(keys::AUTOPLAY_SETTINGS).unwrap();
     assert_eq!(ap, crate::autoplay::default_settings());
     let audio: crate::api::AudioSettings = s.get_typed(keys::AUDIO_SETTINGS).unwrap();

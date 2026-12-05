@@ -1288,7 +1288,6 @@ async fn headphones_connecting_pull_playback_from_the_playing_device() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn headphones_pull_a_play_that_paused_moments_ago() {
     let (a, b) = pair().await;
-    headphone_handoff(&b, true).await;
     play_for_headphones(&a, &b).await;
     // The headphones leaving a paused it (becoming noisy).
     a.run(Command::Pause).await;
@@ -1305,7 +1304,6 @@ async fn headphones_pull_a_play_that_paused_moments_ago() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn headphones_leave_a_long_paused_play_alone() {
     let (a, b) = pair().await;
-    headphone_handoff(&b, true).await;
     play_for_headphones(&a, &b).await;
     a.run(Command::Pause).await;
     TestCore::run_all_for(&[&a, &b], 30_000.0).await;
@@ -1323,7 +1321,6 @@ async fn headphones_leave_a_long_paused_play_alone() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_connect_reported_twice_pulls_once() {
     let (a, b) = pair().await;
-    headphone_handoff(&b, true).await;
     play_for_headphones(&a, &b).await;
     headphones_connect(&b).await;
     headphones_connect(&b).await;

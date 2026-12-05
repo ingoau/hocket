@@ -75,7 +75,7 @@ pub const TEXTS: &[SettingText] = &[
     t(
         "connect.headphone_handoff",
         "Headphone handoff",
-        "When headphones connect to this device while another device is playing, move the music here.",
+        "When headphones connect to this device while another device is playing, or paused in the last few seconds, move the music here.",
     ),
     t("developer.mode", "Developer mode", "Keep detailed logs, and open developer diagnostics when you shake the phone or press Ctrl+Shift+D."),
     t("sync.enabled", "Sync settings between devices", "Send account-level settings through the coordinator and accept them from other devices."),
