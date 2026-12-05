@@ -3,7 +3,9 @@ package app.hocket.ui.screens.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -21,9 +24,11 @@ import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
@@ -47,6 +52,8 @@ import androidx.navigation.NavHostController
 import app.hocket.R
 import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.nav.BottomContentInset
+import app.hocket.ui.components.GroupLabel
+import app.hocket.ui.components.Segment
 import app.hocket.ui.components.contentMaxWidth
 import app.hocket.core.Commands
 import app.hocket.core.api.SettingScope
@@ -123,7 +130,7 @@ private const val SYNC_MARK = "syncMark"
 /** The line at the foot of a page with synced settings: the mark and what it means. */
 @Composable
 private fun SyncedLegend() {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 20.dp).testTag("settings.syncedLegend"), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).testTag("settings.syncedLegend"), verticalAlignment = Alignment.CenterVertically) {
         Icon(HocketIcons.Filled.Sync, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Text(stringResource(R.string.settings_synced_legend), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -139,7 +146,8 @@ fun settingTag(id: String) = "setting.$id"
  */
 @Composable
 fun SettingRow(title: String, subtitle: String? = null, scope: SettingScope? = null, onClick: (() -> Unit)? = null, tag: String? = null, destructive: Boolean = false, trailing: (@Composable () -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).settingAnchor(tag).let { if (tag != null) it.testTag(settingTag(tag)) else it }.let { if (onClick != null) it.clickable(onClick = onClick) else it }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    val minHeight = if (onClick != null || trailing != null) 56.dp else 48.dp
+    Row(Modifier.fillMaxWidth().heightIn(min = minHeight).settingAnchor(tag).let { if (tag != null) it.testTag(settingTag(tag)) else it }.let { if (onClick != null) it.clickable(onClick = onClick) else it }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             SettingTitle(title, scope, color = if (destructive) MaterialTheme.colorScheme.error else Color.Unspecified)
             subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -155,7 +163,7 @@ fun SettingRow(title: String, subtitle: String? = null, scope: SettingScope? = n
 @Composable
 fun SwitchRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, subtitle: String? = null, scope: SettingScope? = null, tag: String? = null) {
     Row(
-        Modifier.fillMaxWidth().settingAnchor(tag).let { if (tag != null) it.testTag(settingTag(tag)) else it }
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).settingAnchor(tag).let { if (tag != null) it.testTag(settingTag(tag)) else it }
             .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -169,19 +177,62 @@ fun SwitchRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, subt
     }
 }
 
-/** A heading over a run of rows; with a [tag] it is the target settings search jumps to for the run (a field or an editor, not a row). */
+/** One item queued inside a [SettingsGroupScope], with an optional Compose [key] for conditional siblings. */
+internal class SettingsGroupItem(val key: Any?, val content: @Composable () -> Unit)
+
+/** Collects the items of one [SettingsGroup], so conditional items get the right segment corners automatically. */
+class SettingsGroupScope {
+    internal val items = mutableListOf<SettingsGroupItem>()
+    fun item(key: Any? = null, content: @Composable () -> Unit) { items += SettingsGroupItem(key, content) }
+}
+
+/**
+ * A segmented group of settings matching [SettingsScreen]'s category cards: an optional [GroupLabel]
+ * heading (with [tag] for settings search), optional [subtitle], then each item in its own M3
+ * Expressive [Segment] (20dp outer corners, 4dp inner corners, [ListItemDefaults.SegmentedGap]
+ * apart, lifted on `segmentColor()`).
+ */
 @Composable
-fun SettingsSection(title: String, tag: String? = null) {
-    Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.fillMaxWidth().settingAnchor(tag).let { if (tag != null) it.testTag(settingTag(tag)) else it }.padding(start = 16.dp, top = 20.dp, bottom = 4.dp).semantics { heading() })
+fun SettingsGroup(
+    title: String? = null,
+    tag: String? = null,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
+    content: SettingsGroupScope.() -> Unit,
+) {
+    val scope = SettingsGroupScope().apply(content)
+    if (scope.items.isEmpty()) return
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+        if (title != null) {
+            GroupLabel(
+                title,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.settingAnchor(tag, rounded = true).let { if (tag != null) it.testTag(settingTag(tag)) else it },
+            )
+        }
+        if (subtitle != null) {
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 6.dp),
+            )
+        }
+        scope.items.forEachIndexed { index, item ->
+            key(item.key ?: index) {
+                Segment(index, scope.items.size) { item.content() }
+            }
+        }
+    }
 }
 
 /** True for a category's screen in the pane beside the settings list: there is nothing to go back to. */
 val LocalSettingsPane = androidx.compose.runtime.staticCompositionLocalOf { false }
 
-/** A settings sub-screen: large flexible top app bar that collapses as the page scrolls, back arrow, scrolling rows. */
+/** A settings sub-screen: large flexible top app bar that collapses as the page scrolls, back arrow, scrolling groups. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun SubScreen(nav: NavHostController, title: String, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+fun SubScreen(nav: NavHostController, title: String, content: @Composable ColumnScope.() -> Unit) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     // The row a settings search picked, if it opened this screen: scrolled to, focused and highlighted.
     val jump = remember { SettingsJump.take()?.let(::JumpTarget) }
@@ -200,9 +251,12 @@ fun SubScreen(nav: NavHostController, title: String, content: @Composable androi
         // Top only: the shell already keeps content clear of the navigation bar.
         val synced = remember { mutableStateOf(false) }
         androidx.compose.runtime.CompositionLocalProvider(LocalJumpTarget provides jump, LocalSyncedMark provides synced) {
-            // The scroll spans the screen; the rows stop at ContentMaxWidth, centred.
-            Column(Modifier.padding(top = padding.calculateTopPadding()).verticalScroll(scrollState).padding(bottom = BottomContentInset)) {
-                Column(Modifier.contentMaxWidth()) {
+            // The scroll spans the screen; the groups stop at ContentMaxWidth, centred, matching SettingsList.
+            Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).verticalScroll(scrollState).padding(bottom = BottomContentInset)) {
+                Column(
+                    Modifier.contentMaxWidth().padding(horizontal = 16.dp).onGloballyPositioned { jump?.containerCoords = it },
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
                     content()
                     if (synced.value) SyncedLegend()
                 }

@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -96,48 +97,57 @@ fun ColumnScope.CoordinatorSettings() {
     }
 
     // The search's "coordinator" entry lands here.
-    SettingsSection(stringResource(R.string.coordinator_section), tag = "connect.coordinator")
-    val changed = url.trim() != saved.orEmpty()
-    OutlinedTextField(
-        value = url, onValueChange = { url = it },
-        label = { Text(stringResource(R.string.coordinator_url)) }, placeholder = { Text(stringResource(R.string.coordinator_url_hint)) }, singleLine = true,
-        supportingText = if (changed && hasKey) ({ Text(stringResource(R.string.coordinator_url_forgets_key)) }) else null,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { save() }),
-        trailingIcon = { TextButton(onClick = ::save, enabled = changed, modifier = Modifier.testTag("coordinator.save")) { Text(stringResource(R.string.coordinator_url_save)) } },
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("coordinator.url"),
-    )
-    if (saved != null) CoordinatorStatus(connection)
-    SettingRow(
-        stringResource(if (hasKey) R.string.coordinator_join_key_set else R.string.coordinator_join_key_none),
-        stringResource(if (hasKey) R.string.coordinator_join_key_set_body else R.string.coordinator_join_key_none_body),
-        tag = "coordinator.joinKey",
-        trailing = if (hasKey && saved != null) ({
-            TextButton(onClick = { client.dispatch(Command.SetCoordinatorJoin(CommandSetCoordinatorJoinInner(saved, null))) }, modifier = Modifier.testTag("coordinator.forgetKey")) {
-                Text(stringResource(R.string.coordinator_join_key_forget))
-            }
-        }) else null,
-    )
-    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (app.hocket.SetupScanner.available) {
-            Button(onClick = {
-                app.hocket.SetupScanner.scan(context,
-                    onResult = { text -> JoinLink.parse(text)?.let(::use) ?: run { problem = R.string.coordinator_join_invalid } },
-                    onError = { problem = R.string.coordinator_scan_failed })
-            }, shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("coordinator.scan")) {
-                Icon(HocketIcons.Filled.QrCodeScanner, null, Modifier.size(ButtonDefaults.IconSize))
-                Text(stringResource(R.string.coordinator_join_scan), Modifier.padding(start = ButtonDefaults.IconSpacing))
+    SettingsGroup(stringResource(R.string.coordinator_section), tag = "connect.coordinator") {
+        item("url") {
+            val changed = url.trim() != saved.orEmpty()
+            OutlinedTextField(
+                value = url, onValueChange = { url = it },
+                label = { Text(stringResource(R.string.coordinator_url)) }, placeholder = { Text(stringResource(R.string.coordinator_url_hint)) }, singleLine = true,
+                supportingText = if (changed && hasKey) ({ Text(stringResource(R.string.coordinator_url_forgets_key)) }) else null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { save() }),
+                trailingIcon = { TextButton(onClick = ::save, enabled = changed, modifier = Modifier.testTag("coordinator.save")) { Text(stringResource(R.string.coordinator_url_save)) } },
+                modifier = Modifier.fillMaxWidth().padding(16.dp).testTag("coordinator.url"),
+            )
+        }
+        if (saved != null) {
+            item("status") { CoordinatorStatus(connection) }
+        }
+        item("joinKey") {
+            Column {
+                SettingRow(
+                    stringResource(if (hasKey) R.string.coordinator_join_key_set else R.string.coordinator_join_key_none),
+                    stringResource(if (hasKey) R.string.coordinator_join_key_set_body else R.string.coordinator_join_key_none_body),
+                    tag = "coordinator.joinKey",
+                    trailing = if (hasKey && saved != null) ({
+                        TextButton(onClick = { client.dispatch(Command.SetCoordinatorJoin(CommandSetCoordinatorJoinInner(saved, null))) }, modifier = Modifier.testTag("coordinator.forgetKey")) {
+                            Text(stringResource(R.string.coordinator_join_key_forget))
+                        }
+                    }) else null,
+                )
+                FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (app.hocket.SetupScanner.available) {
+                        Button(onClick = {
+                            app.hocket.SetupScanner.scan(context,
+                                onResult = { text -> JoinLink.parse(text)?.let(::use) ?: run { problem = R.string.coordinator_join_invalid } },
+                                onError = { problem = R.string.coordinator_scan_failed })
+                        }, shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("coordinator.scan")) {
+                            Icon(HocketIcons.Filled.QrCodeScanner, null, Modifier.size(ButtonDefaults.IconSize))
+                            Text(stringResource(R.string.coordinator_join_scan), Modifier.padding(start = ButtonDefaults.IconSpacing))
+                        }
+                    }
+                    OutlinedButton(onClick = { problem = 0; pasting = !pasting }, shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("coordinator.paste")) {
+                        Text(stringResource(R.string.coordinator_join_paste))
+                    }
+                }
+                if (problem != 0) {
+                    Text(stringResource(problem), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp).testTag("coordinator.joinError"))
+                }
+                if (pasting) PasteJoinLinkField(onUse = { pasting = false; use(it) })
             }
         }
-        OutlinedButton(onClick = { problem = 0; pasting = !pasting }, shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("coordinator.paste")) {
-            Text(stringResource(R.string.coordinator_join_paste))
-        }
     }
-    if (problem != 0) {
-        Text(stringResource(problem), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp).testTag("coordinator.joinError"))
-    }
-    if (pasting) PasteJoinLinkField(onUse = { pasting = false; use(it) })
 }
 
 /**
@@ -160,7 +170,7 @@ private fun PasteJoinLinkField(onUse: (JoinLink) -> Unit) {
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { submit() }),
         trailingIcon = { TextButton(onClick = ::submit, enabled = text.isNotBlank(), modifier = Modifier.testTag("coordinator.pasteUse")) { Text(stringResource(R.string.coordinator_join_use)) } },
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp).testTag("coordinator.pasteField"),
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp).testTag("coordinator.pasteField"),
     )
 }
 

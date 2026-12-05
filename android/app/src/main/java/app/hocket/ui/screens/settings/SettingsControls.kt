@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.hocket.R
 import app.hocket.core.api.SettingScope
+import app.hocket.ui.components.segmentInsetColor
 
 /**
  * One choice of an [OptionCards] row: its value, its name, and what it looks like ([preview], drawn
@@ -78,8 +79,9 @@ fun PreviewIcon(icon: ImageVector, selected: Boolean) {
  */
 @Composable
 fun <T> OptionCards(options: List<VisualOption<T>>, isSelected: (T) -> Boolean, onSelect: (T) -> Unit, modifier: Modifier = Modifier, tag: String? = null, previewHeight: Dp = 64.dp) {
+    val cardColor = segmentInsetColor()
     Row(
-        modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp).height(IntrinsicSize.Min).selectableGroup()
+        modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 0.dp, bottom = 12.dp).height(IntrinsicSize.Min).selectableGroup()
             .let { if (tag != null) it.testTag(tag) else it },
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -87,16 +89,16 @@ fun <T> OptionCards(options: List<VisualOption<T>>, isSelected: (T) -> Boolean, 
             val selected = isSelected(option.value)
             val scheme = MaterialTheme.colorScheme
             val outline by animateColorAsState(if (selected) scheme.primary else Color.Transparent, label = "optionOutline")
-            val shape = RoundedCornerShape(20.dp)
+            val shape = RoundedCornerShape(16.dp)
             Column(
-                Modifier.weight(1f).fillMaxHeight().clip(shape).background(scheme.surfaceContainerHigh).border(2.dp, outline, shape)
+                Modifier.weight(1f).fillMaxHeight().clip(shape).background(cardColor).border(2.dp, outline, shape)
                     .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelect(option.value) })
                     .let { if (tag != null) it.testTag("$tag.${option.value}") else it }
                     .padding(6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
-                    Modifier.fillMaxWidth().height(previewHeight).clip(RoundedCornerShape(14.dp)).background(scheme.surfaceContainerLowest).clearAndSetSemantics { },
+                    Modifier.fillMaxWidth().height(previewHeight).clip(RoundedCornerShape(12.dp)).background(scheme.surfaceContainerLowest).clearAndSetSemantics { },
                     contentAlignment = Alignment.Center,
                 ) { option.preview(selected) }
                 Spacer(Modifier.height(6.dp))
@@ -175,8 +177,9 @@ fun NavRow(title: String, summary: String? = null, scope: SettingScope? = null, 
  */
 @Composable
 fun StepperRow(title: String, value: String, onLess: () -> Unit, onMore: () -> Unit, lessLabel: String, moreLabel: String, scope: SettingScope? = null, tag: String? = null, onReset: (() -> Unit)? = null, resetLabel: String? = null) {
+    val pillColor = segmentInsetColor()
     SettingRow(title, scope = scope, tag = tag) {
-        Row(Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.clip(CircleShape).background(pillColor), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onLess, modifier = Modifier.testTag("${tag ?: "stepper"}.less").semantics { contentDescription = lessLabel }) { Icon(app.hocket.ui.icons.HocketIcons.Filled.Remove, null) }
             // The value itself resets (when [onReset] is given): back to the default in one tap.
             Text(value, style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center,

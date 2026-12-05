@@ -31,9 +31,11 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -47,15 +49,16 @@ import androidx.compose.ui.unit.dp
 import app.hocket.R
 import app.hocket.ui.components.segmentedListColors
 import app.hocket.ui.icons.HocketIcons
+import app.hocket.ui.nav.Route
 import kotlinx.coroutines.delay
 
 /**
  * One setting a person might search for: its row's stable [tag] (see [settingTag]), the category
- * whose screen it is on, and the strings it is found by — the row's own [label] and [body] (so the
- * index reads the way the page does) and [keywords], the words people search with that the labels
- * don't use ("dark mode", "bass").
+ * whose screen it is on (or whose submenu [route] holds it), and the strings it is found by — the
+ * row's own [label] and [body] (so the index reads the way the page does) and [keywords], the words
+ * people search with that the labels don't use ("dark mode", "bass").
  */
-data class SettingEntry(val tag: String, val category: SettingsCategory, val label: Int, val body: Int? = null, val keywords: Int? = null)
+data class SettingEntry(val tag: String, val category: SettingsCategory, val label: Int, val body: Int? = null, val keywords: Int? = null, val route: Route? = null)
 
 /** Every searchable setting, in the order the categories list them. */
 val SETTINGS_INDEX: List<SettingEntry> = listOf(
@@ -116,15 +119,16 @@ val SETTINGS_INDEX: List<SettingEntry> = listOf(
     SettingEntry("coordinator.joinKey", SettingsCategory.Connect, R.string.coordinator_join_link, keywords = R.string.settings_search_kw_join_link),
     SettingEntry("connect.lan", SettingsCategory.Connect, R.string.settings_lan_discovery, keywords = R.string.settings_search_kw_connect),
     SettingEntry("connect.headphone_handoff", SettingsCategory.Connect, R.string.settings_headphone_handoff, R.string.settings_headphone_handoff_body, R.string.settings_search_kw_headphone_handoff),
-    SettingEntry("pebble.watchapp", SettingsCategory.Pebble, R.string.pebble_watchapp, keywords = R.string.settings_search_kw_pebble),
-    SettingEntry("pebble.touchNavigation", SettingsCategory.Pebble, R.string.pebble_touch_navigation, keywords = R.string.settings_search_kw_pebble),
-    SettingEntry("pebble.buttonsOnly", SettingsCategory.Pebble, R.string.pebble_buttons_only, keywords = R.string.settings_search_kw_pebble),
-    SettingEntry("pebble.menuTimeoutSeconds", SettingsCategory.Pebble, R.string.pebble_menu_timeout, keywords = R.string.settings_search_kw_pebble),
-    SettingEntry("pebble.showVolumeControls", SettingsCategory.Pebble, R.string.pebble_volume_controls, keywords = R.string.settings_search_kw_pebble),
-    SettingEntry("pebble.showProgressBar", SettingsCategory.Pebble, R.string.pebble_progress_bar, keywords = R.string.settings_search_kw_pebble),
-    SettingEntry("pebble.showAlbumArt", SettingsCategory.Pebble, R.string.pebble_album_art, keywords = R.string.settings_search_kw_pebble),
-    SettingEntry("pebble.autoOpen", SettingsCategory.Pebble, R.string.pebble_auto_open, keywords = R.string.settings_search_kw_pebble),
-    SettingEntry("pebble.closeWhenPausedMinutes", SettingsCategory.Pebble, R.string.pebble_close_when_paused, keywords = R.string.settings_search_kw_pebble),
+    SettingEntry("connect.pebble", SettingsCategory.Connect, R.string.settings_category_pebble, keywords = R.string.settings_search_kw_pebble),
+    SettingEntry("pebble.watchapp", SettingsCategory.Connect, R.string.pebble_watchapp, keywords = R.string.settings_search_kw_pebble, route = Route.SettingsPebble),
+    SettingEntry("pebble.touchNavigation", SettingsCategory.Connect, R.string.pebble_touch_navigation, keywords = R.string.settings_search_kw_pebble, route = Route.SettingsPebble),
+    SettingEntry("pebble.buttonsOnly", SettingsCategory.Connect, R.string.pebble_buttons_only, keywords = R.string.settings_search_kw_pebble, route = Route.SettingsPebble),
+    SettingEntry("pebble.menuTimeoutSeconds", SettingsCategory.Connect, R.string.pebble_menu_timeout, keywords = R.string.settings_search_kw_pebble, route = Route.SettingsPebble),
+    SettingEntry("pebble.showVolumeControls", SettingsCategory.Connect, R.string.pebble_volume_controls, keywords = R.string.settings_search_kw_pebble, route = Route.SettingsPebble),
+    SettingEntry("pebble.showProgressBar", SettingsCategory.Connect, R.string.pebble_progress_bar, keywords = R.string.settings_search_kw_pebble, route = Route.SettingsPebble),
+    SettingEntry("pebble.showAlbumArt", SettingsCategory.Connect, R.string.pebble_album_art, keywords = R.string.settings_search_kw_pebble, route = Route.SettingsPebble),
+    SettingEntry("pebble.autoOpen", SettingsCategory.Connect, R.string.pebble_auto_open, keywords = R.string.settings_search_kw_pebble, route = Route.SettingsPebble),
+    SettingEntry("pebble.closeWhenPausedMinutes", SettingsCategory.Connect, R.string.pebble_close_when_paused, keywords = R.string.settings_search_kw_pebble, route = Route.SettingsPebble),
     SettingEntry("customise.bottomBar", SettingsCategory.Customise, R.string.settings_bottom_bar, keywords = R.string.settings_search_kw_customise),
     SettingEntry("customise.itemMenuSection", SettingsCategory.Customise, R.string.settings_item_menus, keywords = R.string.settings_search_kw_item_menu),
     SettingEntry("customise.mediaSessionSection", SettingsCategory.Customise, R.string.settings_media_buttons, keywords = R.string.settings_search_kw_media),
@@ -138,21 +142,20 @@ val SETTINGS_INDEX: List<SettingEntry> = listOf(
     SettingEntry("developer.open", SettingsCategory.Advanced, R.string.settings_developer_diagnostics, R.string.settings_developer_diagnostics_body, R.string.settings_search_kw_diagnostics),
 )
 
-/** Keywords for a whole category, so "watch" finds Pebble and "logs" finds Backup & diagnostics. */
+/** Keywords for a whole category, so "logs" finds Backup & diagnostics. */
 private val CATEGORY_KEYWORDS: Map<SettingsCategory, Int> = mapOf(
     SettingsCategory.Account to R.string.settings_search_kw_server,
     SettingsCategory.Streaming to R.string.settings_search_kw_transcoding,
     SettingsCategory.Downloads to R.string.settings_search_kw_storage,
     SettingsCategory.Connect to R.string.settings_search_kw_connect,
-    SettingsCategory.Pebble to R.string.settings_search_kw_pebble,
     SettingsCategory.Customise to R.string.settings_search_kw_customise,
     SettingsCategory.Backup to R.string.settings_search_kw_backup,
     SettingsCategory.Advanced to R.string.settings_search_kw_diagnostics,
     SettingsCategory.About to R.string.settings_search_kw_about,
 )
 
-/** A search result: a whole category ([tag] null) or one setting on its screen. */
-data class SettingsHit(val category: SettingsCategory, val label: String, val tag: String? = null)
+/** A search result: a whole category ([tag] null) or one setting on its screen (or submenu [route]). */
+data class SettingsHit(val category: SettingsCategory, val label: String, val tag: String? = null, val route: Route? = null)
 
 /** Lower case without accents, so "equaliser" and "Égaliseur" compare plainly. */
 private fun fold(s: String): String = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
@@ -181,7 +184,7 @@ fun searchSettings(query: String, str: (Int) -> String, categoryTitle: (Settings
     }
     SETTINGS_INDEX.forEachIndexed { i, e ->
         val haystack = listOfNotNull(e.body?.let(str), e.keywords?.let(str), categoryTitle(e.category)).joinToString(" ")
-        consider(SettingsHit(e.category, str(e.label), e.tag), haystack, e.category.ordinal * 100 + 1 + i)
+        consider(SettingsHit(e.category, str(e.label), e.tag, e.route), haystack, e.category.ordinal * 100 + 1 + i)
     }
     return out.sortedWith(compareBy({ it.score }, { it.order })).map { it.hit }
 }
@@ -199,7 +202,8 @@ object SettingsJump {
 /** The picked row on a settings screen: where it sits once laid out, and whether it is still highlighted. */
 @Stable
 class JumpTarget(val tag: String) {
-    var y by mutableStateOf<Float?>(null)
+    var containerCoords by mutableStateOf<LayoutCoordinates?>(null)
+    var anchorCoords by mutableStateOf<LayoutCoordinates?>(null)
     var highlighted by mutableStateOf(true)
     val focus = FocusRequester()
 }
@@ -209,14 +213,16 @@ val LocalJumpTarget = compositionLocalOf<JumpTarget?> { null }
 /**
  * Marks the row whose stable id is [tag] as a jump target: when it is the one a search picked, it
  * reports where it is (for the screen to scroll to), takes focus, and is tinted for a moment.
+ * Inside a segmented container [rounded] is false so the container's own shape clips the tint;
+ * on standalone headings [rounded] gives the tint rounded corners.
  */
 @Composable
-fun Modifier.settingAnchor(tag: String?): Modifier {
+fun Modifier.settingAnchor(tag: String?, rounded: Boolean = false): Modifier {
     val target = LocalJumpTarget.current
     if (tag == null || target == null || target.tag != tag) return this
     val tint by animateColorAsState(if (target.highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent, tween(600), label = "settingHighlight")
-    return this.onGloballyPositioned { if (target.y == null) target.y = it.positionInParent().y }
-        .background(tint, MaterialTheme.shapes.large)
+    return this.onGloballyPositioned { if (target.anchorCoords == null) target.anchorCoords = it }
+        .background(tint, if (rounded) MaterialTheme.shapes.large else RectangleShape)
         .focusRequester(target.focus)
 }
 
@@ -225,9 +231,11 @@ fun Modifier.settingAnchor(tag: String?): Modifier {
 internal fun JumpEffect(target: JumpTarget?, scroll: ScrollState) {
     target ?: return
     val margin = with(LocalDensity.current) { 96.dp.toPx() }
-    val y = target.y
-    LaunchedEffect(y) {
-        if (y == null) return@LaunchedEffect
+    val container = target.containerCoords
+    val anchor = target.anchorCoords
+    LaunchedEffect(container, anchor) {
+        if (container == null || anchor == null || !container.isAttached || !anchor.isAttached) return@LaunchedEffect
+        val y = container.localPositionOf(anchor, Offset.Zero).y
         scroll.animateScrollTo((y - margin).toInt().coerceAtLeast(0))
         runCatching { target.focus.requestFocus() }
         delay(HIGHLIGHT_MS)
@@ -269,12 +277,19 @@ internal fun SettingsSearchResults(hits: List<SettingsHit>, query: String, onPic
     Column(Modifier.testTag("settings.search.results"), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
         Text(count, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 8.dp, bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite })
         val section = stringResource(R.string.settings_search_section)
+        val dot = stringResource(R.string.dot_separator)
+        val pebble = stringResource(R.string.settings_category_pebble)
         hits.forEachIndexed { i, h ->
+            val sub = when {
+                h.tag == null -> section
+                h.route == Route.SettingsPebble -> h.category.title() + dot + pebble
+                else -> h.category.title()
+            }
             SegmentedListItem(
                 onClick = { onPick(h) },
                 shapes = ListItemDefaults.segmentedShapes(i, hits.size),
                 colors = segmentedListColors(),
-                supportingContent = { Text(if (h.tag == null) section else h.category.title()) },
+                supportingContent = { Text(sub) },
                 modifier = Modifier.testTag(if (h.tag == null) "settings.hit.category.${h.category.id}" else "settings.hit.${h.tag}"),
             ) { Text(h.label) }
         }

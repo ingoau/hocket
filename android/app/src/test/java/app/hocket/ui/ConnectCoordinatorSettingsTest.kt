@@ -189,4 +189,19 @@ class ConnectCoordinatorSettingsTest {
         assertEquals(context.getString(R.string.settings_category_connect), title)
         compose.onNodeWithTag("setting.connect.coordinator").assertIsDisplayed()
     }
+
+    @Test
+    fun savingACoordinatorAddressKeepsPasteJoinLinkInput() {
+        openConnect()
+        click("coordinator.paste")
+        await("coordinator.pasteField")
+        compose.onNodeWithTag("coordinator.pasteField").performScrollTo().performTextInput("hocket://coordinator?partial")
+        compose.onNodeWithTag("coordinator.url").performScrollTo().performTextInput("wss://coordinator.example/ws")
+        click("coordinator.save")
+        await("coordinator.status")
+        assertEquals(
+            "hocket://coordinator?partial",
+            compose.onNodeWithTag("coordinator.pasteField").fetchSemanticsNode().config[SemanticsProperties.EditableText].text,
+        )
+    }
 }

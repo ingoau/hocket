@@ -43,7 +43,7 @@ class SettingsSearchTest {
         SettingsCategory.Streaming to R.string.settings_category_streaming, SettingsCategory.Downloads to R.string.settings_category_downloads,
         SettingsCategory.Lyrics to R.string.settings_section_lyrics, SettingsCategory.Library to R.string.settings_category_library,
         SettingsCategory.Battery to R.string.settings_section_battery, SettingsCategory.Connect to R.string.settings_category_connect,
-        SettingsCategory.Pebble to R.string.settings_category_pebble, SettingsCategory.Customise to R.string.settings_section_customise,
+        SettingsCategory.Customise to R.string.settings_section_customise,
         SettingsCategory.Backup to R.string.settings_category_backup, SettingsCategory.Advanced to R.string.settings_category_advanced,
         SettingsCategory.About to R.string.settings_section_about,
     )
@@ -56,7 +56,8 @@ class SettingsSearchTest {
         assertTrue(search("GAPLESS").contains("audio.gapless"))
         assertEquals("display.theme", search("dark mode").first())
         assertTrue(search("bass").contains("audio.eq"))
-        assertTrue(search("watch").contains("category:pebble"))
+        assertTrue(search("watch").contains("connect.pebble"))
+        assertTrue(search("watchapp").contains("pebble.watchapp"))
         assertEquals(listOf("connect.headphone_handoff"), search("headphone handoff"))
         assertTrue(search("earbuds").contains("connect.headphone_handoff"))
         assertEquals(SettingsCategory.Connect, SETTINGS_INDEX.first { it.tag == "connect.headphone_handoff" }.category)
@@ -89,6 +90,23 @@ class SettingsSearchTest {
     }
 
     @Test
+    fun pickingAPebbleSearchHitOpensPebbleWatchSubmenuOnThatSetting() {
+        val core = TestCore(startPlaying = false)
+        compose.setThemedContent(core) { AppRoot(core.client) }
+        core.start()
+        compose.openSettingsFromAccount()
+        compose.onNodeWithTag("settings.search").performTextInput("watchapp")
+        compose.waitForIdle()
+        compose.onNodeWithTag("settings.hit.pebble.watchapp").assertIsDisplayed().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("setting.pebble.watchapp").fetchSemanticsNodes().isNotEmpty() }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        val title = compose.onNodeWithTag("settings.title").fetchSemanticsNode().config[SemanticsProperties.Text].joinToString("") { it.text }
+        assertEquals(context.getString(R.string.settings_category_pebble), title)
+        compose.onNodeWithTag("setting.pebble.watchapp").assertIsDisplayed()
+    }
+
+    @Test
     fun aQueryWithNoMatchesSaysSoAndClearingBringsBackTheCategories() {
         val core = TestCore(startPlaying = false)
         compose.setThemedContent(core) { AppRoot(core.client) }
@@ -111,7 +129,7 @@ class SettingsSearchTest {
         // Shown only where the device has them, or in the app's own preferences (absent in tests).
         val conditional = setOf("widget.add", "home.shortcuts", "audio.systemEq", "audio.output")
         val missing = ArrayList<String>()
-        for ((category, entries) in SETTINGS_INDEX.filter { it.tag !in conditional }.groupBy { it.category }) {
+        for ((category, entries) in SETTINGS_INDEX.filter { it.tag !in conditional && it.route == null }.groupBy { it.category }) {
             compose.onNodeWithTag("settings.search").performTextReplacement("")
             compose.onNodeWithTag("settings.category.${category.id}").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
             compose.waitUntil(5_000) { compose.onAllNodesWithTag("settings.screen").fetchSemanticsNodes().isNotEmpty() }
@@ -119,6 +137,17 @@ class SettingsSearchTest {
             for (e in entries) if (compose.onAllNodesWithTag("setting.${e.tag}", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) missing += e.tag
             compose.onNodeWithTag("settings.back").performClick()
             compose.waitUntil(5_000) { compose.onAllNodesWithTag("settings.categories").fetchSemanticsNodes().isNotEmpty() }
+        }
+        // Submenu entries (Pebble watch under Connect & devices).
+        val pebbleEntries = SETTINGS_INDEX.filter { it.route == app.hocket.ui.nav.Route.SettingsPebble }
+        if (pebbleEntries.isNotEmpty()) {
+            compose.onNodeWithTag("settings.search").performTextReplacement("")
+            compose.onNodeWithTag("settings.category.connect").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag("setting.connect.pebble").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("setting.connect.pebble").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag("setting.pebble.watchapp").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitForIdle()
+            for (e in pebbleEntries) if (compose.onAllNodesWithTag("setting.${e.tag}", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) missing += e.tag
         }
         assertEquals("indexed settings without their row", emptyList<String>(), missing)
     }
