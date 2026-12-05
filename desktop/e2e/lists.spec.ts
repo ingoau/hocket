@@ -174,6 +174,28 @@ test.describe("library lists", () => {
     await expect.poll(async () => (await gridTitles(page, "artists-grid", 5)).join()).toBe((await query("random", true)).map((a) => a.name).join());
   });
 
+  test("a track list's covers show whole, not clipped by their column (R-20261205-6zfe)", async ({ hocket }) => {
+    const { page } = hocket;
+    await completeSetup(page);
+    const covers = async () => {
+      const art = page.locator(".tr .td > .art");
+      await expect(art.first()).toBeVisible();
+      return art.evaluateAll((els) => els.slice(0, 5).map((img) => {
+        const cell = img.parentElement!;
+        const c = cell.getBoundingClientRect();
+        const pad = getComputedStyle(cell);
+        const a = img.getBoundingClientRect();
+        return { width: a.width, fits: a.left >= c.left && a.right <= c.right - parseFloat(pad.paddingRight) + 0.5 && cell.scrollWidth <= cell.clientWidth };
+      }));
+    };
+    await openPlace(page, "playlists");
+    await page.getByTestId("playlists-grid").getByTestId("grid-tile").first().dblclick();
+    await expect(page.getByTestId("view-playlist")).toBeVisible();
+    for (const c of await covers()) expect(c).toEqual({ width: 32, fits: true });
+    await openPlace(page, "songs");
+    for (const c of await covers()) expect(c).toEqual({ width: 32, fits: true });
+  });
+
   test("playlists start with Pinned (in pin order) and Recent (the latest changed, not pinned)", async ({ hocket }) => {
     const { page } = hocket;
     await completeSetup(page);
