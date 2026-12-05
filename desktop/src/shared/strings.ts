@@ -500,6 +500,7 @@ const STRINGS = {
   "playlists.readOnly": "Smart playlists are managed by their rules; edit the .nsp file to change them.",
   "playlists.owner": "by {owner}",
   "playlists.folder": "Folder",
+  "dialog.newPlaylistIn": "In {folder}",
   "playlists.folderCount.one": "1 playlist",
   "playlists.folderCount.other": "{count} playlists",
   "songs.title": "Songs",

@@ -22,6 +22,8 @@ export interface ActionContext {
   /** Row indices for PlaylistRemove. */
   indices?: number[];
   savedQueueId?: string;
+  /** New playlist from inside a playlist folder (its path): the playlist goes in it. */
+  folder?: string[];
   /** The button that ran it, for surfaces that open beside it (the playlist picker). */
   anchor?: HTMLElement;
 }
@@ -166,7 +168,7 @@ export async function executeAction(rawId: string, target: ActionTarget = { type
     case "ui.newPlaylist": {
       const tracks = await resolveTrackRefs(target);
       if (!app.account) return;
-      app.openDialog({ kind: "newPlaylist", tracks });
+      app.openDialog({ kind: "newPlaylist", tracks, folder: ctx.folder?.length ? ctx.folder : undefined });
       return;
     }
     case "removeFromPlaylist": {

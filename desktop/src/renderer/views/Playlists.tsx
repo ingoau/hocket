@@ -52,7 +52,7 @@ export function Playlists({ folder = [] }: { folder?: string[] }) {
         <span className="muted count-chip">{here.count}</span>
         <div className="actions">
           {top ? null : sorter}
-          <button type="button" className="btn tonal new-playlist" onClick={() => void executeAction("ui.newPlaylist")}><Icon name="plus" size={18} /> {t("playlists.new")}</button>
+          <button type="button" className="btn tonal new-playlist" onClick={() => void executeAction("ui.newPlaylist", undefined, { folder: here.path })}><Icon name="plus" size={18} /> {t("playlists.new")}</button>
         </div>
       </div>
       <AlbumGrid items={items} total={items.length} scope="playlists" targetKind="playlists" onOpen={open} onPlay={(it) => play(it.id, it.title)} emptyMessage={t("playlists.empty")} loading={data === undefined && !error} testId="playlists-grid" label={top ? t("playlists.title") : here.name}

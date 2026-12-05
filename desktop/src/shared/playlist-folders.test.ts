@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeFolder, displayName, encodeFolder, findFolder, folderLabel, folderOf, folderTree, segments } from "./playlist-folders";
+import { decodeFolder, displayName, encodeFolder, findFolder, folderLabel, folderOf, folderTree, nameInFolder, segments } from "./playlist-folders";
 
 // The core's vectors (crates/hocket-core/src/playlist_folders.rs), unchanged.
 describe("segments", () => {
@@ -23,6 +23,12 @@ describe("segments", () => {
     expect(segments("")).toEqual([""]);
     expect(segments("  ")).toEqual(["  "]);
   });
+
+  it("trims what Rust's char::is_whitespace calls space, and only that", () => {
+    expect(segments("Rock\u0085/\u3000x")).toEqual(["Rock", "x"]);
+    expect(segments("\u001Cx\uFEFF")).toEqual(["\u001Cx\uFEFF"]);
+    expect(segments("\u00a0a\u2028/\u202fb\u205f")).toEqual(["a", "b"]);
+  });
 });
 
 describe("displayName", () => {
@@ -42,6 +48,14 @@ describe("folderOf / folderLabel", () => {
     expect(folderOf("Rock/90s/Grunge", false)).toEqual([]);
     expect(folderLabel(["Rock", "90s"])).toBe("Rock › 90s");
     expect(folderLabel([])).toBe("");
+  });
+});
+
+describe("nameInFolder", () => {
+  it("escapes the folders' own slashes, so the name parses back into them", () => {
+    expect(nameInFolder([], "Mix")).toBe("Mix");
+    expect(nameInFolder(["Rock", "AC/DC"], "Live")).toBe("Rock/AC\\/DC/Live");
+    expect(segments(nameInFolder(["Rock", "AC/DC"], "Live"))).toEqual(["Rock", "AC/DC", "Live"]);
   });
 });
 

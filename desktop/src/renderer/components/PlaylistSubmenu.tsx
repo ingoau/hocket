@@ -68,6 +68,25 @@ interface Level {
 /** How long the pointer rests on a row before its folder opens (or the open one closes): passing over rows on the way to a submenu changes nothing. */
 const HOVER_MS = 250;
 
+/**
+ * The folders to open, outermost first, to reach playlist [id] in [tree], each on the row of the next
+ * (the last on the playlist's own); undefined when it's at the top level or not there.
+ */
+function folderStack(tree: PlaylistFolder<Playlist>, id: string): Level[] | undefined {
+  const walk = (f: PlaylistFolder<Playlist>): Level[] | undefined => {
+    const at = f.playlists.findIndex((p) => p.id === id);
+    if (at >= 0) return [{ path: f.path, active: f.folders.length + at }];
+    for (const [k, sub] of f.folders.entries()) {
+      const deeper = walk(sub);
+      if (deeper) return [{ path: f.path, active: k }, ...deeper];
+    }
+    return undefined;
+  };
+  // The top level is the submenu's own list, not a level to open.
+  const found = walk(tree)?.slice(1);
+  return found?.length ? found : undefined;
+}
+
 /** A row's element id: level 0 is the submenu's own list, level n the nth folder open. */
 const rowId = (level: number, i: number) => (level === 0 ? `pp-row-${i}` : `pp-row-${level}-${i}`);
 
@@ -87,7 +106,7 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
   /** The folders open, outermost first. */
   const [open, setOpen] = useState<Level[]>([]);
   /** The playlist whose Remove both / Remove one is open, and which of the two is active. */
-  const [asking, setAsking] = useState<{ id: string; active: number } | null>(null);
+  const [asking, setAsking] = useState<{ id: string; active: number; level: number } | null>(null);
   const [pos, setPos] = useState<{ x: number; y: number; side?: FlyoutSide } | undefined>(undefined);
   const own = useRef<HTMLDivElement>(null);
   const ref = exitProps?.ref ?? own;
@@ -131,6 +150,15 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
     seeded.current = true;
     const i = initialPlaylistId ? rows.findIndex((r) => r.kind === "playlist" && r.playlist.id === initialPlaylistId) : -1;
     if (i >= 0) setActive(i);
+    // In a folder (a page only: a submenu beside a menu isn't placed yet): that folder open, on its row.
+    else if (initialPlaylistId && page && tree) {
+      const stack = folderStack(tree, initialPlaylistId);
+      const top = stack ? rows.findIndex((r) => r.kind === "folder" && samePath(r.folder.path, stack[0]?.path ?? [])) : -1;
+      if (stack && top >= 0) {
+        setActive(top);
+        setOpen(stack);
+      }
+    }
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps -- once, when the list is in
 
   // Beside the menu, level with the row; on the other side when there's no room. Placed once, when it
@@ -195,7 +223,7 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
         return;
       case "ask":
         setActiveAt(level, i);
-        setAsking((a) => (a?.id === p.id ? null : { id: p.id, active: 0 }));
+        setAsking((a) => (a?.id === p.id && a.level === level ? null : { id: p.id, active: 0, level }));
     }
   };
   const createNew = () => {
@@ -239,7 +267,7 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
   /** The pointer on row [i] of [level]: it's the active row, and after a rest its folder opens, or the folders open below close. */
   const hover = (level: number, i: number, r: Row) => {
     if (activeAt(level) !== i) setActiveAt(level, i);
-    if (asking && (r.kind !== "playlist" || asking.id !== r.playlist.id)) setAsking(null);
+    if (asking && (r.kind !== "playlist" || asking.id !== r.playlist.id || asking.level !== level)) setAsking(null);
     if (page) return;
     clearTimeout(hoverTimer.current);
     const opens = r.kind === "folder";
@@ -247,17 +275,16 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
     hoverTimer.current = setTimeout(() => (r.kind === "folder" ? openFolder(level, i, r.folder, false) : closeTo(level)), HOVER_MS);
   };
 
-  let askLevel = -1;
-  let askRow = -1;
-  for (let l = depth; asking && l >= 0 && askRow < 0; l--) {
-    askRow = rowsAt(l).findIndex((r) => r.kind === "playlist" && r.playlist.id === asking.id);
-    askLevel = l;
-  }
+  // The row it was asked from: a playlist can be on two levels (Pinned or Recent, and its folder).
+  const askLevel = asking && asking.level <= depth ? asking.level : -1;
+  const askRow = askLevel >= 0 ? rowsAt(askLevel).findIndex((r) => r.kind === "playlist" && r.playlist.id === asking?.id) : -1;
   const askFor = askRow >= 0 ? (rowsAt(askLevel)[askRow] as PlaylistRow) : undefined;
   const askChoices = askFor ? [() => remove(askFor.playlist, askFor.state.indices, false), () => remove(askFor.playlist, askFor.state.lastCopies, true)] : [];
 
   const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
     e.stopPropagation();
+    // A key wins over where the pointer was resting: a folder about to open (or close) stays as it is.
+    clearTimeout(hoverTimer.current);
     if (!ready && e.key !== "Escape" && e.key !== "ArrowLeft") return;
     if (asking && askFor) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -348,13 +375,13 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
     const name = names.name(p.name);
     const folder = r.showFolder ? names.folder(p.name) : "";
     return (
-      <div key={p.id} role="none" className={`cm-prow ${on ? "active" : ""} ${asking?.id === p.id ? "asking" : ""}`} onMouseMove={(e) => { if (e.movementX || e.movementY) hover(level, i, r); }}>
+      <div key={p.id} role="none" className={`cm-prow ${on ? "active" : ""} ${asking?.id === p.id && asking.level === level ? "asking" : ""}`} onMouseMove={(e) => { if (e.movementX || e.movementY) hover(level, i, r); }}>
         <div
           id={id}
           role="menuitemcheckbox"
           aria-checked={s.checked}
           aria-haspopup={s.copies > 1 ? "menu" : undefined}
-          aria-expanded={s.copies > 1 ? asking?.id === p.id : undefined}
+          aria-expanded={s.copies > 1 ? asking?.id === p.id && asking.level === level : undefined}
           aria-label={[name, folder, s.copies > 1 ? t("picker.copiesLabel", { n: s.copies }) : ""].filter(Boolean).join(", ")}
           title={folder ? `${name} · ${folder}` : name}
           className="cm-prow-main"
@@ -411,7 +438,7 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
         data-context-layer=""
         data-side={pos?.side}
         data-testid="playlist-submenu"
-        onMouseUp={(e) => { if (e.button === MOUSE_BACK) { e.preventDefault(); if (drilled) closeTo(depth - 1); else onBack(); } }}
+        onMouseUp={(e) => { if (e.button === MOUSE_BACK) { e.preventDefault(); if (depth) closeTo(depth - 1); else onBack(); } }}
         // Clicks on rows keep the focus in the field.
         onMouseDown={(e) => { if (e.target !== input.current) e.preventDefault(); }}
       >
@@ -459,7 +486,6 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
             <div className="cm-empty truncate" role="status">{t("picker.none", { query: typed })}</div>
           </>
         ) : null}
-        {askFor ? <AskMenu playlist={askFor.playlist} name={names.name(askFor.playlist.name)} copies={askFor.state.copies} active={asking?.active ?? 0} rowId={rowId(askLevel, askRow)} onPick={(k) => askChoices[k]?.()} /> : null}
         {page ? field : null}
       </div>
       {page ? null : open.map((l, k) => {
@@ -472,6 +498,8 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
           </FolderFlyout>
         );
       })}
+      {/* After the folders' submenus, so it draws over the one its row is in. */}
+      {askFor ? <AskMenu key={`${askLevel}:${askFor.playlist.id}`} name={names.name(askFor.playlist.name)} copies={askFor.state.copies} active={asking?.active ?? 0} rowId={rowId(askLevel, askRow)} closing={closing} onPick={(k) => askChoices[k]?.()} /> : null}
     </>
   );
 }
@@ -511,7 +539,7 @@ function FolderFlyout({ name, anchorId, closing, onBack, onScroll, children }: {
 }
 
 /** Remove both (or all N) / Remove one, under the row it is for (above it near the window's bottom). */
-function AskMenu({ name, copies, active, rowId, onPick }: { playlist: Playlist; name: string; copies: number; active: number; rowId: string; onPick: (k: number) => void }) {
+function AskMenu({ name, copies, active, rowId, closing, onPick }: { name: string; copies: number; active: number; rowId: string; closing: boolean; onPick: (k: number) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState<{ left: number; top: number } | undefined>(undefined);
   useLayoutEffect(() => {
@@ -525,7 +553,9 @@ function AskMenu({ name, copies, active, rowId, onPick }: { playlist: Playlist; 
   }, [rowId]);
   const labels = [copies === 2 ? t("picker.removeBoth") : t("picker.removeAll", { n: copies }), t("picker.removeOne")];
   return (
-    <div ref={ref} className="menu cm cm-ask fade-in" role="menu" aria-label={t("picker.removeFrom", { playlist: name })} style={{ left: at?.left ?? 0, top: at?.top ?? 0, visibility: at ? undefined : "hidden" }} data-testid="playlist-ask">
+    <div ref={ref} className="menu cm cm-ask fade-in" role="menu" aria-label={t("picker.removeFrom", { playlist: name })} style={{ left: at?.left ?? 0, top: at?.top ?? 0, visibility: at ? undefined : "hidden" }} inert={closing || undefined}
+      // Part of the submenu: clicks on it keep the menu open and the focus in the field.
+      data-context-layer="" onMouseDown={(e) => e.preventDefault()} data-testid="playlist-ask">
       {labels.map((l, k) => (
         <div key={l} id={`pp-ask-${k}`} role="menuitem" className={`mi ${k === 0 ? "destructive" : ""} ${active === k ? "active" : ""}`} onClick={() => onPick(k)} data-testid={k === 0 ? "playlist-remove-all" : "playlist-remove-one"}>
           <span className="grow truncate">{l}</span>

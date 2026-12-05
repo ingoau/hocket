@@ -6,6 +6,14 @@
 // The core's (crates/hocket-core/src/playlist_folders.rs) and Android's (PlaylistFolders.kt) copies
 // follow these rules exactly; keep the three in step.
 
+/**
+ * Rust's `char::is_whitespace` (Unicode White_Space), which the core trims segments with. Not JS's
+ * `trim`: that also strips U+FEFF and keeps U+0085.
+ */
+const SPACE = "\\t-\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+const EDGE_SPACE = new RegExp(`^[${SPACE}]+|[${SPACE}]+$`, "g");
+const trim = (s: string) => s.replace(EDGE_SPACE, "");
+
 /** The path of `name`: its folders, outermost first, then the playlist's own name. Never empty. */
 export function segments(name: string): string[] {
   const out: string[] = [];
@@ -23,7 +31,7 @@ export function segments(name: string): string[] {
     }
   }
   out.push(cur);
-  const kept = out.map((s) => s.trim()).filter((s) => s !== "");
+  const kept = out.map(trim).filter((s) => s !== "");
   return kept.length ? kept : [name];
 }
 
@@ -43,6 +51,11 @@ export const FOLDER_SEPARATOR = " › ";
 /** A folder path as text (`Rock › 90s`); "" for none. */
 export function folderLabel(path: readonly string[]): string {
   return path.join(FOLDER_SEPARATOR);
+}
+
+/** The name that puts a playlist called [name] in the folder [path] (each folder's own slashes escaped). */
+export function nameInFolder(path: readonly string[], name: string): string {
+  return [...path.map((s) => s.replaceAll("/", "\\/")), name].join("/");
 }
 
 /** A folder path as a route param, round-tripping names with slashes in them; "" for the top level. */

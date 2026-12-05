@@ -18,6 +18,8 @@ async function createPlaylists(page: Page, names: string[]): Promise<void> {
     const r = (await window.hocket.query({ type: "tracks", data: { server_id: s.data.id, filter: undefined, sort: "title", descending: false, page: { offset: 0, limit: 40 } } })) as unknown as { data: { items: { id: string; source: string }[] } };
     for (const [i, name] of names.entries()) {
       await window.hocket.dispatch({ type: "createPlaylist", data: { name, tracks: r.data.items.slice(i * 3, i * 3 + 4 + i).map((x) => ({ source: x.source, id: x.id })) } });
+      // Apart in time, so Recent (the latest changed) is the last ones made, never Grunge.
+      await new Promise((r) => setTimeout(r, 20));
     }
   }, names);
 }
@@ -73,6 +75,17 @@ test("playlist folders: the list, the detail, the sidebar and Add to playlist", 
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(page.getByTestId("playlists-title")).toHaveText("Playlists");
 
+  // New playlist from inside a folder makes it there.
+  await folder(page, "Rock").dblclick();
+  await page.getByRole("button", { name: "New playlist" }).click();
+  await expect(page.getByTestId("new-playlist-folder")).toHaveText("In Rock");
+  await page.getByTestId("prompt-input").fill("Fresh");
+  await page.getByTestId("prompt-input").press("Enter");
+  await expect(tile(page, "Fresh")).toBeVisible();
+  await expect(page.getByTestId("playlists-title")).toHaveText("Rock");
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(folder(page, "Rock")).toContainText("4 playlists");
+
   // A playlist in a folder: its own name in the header and the sidebar, its folders beside it there.
   await folder(page, "Rock").dblclick();
   await folder(page, "90s").dblclick();
@@ -81,6 +94,25 @@ test("playlist folders: the list, the detail, the sidebar and Add to playlist", 
   const side = page.getByTestId("sidebar-library-item").filter({ hasText: "Grunge" });
   await expect(side).toContainText("Rock › 90s");
   await expect(page.getByTestId("sidebar-library-item").filter({ hasText: "Rock/90s" })).toHaveCount(0);
+
+  // The palette's Add to playlist page starts in the open playlist's folder, on its row; Escape climbs out.
+  await page.keyboard.press("Control+k");
+  await page.getByTestId("palette-input").fill("s");
+  await expect(page.getByTestId("palette").getByTestId("palette-group-track").getByTestId("palette-item").first()).toBeVisible();
+  await page.keyboard.press("Control+k");
+  const actions = page.getByTestId("palette-actions");
+  await page.getByTestId("palette-actions-filter").fill("pl");
+  await actions.getByTestId("palette-action").filter({ hasText: "Add to playlist" }).click();
+  const pageSub = actions.getByTestId("playlist-submenu");
+  await expect(pageSub.locator(".pa-title")).toHaveText("90s");
+  const grunge = pageSub.getByTestId("playlist-row").filter({ hasText: "Grunge" });
+  await expect(pageSub.getByTestId("playlist-search")).toHaveAttribute("aria-activedescendant", (await grunge.getAttribute("id")) ?? "-");
+  await page.keyboard.press("Escape");
+  await expect(pageSub.locator(".pa-title")).toHaveText("Rock");
+  await page.keyboard.press("Escape");
+  await expect(pageSub.locator(".pa-title")).toHaveText("Add to playlist");
+  for (let k = 0; k < 3; k++) await page.keyboard.press("Escape");
+  await expect(page.getByTestId("palette")).toHaveCount(0);
 
   // Add to playlist: Rock opens beside its row; 90s inside it; a playlist there takes the song.
   await openPlace(page, "songs");
@@ -93,13 +125,24 @@ test("playlist folders: the list, the detail, the sidebar and Add to playlist", 
   await sub.getByTestId("playlist-folder-row").filter({ hasText: "Rock" }).click();
   const rock = page.getByTestId("playlist-folder-menu");
   await expect(rock).toBeVisible();
-  await expect(rock.getByTestId("playlist-row")).toHaveText(["Classics"]);
+  await expect(rock.getByTestId("playlist-row")).toHaveText(["Classics", "Fresh"]);
   await rock.getByTestId("playlist-folder-row").filter({ hasText: "90s" }).hover();
   await expect(rock.nth(1).getByTestId("playlist-row")).toHaveText(["Britpop", "Grunge"]);
   await expect(rock.nth(1).getByTestId("playlist-row").filter({ hasText: "Britpop" })).toHaveAttribute("aria-checked", "false");
   await rock.nth(1).getByTestId("playlist-row").filter({ hasText: "Britpop" }).click();
   await expect(page.getByTestId("toast").filter({ hasText: "Added to Britpop" })).toBeVisible();
-  await expect(rock.nth(1).getByTestId("playlist-row").filter({ hasText: "Britpop" })).toHaveAttribute("aria-checked", "true");
+  const britpop = rock.nth(1).getByTestId("playlist-row").filter({ hasText: "Britpop" });
+  await expect(britpop).toHaveAttribute("aria-checked", "true");
+  // Held twice there, unticking asks Remove both / Remove one: drawn over the folder's submenu (a click reaches it).
+  await rock.nth(1).locator(".cm-prow").filter({ hasText: "Britpop" }).getByTestId("playlist-add-copy").click();
+  await expect(page.getByTestId("toast").filter({ hasText: "Added again to Britpop" })).toBeVisible();
+  await expect(britpop).toContainText("×2");
+  await britpop.click();
+  await expect(page.getByTestId("playlist-ask")).toBeVisible();
+  await page.getByTestId("playlist-remove-one").click();
+  await expect(page.getByTestId("toast").filter({ hasText: "Removed one from Britpop" })).toBeVisible();
+  await expect(britpop).not.toContainText("×2");
+  await expect(britpop).toHaveAttribute("aria-checked", "true");
   // ← from the field closes the innermost folder; Escape the next.
   await expect(page.getByTestId("playlist-search")).toBeFocused();
   await page.keyboard.press("ArrowLeft");
