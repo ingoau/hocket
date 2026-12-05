@@ -204,7 +204,7 @@ class FakeCore(
         def(SettingKeys.ACTIONS_ORDER_MEDIA_SESSION, "[]", SettingScope.AccountSynced)
         def(SettingKeys.SYNC_ENABLED, "true", SettingScope.DeviceLocal)
         def(SettingKeys.DEVELOPER_MODE, "false", SettingScope.DeviceLocal)
-        def(SettingKeys.CONNECT_HEADPHONE_HANDOFF, "false", SettingScope.DeviceLocal)
+        def(SettingKeys.CONNECT_HEADPHONE_HANDOFF, "true", SettingScope.DeviceLocal)
         def(SettingKeys.CONNECT_COORDINATOR_URL, "null", SettingScope.DeviceLocal)
         def(SettingKeys.CONNECT_LAN_DISCOVERY, "true", SettingScope.DeviceLocal)
         def(SettingKeys.CONNECT_ALLOW_INSECURE_COORDINATOR, "false", SettingScope.DeviceLocal)

@@ -1024,7 +1024,7 @@ const STRINGS = {
   "settings.paletteTelemetry.detail": "Picked row: {positions}. Mean row {mean}. {empty} empty searches, {pending} picks before results arrived, {errors} errors, {slow} slow searches.",
   "settings.paletteTelemetry.copy": "Copy as JSON",
   "settings.paletteTelemetry.clear": "Clear",
-  "settings.headphoneHandoff": "Headphone handoff (beta)",
+  "settings.headphoneHandoff": "Headphone handoff",
   "settings.headphoneHandoffDesc": "When headphones connect to this computer while another device is playing, or paused in the last few seconds, move the music here.",
   "settings.developerMode": "Developer mode",
   "settings.developerModeDesc": "Keep detailed logs on this device, and open developer diagnostics with {shortcut}.",

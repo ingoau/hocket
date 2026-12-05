@@ -1256,8 +1256,9 @@ fn moved_toast(c: &TestCore) -> Option<Toast> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn headphone_handoff_is_off_by_default() {
+async fn headphone_handoff_turned_off_leaves_playback_alone() {
     let (a, b) = pair().await;
+    headphone_handoff(&b, false).await;
     play_for_headphones(&a, &b).await;
     headphones_connect(&b).await;
     TestCore::run_all_for(&[&a, &b], 5_000.0).await;
@@ -1268,8 +1269,8 @@ async fn headphone_handoff_is_off_by_default() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn headphones_connecting_pull_playback_from_the_playing_device() {
+    // On by default: no setting needed.
     let (a, b) = pair().await;
-    headphone_handoff(&b, true).await;
     play_for_headphones(&a, &b).await;
     headphones_connect(&b).await;
     TestCore::run_all_for(&[&a, &b], 5_000.0).await;

@@ -482,6 +482,7 @@ function Connect() {
     <>
       <Row anchor="deviceName" title={t("settings.deviceName")} settingKey="device.name"><span className="muted">{meta?.deviceName}</span></Row>
       <Toggle anchor="lanDiscovery" settingKey={SK.connectLanDiscovery} title={t("settings.lanDiscovery")} desc={lanPeers} />
+      <Toggle anchor="headphoneHandoff" settingKey={SK.headphoneHandoff} title={t("settings.headphoneHandoff")} desc={t("settings.headphoneHandoffDesc")} fallback />
       <CoordinatorSettings />
       <h2 className="section-title">{t("connect.title")}</h2>
       {devices.map((d) => <div key={d.id} className="setting-row"><div className="label"><div className="title">{d.name}{d.isSelf ? <span className="badge">{t("connect.thisDevice")}</span> : null}{d.playing ? <span className="badge ok">{t("connect.playing")}</span> : null}</div><div className="desc">{d.platform} · {d.appVersion} · {fmtRelative(d.lastSeen)}</div></div><div className="control" /></div>)}
@@ -1092,7 +1093,6 @@ function Advanced() {
   const chord = raw ? parseChord(raw) : undefined;
   return (
     <>
-      <Toggle anchor="headphoneHandoff" settingKey={SK.headphoneHandoff} title={t("settings.headphoneHandoff")} desc={t("settings.headphoneHandoffDesc")} />
       <Toggle anchor="developerMode" settingKey={SK.developerMode} title={t("settings.developerMode")} desc={t("settings.developerModeDesc", { shortcut: chord ? formatChord(chord, platform) : "—" })} />
       <Row anchor="developerOpen" title={t("settings.developerOpen")} desc={t("settings.developerOpenDesc")}>
         <button type="button" className="btn" onClick={() => navigate({ view: "developer" })} data-testid="open-developer"><Icon name="bug" size={16} /> {t("settings.developerOpen")}</button>

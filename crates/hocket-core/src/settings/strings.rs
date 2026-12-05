@@ -74,7 +74,7 @@ pub const TEXTS: &[SettingText] = &[
     t("shortcuts", "Keyboard shortcuts", "Custom key bindings for this device."),
     t(
         "connect.headphone_handoff",
-        "Headphone handoff (beta)",
+        "Headphone handoff",
         "When headphones connect to this device while another device is playing, move the music here.",
     ),
     t("developer.mode", "Developer mode", "Keep detailed logs, and open developer diagnostics when you shake the phone or press Ctrl+Shift+D."),

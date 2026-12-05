@@ -357,7 +357,7 @@ private fun CannotDecodeEditor(selected: List<String>, onChange: (List<String>) 
 }
 
 /**
- * LAN discovery, this device, and the coordinator: its address, the connection to it, the join
+ * LAN discovery, headphone handoff, this device, and the coordinator: its address, the connection to it, the join
  * key, and Scan / Paste join link ([CoordinatorSettings]).
  */
 @Composable
@@ -366,10 +366,12 @@ fun ConnectSettingsScreen(nav: NavHostController) {
     val connection by client.connection.collectAsStateWithLifecycle()
     val devices by client.devices.collectAsStateWithLifecycle()
     val lan = setting(SettingKeys.CONNECT_LAN_DISCOVERY)
+    val headphoneHandoff = setting(SettingKeys.CONNECT_HEADPHONE_HANDOFF)
     SubScreen(nav, stringResource(R.string.settings_category_connect)) {
         // The devices found on this network, while that is how this device is connected.
         val lanPeers = if (connection.tier == app.hocket.core.api.ConnectionTier.Lan) pluralStringResource(R.plurals.connection_lan, connection.peerCount.toInt(), connection.peerCount.toInt()) else null
         SwitchRow(stringResource(R.string.settings_lan_discovery), lan.bool ?: true, { client.dispatch(Commands.setLanDiscovery(it)) }, subtitle = lanPeers, scope = lan.scope, tag = "connect.lan")
+        SwitchRow(stringResource(R.string.settings_headphone_handoff), headphoneHandoff.bool ?: true, { headphoneHandoff.setBool(it) }, stringResource(R.string.settings_headphone_handoff_body), headphoneHandoff.scope, tag = "connect.headphone_handoff")
         devices.firstOrNull { it.isSelf }?.let { SettingRow(stringResource(R.string.settings_device_name, it.name), it.id) }
         CoordinatorSettings()
     }

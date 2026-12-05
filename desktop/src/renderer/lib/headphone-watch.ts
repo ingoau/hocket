@@ -21,7 +21,7 @@ export type WatchState = {
 };
 
 /**
- * Headphone handoff (beta). Chromium can't tell headphones from other outputs, so the test is: an
+ * Headphone handoff. Chromium can't tell headphones from other outputs, so the test is: an
  * output that connected moments ago is now the system default. That is what a headset connecting
  * does; an HDMI monitor or a dock usually doesn't take over the default. The new output and the
  * default switch can arrive as separate device changes (PipeWire, CoreAudio), hence the window.
