@@ -16,6 +16,7 @@ import { Icon } from "../components/Icon";
 import { TrackTable, usePagedTracks } from "../components/TrackTable";
 import { fmtBytes } from "../lib/format";
 import { waitLabel } from "../lib/jobs";
+import { usePlaylistNamer } from "../lib/playlist-names";
 import { AVAILABLE_OFFLINE_FILTER, AVAILABLE_OFFLINE_NODE } from "../lib/filters";
 import { AVAILABLE_OFFLINE_FILTER_ID } from "@shared/constants";
 
@@ -48,7 +49,10 @@ function Pins() {
   const openDialog = useApp((s) => s.openDialog);
   const fetched = useQuery(() => ({ type: "pins" }), "pins", [], { static: true });
   const list = pins.length ? pins : (fetched.data ?? []);
-  const remove = (p: (typeof list)[number]) => openDialog({ kind: "confirm", title: t("downloads.remove"), message: t("dialog.deleteDownload", { name: p.label }), confirmLabel: t("dialog.delete"), destructive: true, onConfirm: () => bridge().dispatch({ type: "unpin", data: { target: p.target } }) });
+  // A playlist pin's label is the playlist's whole name (the core's): shown as the playlist is.
+  const names = usePlaylistNamer();
+  const label = (p: (typeof list)[number]) => (p.target.type === "playlist" ? names.name(p.label) : p.label);
+  const remove = (p: (typeof list)[number]) => openDialog({ kind: "confirm", title: t("downloads.remove"), message: t("dialog.deleteDownload", { name: label(p) }), confirmLabel: t("dialog.delete"), destructive: true, onConfirm: () => bridge().dispatch({ type: "unpin", data: { target: p.target } }) });
   const open = (p: (typeof list)[number]) => {
     if (p.target.type === "album") navigate({ view: "album", id: p.target.data.id });
     else if (p.target.type === "playlist") navigate({ view: "playlist", id: p.target.data.id });
@@ -72,8 +76,8 @@ function Pins() {
                       <div className="dl-title">
                         <Artwork id={p.coverArt} size={96} className="art" />
                         <div style={{ minWidth: 0 }}>
-                          <button type="button" className="link-button truncate" onClick={() => open(p)}>{p.label}</button>
-                          <div className="small muted">{t(`downloads.kind.${p.target.type}`)}</div>
+                          <button type="button" className="link-button truncate" onClick={() => open(p)}>{label(p)}</button>
+                          <div className="small muted">{p.target.type === "playlist" ? names.sub(p.label, t("downloads.kind.playlist")) : t(`downloads.kind.${p.target.type}`)}</div>
                         </div>
                       </div>
                     </td>
@@ -81,18 +85,18 @@ function Pins() {
                       {p.state === "done" ? <span className="dl-of">{t("downloads.of", { done: p.downloadedCount, total: p.trackCount })}</span> : (
                         <div className="dl-progress" data-state={p.state}>
                           <span className={`dl-of ${p.state === "downloading" ? "active" : ""}`}>{t("downloads.of", { done: p.downloadedCount, total: p.trackCount })}</span>
-                          {p.state === "failed" ? null : <div className="dl-meter" role="progressbar" aria-label={p.label} aria-valuemin={0} aria-valuemax={p.trackCount} aria-valuenow={p.downloadedCount}><div style={{ width: `${(p.downloadedCount / Math.max(1, p.trackCount)) * 100}%` }} /></div>}
+                          {p.state === "failed" ? null : <div className="dl-meter" role="progressbar" aria-label={label(p)} aria-valuemin={0} aria-valuemax={p.trackCount} aria-valuenow={p.downloadedCount}><div style={{ width: `${(p.downloadedCount / Math.max(1, p.trackCount)) * 100}%` }} /></div>}
                           {p.state === "waiting" && p.waiting ? <span className="small muted dl-waiting" data-testid="downloads-waiting"><Icon name={p.waiting === "offline" ? "offline" : "download"} size={16} />{t(waitLabel(p.waiting))}</span> : null}
                           {p.state === "paused" ? (
                             <span className="small muted dl-waiting" data-testid="downloads-paused">
                               {t("downloads.paused")}
-                              <button type="button" className="btn sm text" onClick={() => retry(p)} aria-label={t("downloads.retryItem", { name: p.label })} data-testid="downloads-retry">{t("downloads.retry")}</button>
+                              <button type="button" className="btn sm text" onClick={() => retry(p)} aria-label={t("downloads.retryItem", { name: label(p) })} data-testid="downloads-retry">{t("downloads.retry")}</button>
                             </span>
                           ) : null}
                           {p.state === "failed" ? (
                             <span className="small dl-failed" data-testid="downloads-failed">
                               <Icon name="warn" size={16} />{p.failedCount === 1 ? t("downloads.failedOne") : t("downloads.failed", { count: p.failedCount })}
-                              <button type="button" className="btn sm text" onClick={() => retry(p)} aria-label={t("downloads.retryItem", { name: p.label })} data-testid="downloads-retry">{t("downloads.retry")}</button>
+                              <button type="button" className="btn sm text" onClick={() => retry(p)} aria-label={t("downloads.retryItem", { name: label(p) })} data-testid="downloads-retry">{t("downloads.retry")}</button>
                             </span>
                           ) : null}
                         </div>
@@ -100,7 +104,7 @@ function Pins() {
                     </td>
                     <td className="num">{fmtBytes(p.bytes)}</td>
                     <td><span className="dl-files">{p.transcoded ? t("downloads.transcoded") : t("downloads.original")}</span></td>
-                    <td className="num"><button type="button" className="btn icon sm dl-remove" aria-label={`${t("downloads.remove")}: ${p.label}`} title={t("downloads.remove")} onClick={() => remove(p)}><Icon name="trash" size={18} /></button></td>
+                    <td className="num"><button type="button" className="btn icon sm dl-remove" aria-label={`${t("downloads.remove")}: ${label(p)}`} title={t("downloads.remove")} onClick={() => remove(p)}><Icon name="trash" size={18} /></button></td>
                   </tr>
                 );
               })}

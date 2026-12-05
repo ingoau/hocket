@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Playlist, PlaylistMembership } from "@core/api";
-import { canAddTo, clickIntent, keepLayout, layoutPlaylists, pickerGroups, refsWithIds, rowState } from "./playlist-picker";
+import { canAddTo, clickIntent, keepLayout, layoutPlaylists, pickerGroups, pickerTree, refsWithIds, rowState } from "./playlist-picker";
 
 const DAY = 86_400_000;
 const pl = (id: string, name: string, changedDaysAgo?: number, extra: Partial<Playlist> = {}): Playlist => ({
@@ -15,6 +15,34 @@ const lists = [
 ];
 const pins = [{ kind: "album", id: "al-1", tap: "open" }, { kind: "playlist", id: "drives", tap: "open" }, { kind: "playlist", id: "late", tap: "play" }, { kind: "playlist", id: "smart", tap: "open" }];
 const byId = new Map(lists.map((p) => [p.id, p]));
+
+describe("add to playlist groups with folders", () => {
+  const names = { folders: true, name: (n: string) => n.split("/").at(-1) ?? n, folder: (n: string) => n.split("/").slice(0, -1).join(" › ") };
+  const foldered = [pl("grunge", "Rock/90s/Grunge", 50), pl("pop", "Rock/Pop", 60), pl("zz", "Zebra", 70), pl("jazz", "Jazz/Cool", 80), pl("aa", "Aardvark", 90), pl("hot", "Rock/Hot", 1)];
+  const fById = new Map(foldered.map((p) => [p.id, p]));
+  const layout = layoutPlaylists(foldered, [{ kind: "playlist", id: "pop", tap: "open" }], 1, names);
+
+  it("opens All playlists with the folders, then the playlists in none; Pinned and Recent from anywhere", () => {
+    const groups = pickerGroups(layout, fById, "", names);
+    expect(groups.map((g) => g.id)).toEqual(["pinned", "recent", "all"]);
+    expect(groups[0]?.playlists.map((p) => p.id)).toEqual(["pop"]);
+    expect(groups[1]?.playlists.map((p) => p.id)).toEqual(["hot"]);
+    expect(groups[2]?.folders?.map((f) => f.name)).toEqual(["Jazz", "Rock"]);
+    expect(groups[2]?.playlists.map((p) => p.id)).toEqual(["aa", "zz"]);
+  });
+
+  it("holds every playlist in its folder, by name, pinned and recent ones too", () => {
+    const rock = pickerTree(layout, fById, names).folders.find((f) => f.name === "Rock");
+    expect(rock?.folders.map((f) => f.name)).toEqual(["90s"]);
+    expect(rock?.playlists.map((p) => p.id)).toEqual(["hot", "pop"]);
+    expect(rock?.count).toBe(3);
+  });
+
+  it("searches flat, by name and by folder", () => {
+    expect(pickerGroups(layout, fById, "rock", names)[0]?.playlists.map((p) => p.id).sort()).toEqual(["grunge", "hot", "pop"]);
+    expect(pickerGroups(layout, fById, "cool", names)).toEqual([{ id: "matches", playlists: [fById.get("jazz")] }]);
+  });
+});
 
 describe("add to playlist groups", () => {
   it("offers only the user's own, non-smart playlists", () => {

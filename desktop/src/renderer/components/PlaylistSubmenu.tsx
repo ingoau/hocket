@@ -11,7 +11,11 @@
 //
 // As a page (the command palette's actions menu), it takes the menu's place instead of opening beside
 // it, Raycast-style: its title, the rows, then its search as the menu's filter field at the foot.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+//
+// With playlist folders on, All playlists starts with the top-level folders: each opens a submenu
+// beside its row (on hover, a click, → or Enter), and on a page takes the list's place; ← or Escape
+// closes it. Searching lists every match flat, each naming its folders.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ActionTarget, Playlist, TrackRef } from "@core/api";
 import type { ExitProps } from "../lib/presence";
 import { t } from "@shared/strings";
@@ -20,7 +24,9 @@ import { useQuery } from "../store/queries";
 import { executeAction } from "../store/actions";
 import { usePins } from "../lib/use-pins";
 import { showToast, toastUndoable } from "../lib/ui-toast";
-import { clickIntent, keepLayout, layoutPlaylists, pickerGroups, refsWithIds, rowState, type PickerGroupId, type PickerLayout, type RowState } from "../lib/playlist-picker";
+import { clickIntent, keepLayout, layoutPlaylists, pickerGroups, pickerTree, refsWithIds, rowState, type PickerGroupId, type PickerLayout, type RowState } from "../lib/playlist-picker";
+import { usePlaylistNamer } from "../lib/playlist-names";
+import { encodeFolder, findFolder, samePath, type PlaylistFolder } from "@shared/playlist-folders";
 import { placeFlyout, type FlyoutSide } from "../lib/flyout";
 import { Icon } from "./Icon";
 import { MOUSE_BACK } from "./MenuFlyout";
@@ -49,7 +55,21 @@ interface Props {
   variant?: "flyout" | "page";
 }
 
-type Row = { kind: "new" } | { kind: "playlist"; playlist: Playlist; state: RowState };
+type PlaylistRow = { kind: "playlist"; playlist: Playlist; state: RowState; showFolder: boolean };
+type FolderRow = { kind: "folder"; folder: PlaylistFolder<Playlist> };
+type Row = { kind: "new" } | PlaylistRow | FolderRow;
+
+/** An open folder (a submenu beside its row, or on a page the list it is drilled into) and its active row. */
+interface Level {
+  path: string[];
+  active: number;
+}
+
+/** How long the pointer rests on a row before its folder opens (or the open one closes): passing over rows on the way to a submenu changes nothing. */
+const HOVER_MS = 250;
+
+/** A row's element id: level 0 is the submenu's own list, level n the nth folder open. */
+const rowId = (level: number, i: number) => (level === 0 ? `pp-row-${i}` : `pp-row-${level}-${i}`);
 
 export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClose, exitProps, initialPlaylistId, variant = "flyout" }: Props) {
   const page = variant === "page";
@@ -57,30 +77,50 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
   const trackIds = useMemo(() => tracks.map((r) => r.id), [tracks]);
   const dispatch = useApp((s) => s.dispatch);
   const pins = usePins();
+  const names = usePlaylistNamer();
   const ids = JSON.stringify(tracks);
   const { data: playlists } = useQuery(() => (serverId ? { type: "playlists", data: { server_id: "" } } : null), "playlists", [serverId], { keep: true });
   const { data: membership } = useQuery(() => (serverId ? { type: "playlistMembership", data: { server_id: "", tracks } } : null), "membership", [serverId, ids], { keep: true });
   const [layout, setLayout] = useState<PickerLayout | undefined>(undefined);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(-1);
+  /** The folders open, outermost first. */
+  const [open, setOpen] = useState<Level[]>([]);
   /** The playlist whose Remove both / Remove one is open, and which of the two is active. */
   const [asking, setAsking] = useState<{ id: string; active: number } | null>(null);
   const [pos, setPos] = useState<{ x: number; y: number; side?: FlyoutSide } | undefined>(undefined);
   const own = useRef<HTMLDivElement>(null);
   const ref = exitProps?.ref ?? own;
   const input = useRef<HTMLInputElement>(null);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(hoverTimer.current), []);
 
   // The order is taken when the submenu opens and kept while it is open (keepLayout).
   useEffect(() => {
     if (!playlists) return;
-    const next = layoutPlaylists(playlists, pins);
+    const next = layoutPlaylists(playlists, pins, undefined, names);
     setLayout((prev) => (prev ? keepLayout(prev, next) : next));
-  }, [playlists, pins]);
+  }, [playlists, pins, names]);
 
   const byId = useMemo(() => new Map((playlists ?? []).map((p) => [p.id, p])), [playlists]);
   const memberOf = useMemo(() => new Map((membership ?? []).map((m) => [m.playlistId, m])), [membership]);
-  const groups = layout ? pickerGroups(layout, byId, query) : [];
-  const rows: Row[] = [{ kind: "new" }, ...groups.flatMap((g) => g.playlists.map((p): Row => ({ kind: "playlist", playlist: p, state: rowState(trackIds, memberOf.get(p.id)) })))];
+  const tree = useMemo(() => (layout && names.folders ? pickerTree(layout, byId, names) : undefined), [layout, byId, names]);
+  const groups = layout ? pickerGroups(layout, byId, query, names) : [];
+  const playlistRow = (p: Playlist, showFolder: boolean): PlaylistRow => ({ kind: "playlist", playlist: p, state: rowState(trackIds, memberOf.get(p.id)), showFolder });
+  const folderRow = (f: PlaylistFolder<Playlist>): FolderRow => ({ kind: "folder", folder: f });
+  // Pinned, Recent and Matches mix playlists from every folder: those rows name their folders.
+  const rows: Row[] = [{ kind: "new" }, ...groups.flatMap((g) => [...(g.folders ?? []).map(folderRow), ...g.playlists.map((p) => playlistRow(p, g.id !== "all"))])];
+  const levels: Row[][] = open.map((l) => {
+    const f = tree ? findFolder(tree, l.path) : undefined;
+    return f ? [...f.folders.map(folderRow), ...f.playlists.map((p) => playlistRow(p, false))] : [];
+  });
+  const depth = open.length;
+  const rowsAt = (level: number): Row[] => (level === 0 ? rows : (levels[level - 1] ?? []));
+  const activeAt = (level: number) => (level === 0 ? active : (open[level - 1]?.active ?? -1));
+  const setActiveAt = (level: number, i: number) => {
+    if (level === 0) setActive(i);
+    else setOpen((o) => o.map((l, k) => (k === level - 1 ? { ...l, active: i } : l)));
+  };
   const ready = !!layout && !!membership;
   const typed = query.trim();
 
@@ -120,25 +160,26 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
   }, [placed]);
 
   // Keep the active row in view in a long list.
+  const current = activeAt(depth);
   useEffect(() => {
-    if (active < 0) return;
-    document.getElementById(`pp-row-${active}`)?.scrollIntoView({ block: "nearest" });
-  }, [active]);
+    if (current < 0) return;
+    document.getElementById(rowId(depth, current))?.scrollIntoView({ block: "nearest" });
+  }, [current, depth]);
 
   // A page draws its title and field at once (focus stays with it, Escape still goes back), its rows once in.
   if (!ready && !page) return null;
 
   const add = (p: Playlist, refs: TrackRef[], again: boolean) =>
-    toastUndoable(t(again ? "toast.addedAgain" : "toast.addedToPlaylist", { playlist: p.name }), () => dispatch({ type: "playlistAdd", data: { playlist_id: p.id, tracks: refs, at_index: undefined } }));
+    toastUndoable(t(again ? "toast.addedAgain" : "toast.addedToPlaylist", { playlist: names.name(p.name) }), () => dispatch({ type: "playlistAdd", data: { playlist_id: p.id, tracks: refs, at_index: undefined } }));
   const remove = (p: Playlist, indices: number[], one: boolean) => {
     setAsking(null);
-    if (indices.length) toastUndoable(t(one ? "toast.removedOneFrom" : "toast.removedFrom", { playlist: p.name }), () => dispatch({ type: "playlistRemove", data: { playlist_id: p.id, indices } }));
+    if (indices.length) toastUndoable(t(one ? "toast.removedOneFrom" : "toast.removedFrom", { playlist: names.name(p.name) }), () => dispatch({ type: "playlistRemove", data: { playlist_id: p.id, indices } }));
   };
   const addCopy = (p: Playlist, s: RowState) => {
     setAsking(null);
     add(p, tracks, s.checked !== false);
   };
-  const toggle = (p: Playlist, s: RowState, i: number) => {
+  const toggle = (p: Playlist, s: RowState, level: number, i: number) => {
     switch (clickIntent(s)) {
       case "add":
         setAsking(null);
@@ -153,7 +194,7 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
         remove(p, s.indices, false);
         return;
       case "ask":
-        setActive(i);
+        setActiveAt(level, i);
         setAsking((a) => (a?.id === p.id ? null : { id: p.id, active: 0 }));
     }
   };
@@ -166,19 +207,53 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
     }
     if (!serverId) return;
     dispatch({ type: "createPlaylist", data: { name: typed, tracks } });
-    showToast(t("toast.addedToPlaylist", { playlist: typed }));
+    showToast(t("toast.addedToPlaylist", { playlist: names.name(typed) }));
     setQuery("");
     setActive(-1);
   };
-  const activate = (r: Row | undefined, i: number, e?: { altKey?: boolean; shiftKey?: boolean }) => {
+  /** Opens the folder on row [i] of [level] (closing any open below it); from the keyboard, on its first row. */
+  const openFolder = (level: number, i: number, f: PlaylistFolder<Playlist>, keyboard: boolean) => {
+    clearTimeout(hoverTimer.current);
+    setAsking(null);
+    if (level === 0) setActive(i);
+    setOpen((o) => {
+      const kept = o.slice(0, level).map((l, k) => (k === level - 1 ? { ...l, active: i } : l));
+      const was = o[level];
+      return [...kept, was && samePath(was.path, f.path) && !keyboard ? was : { path: f.path, active: keyboard ? 0 : -1 }];
+    });
+  };
+  /** Closes the folders open below [level]. */
+  const closeTo = (level: number) => {
+    clearTimeout(hoverTimer.current);
+    setAsking(null);
+    setOpen((o) => (o.length > level ? o.slice(0, level) : o));
+  };
+  const activate = (level: number, i: number, e?: { altKey?: boolean; shiftKey?: boolean; keyboard?: boolean }) => {
+    const r = rowsAt(level)[i];
     if (!r) return;
     if (r.kind === "new") createNew();
+    else if (r.kind === "folder") openFolder(level, i, r.folder, !!e?.keyboard);
     else if (e?.altKey || e?.shiftKey) addCopy(r.playlist, r.state);
-    else toggle(r.playlist, r.state, i);
+    else toggle(r.playlist, r.state, level, i);
+  };
+  /** The pointer on row [i] of [level]: it's the active row, and after a rest its folder opens, or the folders open below close. */
+  const hover = (level: number, i: number, r: Row) => {
+    if (activeAt(level) !== i) setActiveAt(level, i);
+    if (asking && (r.kind !== "playlist" || asking.id !== r.playlist.id)) setAsking(null);
+    if (page) return;
+    clearTimeout(hoverTimer.current);
+    const opens = r.kind === "folder";
+    if (opens ? depth === level + 1 && samePath(open[level]?.path ?? [], r.folder.path) : depth === level) return;
+    hoverTimer.current = setTimeout(() => (r.kind === "folder" ? openFolder(level, i, r.folder, false) : closeTo(level)), HOVER_MS);
   };
 
-  const askRow = asking ? rows.findIndex((r) => r.kind === "playlist" && r.playlist.id === asking.id) : -1;
-  const askFor = askRow >= 0 ? (rows[askRow] as Extract<Row, { kind: "playlist" }>) : undefined;
+  let askLevel = -1;
+  let askRow = -1;
+  for (let l = depth; asking && l >= 0 && askRow < 0; l--) {
+    askRow = rowsAt(l).findIndex((r) => r.kind === "playlist" && r.playlist.id === asking.id);
+    askLevel = l;
+  }
+  const askFor = askRow >= 0 ? (rowsAt(askLevel)[askRow] as PlaylistRow) : undefined;
   const askChoices = askFor ? [() => remove(askFor.playlist, askFor.state.indices, false), () => remove(askFor.playlist, askFor.state.lastCopies, true)] : [];
 
   const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -207,39 +282,104 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
       if (!page) onClose();
       return;
     }
+    // Escape and ← close the innermost folder open, then go back to the menu.
     if (e.key === "Escape") {
       e.preventDefault();
-      onBack();
+      if (depth) closeTo(depth - 1);
+      else onBack();
       return;
     }
     if (e.key === "ArrowLeft" && e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0) {
       e.preventDefault();
-      onBack();
+      if (depth) closeTo(depth - 1);
+      else onBack();
+      return;
+    }
+    const list = rowsAt(depth);
+    const here = list[current];
+    if (e.key === "ArrowRight" && here?.kind === "folder") {
+      e.preventDefault();
+      openFolder(depth, current, here.folder, true);
       return;
     }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      const n = rows.length;
-      setActive((a) => (e.key === "ArrowDown" ? (a + 1) % n : a <= 0 ? n - 1 : a - 1));
+      const n = list.length;
+      if (n) setActiveAt(depth, e.key === "ArrowDown" ? (current + 1) % n : current <= 0 ? n - 1 : current - 1);
       return;
     }
-    if (e.key === "Home" && active >= 0 && !query) {
+    if (e.key === "Home" && current >= 0 && !query) {
       e.preventDefault();
-      setActive(0);
+      setActiveAt(depth, 0);
       return;
     }
-    if (e.key === "End" && active >= 0 && !query) {
+    if (e.key === "End" && current >= 0 && !query) {
       e.preventDefault();
-      setActive(rows.length - 1);
+      setActiveAt(depth, list.length - 1);
       return;
     }
-    if ((e.key === "Enter" || (e.key === " " && !query)) && active >= 0) {
+    if ((e.key === "Enter" || (e.key === " " && !query)) && current >= 0) {
       e.preventDefault();
-      activate(rows[active], active, { shiftKey: e.shiftKey && e.key === "Enter" });
+      activate(depth, current, { shiftKey: e.shiftKey && e.key === "Enter", keyboard: true });
     }
   };
 
+  /** Row [i] of [level]: a folder to open, or a playlist's checkbox (and its add-another-copy +). */
+  const renderRow = (level: number, r: Row, i: number) => {
+    const id = rowId(level, i);
+    const on = activeAt(level) === i;
+    if (r.kind === "new") return null;
+    if (r.kind === "folder") {
+      const f = r.folder;
+      const opened = !page && !!open[level] && samePath(open[level].path, f.path);
+      return (
+        <div key={`f${encodeFolder(f.path)}`} role="none" className={`cm-prow ${on ? "active" : ""} ${opened ? "asking" : ""}`} onMouseMove={(e) => { if (e.movementX || e.movementY) hover(level, i, r); }}>
+          <div id={id} role="menuitem" aria-haspopup="menu" aria-expanded={page ? undefined : opened} aria-label={`${f.name}, ${f.count === 1 ? t("playlists.folderCount.one") : t("playlists.folderCount.other", { count: f.count })}`} title={f.name} className="cm-prow-main"
+            onClick={() => activate(level, i)} data-testid="playlist-folder-row" data-folder={f.name}>
+            <Icon name="folder" size={16} className="cm-folder-icon" />
+            <span className="grow truncate">{f.name}</span>
+            <Icon name="chevronRight" size={14} className="cm-chev" />
+          </div>
+        </div>
+      );
+    }
+    const p = r.playlist;
+    const s = r.state;
+    const name = names.name(p.name);
+    const folder = r.showFolder ? names.folder(p.name) : "";
+    return (
+      <div key={p.id} role="none" className={`cm-prow ${on ? "active" : ""} ${asking?.id === p.id ? "asking" : ""}`} onMouseMove={(e) => { if (e.movementX || e.movementY) hover(level, i, r); }}>
+        <div
+          id={id}
+          role="menuitemcheckbox"
+          aria-checked={s.checked}
+          aria-haspopup={s.copies > 1 ? "menu" : undefined}
+          aria-expanded={s.copies > 1 ? asking?.id === p.id : undefined}
+          aria-label={[name, folder, s.copies > 1 ? t("picker.copiesLabel", { n: s.copies }) : ""].filter(Boolean).join(", ")}
+          title={folder ? `${name} · ${folder}` : name}
+          className="cm-prow-main"
+          onClick={(e) => activate(level, i, { altKey: e.altKey })}
+          data-testid="playlist-row"
+          data-playlist={p.id}
+        >
+          <span className={`cm-box ${s.checked === true ? "on" : s.checked === "mixed" ? "mixed" : ""}`} aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round">
+              {s.checked === "mixed" ? <path d="M6 12h12" /> : <path d="M5 12.5l4.5 4.5L19 7.5" />}
+            </svg>
+          </span>
+          <span className="grow truncate">{name}{folder ? <span className="cm-prow-folder"> · {folder}</span> : null}</span>
+          {s.copies > 1 ? <span className="cm-badge" aria-hidden="true">{t("picker.copies", { n: s.copies })}</span> : null}
+        </div>
+        <div role="menuitem" tabIndex={-1} className="cm-plus" aria-label={t("picker.addCopyTo", { playlist: name })} title={t("picker.addCopy")} onClick={() => addCopy(p, s)} data-testid="playlist-add-copy">
+          <Icon name="plus" size={14} />
+        </div>
+      </div>
+    );
+  };
+
   const noMatches = ready && !!typed && !groups.length;
+  // On a page, an open folder takes the list's place (drilled into); beside a menu, each opens a submenu of its own.
+  const drilled = page && depth > 0 ? open[depth - 1] : undefined;
   let at = 0;
   const field = (
     <input
@@ -251,101 +391,127 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
       spellCheck={false}
       aria-label={page ? t("picker.search") : undefined}
       aria-controls="pp-list"
-      aria-activedescendant={asking && askFor ? `pp-ask-${asking.active}` : active >= 0 ? `pp-row-${active}` : undefined}
-      onChange={(e) => { setQuery(e.target.value); setActive(-1); setAsking(null); }}
+      aria-activedescendant={asking && askFor ? `pp-ask-${asking.active}` : current >= 0 ? rowId(depth, current) : undefined}
+      // Searching lists every match flat: the folders close.
+      onChange={(e) => { setQuery(e.target.value); setActive(-1); setAsking(null); closeTo(0); }}
       onKeyDown={onKey}
       data-testid="playlist-search"
     />
   );
   return (
+    <>
+      <div
+        ref={ref}
+        className={page ? "pa-page" : `menu cm cm-sub ${motion}`}
+        style={page ? undefined : { left: pos?.x ?? -9999, top: pos?.y ?? 0, visibility: pos ? undefined : "hidden" }}
+        inert={closing || undefined}
+        onAnimationEnd={exitProps?.onAnimationEnd}
+        role={anchor.bottom !== undefined ? "dialog" : undefined}
+        aria-label={anchor.bottom !== undefined ? t("menu.addToPlaylist") : undefined}
+        data-context-layer=""
+        data-side={pos?.side}
+        data-testid="playlist-submenu"
+        onMouseUp={(e) => { if (e.button === MOUSE_BACK) { e.preventDefault(); if (drilled) closeTo(depth - 1); else onBack(); } }}
+        // Clicks on rows keep the focus in the field.
+        onMouseDown={(e) => { if (e.target !== input.current) e.preventDefault(); }}
+      >
+        {page ? (
+          drilled ? (
+            <div className="pa-title pa-folder truncate" role="button" tabIndex={-1} onClick={() => closeTo(depth - 1)} data-testid="playlist-folder-back"><Icon name="back" size={12} /> {drilled.path.at(-1)}</div>
+          ) : (
+            <div className="pa-title truncate">{t("menu.addToPlaylist")}</div>
+          )
+        ) : (
+          <label className="cm-search">
+            <Icon name="search" size={15} />
+            <span className="sr-only">{t("picker.search")}</span>
+            {field}
+          </label>
+        )}
+        <div className="cm-sub-list" role="menu" id="pp-list" aria-label={drilled ? drilled.path.at(-1) : t("menu.addToPlaylist")} onScroll={() => { if (!page && depth) closeTo(0); }}>
+          {drilled ? (levels[depth - 1] ?? []).map((r, i) => renderRow(depth, r, i)) : (
+            <>
+              {ready ? (
+                <div id={rowId(0, at++)} role="menuitem" className={`${page ? "pa-item" : "mi"} cm-new ${active === 0 ? "active" : ""}`} onMouseMove={(e) => { if (e.movementX || e.movementY) hover(0, 0, { kind: "new" }); }} onClick={createNew} data-testid="playlist-new">
+                  <Icon name="plus" size={16} />
+                  <span className="grow truncate">{typed ? t("picker.newNamed", { query: typed }) : t("picker.new")}</span>
+                </div>
+              ) : null}
+              {(ready ? groups : []).map((g) => (
+                <div key={g.id} role="group" aria-labelledby={`pp-group-${g.id}`}>
+                  <div className="sep" role="separator" />
+                  <div className="cm-group-label" id={`pp-group-${g.id}`}>
+                    {g.id === "pinned" ? <Icon name="pin" size={12} /> : null}
+                    {t(GROUP_LABEL[g.id])}
+                  </div>
+                  {[...(g.folders ?? []), ...g.playlists].map(() => {
+                    const i = at++;
+                    return renderRow(0, rows[i] as Row, i);
+                  })}
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+        {noMatches ? (
+          <>
+            <div className="sep" role="separator" />
+            <div className="cm-empty truncate" role="status">{t("picker.none", { query: typed })}</div>
+          </>
+        ) : null}
+        {askFor ? <AskMenu playlist={askFor.playlist} name={names.name(askFor.playlist.name)} copies={askFor.state.copies} active={asking?.active ?? 0} rowId={rowId(askLevel, askRow)} onPick={(k) => askChoices[k]?.()} /> : null}
+        {page ? field : null}
+      </div>
+      {page ? null : open.map((l, k) => {
+        // Level k + 1, beside its folder's row on level k.
+        const from = rowsAt(k).findIndex((r) => r.kind === "folder" && samePath(r.folder.path, l.path));
+        if (from < 0) return null;
+        return (
+          <FolderFlyout key={encodeFolder(l.path)} name={l.path.at(-1) ?? ""} anchorId={rowId(k, from)} closing={closing} onBack={() => closeTo(k)} onScroll={() => closeTo(k + 1)}>
+            {(levels[k] ?? []).map((r, i) => renderRow(k + 1, r, i))}
+          </FolderFlyout>
+        );
+      })}
+    </>
+  );
+}
+
+/** An open folder's submenu, beside its row (on the other side when there's no room, or when the cascade already turned left). */
+function FolderFlyout({ name, anchorId, closing, onBack, onScroll, children }: { name: string; anchorId: string; closing: boolean; onBack: () => void; onScroll: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ x: number; y: number; side?: FlyoutSide } | undefined>(undefined);
+  useLayoutEffect(() => {
+    const row = document.getElementById(anchorId);
+    const menu = row?.closest(".menu");
+    const box = ref.current;
+    if (!row || !menu || !box) return;
+    const m = menu.getBoundingClientRect();
+    const place = placeFlyout({ left: m.left, right: m.right, top: row.getBoundingClientRect().top }, box.offsetWidth, box.offsetHeight, window.innerWidth, window.innerHeight);
+    // Once the cascade has turned left it carries on left while there's room, as native menus do,
+    // rather than doubling back over the menus it came from.
+    const leftX = m.left - box.offsetWidth + 4;
+    setPos(menu.getAttribute("data-side") === "left" && place.side === "right" && leftX >= 4 ? { ...place, x: leftX, side: "left" } : place);
+  }, [anchorId]);
+  return (
     <div
       ref={ref}
-      className={page ? "pa-page" : `menu cm cm-sub ${motion}`}
-      style={page ? undefined : { left: pos?.x ?? -9999, top: pos?.y ?? 0, visibility: pos ? undefined : "hidden" }}
+      className="menu cm cm-sub fade-in"
+      style={{ left: pos?.x ?? -9999, top: pos?.y ?? 0, visibility: pos ? undefined : "hidden" }}
       inert={closing || undefined}
-      onAnimationEnd={exitProps?.onAnimationEnd}
-      role={anchor.bottom !== undefined ? "dialog" : undefined}
-      aria-label={anchor.bottom !== undefined ? t("menu.addToPlaylist") : undefined}
       data-context-layer=""
       data-side={pos?.side}
-      data-testid="playlist-submenu"
+      data-testid="playlist-folder-menu"
       onMouseUp={(e) => { if (e.button === MOUSE_BACK) { e.preventDefault(); onBack(); } }}
-      // Clicks on rows keep the focus in the field.
-      onMouseDown={(e) => { if (e.target !== input.current) e.preventDefault(); }}
+      // Clicks on rows keep the focus in the submenu's field.
+      onMouseDown={(e) => e.preventDefault()}
     >
-      {page ? (
-        <div className="pa-title truncate">{t("menu.addToPlaylist")}</div>
-      ) : (
-        <label className="cm-search">
-          <Icon name="search" size={15} />
-          <span className="sr-only">{t("picker.search")}</span>
-          {field}
-        </label>
-      )}
-      <div className="cm-sub-list" role="menu" id="pp-list" aria-label={t("menu.addToPlaylist")}>
-        {ready ? (
-          <div id={`pp-row-${at++}`} role="menuitem" className={`${page ? "pa-item" : "mi"} cm-new ${active === 0 ? "active" : ""}`} onMouseMove={(e) => { if (e.movementX || e.movementY) { setActive(0); setAsking(null); } }} onClick={createNew} data-testid="playlist-new">
-            <Icon name="plus" size={16} />
-            <span className="grow truncate">{typed ? t("picker.newNamed", { query: typed }) : t("picker.new")}</span>
-          </div>
-        ) : null}
-        {(ready ? groups : []).map((g) => (
-          <div key={g.id} role="group" aria-labelledby={`pp-group-${g.id}`}>
-            <div className="sep" role="separator" />
-            <div className="cm-group-label" id={`pp-group-${g.id}`}>
-              {g.id === "pinned" ? <Icon name="pin" size={12} /> : null}
-              {t(GROUP_LABEL[g.id])}
-            </div>
-            {g.playlists.map((p) => {
-              const i = at++;
-              const r = rows[i] as Extract<Row, { kind: "playlist" }>;
-              const s = r.state;
-              return (
-                <div key={p.id} role="none" className={`cm-prow ${active === i ? "active" : ""} ${asking?.id === p.id ? "asking" : ""}`} onMouseMove={(e) => { if (e.movementX || e.movementY) { setActive(i); if (asking && asking.id !== p.id) setAsking(null); } }}>
-                  <div
-                    id={`pp-row-${i}`}
-                    role="menuitemcheckbox"
-                    aria-checked={s.checked}
-                    aria-haspopup={s.copies > 1 ? "menu" : undefined}
-                    aria-expanded={s.copies > 1 ? asking?.id === p.id : undefined}
-                    aria-label={s.copies > 1 ? `${p.name}, ${t("picker.copiesLabel", { n: s.copies })}` : p.name}
-                    title={p.name}
-                    className="cm-prow-main"
-                    onClick={(e) => activate(r, i, { altKey: e.altKey })}
-                    data-testid="playlist-row"
-                    data-playlist={p.id}
-                  >
-                    <span className={`cm-box ${s.checked === true ? "on" : s.checked === "mixed" ? "mixed" : ""}`} aria-hidden="true">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round">
-                        {s.checked === "mixed" ? <path d="M6 12h12" /> : <path d="M5 12.5l4.5 4.5L19 7.5" />}
-                      </svg>
-                    </span>
-                    <span className="grow truncate">{p.name}</span>
-                    {s.copies > 1 ? <span className="cm-badge" aria-hidden="true">{t("picker.copies", { n: s.copies })}</span> : null}
-                  </div>
-                  <div role="menuitem" tabIndex={-1} className="cm-plus" aria-label={t("picker.addCopyTo", { playlist: p.name })} title={t("picker.addCopy")} onClick={() => addCopy(p, s)} data-testid="playlist-add-copy">
-                    <Icon name="plus" size={14} />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ))}
-      </div>
-      {noMatches ? (
-        <>
-          <div className="sep" role="separator" />
-          <div className="cm-empty truncate" role="status">{t("picker.none", { query: typed })}</div>
-        </>
-      ) : null}
-      {askFor ? <AskMenu playlist={askFor.playlist} copies={askFor.state.copies} active={asking?.active ?? 0} rowId={`pp-row-${askRow}`} onPick={(k) => askChoices[k]?.()} /> : null}
-      {page ? field : null}
+      <div className="cm-sub-list" role="menu" aria-label={name} onScroll={onScroll}>{children}</div>
     </div>
   );
 }
 
 /** Remove both (or all N) / Remove one, under the row it is for (above it near the window's bottom). */
-function AskMenu({ playlist, copies, active, rowId, onPick }: { playlist: Playlist; copies: number; active: number; rowId: string; onPick: (k: number) => void }) {
+function AskMenu({ name, copies, active, rowId, onPick }: { playlist: Playlist; name: string; copies: number; active: number; rowId: string; onPick: (k: number) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState<{ left: number; top: number } | undefined>(undefined);
   useLayoutEffect(() => {
@@ -359,7 +525,7 @@ function AskMenu({ playlist, copies, active, rowId, onPick }: { playlist: Playli
   }, [rowId]);
   const labels = [copies === 2 ? t("picker.removeBoth") : t("picker.removeAll", { n: copies }), t("picker.removeOne")];
   return (
-    <div ref={ref} className="menu cm cm-ask fade-in" role="menu" aria-label={t("picker.removeFrom", { playlist: playlist.name })} style={{ left: at?.left ?? 0, top: at?.top ?? 0, visibility: at ? undefined : "hidden" }} data-testid="playlist-ask">
+    <div ref={ref} className="menu cm cm-ask fade-in" role="menu" aria-label={t("picker.removeFrom", { playlist: name })} style={{ left: at?.left ?? 0, top: at?.top ?? 0, visibility: at ? undefined : "hidden" }} data-testid="playlist-ask">
       {labels.map((l, k) => (
         <div key={l} id={`pp-ask-${k}`} role="menuitem" className={`mi ${k === 0 ? "destructive" : ""} ${active === k ? "active" : ""}`} onClick={() => onPick(k)} data-testid={k === 0 ? "playlist-remove-all" : "playlist-remove-one"}>
           <span className="grow truncate">{l}</span>

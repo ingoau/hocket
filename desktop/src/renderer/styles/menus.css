@@ -251,3 +251,6 @@
 .btn.si-ext { height: 36px; padding: 0 14px; gap: 6px; border-radius: var(--shape-sm); border: 1px solid var(--border-strong, var(--border)); background: var(--bg-elev); color: var(--fg); font-weight: 600; text-decoration: none; }
 .si-source { margin: 20px 0 0; }
 @media (max-width: 900px) { .si-cards { grid-template-columns: minmax(0, 1fr); } .si-around-grid { grid-template-columns: minmax(0, 1fr); } }
+/* Playlist folders in Add to playlist: a folder row's icon, and the folders a flat row's playlist is in. */
+.cm-folder-icon { flex: 0 0 auto; margin-left: 1px; color: var(--fg-muted); }
+.cm-prow-folder { color: var(--fg-muted); font-size: var(--fs-xs); }

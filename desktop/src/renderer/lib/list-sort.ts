@@ -139,8 +139,11 @@ export function saveListSort(list: ListId, value: ListSort): void {
 
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
 
-/** Playlists in [sort] order; ties (and playlists missing a date) fall back to name order. */
-export function sortPlaylists(playlists: readonly Playlist[], sort: string, descending: boolean): Playlist[] {
+/**
+ * Playlists in [sort] order; ties (and playlists missing a date) fall back to name order, by [name]
+ * (what the playlist is called where it is shown, lib/playlist-names.ts).
+ */
+export function sortPlaylists(playlists: readonly Playlist[], sort: string, descending: boolean, name: (raw: string) => string = (n) => n): Playlist[] {
   const key = (p: Playlist): number | undefined => {
     switch (sort as PlaylistSort) {
       case "changed": return p.changed;
@@ -150,7 +153,7 @@ export function sortPlaylists(playlists: readonly Playlist[], sort: string, desc
       default: return undefined;
     }
   };
-  return sortWith(playlists, key, (p) => p.name, (p) => p.id, descending);
+  return sortWith(playlists, key, (p) => name(p.name), (p) => p.id, descending);
 }
 
 /** Genres in [sort] order; ties fall back to name order. */

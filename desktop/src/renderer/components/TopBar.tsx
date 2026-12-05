@@ -15,6 +15,7 @@ import { fmtRelative } from "../lib/format";
 import { usePresence } from "../lib/presence";
 import { NARROW, useMediaQuery } from "../lib/media";
 import { refOf } from "../lib/track-ref";
+import { usePlaylistNamer } from "../lib/playlist-names";
 import { isActive, isPending, isWaiting, jobStateLabel } from "../lib/jobs";
 import { useUnreachableIds } from "../lib/unreachable";
 import { SK } from "@shared/settings-keys";
@@ -156,6 +157,7 @@ function SearchBox() {
     return () => window.removeEventListener("mousedown", onDown);
   }, [open]);
 
+  const names = usePlaylistNamer();
   type Row = { key: string; kind: string; label: string; sub?: string; lyric?: { line: string; start: number; end: number }; cover?: string; go: () => void };
   const rows = (r: SearchResults | undefined): Row[] => {
     if (!r) return [];
@@ -167,7 +169,7 @@ function SearchBox() {
       ...(r.lyrics ?? []).map((x) => ({ key: `ly${x.track.id}`, kind: t("search.lyrics"), label: x.track.title, sub: x.track.artist, lyric: { line: x.line, start: x.matchStart, end: x.matchEnd }, cover: x.track.coverArt, go: () => playLyric(refOf(x.track), x.startMs) })),
       ...r.albums.map((x) => ({ key: `a${x.id}`, kind: t("search.albums"), label: x.name, sub: x.artist, cover: x.coverArt, go: () => navigate({ view: "album", id: x.id }) })),
       ...r.artists.map((x) => ({ key: `r${x.id}`, kind: t("search.artists"), label: x.name, cover: x.coverArt, go: () => navigate({ view: "artist", id: x.id }) })),
-      ...r.playlists.map((x) => ({ key: `p${x.id}`, kind: t("search.playlists"), label: x.name, cover: x.coverArt, go: () => navigate({ view: "playlist", id: x.id }) })),
+      ...r.playlists.map((x) => ({ key: `p${x.id}`, kind: t("search.playlists"), label: names.name(x.name), sub: names.folder(x.name) || undefined, cover: x.coverArt, go: () => navigate({ view: "playlist", id: x.id }) })),
     ];
   };
   const localRows = rows(local);

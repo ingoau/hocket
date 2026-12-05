@@ -35,6 +35,7 @@ import { fetchMenuFacts } from "../lib/menu-facts";
 import { appItemsFor, buildMenu, layoutActions } from "../lib/menu-model";
 import { libraryDragProps } from "../lib/queue-drag";
 import { PlaylistSubmenu } from "./PlaylistSubmenu";
+import { usePlaylistNamer } from "../lib/playlist-names";
 import { SLOW_SEARCH_MS, recordPaletteEvent, telemetryEnabled, type PickVia } from "../lib/palette-telemetry";
 import {
   actionForChord, ariaShortcut, entryId, filterActions, flatRows, groupLabel, isPaletteChord, keycaps, paletteActions,
@@ -191,6 +192,7 @@ export function CommandPalette() {
     shortcut: shortcuts.find((s) => s.actionId === a.id)?.shortcut ?? a.defaultShortcut,
   })), [descriptors, shortcuts]);
 
+  const names = usePlaylistNamer();
   const groups = useMemo(() => {
     // A slower answer for the previous letters must not stay on top of Enter.
     const found = results?.query.trim().toLowerCase() === query.trim().toLowerCase() ? results : undefined;
@@ -201,9 +203,9 @@ export function CommandPalette() {
     lyrics: (found?.lyrics ?? []).map((h) => ({ id: `ly:${h.track.id}`, label: h.track.title, sub: h.line.split("\n").join(" "), kind: "track", coverArt: h.track.coverArt, ref: refOf(h.track), lyric: { line: h.line, start: h.matchStart, end: h.matchEnd, startMs: h.startMs ?? undefined } })),
     albums: (found?.albums ?? []).map((x) => ({ id: entryId("album", x.id), label: x.name, sub: x.artist, kind: "album", coverArt: x.coverArt })),
     artists: (found?.artists ?? []).map((x) => ({ id: entryId("artist", x.id), label: x.name, kind: "artist", coverArt: x.coverArt })),
-    playlists: (found?.playlists ?? []).map((x) => ({ id: entryId("playlist", x.id), label: x.name, kind: "playlist", coverArt: x.coverArt })),
+    playlists: (found?.playlists ?? []).map((x) => ({ id: entryId("playlist", x.id), label: names.name(x.name), sub: names.folder(x.name) || undefined, kind: "playlist", coverArt: x.coverArt })),
     });
-  }, [query, recents, commands, results]);
+  }, [query, recents, commands, results, names]);
   const rows = useMemo(() => flatRows(groups), [groups]);
   const current = rows[active]?.item;
   const resultsPending = !!query.trim() && !!serverId && failedQuery !== query && results?.query.trim().toLowerCase() !== query.trim().toLowerCase();

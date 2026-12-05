@@ -14,6 +14,7 @@ import { Shelf } from "../components/Shelf";
 import { openContextMenu } from "../components/ContextMenu";
 import { playContext } from "./Home";
 import { refOf, refKey } from "../lib/track-ref";
+import { usePlaylistNamer } from "../lib/playlist-names";
 import { boxBatchComplete, boxSearchFor } from "../lib/search-handoff";
 
 type Kind = "all" | "songs" | "lyrics" | "albums" | "artists" | "playlists";
@@ -23,6 +24,7 @@ const PREVIEW = 5;
 
 export function SearchView({ query }: { query: string }) {
   const navigate = useApp((s) => s.navigate);
+  const names = usePlaylistNamer();
   const serverBatch = useApp((s) => s.lastServerSearch);
   const [kind, setKind] = useState<Kind>("all");
   // Opened from the search box on its query: take its request over. Its server
@@ -123,7 +125,8 @@ export function SearchView({ query }: { query: string }) {
             <h2 className="section-heading" id="search-playlists">{t("search.playlists")}</h2>
             <Tiles label={t("search.playlists")} grid={kind === "playlists"}>{playlists.map((p) => {
               const target: ActionTarget = { type: "playlists", data: { ids: [p.id] } };
-              return <Tile key={p.id} title={p.name} subtitle={t("search.songCount", { count: p.songCount })} coverArt={p.coverArt} onOpen={() => navigate({ view: "playlist", id: p.id })} onPlay={() => playContext(p.serverId, { type: "playlist", data: { id: p.id } }, p.name)} onContextMenu={(e) => void openContextMenu(e, target)} dragTarget={target} />;
+              const name = names.name(p.name);
+              return <Tile key={p.id} title={name} subtitle={names.sub(p.name, t("search.songCount", { count: p.songCount }))} coverArt={p.coverArt} onOpen={() => navigate({ view: "playlist", id: p.id })} onPlay={() => playContext(p.serverId, { type: "playlist", data: { id: p.id } }, name)} onContextMenu={(e) => void openContextMenu(e, target)} dragTarget={target} />;
             })}</Tiles>
           </section>
         ) : null}

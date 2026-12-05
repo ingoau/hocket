@@ -45,6 +45,8 @@ export const SK = {
   storageCacheMaxBytes: "storage.cacheMaxBytes",
   scrobbleEnabled: "scrobble.enabled",
   searchIncludeServer: "search.includeServer",
+  /** Group playlists into folders by the slashes in their names (shared/playlist-folders.ts). Synced; default false. */
+  libraryPlaylistFolders: "library.playlistFolders",
   /** Minutes between library refreshes (5–1440, default 60). Device-local. */
   librarySyncIntervalMinutes: "library.syncIntervalMinutes",
   /** Days between full reconciles (1–90, default 7). Device-local. */

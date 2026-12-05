@@ -12,6 +12,7 @@ import { settingValue } from "./reducer";
 import { explicitIds } from "./selection";
 import { entryByKey } from "../lib/queue-view";
 import { refOf } from "../lib/track-ref";
+import { playlistNamer } from "../lib/playlist-names";
 import type { TrackRef } from "@core/api";
 
 export interface ActionContext {
@@ -178,9 +179,10 @@ export async function executeAction(rawId: string, target: ActionTarget = { type
       // One confirm for the whole selection (a dialog per id would replace
       // the previous one and only the last playlist would be deleted).
       const names: string[] = [];
+      const namer = playlistNamer();
       for (const id of target.data.ids) {
         const r = await b.query({ type: "playlist", data: { id } });
-        names.push(r.type === "playlistDetail" ? (r.data?.name ?? id) : id);
+        names.push(r.type === "playlistDetail" && r.data ? namer.name(r.data.name) : id);
       }
       app.openDialog(deletePlaylistsDialog(target.data.ids, names, (id) => b.dispatch({ type: "deletePlaylist", data: { playlist_id: id } })));
       return;

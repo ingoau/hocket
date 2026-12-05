@@ -24,6 +24,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   { id: "syncInterval", section: "general", label: "settings.syncInterval", desc: "settings.syncIntervalDesc", keywords: "settingsSearch.kw.syncInterval" },
   { id: "fullReconcile", section: "general", label: "settings.fullReconcile", desc: "settings.fullReconcileDesc", keywords: "settingsSearch.kw.fullReconcile" },
   { id: "searchServer", section: "general", label: "settings.searchServer", desc: "settings.searchServerDesc", keywords: "settingsSearch.kw.searchServer" },
+  { id: "playlistFolders", section: "general", label: "settings.playlistFolders", desc: "settings.playlistFoldersDesc", keywords: "settingsSearch.kw.playlistFolders" },
   { id: "closeToTray", section: "general", label: "settings.closeToTray", keywords: "settingsSearch.kw.closeToTray" },
   { id: "settingsSync", section: "general", label: "settings.settingsSync", keywords: "settingsSearch.kw.settingsSync" },
   { id: "savedQueueCap", section: "general", label: "settingsSearch.savedQueueCap", keywords: "settingsSearch.kw.savedQueueCap" },

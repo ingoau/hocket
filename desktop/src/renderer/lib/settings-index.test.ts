@@ -55,6 +55,11 @@ describe("settings search", () => {
     expect(ids("search server")).toContain("searchServer");
   });
 
+  it("finds playlist folders", () => {
+    expect(ids("playlist folders")[0]).toBe("playlistFolders");
+    expect(ids("slash")).toContain("playlistFolders");
+  });
+
   it("needs every word to match", () => {
     expect(ids("gapless bass")).toEqual([]);
     expect(ids("zzzz")).toEqual([]);

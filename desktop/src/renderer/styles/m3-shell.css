@@ -672,3 +672,6 @@
 /* Its playlist page adds at once with an Undo toast, which stays reachable after going back to the
    actions: while the palette is up, the toasts sit above its scrim. */
 body:has(.palette-overlay:not(.closing)) .toasts { z-index: 101; }
+/* A playlist folder drilled into on the palette's Add to playlist page: its title goes back up. */
+.palette-actions .pa-title.pa-folder { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.palette-actions .pa-title.pa-folder:hover { color: var(--fg); }

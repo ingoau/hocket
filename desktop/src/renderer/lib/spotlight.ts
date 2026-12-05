@@ -48,8 +48,9 @@ export function spotlightSeed(now = Date.now()): number {
 export function slideKey(s: SpotlightSlide): string {
   return `${s.kind}:${s.album?.id ?? s.artist?.id ?? s.playlist?.id}`;
 }
-export function slideTitle(s: SpotlightSlide): string {
-  return s.album?.name ?? s.artist?.name ?? s.playlist?.name ?? "";
+/** A slide's title; a playlist's as [name] calls it (lib/playlist-names.ts). */
+export function slideTitle(s: SpotlightSlide, name: (raw: string) => string = (n) => n): string {
+  return s.album?.name ?? s.artist?.name ?? (s.playlist ? name(s.playlist.name) : "");
 }
 export function slideCover(s: SpotlightSlide): string | undefined {
   return s.album?.coverArt ?? s.artist?.coverArt ?? s.playlist?.coverArt ?? s.fallbackCover;
