@@ -102,7 +102,8 @@ private fun SpotlightPage(slide: SpotlightSlide, page: Int, count: Int, onOpen: 
     val eyebrow = eyebrowOf(slide)
     val subtitle = subtitleOf(slide)
     val position = stringResource(R.string.spotlight_page, page + 1, count)
-    val a11y = stringResource(R.string.spotlight_a11y, eyebrow, slide.title, subtitle) + ". " + position
+    val title = slide.title(app.hocket.ui.rememberPlaylistNamer())
+    val a11y = stringResource(R.string.spotlight_a11y, eyebrow, title, subtitle) + ". " + position
     Box(Modifier.fillMaxSize().background(cs.surface).testTag("home.spotlight.${slide.kind.name}")) {
         Artwork(slide.coverArt, ArtworkSizes.HERO, null, Modifier.fillMaxSize(), RectangleShape)
         // A wash at the top for the bar's mark and buttons, and the page's own surface rising
@@ -131,7 +132,7 @@ private fun SpotlightPage(slide: SpotlightSlide, page: Int, count: Int, onOpen: 
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(4.dp))
-                Text(slide.title, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, color = cs.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(title, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, color = cs.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
                 Text(subtitle, style = MaterialTheme.typography.bodyLarge, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

@@ -14,6 +14,8 @@ sealed interface Route {
     @Serializable data object Albums : Route
     @Serializable data object Artists : Route
     @Serializable data object Playlists : Route
+    /** A playlist folder ([app.hocket.core.PlaylistFolders]): its path, [app.hocket.core.PlaylistFolders.encodePath]d. */
+    @Serializable data class PlaylistFolder(val path: String) : Route
     @Serializable data object Songs : Route
     @Serializable data object Genres : Route
     @Serializable data object AvailableOffline : Route

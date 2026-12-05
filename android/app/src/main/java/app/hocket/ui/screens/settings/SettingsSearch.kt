@@ -110,6 +110,7 @@ val SETTINGS_INDEX: List<SettingEntry> = listOf(
     SettingEntry("open.stats", SettingsCategory.Library, R.string.nav_stats),
     SettingEntry("library.syncIntervalMinutes", SettingsCategory.Library, R.string.settings_sync_interval, keywords = R.string.settings_search_kw_sync),
     SettingEntry("library.fullReconcileDays", SettingsCategory.Library, R.string.settings_full_reconcile, keywords = R.string.settings_search_kw_sync),
+    SettingEntry("library.playlistFolders", SettingsCategory.Library, R.string.settings_playlist_folders, R.string.settings_playlist_folders_body, R.string.settings_search_kw_playlist_folders),
     SettingEntry("search.includeServer", SettingsCategory.Library, R.string.settings_search_include_server, R.string.settings_search_include_server_body, R.string.settings_search_kw_sync),
     SettingEntry("battery.level", SettingsCategory.Battery, R.string.settings_battery_saver, R.string.settings_battery_body, R.string.settings_search_kw_battery),
     SettingEntry("battery.customise", SettingsCategory.Battery, R.string.settings_battery_customise, R.string.settings_battery_customise_body, R.string.settings_search_kw_battery_customise),

@@ -17,6 +17,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.ListSortPrefs
 import app.hocket.core.Commands
 import app.hocket.core.SettingKeys
+import app.hocket.core.api.TrackRef
 import app.hocket.ui.nav.AppRoot
 import app.hocket.ui.screens.library.LibraryPins
 import app.hocket.ui.screens.library.PinEntry
@@ -189,6 +190,28 @@ class LibraryListsTest {
         val full = compose.onAllNodesWithTag("library.playlist").fetchSemanticsNodes()
         assertTrue(full.all { it.boundsInRoot.top > top("library.group.all") })
         assertEquals("Playlist ${lib.playlists.minBy { it.name.lowercase() }.name}", full.first().config[SemanticsProperties.ContentDescription].first().substringBefore(","))
+    }
+
+    @Test
+    fun playlistFoldersGroupTheListAndOpenAsPages() {
+        start()
+        core.client.dispatch(Commands.setSetting(SettingKeys.LIBRARY_PLAYLIST_FOLDERS, "true"))
+        val songs = core.fake.library.tracks.take(3).map { TrackRef(it.serverId, it.id) }
+        for (name in listOf("Rock/90s/Grunge", "Rock/90s/Britpop", "Rock / Classics", "Chill/Late night", "AC\\/DC essentials")) core.client.dispatch(Commands.createPlaylist(name, songs))
+        openList("playlists")
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("library.playlistFolder").fetchSemanticsNodes().size == 2 }
+        fun labels(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().map { it.config[SemanticsProperties.ContentDescription].first() }
+        // Folders by name, each counting what is in it all the way down; then the root's playlists.
+        assertEquals(listOf("Folder Chill, 1 playlist", "Folder Rock, 3 playlists"), labels("library.playlistFolder"))
+        val root = labels("library.playlist").map { it.substringBefore(",") }
+        assertTrue(root.contains("Playlist AC/DC essentials"))
+        assertTrue(root.none { it.contains("Grunge") || it.contains("Classics") || it.contains("/90s") })
+        compose.onAllNodesWithTag("library.playlistFolder")[1].performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Rock").fetchSemanticsNodes().isNotEmpty() && labels("library.playlistFolder") == listOf("Folder 90s, 2 playlists") }
+        assertEquals(listOf("Playlist Classics"), labels("library.playlist").map { it.substringBefore(",") })
+        assertFalse("Pinned and Recent are the root's", exists("library.group.recent"))
+        compose.onAllNodesWithTag("library.playlistFolder")[0].performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { labels("library.playlist").map { it.substringBefore(",") }.toSet() == setOf("Playlist Grunge", "Playlist Britpop") }
     }
 
     @Test

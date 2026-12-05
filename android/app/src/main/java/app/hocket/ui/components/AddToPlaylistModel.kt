@@ -1,16 +1,22 @@
 package app.hocket.ui.components
 
 import app.hocket.core.Commands
+import app.hocket.core.PlaylistFolder
+import app.hocket.core.PlaylistFolders
+import app.hocket.core.PlaylistNamer
 import app.hocket.core.api.Command
 import app.hocket.core.api.TrackRef
 import app.hocket.core.api.Playlist
 import app.hocket.core.api.PlaylistMembership
 
-/** The add to playlist sheet's groups: pinned, recent, the rest; one "Matches" group while searching. */
-enum class PickerGroup { Pinned, Recent, All, Matches }
+/**
+ * The add to playlist sheet's groups: pinned, recent, the rest; one "Matches" group while searching.
+ * [Folder]: inside a playlist folder (playlist folders on), its subfolders and playlists.
+ */
+enum class PickerGroup { Pinned, Recent, All, Matches, Folder }
 
-/** One group of playlists as the sheet lists it. */
-data class PickerSection(val group: PickerGroup, val playlists: List<Playlist>)
+/** One group of playlists as the sheet lists it: [folders] (opened in place) first, then [playlists]. */
+data class PickerSection(val group: PickerGroup, val playlists: List<Playlist>, val folders: List<PlaylistFolder<Playlist>> = emptyList())
 
 /** How many of the most recently changed playlists "Recent" shows. */
 const val PICKER_RECENT = 3
@@ -23,20 +29,29 @@ fun addablePlaylists(playlists: List<Playlist>): List<Playlist> = playlists.filt
  * Library's playlist pins ([pinnedIds]), Recent (the [PICKER_RECENT] most recently changed of the
  * rest), All playlists (the others, by name). While [query] has text, one "Matches" group holds the
  * playlists whose name contains it, in the same order. Empty groups are left out.
+ *
+ * With playlist folders on ([namer]), names are the shown ones (a match may be on a folder's name),
+ * All leads with the root's folders and holds only the root's playlists, and [folder] (not the
+ * root, no query) is that folder's one [PickerGroup.Folder] group instead of the three.
  */
-fun pickerSections(playlists: List<Playlist>, pinnedIds: List<String>, query: String): List<PickerSection> {
+fun pickerSections(playlists: List<Playlist>, pinnedIds: List<String>, query: String, namer: PlaylistNamer = PlaylistNamer.Off, folder: List<String> = emptyList()): List<PickerSection> {
     val byId = playlists.associateBy { it.id }
     val pinned = pinnedIds.distinct().mapNotNull { byId[it] }
     val rest = playlists.filter { p -> pinned.none { it.id == p.id } }
     val recent = rest.filter { it.changed != null }.sortedByDescending { it.changed }.take(PICKER_RECENT)
-    val all = rest.filter { p -> recent.none { it.id == p.id } }.sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
+    val byName = compareBy<Playlist>({ namer.name(it).lowercase() }, { it.id })
+    val all = rest.filter { p -> recent.none { it.id == p.id } }.sortedWith(byName)
     val needle = query.trim().lowercase()
-    val sections = if (needle.isEmpty()) {
-        listOf(PickerSection(PickerGroup.Pinned, pinned), PickerSection(PickerGroup.Recent, recent), PickerSection(PickerGroup.All, all))
-    } else {
-        listOf(PickerSection(PickerGroup.Matches, (pinned + recent + all).filter { it.name.lowercase().contains(needle) }))
+    val tree = if (namer.folders && needle.isEmpty()) PlaylistFolders.tree(playlists.sortedWith(byName)) { it.name } else null
+    val level = folder.takeIf { it.isNotEmpty() }?.let { tree?.find(it) }
+    val sections = when {
+        needle.isNotEmpty() -> listOf(PickerSection(PickerGroup.Matches, (pinned + recent + all).filter { PlaylistFolders.matches(it.name, needle, namer.folders) }))
+        level != null -> listOf(PickerSection(PickerGroup.Folder, level.items, level.folders))
+        tree != null -> listOf(PickerSection(PickerGroup.Pinned, pinned), PickerSection(PickerGroup.Recent, recent),
+            PickerSection(PickerGroup.All, all.map { it.id }.toSet().let { ids -> tree.items.filter { it.id in ids } }, tree.folders))
+        else -> listOf(PickerSection(PickerGroup.Pinned, pinned), PickerSection(PickerGroup.Recent, recent), PickerSection(PickerGroup.All, all))
     }
-    return sections.filter { it.playlists.isNotEmpty() }
+    return sections.filter { it.playlists.isNotEmpty() || it.folders.isNotEmpty() }
 }
 
 /** A row's checkbox: in the playlist, not, or (several songs) holding only some of them. */

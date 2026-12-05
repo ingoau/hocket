@@ -74,7 +74,7 @@ class SettingsCategoriesTest {
     /** Registry settings the old page did not show, now in their category. */
     private val added = setOf("queue.section", "playback.resumeAlbums", "downloads.wifiOnly", "lyrics.defaultOffsetMs", "lyrics.playerLine",
         "media.externalControl", "storage.cacheUsage", "storage.cacheMaxBytes", "storage.clearLyricsCache", "storage.prefetchOnMobileData", "storage.dataSaved", "display.immersiveArtwork", "display.playerRating", "display.floatingNavBar", "display.albumTrackArtists", "battery.customise", "battery.autoLevel", "server.section",
-        "network.offlineMode", "network.dataSaver", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer") + advancedRows
+        "network.offlineMode", "network.dataSaver", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer", "library.playlistFolders") + advancedRows
 
     /** Categories that open one of the older sub-screens: the old page's row for it. */
     private val screenCategories = mapOf(
@@ -88,7 +88,7 @@ class SettingsCategoriesTest {
         SettingsCategory.Playback to setOf("queue.section", "queue.savedCap", "queue.autoplay", "playback.resumeAlbums", "media.externalControl"),
         SettingsCategory.Downloads to setOf("open.downloads", "downloads.wifiOnly", "storage.clearCache", "storage.clearLyricsCache", "storage.warnThreshold", "storage.cacheUsage", "storage.cacheMaxBytes", "storage.prefetchOnMobileData", "storage.dataSaved", "network.offlineMode", "network.dataSaver"),
         SettingsCategory.Lyrics to setOf("lyrics.external", "lyrics.playerLine", "lyrics.defaultOffsetMs"),
-        SettingsCategory.Library to setOf("ratings.loveThreshold", "open.filters", "open.stats", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer"),
+        SettingsCategory.Library to setOf("ratings.loveThreshold", "open.filters", "open.stats", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer", "library.playlistFolders"),
         SettingsCategory.Battery to setOf("battery.level", "battery.customise", "battery.autoEngage", "battery.autoLevel"),
         SettingsCategory.Backup to setOf("backup.includeSecrets", "backup.export", "backup.import", "backup.diagnostics"),
         SettingsCategory.Advanced to advancedRows,

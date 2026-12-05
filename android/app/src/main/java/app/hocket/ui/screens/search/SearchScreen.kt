@@ -300,7 +300,7 @@ fun SearchScreen(nav: NavHostController) {
                     }
                     if (show(SearchKind.Playlists)) {
                         item(key = "h.playlists") { SearchSectionLabel(stringResource(R.string.search_playlists), top = 16.dp) }
-                        itemsIndexed(results.playlists, key = { _, p -> "p" + p.id }) { i, p -> PlaylistRow(p, onClick = { rememberQuery(); nav.navigate(Route.Playlist(p.id)) }, segment = i to results.playlists.size, modifier = Modifier.segmentItem(i)) }
+                        itemsIndexed(results.playlists, key = { _, p -> "p" + p.id }) { i, p -> PlaylistRow(p, onClick = { rememberQuery(); nav.navigate(Route.Playlist(p.id)) }, segment = i to results.playlists.size, modifier = Modifier.segmentItem(i), showFolder = true) }
                     }
                     if (kind != SearchKind.Lyrics && !(nothing && serverEmpty)) item(key = "server") {
                         HorizontalDivider(Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -326,7 +326,7 @@ fun SearchScreen(nav: NavHostController) {
                         else if (r.albums.isNotEmpty() && kind == SearchKind.All) item(key = "ralbums") { AlbumStrip(r.albums, Modifier.animateItem().padding(vertical = 8.dp)) { a -> rememberQuery(); nav.navigate(Route.Album(a.id)) } }
                         itemsIndexed(artists, key = { _, ar -> "rar" + ar.id }) { i, ar -> ArtistRow(ar, onClick = { rememberQuery(); nav.navigate(Route.Artist(ar.id)) }, segment = (tracks.size + i) to n, modifier = Modifier.segmentItem(tracks.size + i)) }
                         if (playlists.isNotEmpty()) item(key = "rgap.playlists") { Spacer(Modifier.height(8.dp)) }
-                        itemsIndexed(playlists, key = { _, p -> "rp" + p.id }) { i, p -> PlaylistRow(p, onClick = { rememberQuery(); nav.navigate(Route.Playlist(p.id)) }, segment = i to playlists.size, modifier = Modifier.segmentItem(i)) }
+                        itemsIndexed(playlists, key = { _, p -> "rp" + p.id }) { i, p -> PlaylistRow(p, onClick = { rememberQuery(); nav.navigate(Route.Playlist(p.id)) }, segment = i to playlists.size, modifier = Modifier.segmentItem(i), showFolder = true) }
                     }
                 }
             }

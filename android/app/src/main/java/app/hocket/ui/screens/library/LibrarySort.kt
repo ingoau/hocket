@@ -146,8 +146,8 @@ private fun <T> sortedByKey(list: List<T>, name: (T) -> String, descending: Bool
     return list.sortedWith(byKey.then(byName))
 }
 
-/** Playlists (a whole list, sorted here): by name, last change, creation, song count or length. */
-fun sortPlaylists(list: List<Playlist>, sort: ListSort): List<Playlist> = sortedByKey(list, { it.name }, sort.descending, when (sort.key) {
+/** Playlists (a whole list, sorted here): by (shown, [namer]) name, last change, creation, song count or length. */
+fun sortPlaylists(list: List<Playlist>, sort: ListSort, namer: app.hocket.core.PlaylistNamer = app.hocket.core.PlaylistNamer.Off): List<Playlist> = sortedByKey(list, { namer.name(it) }, sort.descending, when (sort.key) {
     SortKey.Updated -> { p -> p.changed }
     SortKey.Created -> { p -> p.created }
     SortKey.SongCount -> { p -> p.songCount }

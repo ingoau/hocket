@@ -219,6 +219,7 @@ class FakeCore(
         def(SettingKeys.LIBRARY_SYNC_INTERVAL_MINUTES, "60", SettingScope.DeviceLocal)
         def(SettingKeys.LIBRARY_FULL_RECONCILE_DAYS, "7", SettingScope.DeviceLocal)
         def(SettingKeys.SEARCH_INCLUDE_SERVER, "true", SettingScope.AccountSynced)
+        def(SettingKeys.LIBRARY_PLAYLIST_FOLDERS, "false", SettingScope.AccountSynced)
         def(SettingKeys.NETWORK_OFFLINE_MODE, "false", SettingScope.DeviceLocal)
         def(SettingKeys.NETWORK_DATA_SAVER, "true", SettingScope.DeviceLocal)
         SwipeOptions.DEFAULTS.forEach { (key, id) -> def(key, "\"$id\"", SettingScope.AccountSynced) }

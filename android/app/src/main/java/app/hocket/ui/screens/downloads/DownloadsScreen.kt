@@ -93,6 +93,7 @@ fun DownloadsScreen(nav: NavHostController) {
     val client = LocalCoreClient.current
     val pins by client.pins.collectAsStateWithLifecycle()
     val storage by client.storage.collectAsStateWithLifecycle()
+    val namer = app.hocket.ui.rememberPlaylistNamer()
     var removing by remember { mutableStateOf<Pin?>(null) }
     var clearing by remember { mutableStateOf(false) }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -145,7 +146,7 @@ fun DownloadsScreen(nav: NavHostController) {
                             Artwork(pin.coverArt, ArtworkSizes.THUMB, null, Modifier.size(48.dp), RoundedCornerShape(14.dp))
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(pin.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(namer.label(pin), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(stringResource(pinKind(pin.target)) + stringResource(R.string.dot_separator) + stringResource(R.string.downloads_progress, pin.downloadedCount.toInt(), pin.trackCount.toInt()) + stringResource(R.string.dot_separator) + formatBytes(pin.bytes),
                                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -171,7 +172,7 @@ fun DownloadsScreen(nav: NavHostController) {
         }
     }
     if (clearing) ConfirmDialog(stringResource(R.string.downloads_clear_cache_confirm, formatBytes(storage.cacheBytes)), stringResource(R.string.downloads_clear_cache_action), onConfirm = { client.dispatch(Command.ClearStreamCache) }, onDismiss = { clearing = false })
-    removing?.let { pin -> ConfirmDialog(stringResource(R.string.downloads_remove_confirm, pin.label), stringResource(R.string.action_delete), onConfirm = { client.dispatch(Commands.unpin(pin.target)) }, onDismiss = { removing = null }) }
+    removing?.let { pin -> ConfirmDialog(stringResource(R.string.downloads_remove_confirm, namer.label(pin)), stringResource(R.string.action_delete), onConfirm = { client.dispatch(Commands.unpin(pin.target)) }, onDismiss = { removing = null }) }
 }
 
 /**
@@ -182,8 +183,9 @@ fun DownloadsScreen(nav: NavHostController) {
  */
 @Composable
 private fun PinStatus(pin: Pin, onRetry: () -> Unit) {
+    val namer = app.hocket.ui.rememberPlaylistNamer()
     val fraction = pin.downloadedCount.toFloat() / pin.trackCount.toFloat().coerceAtLeast(1f)
-    val retryLabel = stringResource(R.string.downloads_retry_item, pin.label)
+    val retryLabel = stringResource(R.string.downloads_retry_item, namer.label(pin))
     when (pin.state) {
         PinState.Done -> Unit
         PinState.Downloading -> LinearWavyProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))

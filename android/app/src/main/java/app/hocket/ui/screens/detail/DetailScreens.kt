@@ -100,6 +100,7 @@ import app.hocket.core.api.Track
 import app.hocket.core.client.SelectionKind
 import app.hocket.core.toSummary
 import app.hocket.ui.LocalCoreClient
+import app.hocket.ui.rememberPlaylistNamer
 import app.hocket.ui.rememberCachedState
 import app.hocket.ui.components.ActionSheet
 import app.hocket.ui.components.Artwork
@@ -945,13 +946,15 @@ fun PlaylistDetailScreen(nav: NavHostController, id: String, embedded: Boolean =
         else DetailScaffold(nav, embedded, null, flyingCover, immersive = false, shareKey = shareKey, loading = true, listState = listState) {}
         return
     }
-    val context = Commands.playlistContext(p.serverId, p.id, p.name)
+    // The name as shown (playlist folders): the queue's "Playing from", menus, the title.
+    val shown = rememberPlaylistNamer().name(p)
+    val context = Commands.playlistContext(p.serverId, p.id, shown)
     val target = Commands.playlists(listOf(p.id))
     val downloaded = pins.any { it.target == Commands.playlistPin(p.id) }
     val editable = !p.isSmart && p.isMine
     val dot = stringResource(R.string.dot_separator)
     // A playlist's cover (often a mosaic of its albums) shows as a tile, never edge to edge.
-    DetailScaffold(nav, embedded, p.name, p.coverArt, immersive = false, shareKey = shareKey, listState = listState,
+    DetailScaffold(nav, embedded, shown, p.coverArt, immersive = false, shareKey = shareKey, listState = listState,
         barActions = {
             DetailDownloadButton(downloaded, onToggle = { client.dispatch(Commands.runAction(if (it) ActionIds.DOWNLOAD else ActionIds.UNPIN, target)) })
         },
@@ -974,7 +977,7 @@ fun PlaylistDetailScreen(nav: NavHostController, id: String, embedded: Boolean =
             HeroMoreButton(onClick = { playlistSheet = true })
         },
         overlay = {
-            SelectionDrawer(Modifier.matchParentSize(), context = p.name, kinds = paneSelectionKinds(embedded),
+            SelectionDrawer(Modifier.matchParentSize(), context = shown, kinds = paneSelectionKinds(embedded),
                 onSelectAll = entries?.takeIf { it.isNotEmpty() }?.let { list -> { client.selectTracks(list.map { it.track.ref }) } },
                 onRemoveFromContext = if (editable) ({
                     // The selected songs' entries, by position (highest first, so each index stays valid).
@@ -1005,10 +1008,10 @@ fun PlaylistDetailScreen(nav: NavHostController, id: String, embedded: Boolean =
                     // The playlist's own extra: remove this entry (by its position, right for a song
                     // listed twice), standing in for the core's Remove from playlist, which this
                     // menu (opened as a plain list) never offers.
-                    val extras = if (editable) listOf(app.hocket.ui.components.SongMenuExtra(resources.getString(R.string.menu_remove_from, p.name), HocketIcons.Filled.PlaylistRemove,
+                    val extras = if (editable) listOf(app.hocket.ui.components.SongMenuExtra(resources.getString(R.string.menu_remove_from, shown), HocketIcons.Filled.PlaylistRemove,
                         onClick = { client.dispatch(Commands.playlistRemove(p.id, listOf(i))) }, destructive = true, testTag = "songMenu.removeFromPlaylist",
                         replaces = ActionIds.REMOVE_FROM_PLAYLIST)) else emptyList()
-                    songMenu.open(t.toSummary(), extras = extras, context = p.name)
+                    songMenu.open(t.toSummary(), extras = extras, context = shown)
                 },
                     selected = selecting && selection.contains(t.id), selectionActive = choosing, onToggleSelect = { client.toggleSelected(t.ref) },
                     nowPlaying = nowPlaying?.track?.id == t.id,
@@ -1033,7 +1036,7 @@ fun PlaylistDetailScreen(nav: NavHostController, id: String, embedded: Boolean =
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.contentMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp))
         }
     }
-    if (playlistSheet) ActionSheet(target, p.name, p.owner, onDismiss = { playlistSheet = false },
+    if (playlistSheet) ActionSheet(target, shown, p.owner, onDismiss = { playlistSheet = false },
         // Choosing songs starts here (a long press on one does too).
         extras = if (entries.isNullOrEmpty()) emptyList() else listOf(app.hocket.ui.components.SongMenuExtra(resources.getString(R.string.detail_select), HocketIcons.Filled.SelectAll,
             onClick = { selectMode = true }, testTag = "playlist.selectSongs")))

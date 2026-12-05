@@ -206,6 +206,31 @@ class MenuLogicTest {
         assertEquals(emptyList<PickerSection>(), pickerSections(addable, emptyList(), "zzz"))
     }
 
+    @Test
+    fun withPlaylistFoldersAllLeadsWithFoldersThatOpenInPlace() {
+        val lists = listOf(
+            playlist("grunge", "Rock/90s/Grunge"), playlist("classics", "Rock/Classics"), playlist("late", "Chill/Late night", changed = 5.0),
+            playlist("acdc", "AC\\/DC"), playlist("plain", "Plain"),
+        )
+        val on = app.hocket.core.PlaylistNamer(true)
+        val root = pickerSections(lists, emptyList(), "", on)
+        assertEquals(listOf(PickerGroup.Recent, PickerGroup.All), root.map { it.group })
+        // Recent mixes folders; All holds the root's folders, then its playlists by shown name.
+        assertEquals(listOf("late"), root[0].playlists.map { it.id })
+        assertEquals(listOf("Chill", "Rock"), root[1].folders.map { it.name })
+        assertEquals(listOf("acdc", "plain"), root[1].playlists.map { it.id })
+        val rock = pickerSections(lists, emptyList(), "", on, listOf("Rock")).single()
+        assertEquals(PickerGroup.Folder, rock.group)
+        assertEquals(listOf("90s"), rock.folders.map { it.name })
+        assertEquals(listOf("classics"), rock.playlists.map { it.id })
+        // Searching is flat, and matches a folder's name; never the slash.
+        assertEquals(listOf("classics", "grunge"), pickerSections(lists, emptyList(), "rock", on).single().playlists.map { it.id })
+        assertEquals(emptyList<PickerSection>(), pickerSections(lists, emptyList(), "k/c", on))
+        // Off, nothing changes: no folders, raw names.
+        assertTrue(pickerSections(lists, emptyList(), "").all { it.folders.isEmpty() })
+        assertEquals(listOf("classics"), pickerSections(lists, emptyList(), "k/c").single().playlists.map { it.id })
+    }
+
     private fun membership(vararg entries: Pair<String, List<Pair<String, Int>>>) =
         entries.map { (id, refs) -> PlaylistMembership(id, refs.map { (t, i) -> PlaylistEntryRef(t, i.toUInt()) }, true) }
 

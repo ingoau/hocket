@@ -499,7 +499,7 @@ fun LyricsSettingsScreen(nav: NavHostController) {
 }
 
 /**
- * Library & ratings: the love bridge, smart filters, listening stats; then library sync (how often
+ * Library & ratings: the love bridge, smart filters, listening stats, playlist folders; then library sync (how often
  * to check the server for changes, how often to run the full check that catches deletions) and
  * whether search asks the server too.
  */
@@ -510,6 +510,7 @@ fun LibrarySettingsScreen(nav: NavHostController) {
     val syncInterval = setting(SettingKeys.LIBRARY_SYNC_INTERVAL_MINUTES)
     val reconcileDays = setting(SettingKeys.LIBRARY_FULL_RECONCILE_DAYS)
     val searchServer = setting(SettingKeys.SEARCH_INCLUDE_SERVER)
+    val playlistFolders = setting(SettingKeys.LIBRARY_PLAYLIST_FOLDERS)
     val resources = androidx.compose.ui.platform.LocalResources.current
     SubScreen(nav, stringResource(R.string.settings_category_library)) {
         SettingsGroup {
@@ -525,6 +526,8 @@ fun LibrarySettingsScreen(nav: NavHostController) {
             }
             item { SettingRow(stringResource(R.string.nav_filters), onClick = { nav.navigate(Route.Filters) }, tag = "open.filters") { Chevron() } }
             item { SettingRow(stringResource(R.string.nav_stats), onClick = { nav.navigate(Route.Stats) }, tag = "open.stats") { Chevron() } }
+            // library.playlistFolders: "Rock/90s" is the playlist 90s in the folder Rock.
+            item { SwitchRow(stringResource(R.string.settings_playlist_folders), playlistFolders.bool ?: false, { playlistFolders.setBool(it) }, subtitle = stringResource(R.string.settings_playlist_folders_body), scope = playlistFolders.scope, tag = "library.playlistFolders") }
         }
 
         SettingsGroup(stringResource(R.string.settings_section_library_sync)) {

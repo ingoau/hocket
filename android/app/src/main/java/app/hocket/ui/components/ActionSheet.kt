@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import app.hocket.R
 import app.hocket.core.Commands
+import app.hocket.core.PlaylistNamer
 import app.hocket.core.Queries
 import app.hocket.core.api.ActionTarget
 import app.hocket.core.api.MenuScreen
@@ -217,7 +218,7 @@ internal suspend fun menuSubject(
             val p = target.data.ids.singleOrNull()?.let { (client.query(Queries.playlist(it)) as? QueryResult.PlaylistDetail)?.data } ?: return fallback.copy(kind = MenuKind.Playlist) to null
             MenuSubject(
                 kind = MenuKind.Playlist,
-                title = p.name,
+                title = PlaylistNamer.of(client.settings.value).name(p),
                 subtitle = p.owner?.let { resources.getString(R.string.playlist_by, it) } ?: subtitle,
                 meta = songs(p.songCount.toInt()) + dot + durationWords(resources, p.durationMs.toLong()),
                 coverArt = p.coverArt,

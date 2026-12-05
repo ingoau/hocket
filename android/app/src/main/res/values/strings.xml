@@ -177,6 +177,10 @@
         <item quantity="other">%1$d songs</item>
     </plurals>
     <string name="library_count_artists">%1$d artists</string>
+    <plurals name="library_count_playlists">
+        <item quantity="one">%1$d playlist</item>
+        <item quantity="other">%1$d playlists</item>
+    </plurals>
     <string name="sort_default">Default</string>
     <string name="sort_title">Title</string>
     <string name="sort_artist">Artist</string>
@@ -242,6 +246,8 @@
     <string name="row_artist_a11y">Artist %1$s, %2$d albums</string>
     <string name="row_playlist_a11y">Playlist %1$s, %2$d songs</string>
     <string name="row_genre_a11y">Genre %1$s, %2$d songs</string>
+    <string name="row_playlist_folder_a11y">Folder %1$s, %2$s</string>
+    <string name="row_playlist_in_folder_a11y">in %1$s</string>
     <string name="badge_downloaded">Downloaded</string>
     <string name="badge_cached">Cached</string>
     <string name="badge_explicit">Explicit</string>
@@ -1025,6 +1031,9 @@
     </plurals>
     <string name="settings_search_include_server">Search the server too</string>
     <string name="settings_search_include_server_body">Ask the server when there are few results on this device.</string>
+    <string name="settings_playlist_folders">Playlist folders</string>
+    <string name="settings_playlist_folders_body">Group playlists into folders by the slashes in their names: “Rock/90s” is the playlist 90s in the folder Rock. Write \\/ for a slash that\'s part of a name.</string>
+    <string name="settings_search_kw_playlist_folders">playlist folder folders group slash nested organise organize</string>
     <string name="settings_search_kw_sync">sync refresh interval reconcile deleted removed update server search</string>
     <string name="settings_version">Hocket %1$s</string>
     <string name="settings_licence">Licensed under AGPL-3.0</string>

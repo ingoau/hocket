@@ -12,7 +12,10 @@ import androidx.annotation.DrawableRes
 import androidx.media3.session.MediaConstants
 import app.hocket.core.Commands
 import app.hocket.core.CoreHandle
+import app.hocket.core.PlaylistFolders
+import app.hocket.core.PlaylistNamer
 import app.hocket.core.Queries
+import app.hocket.core.SettingKeys
 import app.hocket.core.QuickPlay
 import app.hocket.core.api.TrackRef
 import app.hocket.core.api.Album
@@ -132,7 +135,7 @@ class LibraryBrowser(
                 when (id.section) {
                     LibrarySection.Albums -> (query(Queries.albums("", window)) as? QueryResult.Albums)?.data?.items.orEmpty().map(::album)
                     LibrarySection.Artists -> (query(Queries.artists("", window)) as? QueryResult.Artists)?.data?.items.orEmpty().map(::artist)
-                    LibrarySection.Playlists -> (query(Queries.playlists("")) as? QueryResult.Playlists)?.data.orEmpty().map(::playlist).window(window)
+                    LibrarySection.Playlists -> playlistLevel(server, emptyList()).window(window)
                     LibrarySection.Genres -> (query(Queries.genres("")) as? QueryResult.Genres)?.data.orEmpty().map { genre(server, it) }.window(window)
                     LibrarySection.Offline -> {
                         val tracks = (query(offlineTracks(server, window)) as? QueryResult.Tracks)?.data ?: return emptyList()
@@ -143,6 +146,7 @@ class LibraryBrowser(
             is MediaId.Album -> albumTracks(id.id).mapIndexed { i, t -> track(t.toSummary(), MediaId.AlbumTrack(id.serverId, id.id, i)) }.window(window)
             is MediaId.Artist -> (query(Queries.albums(id.serverId, window, artistId = id.id)) as? QueryResult.Albums)?.data?.items.orEmpty().map(::album)
             is MediaId.Genre -> (query(Queries.albums(id.serverId, window, genre = id.name)) as? QueryResult.Albums)?.data?.items.orEmpty().map(::album)
+            is MediaId.PlaylistFolder -> playlistLevel(id.serverId, id.path).window(window)
             is MediaId.Playlist -> {
                 val tracks = (query(Queries.playlistTracks(id.id, window)) as? QueryResult.Tracks)?.data ?: return emptyList()
                 tracks.items.mapIndexed { i, t -> track(t.toSummary(), MediaId.PlaylistTrack(id.serverId, id.id, tracks.offset.toInt() + i)) }
@@ -159,7 +163,8 @@ class LibraryBrowser(
         is MediaId.Album -> albumDetail(id.id)?.let(::album)
         is MediaId.AlbumTrack -> albumTracks(id.albumId).getOrNull(id.index)?.let { track(it.toSummary(), id) }
         is MediaId.Artist -> (query(Queries.artist(id.id)) as? QueryResult.ArtistDetail)?.data?.let(::artist)
-        is MediaId.Playlist -> playlistDetail(id.id)?.let(::playlist)
+        is MediaId.Playlist -> playlistDetail(id.id)?.let { playlist(it, namer()) }
+        is MediaId.PlaylistFolder -> id.path.lastOrNull()?.let { playlistFolder(id.serverId, id.path, it) }
         is MediaId.PlaylistTrack -> playlistTrack(id.playlistId, id.index)?.let { track(it, id) }
         is MediaId.Genre -> folder(id, id.name, MediaMetadata.MEDIA_TYPE_GENRE, style(STYLE_GRID), playable = true)
         is MediaId.Track -> trackDetail(TrackRef(id.serverId, id.id))?.let { track(it.toSummary(), id) }
@@ -173,8 +178,9 @@ class LibraryBrowser(
     /** Local results only: a controller's search must not wait on (or reach) the server. */
     suspend fun search(text: String, limit: Int = SEARCH_LIMIT): List<MediaItem> {
         val results = searchResults(text, limit) ?: return emptyList()
+        val namer = namer()
         return results.tracks.map { track(it, MediaId.Track(it.serverId, it.id)) } +
-            results.albums.map(::album) + results.artists.map(::artist) + results.playlists.map(::playlist)
+            results.albums.map(::album) + results.artists.map(::artist) + results.playlists.map { playlist(it, namer, showFolder = true) }
     }
 
     private suspend fun searchResults(text: String, limit: Int): SearchResults? {
@@ -198,17 +204,18 @@ class LibraryBrowser(
             known.firstOrNull { it.name.equals(genre.trim(), ignoreCase = true) }?.let { return genre(server, it) }
         }
         val r = searchResults(text, SEARCH_LIMIT) ?: return null
+        val namer = namer()
         val preferred = when (focus) {
             MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE -> r.artists.firstOrNull()?.let(::artist)
             MediaStore.Audio.Albums.ENTRY_CONTENT_TYPE -> r.albums.firstOrNull()?.let(::album)
-            MediaStore.Audio.Playlists.ENTRY_CONTENT_TYPE -> r.playlists.firstOrNull()?.let(::playlist)
+            MediaStore.Audio.Playlists.ENTRY_CONTENT_TYPE -> r.playlists.firstOrNull()?.let { playlist(it, namer) }
             else -> null
         }
         return preferred
             ?: r.tracks.firstOrNull()?.let { track(it, MediaId.Track(it.serverId, it.id)) }
             ?: r.albums.firstOrNull()?.let(::album)
             ?: r.artists.firstOrNull()?.let(::artist)
-            ?: r.playlists.firstOrNull()?.let(::playlist)
+            ?: r.playlists.firstOrNull()?.let { playlist(it, namer) }
     }
 
     // -- requests from the session's player --------------------------------------------------------
@@ -237,15 +244,15 @@ class LibraryBrowser(
             is MediaId.Album -> albumDetail(id.id)?.let { Commands.playContext(Commands.albumContext(id.serverId, id.id, it.name)) }
             is MediaId.AlbumTrack -> albumDetail(id.albumId)?.let { Commands.playContext(Commands.albumContext(id.serverId, id.albumId, it.name), startIndex = id.index) }
             is MediaId.Artist -> (query(Queries.artist(id.id)) as? QueryResult.ArtistDetail)?.data?.let { Commands.playContext(Commands.artistContext(id.serverId, id.id, it.name)) }
-            is MediaId.Playlist -> playlistDetail(id.id)?.let { Commands.playContext(Commands.playlistContext(id.serverId, id.id, it.name)) }
-            is MediaId.PlaylistTrack -> playlistDetail(id.playlistId)?.let { Commands.playContext(Commands.playlistContext(id.serverId, id.playlistId, it.name), startIndex = id.index) }
+            is MediaId.Playlist -> playlistDetail(id.id)?.let { Commands.playContext(Commands.playlistContext(id.serverId, id.id, namer().name(it))) }
+            is MediaId.PlaylistTrack -> playlistDetail(id.playlistId)?.let { Commands.playContext(Commands.playlistContext(id.serverId, id.playlistId, namer().name(it)), startIndex = id.index) }
             is MediaId.Genre -> Commands.playContext(Commands.genreContext(id.serverId, id.name))
             is MediaId.Track -> TrackRef(id.serverId, id.id).let { Commands.playTracks(listOf(it), 0, label(it)) }
             is MediaId.OfflineTrack -> Commands.playContext(Commands.filterContext(id.serverId, offlineFilter()), startIndex = id.index)
             is MediaId.QueueItem -> Commands.jumpToQueueItem(id.key)
             is MediaId.Shuffle -> quickPlay(id)
             is MediaId.Section -> if (id.section == LibrarySection.Offline) serverId()?.let { Commands.playContext(Commands.filterContext(it, offlineFilter())) } else null
-            MediaId.Root, MediaId.Recent, MediaId.Suggested, null -> null
+            MediaId.Root, MediaId.Recent, MediaId.Suggested, is MediaId.PlaylistFolder, null -> null
         } ?: return false
         dispatch(command)
         return true
@@ -403,8 +410,33 @@ class LibraryBrowser(
         folder(MediaId.Artist(a.serverId, a.id), a.name, MediaMetadata.MEDIA_TYPE_ARTIST, style(STYLE_GRID), playable = true, artwork = art(a.coverArt))
             .let { item -> item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setArtist(a.name).build()).build() }
 
-    private fun playlist(p: Playlist): MediaItem =
-        folder(MediaId.Playlist(p.serverId, p.id), p.name, MediaMetadata.MEDIA_TYPE_PLAYLIST, style(STYLE_LIST), playable = true, artwork = art(p.coverArt), subtitle = p.comment?.takeIf { it.isNotBlank() })
+    /** A playlist under its shown name; [showFolder] (a flat list mixing folders) puts its folder first in the subtitle. */
+    private fun playlist(p: Playlist, namer: PlaylistNamer, showFolder: Boolean = false): MediaItem {
+        val comment = p.comment?.takeIf { it.isNotBlank() }
+        val folder = if (showFolder) namer.folderLabel(p) else null
+        return folder(MediaId.Playlist(p.serverId, p.id), namer.name(p), MediaMetadata.MEDIA_TYPE_PLAYLIST, style(STYLE_LIST), playable = true, artwork = art(p.coverArt),
+            subtitle = listOfNotNull(folder, comment).joinToString(" · ").ifEmpty { null })
+    }
+
+    /** A playlist folder: browsable, its subfolders then its playlists. */
+    private fun playlistFolder(serverId: String, path: List<String>, name: String): MediaItem =
+        folder(MediaId.PlaylistFolder(serverId, path), name, MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, style(STYLE_LIST), artwork = icon(R.drawable.browse_folder))
+
+    /**
+     * The Playlists section's level at [path] (the root: empty): with playlist folders on, its
+     * folders then its playlists; off, every playlist at the root.
+     */
+    private suspend fun playlistLevel(serverId: String, path: List<String>): List<MediaItem> {
+        val all = (query(Queries.playlists("")) as? QueryResult.Playlists)?.data.orEmpty()
+        val namer = namer()
+        if (!namer.folders) return if (path.isEmpty()) all.map { playlist(it, namer) } else emptyList()
+        val level = PlaylistFolders.tree(all) { it.name }.find(path) ?: return emptyList()
+        return level.folders.map { playlistFolder(serverId, it.path, it.name) } + level.items.map { playlist(it, namer) }
+    }
+
+    /** What to call playlists: the `library.playlistFolders` setting, asked of the core each time. */
+    private suspend fun namer(): PlaylistNamer =
+        PlaylistNamer((query(Queries.setting(SettingKeys.LIBRARY_PLAYLIST_FOLDERS)) as? QueryResult.SettingDetail)?.data?.value?.trim() == "true")
 
     private fun genre(serverId: String, g: Genre): MediaItem =
         folder(MediaId.Genre(serverId, g.name), g.name, MediaMetadata.MEDIA_TYPE_GENRE, style(STYLE_GRID), playable = true)
