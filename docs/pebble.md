@@ -4,7 +4,7 @@ A Pebble watchapp that controls Hocket from the wrist. Now Playing behaves exact
 
 Read alongside `docs/design.md` (decision record) and `docs/ARCHITECTURE.md` (layout and seams).
 
-**Status: implemented** (all four steps below). Code: `pebble/` (watchapp; `src/c/hocket.h` is the protocol), `android/playback/.../pebble/` (`PebbleBridge`, `PebbleListenerService`, `PebbleProtocol`, `PebbleInstaller`), Settings → Pebble watch. Screenshots: `docs/screenshots/pebble/`.
+**Status: implemented** (all four steps below). Code: `pebble/` (watchapp; `src/c/hocket.h` is the protocol), `android/playback/.../pebble/` (`PebbleBridge`, `PebbleListenerService`, `PebbleProtocol`, `PebbleInstaller`), Settings → Connect & devices → Pebble watch. Screenshots: `docs/screenshots/pebble/`.
 
 
 ## The shape of it  
@@ -159,7 +159,7 @@ Sections (contents and order configurable): Playlists, Albums, Artists (artist �
 ## Settings  
 *Status: decided*
 
-A Pebble page in the Android app's Settings. Keys are `pebble.*` in the core settings registry with `SettingScope::DeviceLocal` (the watch belongs to this phone), using the same reorder-and-toggle editor as `nav.mobileBar`. The phone pushes them to the watch, which persists them so they apply while disconnected.
+A Pebble watch submenu under Connect & devices in the Android app's Settings. Keys are `pebble.*` in the core settings registry with `SettingScope::DeviceLocal` (the watch belongs to this phone), using the same reorder-and-toggle editor as `nav.mobileBar`. The phone pushes them to the watch, which persists them so they apply while disconnected.
 
 - Touch navigation: On / Off (default Off)
 - Buttons-only mode (Time 2)
@@ -179,7 +179,7 @@ A Pebble page in the Android app's Settings. Keys are `pebble.*` in the core set
 
 **Sideloaded from Hocket, not the Pebble app store.** No dependency on an external service, and the watchapp always matches the phone app's version.
 
-- CI builds the `.pbw` and bundles it in the APK. Settings → Pebble → **Install on watch** hands it to Core's phone app (its manifest accepts `.pbw` via `ACTION_VIEW`, including `content://` URIs).
+- CI builds the `.pbw` and bundles it in the APK. Settings → Connect & devices → Pebble watch → **Install on watch** hands it to Core's phone app (its manifest accepts `.pbw` via `ACTION_VIEW`, including `content://` URIs).
 - **Version handshake:** the watchapp reports its protocol and build version on connect. On mismatch the phone shows a notification with Install, and the watch shows "Update from Hocket on your phone" instead of half-working.
 - A sideloaded app doesn't follow you to a new phone or survive a watch reset. PebbleKit 2 cannot list installed apps, so the Install button is always there.
 - Build: `scripts/build-pebble.sh` stages `pebble/build/android-assets/hocket.pbw`, which the app module adds as an assets source when present. The bundled version (from `pebble/package.json`) is `BuildConfig.PEBBLE_WATCHAPP_VERSION` in the playback module.

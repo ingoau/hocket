@@ -108,15 +108,24 @@ fun AccountSettingsScreen(nav: NavHostController) {
     var loggingOut by remember { mutableStateOf<AccountInfo?>(null) }
     SubScreen(nav, stringResource(R.string.settings_category_account)) {
         account?.let { s ->
-            SettingsSection(s.name, tag = "server.section")
-            // The login is kept on this device only (the keystore).
-            SettingRow(if (s.username.isNotBlank()) stringResource(R.string.settings_server_body, s.url, s.username) else s.url,
-                s.lastSync?.let { stringResource(R.string.settings_last_sync, formatAgoPhrase(it)) } ?: stringResource(R.string.settings_never_synced), scope = SettingScope.DeviceLocal, tag = "server.info")
-            SettingRow(stringResource(R.string.settings_sync_now), onClick = { client.dispatch(Commands.syncLibrary(full = false)) }, tag = "server.syncNow")
-            SettingRow(stringResource(R.string.settings_full_sync), onClick = { client.dispatch(Commands.syncLibrary(full = true)) }, tag = "server.fullSync")
-            SettingRow(stringResource(R.string.settings_log_out), onClick = { loggingOut = s }, tag = "account.logOut", destructive = true) { Icon(HocketIcons.AutoMirrored.Filled.Logout, null, tint = MaterialTheme.colorScheme.error) }
+            SettingsGroup(s.name, tag = "server.section") {
+                // The login is kept on this device only (the keystore).
+                item {
+                    SettingRow(
+                        if (s.username.isNotBlank()) stringResource(R.string.settings_server_body, s.url, s.username) else s.url,
+                        s.lastSync?.let { stringResource(R.string.settings_last_sync, formatAgoPhrase(it)) } ?: stringResource(R.string.settings_never_synced),
+                        scope = SettingScope.DeviceLocal,
+                        tag = "server.info",
+                    )
+                }
+                item { SettingRow(stringResource(R.string.settings_sync_now), onClick = { client.dispatch(Commands.syncLibrary(full = false)) }, tag = "server.syncNow") }
+                item { SettingRow(stringResource(R.string.settings_full_sync), onClick = { client.dispatch(Commands.syncLibrary(full = true)) }, tag = "server.fullSync") }
+                item { SettingRow(stringResource(R.string.settings_log_out), onClick = { loggingOut = s }, tag = "account.logOut", destructive = true) { Icon(HocketIcons.AutoMirrored.Filled.Logout, null, tint = MaterialTheme.colorScheme.error) } }
+            }
         }
-        SwitchRow(stringResource(R.string.settings_sync_master), sync.bool ?: true, { client.dispatch(Commands.setSettingsSync(it)) }, stringResource(R.string.settings_sync_master_body), scope = sync.scope ?: SettingScope.DeviceLocal, tag = "sync.master")
+        SettingsGroup {
+            item { SwitchRow(stringResource(R.string.settings_sync_master), sync.bool ?: true, { client.dispatch(Commands.setSettingsSync(it)) }, stringResource(R.string.settings_sync_master_body), scope = sync.scope ?: SettingScope.DeviceLocal, tag = "sync.master") }
+        }
     }
     loggingOut?.let { s -> LogOutDialog(s, onDismiss = { loggingOut = null }) }
 }
@@ -185,33 +194,49 @@ fun AppearanceSettingsScreen(nav: NavHostController) {
     SubScreen(nav, stringResource(R.string.settings_section_appearance)) {
         val themeOptions = listOf("system" to R.string.settings_theme_system, "light" to R.string.settings_theme_light, "dark" to R.string.settings_theme_dark)
             .map { (mode, label) -> VisualOption(mode, stringResource(label)) { selected -> ThemePreview(mode, selected) } }
-        SettingRow(stringResource(R.string.settings_theme), scope = theme.scope, tag = "display.theme")
-        OptionCards(themeOptions, isSelected = { (theme.string ?: "system") == it }, onSelect = { theme.setString(it) }, tag = "display.theme.choices", previewHeight = 72.dp)
         // display.accent: null = follow the wallpaper (dynamic) / the artwork; a #RRGGBB overrides it.
         val accentValue = accent.string
         val dynamicLabel = stringResource(R.string.settings_accent_dynamic)
-        SettingRow(stringResource(R.string.settings_accent), scope = accent.scope, tag = "display.accent")
-        AccentChoices(
-            dynamicLabel = dynamicLabel,
-            swatches = ACCENTS.map { (hex, name) -> hex to stringResource(name) },
-            selected = accentValue,
-            onSelect = { hex -> if (hex == null) accent.setRaw("null") else accent.setString(hex) },
-            modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
-        )
-        SwitchRow(stringResource(R.string.settings_accent_artwork), dynamicColour.bool ?: true, { dynamicColour.setBool(it) }, scope = dynamicColour.scope, tag = "display.artworkColour")
+        SettingsGroup {
+            item {
+                Column {
+                    SettingRow(stringResource(R.string.settings_theme), scope = theme.scope, tag = "display.theme")
+                    OptionCards(themeOptions, isSelected = { (theme.string ?: "system") == it }, onSelect = { theme.setString(it) }, tag = "display.theme.choices", previewHeight = 72.dp)
+                }
+            }
+            item {
+                Column {
+                    SettingRow(stringResource(R.string.settings_accent), scope = accent.scope, tag = "display.accent")
+                    AccentChoices(
+                        dynamicLabel = dynamicLabel,
+                        swatches = ACCENTS.map { (hex, name) -> hex to stringResource(name) },
+                        selected = accentValue,
+                        onSelect = { hex -> if (hex == null) accent.setRaw("null") else accent.setString(hex) },
+                        modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp),
+                    )
+                }
+            }
+            item { SwitchRow(stringResource(R.string.settings_accent_artwork), dynamicColour.bool ?: true, { dynamicColour.setBool(it) }, scope = dynamicColour.scope, tag = "display.artworkColour") }
+        }
         // display.immersiveArtwork: the full player's artwork edge to edge (mirrored or carried on in its colours).
         val immersive = setting(SettingKeys.DISPLAY_IMMERSIVE_ARTWORK)
         val immersiveOptions = listOf("automatic" to R.string.settings_immersive_automatic, "always" to R.string.settings_immersive_always, "never" to R.string.settings_immersive_never)
             .map { (mode, label) -> VisualOption(mode, stringResource(label)) { selected -> ImmersivePreview(mode, selected) } }
-        SettingRow(stringResource(R.string.settings_immersive), scope = immersive.scope, tag = "display.immersiveArtwork")
-        OptionCards(immersiveOptions, isSelected = { (immersive.string ?: "automatic") == it }, onSelect = { immersive.setString(it) }, tag = "display.immersiveArtwork.choices", previewHeight = 72.dp)
-        SwitchRow(stringResource(R.string.settings_animated_background), animated.bool ?: true, { animated.setBool(it) }, scope = animated.scope, tag = "display.animatedBackground")
         val playerRating = setting(SettingKeys.DISPLAY_PLAYER_RATING)
-        SwitchRow(stringResource(R.string.settings_player_rating), playerRating.bool ?: false, { playerRating.setBool(it) }, scope = playerRating.scope, tag = "display.playerRating")
         val floatingBar = setting(SettingKeys.DISPLAY_FLOATING_NAV_BAR)
-        SwitchRow(stringResource(R.string.settings_floating_nav_bar), floatingBar.bool ?: true, { floatingBar.setBool(it) }, scope = floatingBar.scope, tag = "display.floatingNavBar")
         val albumArtists = setting(SettingKeys.DISPLAY_ALBUM_TRACK_ARTISTS)
-        SwitchRow(stringResource(R.string.settings_album_track_artists), albumArtists.bool ?: false, { albumArtists.setBool(it) }, scope = albumArtists.scope, tag = "display.albumTrackArtists")
+        SettingsGroup {
+            item {
+                Column {
+                    SettingRow(stringResource(R.string.settings_immersive), scope = immersive.scope, tag = "display.immersiveArtwork")
+                    OptionCards(immersiveOptions, isSelected = { (immersive.string ?: "automatic") == it }, onSelect = { immersive.setString(it) }, tag = "display.immersiveArtwork.choices", previewHeight = 72.dp)
+                }
+            }
+            item { SwitchRow(stringResource(R.string.settings_animated_background), animated.bool ?: true, { animated.setBool(it) }, scope = animated.scope, tag = "display.animatedBackground") }
+            item { SwitchRow(stringResource(R.string.settings_player_rating), playerRating.bool ?: false, { playerRating.setBool(it) }, scope = playerRating.scope, tag = "display.playerRating") }
+            item { SwitchRow(stringResource(R.string.settings_floating_nav_bar), floatingBar.bool ?: true, { floatingBar.setBool(it) }, scope = floatingBar.scope, tag = "display.floatingNavBar") }
+            item { SwitchRow(stringResource(R.string.settings_album_track_artists), albumArtists.bool ?: false, { albumArtists.setBool(it) }, scope = albumArtists.scope, tag = "display.albumTrackArtists") }
+        }
     }
 }
 
@@ -269,27 +294,37 @@ fun PlaybackSettingsScreen(nav: NavHostController) {
     val savedCap = setting(SettingKeys.QUEUE_SAVED_CAP)
     val section = setting(SettingKeys.QUEUE_SECTION)
     val externalControl = setting(SettingKeys.MEDIA_EXTERNAL_CONTROL)
+    val resumeAlbums = setting(SettingKeys.PLAYBACK_RESUME_ALBUMS)
     SubScreen(nav, stringResource(R.string.settings_category_playback)) {
-        SwitchRow(stringResource(R.string.settings_queue_section), section.bool ?: true, { section.setBool(it) },
-            subtitle = stringResource(R.string.settings_queue_section_desc), scope = section.scope, tag = "queue.section")
-        val cap = savedCap.int ?: 10
-        var dragging by remember(cap) { mutableFloatStateOf(cap.toFloat()) }
-        val shown = dragging.roundToInt()
-        val capLabel = stringResource(R.string.settings_saved_cap)
-        val capValue = if (shown == 0) stringResource(R.string.settings_saved_cap_zero) else stringResource(R.string.saved_cap, shown)
-        SettingRow(capLabel, capValue, savedCap.scope, tag = "queue.savedCap")
-        LabelledSlider(
-            value = dragging, onValueChange = { dragging = it }, onValueChangeFinished = { dragging = dragging.roundToInt().toFloat(); client.dispatch(Commands.setSavedQueueCap(dragging.roundToInt())) },
-            // Continuous to the eye (49 tick dots crowded the track); snapped to whole queues on release
-            // and for TalkBack's adjust, and the value is the row's subtitle above.
-            valueRange = 0f..50f, steps = 49, showTicks = false, label = capLabel, valueText = capValue,
-            modifier = Modifier.padding(horizontal = 16.dp).testTag("queue.savedCap.slider"),
-        )
-        SwitchRow(stringResource(R.string.settings_autoplay), queue.autoplay, { client.dispatch(Commands.setAutoplay(it)) }, tag = "queue.autoplay")
-        val resumeAlbums = setting(SettingKeys.PLAYBACK_RESUME_ALBUMS)
-        SwitchRow(stringResource(R.string.settings_resume_albums), resumeAlbums.bool ?: true, { resumeAlbums.setBool(it) }, scope = resumeAlbums.scope, tag = "playback.resumeAlbums")
-        SwitchRow(stringResource(R.string.settings_external_control), externalControl.bool ?: false, { externalControl.setBool(it) },
-            subtitle = stringResource(R.string.settings_external_control_summary), scope = externalControl.scope, tag = "media.externalControl")
+        SettingsGroup {
+            item {
+                SwitchRow(stringResource(R.string.settings_queue_section), section.bool ?: true, { section.setBool(it) },
+                    subtitle = stringResource(R.string.settings_queue_section_desc), scope = section.scope, tag = "queue.section")
+            }
+            item {
+                val cap = savedCap.int ?: 10
+                var dragging by remember(cap) { mutableFloatStateOf(cap.toFloat()) }
+                val shown = dragging.roundToInt()
+                val capLabel = stringResource(R.string.settings_saved_cap)
+                val capValue = if (shown == 0) stringResource(R.string.settings_saved_cap_zero) else stringResource(R.string.saved_cap, shown)
+                Column {
+                    SettingRow(capLabel, capValue, savedCap.scope, tag = "queue.savedCap")
+                    LabelledSlider(
+                        value = dragging, onValueChange = { dragging = it }, onValueChangeFinished = { dragging = dragging.roundToInt().toFloat(); client.dispatch(Commands.setSavedQueueCap(dragging.roundToInt())) },
+                        // Continuous to the eye (49 tick dots crowded the track); snapped to whole queues on release
+                        // and for TalkBack's adjust, and the value is the row's subtitle above.
+                        valueRange = 0f..50f, steps = 49, showTicks = false, label = capLabel, valueText = capValue,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).testTag("queue.savedCap.slider"),
+                    )
+                }
+            }
+            item { SwitchRow(stringResource(R.string.settings_autoplay), queue.autoplay, { client.dispatch(Commands.setAutoplay(it)) }, tag = "queue.autoplay") }
+            item { SwitchRow(stringResource(R.string.settings_resume_albums), resumeAlbums.bool ?: true, { resumeAlbums.setBool(it) }, scope = resumeAlbums.scope, tag = "playback.resumeAlbums") }
+            item {
+                SwitchRow(stringResource(R.string.settings_external_control), externalControl.bool ?: false, { externalControl.setBool(it) },
+                    subtitle = stringResource(R.string.settings_external_control_summary), scope = externalControl.scope, tag = "media.externalControl")
+            }
+        }
         HomeScreenSection()
     }
 }
@@ -310,24 +345,33 @@ private fun HomeScreenSection() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val widgets = androidx.compose.runtime.remember { android.appwidget.AppWidgetManager.getInstance(context) }
     if (widgets?.isRequestPinAppWidgetSupported == true) {
-        SettingsSection(stringResource(R.string.settings_home_screen))
-        SettingRow(stringResource(R.string.settings_widget_add), onClick = {
-            runCatching { widgets.requestPinAppWidget(android.content.ComponentName(context, app.hocket.playback.NowPlayingWidget::class.java), null, null) }
-        }, tag = "widget.add")
+        SettingsGroup(stringResource(R.string.settings_home_screen)) {
+            item {
+                SettingRow(stringResource(R.string.settings_widget_add), onClick = {
+                    runCatching { widgets.requestPinAppWidget(android.content.ComponentName(context, app.hocket.playback.NowPlayingWidget::class.java), null, null) }
+                }, tag = "widget.add")
+            }
+        }
     }
-    SettingsSection(stringResource(R.string.settings_shortcuts), tag = "home.shortcuts")
-    Text(stringResource(R.string.settings_shortcuts_summary, AppShortcuts.MAX), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-    AppShortcut.entries.forEach { shortcut ->
-        val on = shortcut in current
-        SwitchRow(
-            stringResource(shortcut.label), on,
-            { checked ->
-                if (checked && full) return@SwitchRow
-                scope.launch { hocket.prefs.setShortcuts(if (checked) current + shortcut else current - shortcut) }
-            },
-            subtitle = if (!on && full) stringResource(R.string.settings_shortcuts_full) else null,
-            tag = "shortcuts.${shortcut.id}",
-        )
+    SettingsGroup(
+        stringResource(R.string.settings_shortcuts),
+        tag = "home.shortcuts",
+        subtitle = stringResource(R.string.settings_shortcuts_summary, AppShortcuts.MAX),
+    ) {
+        AppShortcut.entries.forEach { shortcut ->
+            item {
+                val on = shortcut in current
+                SwitchRow(
+                    stringResource(shortcut.label), on,
+                    { checked ->
+                        if (checked && full) return@SwitchRow
+                        scope.launch { hocket.prefs.setShortcuts(if (checked) current + shortcut else current - shortcut) }
+                    },
+                    subtitle = if (!on && full) stringResource(R.string.settings_shortcuts_full) else null,
+                    tag = "shortcuts.${shortcut.id}",
+                )
+            }
+        }
     }
 }
 
@@ -355,57 +399,77 @@ fun DownloadsSettingsScreen(nav: NavHostController) {
     val dataSaver = setting(SettingKeys.NETWORK_DATA_SAVER)
     val dot = stringResource(R.string.dot_separator)
     SubScreen(nav, stringResource(R.string.settings_category_downloads)) {
-        SettingRow(stringResource(R.string.nav_downloads), formatBytes(storage.downloadsBytes) + dot + stringResource(R.string.settings_cache_images, formatBytes(storage.imagesBytes)), onClick = { nav.navigate(Route.Downloads) }, tag = "open.downloads") { Chevron() }
-        val warn = storage.warnThresholdBytes
-        val noLimit = stringResource(R.string.downloads_threshold_none)
-        ChoiceDialogRow(
-            stringResource(R.string.downloads_threshold),
-            listOf(null, 2.0, 4.0, 8.0, 16.0).map { gb -> DialogOption(gb, gb?.let { stringResource(R.string.size_gb_whole, it.toInt()) } ?: noLimit) },
-            selected = warn?.let { it / 1e9 }, onSelect = { gb -> client.dispatch(Commands.setStorageWarnThreshold(gb?.let { it * 1e9 })) },
-            tag = "storage.warnThreshold", valueText = warn?.let { formatBytes(it) } ?: noLimit,
-        )
+        SettingsGroup {
+            item {
+                SettingRow(stringResource(R.string.nav_downloads), formatBytes(storage.downloadsBytes) + dot + stringResource(R.string.settings_cache_images, formatBytes(storage.imagesBytes)), onClick = { nav.navigate(Route.Downloads) }, tag = "open.downloads") { Chevron() }
+            }
+            item {
+                val warn = storage.warnThresholdBytes
+                val noLimit = stringResource(R.string.downloads_threshold_none)
+                ChoiceDialogRow(
+                    stringResource(R.string.downloads_threshold),
+                    listOf(null, 2.0, 4.0, 8.0, 16.0).map { gb -> DialogOption(gb, gb?.let { stringResource(R.string.size_gb_whole, it.toInt()) } ?: noLimit) },
+                    selected = warn?.let { it / 1e9 }, onSelect = { gb -> client.dispatch(Commands.setStorageWarnThreshold(gb?.let { it * 1e9 })) },
+                    tag = "storage.warnThreshold", valueText = warn?.let { formatBytes(it) } ?: noLimit,
+                )
+            }
+        }
 
         // Metered = mobile data, a hotspot or metered Wi-Fi, as the system reports it.
-        SettingsSection(stringResource(R.string.settings_section_connection))
-        SwitchRow(stringResource(R.string.settings_offline_mode), offlineMode.bool ?: false, { offlineMode.setBool(it) }, stringResource(R.string.settings_offline_mode_body), offlineMode.scope, tag = "network.offlineMode")
-        SwitchRow(stringResource(R.string.settings_data_saver), dataSaver.bool ?: true, { dataSaver.setBool(it) }, scope = dataSaver.scope, tag = "network.dataSaver")
-        SwitchRow(stringResource(R.string.settings_downloads_wifi_only), wifiOnly.bool ?: true, { wifiOnly.setBool(it) }, scope = wifiOnly.scope, tag = "downloads.wifiOnly")
-        SwitchRow(stringResource(R.string.settings_prefetch_mobile), prefetchMobile.bool ?: false, { prefetchMobile.setBool(it) }, scope = prefetchMobile.scope, tag = "storage.prefetchOnMobileData")
+        SettingsGroup(stringResource(R.string.settings_section_connection)) {
+            item { SwitchRow(stringResource(R.string.settings_offline_mode), offlineMode.bool ?: false, { offlineMode.setBool(it) }, stringResource(R.string.settings_offline_mode_body), offlineMode.scope, tag = "network.offlineMode") }
+            item { SwitchRow(stringResource(R.string.settings_data_saver), dataSaver.bool ?: true, { dataSaver.setBool(it) }, scope = dataSaver.scope, tag = "network.dataSaver") }
+            item { SwitchRow(stringResource(R.string.settings_downloads_wifi_only), wifiOnly.bool ?: true, { wifiOnly.setBool(it) }, scope = wifiOnly.scope, tag = "downloads.wifiOnly") }
+            item { SwitchRow(stringResource(R.string.settings_prefetch_mobile), prefetchMobile.bool ?: false, { prefetchMobile.setBool(it) }, scope = prefetchMobile.scope, tag = "storage.prefetchOnMobileData") }
+        }
 
-        SettingsSection(stringResource(R.string.settings_cache_usage))
-        // Usage: complete entries play offline; partial ones (seeks, skips, primed starts) do not.
-        val partial = storage.partialCacheBytes ?: 0.0
-        val complete = (storage.cacheBytes - partial).coerceAtLeast(0.0)
-        val budget = storage.cacheBudgetBytes ?: 0.0
-        SettingRow(stringResource(R.string.settings_cache_in_use), stringResource(R.string.settings_cache_usage_body, formatBytes(complete), formatBytes(partial), formatBytes(budget)), tag = "storage.cacheUsage")
-        if (budget > 0) {
-            LinearProgressIndicator(progress = { (storage.cacheBytes / budget).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp).clearAndSetSemantics { })
+        SettingsGroup(stringResource(R.string.settings_cache_usage)) {
+            // Usage: complete entries play offline; partial ones (seeks, skips, primed starts) do not.
+            val partial = storage.partialCacheBytes ?: 0.0
+            val complete = (storage.cacheBytes - partial).coerceAtLeast(0.0)
+            val budget = storage.cacheBudgetBytes ?: 0.0
+            item {
+                Column {
+                    SettingRow(stringResource(R.string.settings_cache_in_use), stringResource(R.string.settings_cache_usage_body, formatBytes(complete), formatBytes(partial), formatBytes(budget)), tag = "storage.cacheUsage")
+                    if (budget > 0) {
+                        LinearProgressIndicator(progress = { (storage.cacheBytes / budget).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp).clearAndSetSemantics { })
+                    }
+                }
+            }
+            // Budget: "Automatic" while storage.cacheMaxBytes is null (its default); any size, 2 GB
+            // included, is the user's own.
+            item {
+                val auto = storage.cacheBudgetAuto ?: (cacheMax.double == null)
+                val autoLabel = stringResource(R.string.settings_cache_budget_auto, formatBytes(budget))
+                // The dialog's pick: Automatic (null), or the size the budget is set to (snapped to the nearest choice).
+                val picked = if (auto) null else CACHE_BUDGET_CHOICES.firstOrNull { kotlin.math.abs(budget - it) < 1e6 } ?: budget
+                ChoiceDialogRow(
+                    stringResource(R.string.settings_cache_budget),
+                    listOf(DialogOption<Double?>(null, stringResource(R.string.settings_cache_budget_auto_short))) + CACHE_BUDGET_CHOICES.map { DialogOption<Double?>(it, budgetChoiceLabel(it)) },
+                    selected = picked, onSelect = { b -> if (b == null) cacheMax.setNull() else cacheMax.setDouble(b) },
+                    scope = cacheMax.scope, tag = "storage.cacheMaxBytes",
+                    valueText = if (auto) autoLabel else stringResource(R.string.settings_cache_budget_custom, formatBytes(budget)),
+                )
+            }
+            item {
+                SettingRow(stringResource(R.string.settings_data_saved), stringResource(R.string.settings_data_saved_body, formatBytes(storage.servedFromDiskBytes ?: 0.0), formatBytes(storage.fetchedBytes ?: 0.0)), tag = "storage.dataSaved") {
+                    Text(formatBytes(storage.dataSavedBytes ?: 0.0), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            item {
+                var clearing by remember { mutableStateOf(false) }
+                SettingRow(stringResource(R.string.downloads_clear_cache), formatBytes(storage.cacheBytes), onClick = { clearing = true }, tag = "storage.clearCache")
+                if (clearing) app.hocket.ui.components.ConfirmDialog(stringResource(R.string.downloads_clear_cache_confirm, formatBytes(storage.cacheBytes)), stringResource(R.string.downloads_clear_cache_action),
+                    onConfirm = { client.dispatch(Command.ClearStreamCache) }, onDismiss = { clearing = false })
+            }
+            item {
+                // Downloaded songs' lyrics too: the core fetches them again when needed.
+                var clearingLyrics by remember { mutableStateOf(false) }
+                SettingRow(stringResource(R.string.settings_clear_lyrics_cache), stringResource(R.string.settings_clear_lyrics_cache_body), onClick = { clearingLyrics = true }, tag = "storage.clearLyricsCache")
+                if (clearingLyrics) app.hocket.ui.components.ConfirmDialog(stringResource(R.string.settings_clear_lyrics_cache_confirm), stringResource(R.string.downloads_clear_cache_action),
+                    onConfirm = { client.dispatch(Commands.clearLyricsCache()) }, onDismiss = { clearingLyrics = false })
+            }
         }
-        // Budget: "Automatic" while storage.cacheMaxBytes is null (its default); any size, 2 GB
-        // included, is the user's own.
-        val auto = storage.cacheBudgetAuto ?: (cacheMax.double == null)
-        val autoLabel = stringResource(R.string.settings_cache_budget_auto, formatBytes(budget))
-        // The dialog's pick: Automatic (null), or the size the budget is set to (snapped to the nearest choice).
-        val picked = if (auto) null else CACHE_BUDGET_CHOICES.firstOrNull { kotlin.math.abs(budget - it) < 1e6 } ?: budget
-        ChoiceDialogRow(
-            stringResource(R.string.settings_cache_budget),
-            listOf(DialogOption<Double?>(null, stringResource(R.string.settings_cache_budget_auto_short))) + CACHE_BUDGET_CHOICES.map { DialogOption<Double?>(it, budgetChoiceLabel(it)) },
-            selected = picked, onSelect = { b -> if (b == null) cacheMax.setNull() else cacheMax.setDouble(b) },
-            scope = cacheMax.scope, tag = "storage.cacheMaxBytes",
-            valueText = if (auto) autoLabel else stringResource(R.string.settings_cache_budget_custom, formatBytes(budget)),
-        )
-        SettingRow(stringResource(R.string.settings_data_saved), stringResource(R.string.settings_data_saved_body, formatBytes(storage.servedFromDiskBytes ?: 0.0), formatBytes(storage.fetchedBytes ?: 0.0)), tag = "storage.dataSaved") {
-            Text(formatBytes(storage.dataSavedBytes ?: 0.0), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-        }
-        var clearing by remember { mutableStateOf(false) }
-        SettingRow(stringResource(R.string.downloads_clear_cache), formatBytes(storage.cacheBytes), onClick = { clearing = true }, tag = "storage.clearCache")
-        if (clearing) app.hocket.ui.components.ConfirmDialog(stringResource(R.string.downloads_clear_cache_confirm, formatBytes(storage.cacheBytes)), stringResource(R.string.downloads_clear_cache_action),
-            onConfirm = { client.dispatch(Command.ClearStreamCache) }, onDismiss = { clearing = false })
-        // Downloaded songs' lyrics too: the core fetches them again when needed.
-        var clearingLyrics by remember { mutableStateOf(false) }
-        SettingRow(stringResource(R.string.settings_clear_lyrics_cache), stringResource(R.string.settings_clear_lyrics_cache_body), onClick = { clearingLyrics = true }, tag = "storage.clearLyricsCache")
-        if (clearingLyrics) app.hocket.ui.components.ConfirmDialog(stringResource(R.string.settings_clear_lyrics_cache_confirm), stringResource(R.string.downloads_clear_cache_action),
-            onConfirm = { client.dispatch(Commands.clearLyricsCache()) }, onDismiss = { clearingLyrics = false })
     }
 }
 
@@ -417,16 +481,20 @@ fun LyricsSettingsScreen(nav: NavHostController) {
     val offset = setting(SettingKeys.LYRICS_DEFAULT_OFFSET_MS)
     val playerLine = setting(SettingKeys.LYRICS_PLAYER_LINE)
     SubScreen(nav, stringResource(R.string.settings_section_lyrics)) {
-        SwitchRow(stringResource(R.string.settings_external_lyrics), externalLyrics.bool ?: false, { client.dispatch(Commands.setExternalLyricsEnabled(it)) }, stringResource(R.string.settings_external_lyrics_privacy), externalLyrics.scope, tag = "lyrics.external")
-        SwitchRow(stringResource(R.string.settings_lyrics_player_line), playerLine.bool ?: false, { playerLine.setBool(it) }, stringResource(R.string.settings_lyrics_player_line_body), playerLine.scope, tag = "lyrics.playerLine")
-        val ms = offset.int ?: 0
-        StepperRow(
-            stringResource(R.string.settings_lyrics_default_offset), stringResource(R.string.lyrics_offset_value, ms),
-            onLess = { offset.setInt((ms - 100).coerceAtLeast(-10_000)) }, onMore = { offset.setInt((ms + 100).coerceAtMost(10_000)) },
-            lessLabel = stringResource(R.string.lyrics_offset_earlier_a11y), moreLabel = stringResource(R.string.lyrics_offset_later_a11y),
-            scope = offset.scope, tag = "lyrics.defaultOffsetMs",
-            onReset = { offset.setInt(0) }.takeIf { ms != 0 }, resetLabel = stringResource(R.string.lyrics_offset_reset_a11y),
-        )
+        SettingsGroup {
+            item { SwitchRow(stringResource(R.string.settings_external_lyrics), externalLyrics.bool ?: false, { client.dispatch(Commands.setExternalLyricsEnabled(it)) }, stringResource(R.string.settings_external_lyrics_privacy), externalLyrics.scope, tag = "lyrics.external") }
+            item { SwitchRow(stringResource(R.string.settings_lyrics_player_line), playerLine.bool ?: false, { playerLine.setBool(it) }, stringResource(R.string.settings_lyrics_player_line_body), playerLine.scope, tag = "lyrics.playerLine") }
+            item {
+                val ms = offset.int ?: 0
+                StepperRow(
+                    stringResource(R.string.settings_lyrics_default_offset), stringResource(R.string.lyrics_offset_value, ms),
+                    onLess = { offset.setInt((ms - 100).coerceAtLeast(-10_000)) }, onMore = { offset.setInt((ms + 100).coerceAtMost(10_000)) },
+                    lessLabel = stringResource(R.string.lyrics_offset_earlier_a11y), moreLabel = stringResource(R.string.lyrics_offset_later_a11y),
+                    scope = offset.scope, tag = "lyrics.defaultOffsetMs",
+                    onReset = { offset.setInt(0) }.takeIf { ms != 0 }, resetLabel = stringResource(R.string.lyrics_offset_reset_a11y),
+                )
+            }
+        }
     }
 }
 
@@ -444,32 +512,43 @@ fun LibrarySettingsScreen(nav: NavHostController) {
     val searchServer = setting(SettingKeys.SEARCH_INCLUDE_SERVER)
     val resources = androidx.compose.ui.platform.LocalResources.current
     SubScreen(nav, stringResource(R.string.settings_category_library)) {
-        // ratings.loveBridge.enabled + threshold (1..5): "off" is the bridge disabled.
-        val bridgeOn = loveBridge.bool ?: false
-        val threshold = loveThreshold.int ?: 4
-        SettingRow(stringResource(R.string.settings_love_threshold), if (!bridgeOn) stringResource(R.string.settings_love_threshold_off) else stringResource(R.string.settings_love_threshold_value, threshold), loveThreshold.scope, tag = "ratings.loveThreshold")
-        LoveThresholdPicker(if (bridgeOn) threshold else null,
-            onSelect = { n -> if (n == null) loveBridge.setBool(false) else { loveThreshold.setInt(n); loveBridge.setBool(true) } })
-        SettingRow(stringResource(R.string.nav_filters), onClick = { nav.navigate(Route.Filters) }, tag = "open.filters") { Chevron() }
-        SettingRow(stringResource(R.string.nav_stats), onClick = { nav.navigate(Route.Stats) }, tag = "open.stats") { Chevron() }
+        SettingsGroup {
+            // ratings.loveBridge.enabled + threshold (1..5): "off" is the bridge disabled.
+            item {
+                val bridgeOn = loveBridge.bool ?: false
+                val threshold = loveThreshold.int ?: 4
+                Column {
+                    SettingRow(stringResource(R.string.settings_love_threshold), if (!bridgeOn) stringResource(R.string.settings_love_threshold_off) else stringResource(R.string.settings_love_threshold_value, threshold), loveThreshold.scope, tag = "ratings.loveThreshold")
+                    LoveThresholdPicker(if (bridgeOn) threshold else null,
+                        onSelect = { n -> if (n == null) loveBridge.setBool(false) else { loveThreshold.setInt(n); loveBridge.setBool(true) } })
+                }
+            }
+            item { SettingRow(stringResource(R.string.nav_filters), onClick = { nav.navigate(Route.Filters) }, tag = "open.filters") { Chevron() } }
+            item { SettingRow(stringResource(R.string.nav_stats), onClick = { nav.navigate(Route.Stats) }, tag = "open.stats") { Chevron() } }
+        }
 
-        SettingsSection(stringResource(R.string.settings_section_library_sync))
-        // library.syncIntervalMinutes (5..1440, default 60) and library.fullReconcileDays (1..90, default 7).
-        val minutes = syncInterval.int ?: 60
-        ChoiceDialogRow(
-            stringResource(R.string.settings_sync_interval),
-            SYNC_INTERVAL_CHOICES.map { m -> DialogOption(m, if (m < 60) resources.getQuantityString(R.plurals.a11y_minutes, m, m) else resources.getQuantityString(R.plurals.a11y_hours, m / 60, m / 60)) },
-            selected = minutes, onSelect = { syncInterval.setInt(it) }, scope = syncInterval.scope, tag = "library.syncIntervalMinutes",
-            valueText = stringResource(R.string.settings_sync_interval_value, intervalLabel(minutes)),
-        )
-        val days = reconcileDays.int ?: 7
-        ChoiceDialogRow(
-            stringResource(R.string.settings_full_reconcile),
-            RECONCILE_DAY_CHOICES.map { d -> DialogOption(d, resources.getQuantityString(R.plurals.a11y_days, d, d)) },
-            selected = days, onSelect = { reconcileDays.setInt(it) }, scope = reconcileDays.scope, tag = "library.fullReconcileDays",
-            valueText = pluralStringResource(R.plurals.settings_full_reconcile_value, days, days),
-        )
-        SwitchRow(stringResource(R.string.settings_search_include_server), searchServer.bool ?: true, { searchServer.setBool(it) }, scope = searchServer.scope, tag = "search.includeServer")
+        SettingsGroup(stringResource(R.string.settings_section_library_sync)) {
+            // library.syncIntervalMinutes (5..1440, default 60) and library.fullReconcileDays (1..90, default 7).
+            item {
+                val minutes = syncInterval.int ?: 60
+                ChoiceDialogRow(
+                    stringResource(R.string.settings_sync_interval),
+                    SYNC_INTERVAL_CHOICES.map { m -> DialogOption(m, if (m < 60) resources.getQuantityString(R.plurals.a11y_minutes, m, m) else resources.getQuantityString(R.plurals.a11y_hours, m / 60, m / 60)) },
+                    selected = minutes, onSelect = { syncInterval.setInt(it) }, scope = syncInterval.scope, tag = "library.syncIntervalMinutes",
+                    valueText = stringResource(R.string.settings_sync_interval_value, intervalLabel(minutes)),
+                )
+            }
+            item {
+                val days = reconcileDays.int ?: 7
+                ChoiceDialogRow(
+                    stringResource(R.string.settings_full_reconcile),
+                    RECONCILE_DAY_CHOICES.map { d -> DialogOption(d, resources.getQuantityString(R.plurals.a11y_days, d, d)) },
+                    selected = days, onSelect = { reconcileDays.setInt(it) }, scope = reconcileDays.scope, tag = "library.fullReconcileDays",
+                    valueText = pluralStringResource(R.plurals.settings_full_reconcile_value, days, days),
+                )
+            }
+            item { SwitchRow(stringResource(R.string.settings_search_include_server), searchServer.bool ?: true, { searchServer.setBool(it) }, scope = searchServer.scope, tag = "search.includeServer") }
+        }
     }
 }
 
@@ -546,67 +625,84 @@ fun BatterySettingsScreen(nav: NavHostController) {
     val chosen = pendingLevel ?: storedLevel
     val chosenFeatures = Saver.features(chosen, pendingCustom ?: storedCustom)
     SubScreen(nav, stringResource(R.string.settings_section_battery)) {
-        val title = stringResource(R.string.settings_battery_saver)
-        val levelName = saverLevelName(chosen)
-        val summary = saverLevelSummary(chosen, chosenFeatures.size)
-        SettingRow(title, stringResource(R.string.settings_battery_level_value, levelName, summary), levelSetting.scope, tag = "battery.level")
-        // A preset sits on its stop. Custom has no stop: the track loses its ticks and the thumb
-        // sits between stops, as far along as the share of savings it turns on. A drag is held
-        // locally and committed on release (the tick count changing mid-drag would restart the slider).
-        val presetIndex = Saver.PRESETS.indexOf(chosen)
-        var drag by remember { mutableStateOf<Float?>(null) }
-        val last = Saver.PRESETS.lastIndex.toFloat()
-        val value = drag ?: if (presetIndex >= 0) presetIndex.toFloat() else last * chosenFeatures.size / Saver.ALL.size
-        val shownName = drag?.let { saverLevelName(Saver.PRESETS[it.roundToInt()]) } ?: levelName
-        LabelledSlider(
-            value = value, onValueChange = { drag = it },
-            onValueChangeFinished = {
-                drag?.let {
-                    val level = Saver.PRESETS[it.roundToInt()]
-                    pendingLevel = level
-                    client.dispatch(Commands.setSetting(SettingKeys.BATTERY_LEVEL, Saver.levelValue(level)))
-                }
-                drag = null
-            },
-            valueRange = 0f..last, steps = Saver.PRESETS.size - 2, showTicks = presetIndex >= 0,
-            label = title, valueText = shownName,
-            modifier = Modifier.padding(horizontal = 16.dp).testTag("battery.level.slider"),
-        )
-        if (saver.automatic) {
-            Text(stringResource(R.string.settings_battery_automatic_note, saverLevelName(saver.level)), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("battery.automaticNote"))
-        }
-
         var expanded by rememberSaveable { mutableStateOf(chosen == SaverLevel.Custom) }
         val turn by animateFloatAsState(if (expanded) 180f else 0f, label = "customiseArrow")
-        SettingRow(stringResource(R.string.settings_battery_customise), onClick = { expanded = !expanded }, tag = "battery.customise") {
-            Icon(HocketIcons.Filled.KeyboardArrowDown, null, Modifier.graphicsLayer { rotationZ = turn })
-        }
-        AnimatedVisibility(expanded) {
-            androidx.compose.foundation.layout.Column {
-                Saver.ALL.forEach { feature ->
-                    val (name, body) = saverFeatureText(feature)
-                    SwitchRow(name, feature in chosenFeatures, { on ->
-                        val next = (if (on) chosenFeatures + feature else chosenFeatures - feature).distinct().sorted()
-                        pendingCustom = next
-                        client.dispatch(Commands.setSetting(SettingKeys.BATTERY_CUSTOM, Saver.customValue(next)))
-                        if (chosen != SaverLevel.Custom) {
-                            pendingLevel = SaverLevel.Custom
-                            client.dispatch(Commands.setSetting(SettingKeys.BATTERY_LEVEL, Saver.levelValue(SaverLevel.Custom)))
+        Column {
+            SettingsGroup {
+                item {
+                    val title = stringResource(R.string.settings_battery_saver)
+                    val levelName = saverLevelName(chosen)
+                    val summary = saverLevelSummary(chosen, chosenFeatures.size)
+                    // A preset sits on its stop. Custom has no stop: the track loses its ticks and the thumb
+                    // sits between stops, as far along as the share of savings it turns on. A drag is held
+                    // locally and committed on release (the tick count changing mid-drag would restart the slider).
+                    val presetIndex = Saver.PRESETS.indexOf(chosen)
+                    var drag by remember { mutableStateOf<Float?>(null) }
+                    val last = Saver.PRESETS.lastIndex.toFloat()
+                    val value = drag ?: if (presetIndex >= 0) presetIndex.toFloat() else last * chosenFeatures.size / Saver.ALL.size
+                    val shownName = drag?.let { saverLevelName(Saver.PRESETS[it.roundToInt()]) } ?: levelName
+                    Column {
+                        SettingRow(title, stringResource(R.string.settings_battery_level_value, levelName, summary), levelSetting.scope, tag = "battery.level")
+                        LabelledSlider(
+                            value = value, onValueChange = { drag = it },
+                            onValueChangeFinished = {
+                                drag?.let {
+                                    val level = Saver.PRESETS[it.roundToInt()]
+                                    pendingLevel = level
+                                    client.dispatch(Commands.setSetting(SettingKeys.BATTERY_LEVEL, Saver.levelValue(level)))
+                                }
+                                drag = null
+                            },
+                            valueRange = 0f..last, steps = Saver.PRESETS.size - 2, showTicks = presetIndex >= 0,
+                            label = title, valueText = shownName,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).testTag("battery.level.slider"),
+                        )
+                        if (saver.automatic) {
+                            Text(stringResource(R.string.settings_battery_automatic_note, saverLevelName(saver.level)), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).testTag("battery.automaticNote"))
                         }
-                    }, subtitle = body, tag = "battery.feature.${feature.string}")
+                    }
+                }
+                item {
+                    SettingRow(stringResource(R.string.settings_battery_customise), onClick = { expanded = !expanded }, tag = "battery.customise") {
+                        Icon(HocketIcons.Filled.KeyboardArrowDown, null, Modifier.graphicsLayer { rotationZ = turn })
+                    }
+                }
+            }
+            AnimatedVisibility(expanded) {
+                SettingsGroup(modifier = Modifier.padding(top = 8.dp)) {
+                    Saver.ALL.forEach { feature ->
+                        item {
+                            val (name, body) = saverFeatureText(feature)
+                            SwitchRow(name, feature in chosenFeatures, { on ->
+                                val next = (if (on) chosenFeatures + feature else chosenFeatures - feature).distinct().sorted()
+                                pendingCustom = next
+                                client.dispatch(Commands.setSetting(SettingKeys.BATTERY_CUSTOM, Saver.customValue(next)))
+                                if (chosen != SaverLevel.Custom) {
+                                    pendingLevel = SaverLevel.Custom
+                                    client.dispatch(Commands.setSetting(SettingKeys.BATTERY_LEVEL, Saver.levelValue(SaverLevel.Custom)))
+                                }
+                            }, subtitle = body, tag = "battery.feature.${feature.string}")
+                        }
+                    }
                 }
             }
         }
 
         val autoOn = autoSaver.bool ?: true
-        SwitchRow(stringResource(R.string.settings_battery_auto), autoOn, { autoSaver.setBool(it) }, scope = autoSaver.scope, tag = "battery.autoEngage")
-        if (autoOn) {
-            val autoLevel = Saver.parseLevel(autoLevelSetting.raw)?.takeIf { it != SaverLevel.Off } ?: SaverLevel.Medium
-            SettingRow(stringResource(R.string.settings_battery_auto_level), scope = autoLevelSetting.scope, tag = "battery.autoLevel")
-            val options = listOf(SaverLevel.Light to 1, SaverLevel.Medium to 2, SaverLevel.Max to 3, SaverLevel.Custom to 0)
-                .map { (level, leaves) -> VisualOption(level, saverLevelName(level)) { selected -> SaverPreview(leaves, selected) } }
-            OptionCards(options, isSelected = { it == autoLevel }, onSelect = { autoLevelSetting.setRaw(Saver.levelValue(it)) }, tag = "battery.autoLevel.choices", previewHeight = 48.dp)
+        SettingsGroup {
+            item { SwitchRow(stringResource(R.string.settings_battery_auto), autoOn, { autoSaver.setBool(it) }, scope = autoSaver.scope, tag = "battery.autoEngage") }
+            if (autoOn) {
+                item {
+                    val autoLevel = Saver.parseLevel(autoLevelSetting.raw)?.takeIf { it != SaverLevel.Off } ?: SaverLevel.Medium
+                    val options = listOf(SaverLevel.Light to 1, SaverLevel.Medium to 2, SaverLevel.Max to 3, SaverLevel.Custom to 0)
+                        .map { (level, leaves) -> VisualOption(level, saverLevelName(level)) { selected -> SaverPreview(leaves, selected) } }
+                    Column {
+                        SettingRow(stringResource(R.string.settings_battery_auto_level), scope = autoLevelSetting.scope, tag = "battery.autoLevel")
+                        OptionCards(options, isSelected = { it == autoLevel }, onSelect = { autoLevelSetting.setRaw(Saver.levelValue(it)) }, tag = "battery.autoLevel.choices", previewHeight = 48.dp)
+                    }
+                }
+            }
         }
     }
 }
@@ -671,15 +767,19 @@ fun BackupSettingsScreen(nav: NavHostController) {
         importConfirm = text
     }
     SubScreen(nav, stringResource(R.string.settings_category_backup)) {
-        SwitchRow(stringResource(R.string.settings_export_with_secrets), includeSecrets, { includeSecrets = it }, tag = "backup.includeSecrets")
-        SettingRow(stringResource(R.string.settings_export_config), onClick = { exportLauncher.launch("hocket-config.json") }, tag = "backup.export")
-        SettingRow(stringResource(R.string.settings_import_config), onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) }, tag = "backup.import")
-        SettingRow(stringResource(R.string.settings_copy_diagnostics), onClick = {
-            scope.launch {
-                val text = (client.query(app.hocket.core.api.Query.Diagnostics) as? QueryResult.Text)?.data ?: ""
-                (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Hocket diagnostics", text))
+        SettingsGroup {
+            item { SwitchRow(stringResource(R.string.settings_export_with_secrets), includeSecrets, { includeSecrets = it }, tag = "backup.includeSecrets") }
+            item { SettingRow(stringResource(R.string.settings_export_config), onClick = { exportLauncher.launch("hocket-config.json") }, tag = "backup.export") }
+            item { SettingRow(stringResource(R.string.settings_import_config), onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) }, tag = "backup.import") }
+            item {
+                SettingRow(stringResource(R.string.settings_copy_diagnostics), onClick = {
+                    scope.launch {
+                        val text = (client.query(app.hocket.core.api.Query.Diagnostics) as? QueryResult.Text)?.data ?: ""
+                        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Hocket diagnostics", text))
+                    }
+                }, tag = "backup.diagnostics")
             }
-        }, tag = "backup.diagnostics")
+        }
     }
     importConfirm?.let { doc -> ConfirmDialog(stringResource(R.string.settings_import_confirm), stringResource(R.string.settings_import_config), onConfirm = { client.dispatch(Commands.importConfig(doc)) }, onDismiss = { importConfirm = null }, destructive = false) }
 }

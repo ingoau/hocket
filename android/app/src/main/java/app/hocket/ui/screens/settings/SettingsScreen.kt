@@ -66,7 +66,6 @@ enum class SettingsCategory(val id: String, val route: Route) {
     Library("library", Route.SettingsLibrary),
     Battery("battery", Route.SettingsBattery),
     Connect("connect", Route.ConnectSettings),
-    Pebble("pebble", Route.SettingsPebble),
     Customise("customise", Route.CustomiseSettings),
     Backup("backup", Route.SettingsBackup),
     Advanced("advanced", Route.SettingsAdvanced),
@@ -77,7 +76,7 @@ enum class SettingsCategory(val id: String, val route: Route) {
         val GROUPS: List<Pair<Int, List<SettingsCategory>>> = listOf(
             R.string.settings_group_look_and_sound to listOf(Appearance, Playback, Audio, Streaming),
             R.string.settings_group_library_and_storage to listOf(Downloads, Lyrics, Library, Battery),
-            R.string.settings_group_devices_and_controls to listOf(Connect, Pebble, Customise),
+            R.string.settings_group_devices_and_controls to listOf(Connect, Customise),
             R.string.settings_group_app to listOf(Backup, Advanced, About),
         )
     }
@@ -114,7 +113,14 @@ fun SettingsScreen(nav: NavHostController) {
         Row(Modifier.fillMaxSize()) {
             SettingsList(
                 nav, selected = shown.takeIf { twoPane }, onOpen = ::open,
-                onJump = { h -> SettingsJump.request(h.tag); if (twoPane) { jumps++; picked = h.category.id } else nav.navigate(h.category.route) },
+                onJump = { h ->
+                    SettingsJump.request(h.tag)
+                    when {
+                        h.route != null -> nav.navigate(h.route)
+                        twoPane -> { jumps++; picked = h.category.id }
+                        else -> nav.navigate(h.category.route)
+                    }
+                },
                 modifier = if (twoPane) Modifier.width(ListPaneWidth).fillMaxHeight() else Modifier.fillMaxSize(),
             )
             if (twoPane) Box(Modifier.weight(1f).fillMaxHeight().testTag("settings.pane")) {
@@ -181,7 +187,6 @@ private fun SettingsCategory.Screen(nav: NavHostController) = when (this) {
     SettingsCategory.Library -> LibrarySettingsScreen(nav)
     SettingsCategory.Battery -> BatterySettingsScreen(nav)
     SettingsCategory.Connect -> ConnectSettingsScreen(nav)
-    SettingsCategory.Pebble -> PebbleSettingsScreen(nav)
     SettingsCategory.Customise -> CustomiseSettingsScreen(nav)
     SettingsCategory.Backup -> BackupSettingsScreen(nav)
     SettingsCategory.Advanced -> AdvancedSettingsScreen(nav)
@@ -216,7 +221,6 @@ private fun SettingsCategory.icon(): ImageVector = when (this) {
     SettingsCategory.Library -> HocketIcons.Outlined.LibraryMusic
     SettingsCategory.Battery -> HocketIcons.Outlined.BatterySaver
     SettingsCategory.Connect -> HocketIcons.Outlined.Devices
-    SettingsCategory.Pebble -> HocketIcons.Filled.Watch
     SettingsCategory.Customise -> HocketIcons.Outlined.Tune
     SettingsCategory.Backup -> HocketIcons.Filled.SettingsBackupRestore
     SettingsCategory.Advanced -> HocketIcons.Filled.Code
@@ -236,7 +240,6 @@ fun SettingsCategory.title(): String = stringResource(
         SettingsCategory.Library -> R.string.settings_category_library
         SettingsCategory.Battery -> R.string.settings_section_battery
         SettingsCategory.Connect -> R.string.settings_category_connect
-        SettingsCategory.Pebble -> R.string.settings_category_pebble
         SettingsCategory.Customise -> R.string.settings_section_customise
         SettingsCategory.Backup -> R.string.settings_category_backup
         SettingsCategory.Advanced -> R.string.settings_category_advanced

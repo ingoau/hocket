@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performScrollToNode
@@ -79,6 +80,13 @@ class LargeFontLayoutTest {
             compose.onNodeWithTag("settings.category.${category.id}").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
             compose.waitUntil(5_000) { exists("settings.back") }
             holds("settings: ${category.id}")
+            if (category == SettingsCategory.Connect) {
+                compose.onNodeWithTag("setting.connect.pebble").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+                compose.waitUntil(5_000) { exists("setting.pebble.watchapp") }
+                holds("settings: pebble")
+                compose.onAllNodesWithTag("settings.back").onLast().performSemanticsAction(SemanticsActions.OnClick)
+                compose.waitUntil(5_000) { exists("setting.connect.pebble") }
+            }
             click("settings.back")
             compose.waitUntil(5_000) { exists("settings.categories") }
         }

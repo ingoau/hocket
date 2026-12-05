@@ -60,7 +60,7 @@ class SettingsCategoriesTest {
         "open.about",
     )
 
-    /** The Pebble watch category: all new. */
+    /** The Pebble watch submenu under Connect & devices. */
     private val pebbleRows = setOf(
         "pebble.watchapp", "pebble.touchNavigation", "pebble.buttonsOnly", "pebble.gesture.up", "pebble.gesture.down", "pebble.gesture.left",
         "pebble.gesture.right", "pebble.gesture.hold", "pebble.menu", "pebble.actions", "pebble.library", "pebble.menuTimeoutSeconds",
@@ -74,7 +74,7 @@ class SettingsCategoriesTest {
     /** Registry settings the old page did not show, now in their category. */
     private val added = setOf("queue.section", "playback.resumeAlbums", "downloads.wifiOnly", "lyrics.defaultOffsetMs", "lyrics.playerLine",
         "media.externalControl", "storage.cacheUsage", "storage.cacheMaxBytes", "storage.clearLyricsCache", "storage.prefetchOnMobileData", "storage.dataSaved", "display.immersiveArtwork", "display.playerRating", "display.floatingNavBar", "display.albumTrackArtists", "battery.customise", "battery.autoLevel", "server.section",
-        "network.offlineMode", "network.dataSaver", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer") + pebbleRows + advancedRows
+        "network.offlineMode", "network.dataSaver", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer") + advancedRows
 
     /** Categories that open one of the older sub-screens: the old page's row for it. */
     private val screenCategories = mapOf(
@@ -90,7 +90,6 @@ class SettingsCategoriesTest {
         SettingsCategory.Lyrics to setOf("lyrics.external", "lyrics.playerLine", "lyrics.defaultOffsetMs"),
         SettingsCategory.Library to setOf("ratings.loveThreshold", "open.filters", "open.stats", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer"),
         SettingsCategory.Battery to setOf("battery.level", "battery.customise", "battery.autoEngage", "battery.autoLevel"),
-        SettingsCategory.Pebble to pebbleRows,
         SettingsCategory.Backup to setOf("backup.includeSecrets", "backup.export", "backup.import", "backup.diagnostics"),
         SettingsCategory.Advanced to advancedRows,
     )
@@ -289,6 +288,21 @@ class SettingsCategoriesTest {
         val banner = compose.onNodeWithTag("debug.fakeCoreBanner").fetchSemanticsNode().boundsInRoot
         val backButton = compose.onNodeWithTag("settings.back").fetchSemanticsNode().boundsInRoot
         assertTrue("banner $banner ends above the back arrow $backButton", banner.bottom <= backButton.top + 0.5f)
+    }
+
+    @Test
+    fun pebbleWatchLivesUnderConnectAndDevices() {
+        val core = TestCore(startPlaying = false)
+        openSettings(core)
+        open(SettingsCategory.Connect)
+        compose.onNodeWithTag("setting.connect.pebble").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("setting.pebble.watchapp").assertExists() }.isSuccess }
+        compose.waitForIdle()
+        val rows = rowsOnScreen()
+        assertEquals("rows of pebble submenu", pebbleRows, rows.toSet())
+        assertEquals("no row twice on pebble submenu", rows.size, rows.toSet().size)
+        compose.onAllNodesWithTag("settings.back").onLast().performClick()
+        compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("setting.connect.pebble").assertExists() }.isSuccess }
     }
 
     @Test

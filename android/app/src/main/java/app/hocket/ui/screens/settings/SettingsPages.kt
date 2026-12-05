@@ -2,10 +2,12 @@ package app.hocket.ui.screens.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Icon
@@ -73,7 +75,7 @@ fun SettingsPageScreen(nav: NavHostController, page: String) {
 private fun BottomBarPage(nav: NavHostController) {
     SubScreen(nav, stringResource(R.string.settings_bottom_bar)) {
         val items = navItems()
-        BottomBarPreview(items, Modifier.padding(horizontal = 16.dp, vertical = 12.dp).testTag("customise.bottomBar.preview"))
+        BottomBarPreview(items, Modifier.padding(vertical = 4.dp).testTag("customise.bottomBar.preview"))
         BottomBarEditor(Modifier.testTag("customise.bottomBar.editor"))
     }
 }
@@ -89,7 +91,7 @@ private fun ItemMenuPage(nav: NavHostController) {
         // Asked again whenever the stored customisation changes (here, or on another device).
         val stored = setting(SettingKeys.MENU_OVERRIDES).raw
         val items by produceState<List<MenuItemInfo>?>(null, stored) { value = client.menuItems() }
-        Text(stringResource(R.string.settings_item_menus_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        Text(stringResource(R.string.settings_item_menus_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp))
         items?.let { list ->
             MenuItemsEditor(list, tag = "customise.itemMenu", onSet = { id, tier -> client.dispatch(Commands.setMenuItem(id, tier)) }, onReset = { client.dispatch(Commands.resetMenuItems()) })
         }
@@ -101,26 +103,29 @@ private fun ItemMenuPage(nav: NavHostController) {
 internal fun MenuItemsEditor(items: List<MenuItemInfo>, tag: String, onSet: (String, MenuTier) -> Unit, onReset: () -> Unit) {
     // What this page last chose, shown until the stored value comes back.
     var shown by remember(items) { mutableStateOf(items.associate { it.id to it.tier }) }
-    Column(Modifier.fillMaxWidth().testTag(tag)) {
+    Column(Modifier.fillMaxWidth().testTag(tag), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         items.groupBy { it.section }.toSortedMap().forEach { (section, rows) ->
-            SettingsSection(stringResource(menuSectionTitle(section)))
-            rows.forEach { item ->
-                val name = menuItemLabel(item.id)
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp).testTag("$tag.${item.id}"), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(menuItemIcon(item.id), null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(16.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(name, style = MaterialTheme.typography.bodyLarge)
-                        TierChoice(item.choices, shown[item.id] ?: item.tier, name, "$tag.${item.id}", Modifier.padding(top = 6.dp)) { tier ->
-                            shown = shown + (item.id to tier)
-                            onSet(item.id, tier)
+            SettingsGroup(stringResource(menuSectionTitle(section))) {
+                rows.forEach { item ->
+                    item {
+                        val name = menuItemLabel(item.id)
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).testTag("$tag.${item.id}"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(menuItemIcon(item.id), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text(name, style = MaterialTheme.typography.bodyLarge)
+                            }
+                            TierChoice(item.choices, shown[item.id] ?: item.tier, name, "$tag.${item.id}") { tier ->
+                                shown = shown + (item.id to tier)
+                                onSet(item.id, tier)
+                            }
                         }
                     }
                 }
             }
         }
         val customised = items.any { (shown[it.id] ?: it.tier) != it.defaultTier }
-        TextButton(onClick = { shown = items.associate { it.id to it.defaultTier }; onReset() }, enabled = customised, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp).testTag("$tag.reset")) {
+        TextButton(onClick = { shown = items.associate { it.id to it.defaultTier }; onReset() }, enabled = customised, modifier = Modifier.testTag("$tag.reset")) {
             Text(stringResource(R.string.bottom_bar_reset))
         }
     }
@@ -137,6 +142,7 @@ private fun TierChoice(choices: List<MenuTier>, tier: MenuTier, name: String, ta
                 else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
             }
             ToggleButton(checked = t == tier, onCheckedChange = { if (t != tier) onPick(t) }, shapes = shapes,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f).semantics { role = Role.RadioButton }.testTag("$tag.${t.string}")) {
                 Text(stringResource(tierLabel(t)), maxLines = 1, style = MaterialTheme.typography.labelLarge)
             }
@@ -189,8 +195,8 @@ private fun MediaButtonsPage(nav: NavHostController) {
     val client = LocalCoreClient.current
     SubScreen(nav, stringResource(R.string.settings_media_buttons)) {
         val ids = mediaSessionIds()
-        MediaNotificationPreview(ids, Modifier.padding(horizontal = 16.dp, vertical = 12.dp).testTag("customise.mediaSession.preview"))
-        Text(stringResource(R.string.settings_media_buttons_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        MediaNotificationPreview(ids, Modifier.testTag("customise.mediaSession.preview"))
+        Text(stringResource(R.string.settings_media_buttons_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp))
         ChooseAndOrder(ActionIds.MEDIA_SESSION_CHOICES, ids, minEnabled = 0, label = { actionLabel(it) }, icon = ::actionIdIcon,
             default = ActionIds.MEDIA_SESSION, tag = "customise.mediaSession") { next -> client.dispatch(Commands.setActionOrder("mediaSession", next)) }
     }

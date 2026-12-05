@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performScrollToNode
@@ -171,6 +172,13 @@ class AccessibilityChecksTest {
             compose.onNodeWithTag("settings.category.${category.id}").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
             compose.waitForIdle()
             check("settings: ${category.id}")
+            if (category == SettingsCategory.Connect) {
+                compose.onNodeWithTag("setting.connect.pebble").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+                compose.waitForIdle()
+                check("settings: pebble")
+                compose.onAllNodesWithTag("settings.back").onLast().performClick()
+                compose.waitForIdle()
+            }
             visited++
             runCatching { compose.onNodeWithTag("settings.back").performClick() }.onFailure { throw AssertionError("no back on ${category.id}", it) }
             compose.waitForIdle()

@@ -452,41 +452,44 @@ fun BottomBarEditor(modifier: Modifier = Modifier) {
     fun update(next: List<NavItem>) { message = null; save(next) }
     // The Library's pins that can go in the bar, each with the item it would be.
     val libraryPins = rememberResolvedPins().orEmpty().filter { it.kind in NavItem.PIN_KINDS }.map { it to NavItem.Pinned(it.kind, it.entry.id) }
-    Column(modifier.testTag("bottomBar.editor")) {
-        Text(stringResource(R.string.bottom_bar_hint), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+    Column(modifier.testTag("bottomBar.editor"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.bottom_bar_hint), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp))
         ReorderableColumn(
             list = items,
             onSettle = { from, to -> update(items.toMutableList().apply { add(to, removeAt(from)) }) },
             onMove = { haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick) },
+            verticalArrangement = Arrangement.spacedBy(androidx.compose.material3.ListItemDefaults.SegmentedGap),
             modifier = Modifier.fillMaxWidth(),
         ) { index, item, _ ->
             key(item.id) {
                 ReorderableItem {
                     val label = item.label()
                     val position = stringResource(R.string.bottom_bar_position, index + 1, items.size)
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .semantics(mergeDescendants = true) {
-                                stateDescription = position
-                                customActions = buildList {
-                                    if (index > 0) add(CustomAccessibilityAction(moveUp) { update(items.toMutableList().apply { add(index - 1, removeAt(index)) }); true })
-                                    if (index < items.lastIndex) add(CustomAccessibilityAction(moveDown) { update(items.toMutableList().apply { add(index + 1, removeAt(index)) }); true })
+                    app.hocket.ui.components.Segment(index, items.size) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .semantics(mergeDescendants = true) {
+                                    stateDescription = position
+                                    customActions = buildList {
+                                        if (index > 0) add(CustomAccessibilityAction(moveUp) { update(items.toMutableList().apply { add(index - 1, removeAt(index)) }); true })
+                                        if (index < items.lastIndex) add(CustomAccessibilityAction(moveDown) { update(items.toMutableList().apply { add(index + 1, removeAt(index)) }); true })
+                                    }
                                 }
+                                .testTag("bottomBar.item.${item.id}")
+                                .heightIn(min = 56.dp)
+                                .padding(start = 16.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            NavItemIcon(item, false, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(16.dp))
+                            Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                            IconButton(
+                                onClick = { if (items.size <= NavItem.MIN) message = minimumMessage else update(items - item) },
+                                modifier = Modifier.testTag("bottomBar.remove.${item.id}"),
+                            ) { Icon(HocketIcons.Filled.RemoveCircleOutline, stringResource(R.string.bottom_bar_remove, label)) }
+                            Box(Modifier.padding(12.dp).draggableHandle(onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) })) {
+                                Icon(HocketIcons.Filled.DragHandle, null)
                             }
-                            .testTag("bottomBar.item.${item.id}")
-                            .heightIn(min = 56.dp)
-                            .padding(start = 16.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        NavItemIcon(item, false, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.width(16.dp))
-                        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                        IconButton(
-                            onClick = { if (items.size <= NavItem.MIN) message = minimumMessage else update(items - item) },
-                            modifier = Modifier.testTag("bottomBar.remove.${item.id}"),
-                        ) { Icon(HocketIcons.Filled.RemoveCircleOutline, stringResource(R.string.bottom_bar_remove, label)) }
-                        Box(Modifier.padding(12.dp).draggableHandle(onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) })) {
-                            Icon(HocketIcons.Filled.DragHandle, null)
                         }
                     }
                 }
@@ -494,9 +497,9 @@ fun BottomBarEditor(modifier: Modifier = Modifier) {
         }
         message?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("bottomBar.message"))
+                modifier = Modifier.padding(horizontal = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("bottomBar.message"))
         }
-        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Box {
                 OutlinedButton(onClick = { if (items.size >= NavItem.MAX) message = fullMessage else { message = null; adding = true } }, modifier = Modifier.testTag("bottomBar.add")) {
                     Icon(HocketIcons.Filled.Add, null)

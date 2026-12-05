@@ -87,8 +87,10 @@ import java.util.Locale
 fun AdvancedSettingsScreen(nav: NavHostController) {
     val devMode = setting(SettingKeys.DEVELOPER_MODE)
     SubScreen(nav, stringResource(R.string.settings_category_advanced)) {
-        SwitchRow(stringResource(R.string.settings_developer_mode), devMode.bool ?: false, { devMode.setBool(it) }, stringResource(R.string.settings_developer_mode_body), devMode.scope, tag = "developer.mode")
-        SettingRow(stringResource(R.string.settings_developer_diagnostics), onClick = { nav.navigate(Route.DeveloperDiagnostics) }, tag = "developer.open") { Chevron() }
+        SettingsGroup {
+            item { SwitchRow(stringResource(R.string.settings_developer_mode), devMode.bool ?: false, { devMode.setBool(it) }, stringResource(R.string.settings_developer_mode_body), devMode.scope, tag = "developer.mode") }
+            item { SettingRow(stringResource(R.string.settings_developer_diagnostics), onClick = { nav.navigate(Route.DeveloperDiagnostics) }, tag = "developer.open") { Chevron() } }
+        }
     }
 }
 
@@ -237,12 +239,12 @@ fun DeveloperDiagnosticsScreen(
             stringResource(R.string.developer_subtitle),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = if (on) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("developer.modeCard"),
+            shape = RoundedCornerShape(20.dp),
+            color = if (on) MaterialTheme.colorScheme.secondaryContainer else app.hocket.ui.components.segmentColor(),
+            modifier = Modifier.fillMaxWidth().testTag("developer.modeCard"),
         ) {
             Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(HocketIcons.Filled.Code, null, tint = MaterialTheme.colorScheme.primary)
@@ -252,7 +254,7 @@ fun DeveloperDiagnosticsScreen(
                 Switch(checked = on, onCheckedChange = { devMode.setBool(it) }, modifier = Modifier.testTag("developer.modeSwitch"))
             }
         }
-        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { withFresh { DiagnosticsBundle.share(context, it, shareTitle) } }, enabled = enabled, modifier = Modifier.testTag("developer.share")) {
                 Icon(HocketIcons.Filled.Share, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(stringResource(R.string.developer_share))
             }
@@ -293,7 +295,7 @@ fun DeveloperDiagnosticsScreen(
                 stringResource(R.string.developer_wait_for_others),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("developer.collecting"),
+                modifier = Modifier.padding(horizontal = 4.dp).testTag("developer.collecting"),
             )
         }
         val r = report
@@ -302,7 +304,7 @@ fun DeveloperDiagnosticsScreen(
                 stringResource(R.string.developer_stats, r.coreLines, r.logcatLines, formatBytes(r.bytes.toDouble()), (r.windowMs / 60_000).toInt()),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("developer.stats"),
+                modifier = Modifier.padding(horizontal = 4.dp).testTag("developer.stats"),
             )
         }
         val devices by client.devices.collectAsState()
@@ -339,7 +341,7 @@ private fun RoomCard(on: Boolean, collecting: Boolean, status: RoomDiagnosticsSt
             String.format(Locale.getDefault(), "%.1f", status.elapsedMs / 1000),
         )
     }
-    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("developer.room")) {
+    Surface(shape = RoundedCornerShape(20.dp), color = app.hocket.ui.components.segmentColor(), modifier = Modifier.fillMaxWidth().testTag("developer.room")) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.developer_others), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.semantics(mergeDescendants = true) { if (!running) liveRegion = LiveRegionMode.Polite }.testTag("developer.roomStatus")) {
@@ -448,7 +450,7 @@ private fun StateChip(label: String, tone: ChipTone, progress: Float?) {
 /** A titled card of monospace text that scrolls sideways rather than wrapping log lines. */
 @Composable
 private fun Block(title: String, text: String, tag: String, note: String? = null) {
-    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    Surface(shape = RoundedCornerShape(20.dp), color = app.hocket.ui.components.segmentColor(), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
             note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }

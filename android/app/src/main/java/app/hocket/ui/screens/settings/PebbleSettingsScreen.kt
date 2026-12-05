@@ -41,36 +41,47 @@ fun PebbleSettingsScreen(nav: NavHostController) {
     val autoOpen = setting(SettingKeys.PEBBLE_AUTO_OPEN)
     val closeWhenPaused = setting(SettingKeys.PEBBLE_CLOSE_WHEN_PAUSED_MINUTES)
     SubScreen(nav, stringResource(R.string.settings_category_pebble)) {
-        WatchappRow()
-        SwitchRow(stringResource(R.string.pebble_touch_navigation), touchNav.bool ?: false, { touchNav.setBool(it) }, stringResource(R.string.pebble_touch_navigation_body), touchNav.scope, tag = "pebble.touchNavigation")
-        SwitchRow(stringResource(R.string.pebble_buttons_only), buttonsOnly.bool ?: false, { buttonsOnly.setBool(it) }, stringResource(R.string.pebble_buttons_only_body), buttonsOnly.scope, tag = "pebble.buttonsOnly")
-
-        SettingsSection(stringResource(R.string.pebble_gestures))
-        GestureChoice(SettingKeys.PEBBLE_GESTURE_UP, R.string.pebble_gesture_up, "queue")
-        GestureChoice(SettingKeys.PEBBLE_GESTURE_DOWN, R.string.pebble_gesture_down, "none")
-        GestureChoice(SettingKeys.PEBBLE_GESTURE_LEFT, R.string.pebble_gesture_left, "library")
-        GestureChoice(SettingKeys.PEBBLE_GESTURE_RIGHT, R.string.pebble_gesture_right, "back")
-        GestureChoice(SettingKeys.PEBBLE_GESTURE_HOLD, R.string.pebble_gesture_hold, "actions")
-
-        SettingsSection(stringResource(R.string.pebble_menus))
-        PEBBLE_LISTS.forEach { list ->
-            val handle = setting(list.key)
-            val ids = storedIds(handle) ?: list.default
-            NavRow(stringResource(list.title), stringResource(R.string.settings_order_summary, ids.count { it in list.all }, list.all.size), tag = list.key) { nav.navigate(Route.SettingsPage(list.key)) }
+        SettingsGroup {
+            item { WatchappRow() }
+            item { SwitchRow(stringResource(R.string.pebble_touch_navigation), touchNav.bool ?: false, { touchNav.setBool(it) }, stringResource(R.string.pebble_touch_navigation_body), touchNav.scope, tag = "pebble.touchNavigation") }
+            item { SwitchRow(stringResource(R.string.pebble_buttons_only), buttonsOnly.bool ?: false, { buttonsOnly.setBool(it) }, stringResource(R.string.pebble_buttons_only_body), buttonsOnly.scope, tag = "pebble.buttonsOnly") }
         }
-        val seconds = timeout.int ?: 5
-        val off = stringResource(R.string.settings_off)
-        ChoiceDialogRow(stringResource(R.string.pebble_menu_timeout), listOf(0, 3, 5, 10).map { DialogOption(it, if (it == 0) off else stringResource(R.string.pebble_seconds, it)) },
-            selected = seconds, onSelect = { timeout.setInt(it) }, scope = timeout.scope, tag = "pebble.menuTimeoutSeconds")
 
-        SettingsSection(stringResource(R.string.pebble_now_playing))
-        SwitchRow(stringResource(R.string.pebble_volume_controls), volume.bool ?: true, { volume.setBool(it) }, scope = volume.scope, tag = "pebble.showVolumeControls")
-        SwitchRow(stringResource(R.string.pebble_progress_bar), progress.bool ?: true, { progress.setBool(it) }, scope = progress.scope, tag = "pebble.showProgressBar")
-        SwitchRow(stringResource(R.string.pebble_album_art), art.bool ?: true, { art.setBool(it) }, scope = art.scope, tag = "pebble.showAlbumArt")
-        SwitchRow(stringResource(R.string.pebble_auto_open), autoOpen.bool ?: false, { autoOpen.setBool(it) }, scope = autoOpen.scope, tag = "pebble.autoOpen")
-        val minutes = closeWhenPaused.int ?: 0
-        ChoiceDialogRow(stringResource(R.string.pebble_close_when_paused), listOf(0, 1, 5, 10, 30).map { DialogOption(it, if (it == 0) off else stringResource(R.string.pebble_minutes, it)) },
-            selected = minutes, onSelect = { closeWhenPaused.setInt(it) }, scope = closeWhenPaused.scope, tag = "pebble.closeWhenPausedMinutes")
+        SettingsGroup(stringResource(R.string.pebble_gestures)) {
+            item { GestureChoice(SettingKeys.PEBBLE_GESTURE_UP, R.string.pebble_gesture_up, "queue") }
+            item { GestureChoice(SettingKeys.PEBBLE_GESTURE_DOWN, R.string.pebble_gesture_down, "none") }
+            item { GestureChoice(SettingKeys.PEBBLE_GESTURE_LEFT, R.string.pebble_gesture_left, "library") }
+            item { GestureChoice(SettingKeys.PEBBLE_GESTURE_RIGHT, R.string.pebble_gesture_right, "back") }
+            item { GestureChoice(SettingKeys.PEBBLE_GESTURE_HOLD, R.string.pebble_gesture_hold, "actions") }
+        }
+
+        val off = stringResource(R.string.settings_off)
+        SettingsGroup(stringResource(R.string.pebble_menus)) {
+            PEBBLE_LISTS.forEach { list ->
+                item {
+                    val handle = setting(list.key)
+                    val ids = storedIds(handle) ?: list.default
+                    NavRow(stringResource(list.title), stringResource(R.string.settings_order_summary, ids.count { it in list.all }, list.all.size), tag = list.key) { nav.navigate(Route.SettingsPage(list.key)) }
+                }
+            }
+            item {
+                val seconds = timeout.int ?: 5
+                ChoiceDialogRow(stringResource(R.string.pebble_menu_timeout), listOf(0, 3, 5, 10).map { DialogOption(it, if (it == 0) off else stringResource(R.string.pebble_seconds, it)) },
+                    selected = seconds, onSelect = { timeout.setInt(it) }, scope = timeout.scope, tag = "pebble.menuTimeoutSeconds")
+            }
+        }
+
+        SettingsGroup(stringResource(R.string.pebble_now_playing)) {
+            item { SwitchRow(stringResource(R.string.pebble_volume_controls), volume.bool ?: true, { volume.setBool(it) }, scope = volume.scope, tag = "pebble.showVolumeControls") }
+            item { SwitchRow(stringResource(R.string.pebble_progress_bar), progress.bool ?: true, { progress.setBool(it) }, scope = progress.scope, tag = "pebble.showProgressBar") }
+            item { SwitchRow(stringResource(R.string.pebble_album_art), art.bool ?: true, { art.setBool(it) }, scope = art.scope, tag = "pebble.showAlbumArt") }
+            item { SwitchRow(stringResource(R.string.pebble_auto_open), autoOpen.bool ?: false, { autoOpen.setBool(it) }, scope = autoOpen.scope, tag = "pebble.autoOpen") }
+            item {
+                val minutes = closeWhenPaused.int ?: 0
+                ChoiceDialogRow(stringResource(R.string.pebble_close_when_paused), listOf(0, 1, 5, 10, 30).map { DialogOption(it, if (it == 0) off else stringResource(R.string.pebble_minutes, it)) },
+                    selected = minutes, onSelect = { closeWhenPaused.setInt(it) }, scope = closeWhenPaused.scope, tag = "pebble.closeWhenPausedMinutes")
+            }
+        }
     }
 }
 
@@ -125,7 +136,7 @@ internal fun PebbleItemsPage(nav: NavHostController, key: String) {
     if (list == null) { androidx.compose.runtime.LaunchedEffect(Unit) { nav.popBackStack() }; return }
     val handle = setting(key)
     SubScreen(nav, stringResource(list.title)) {
-        Text(stringResource(list.body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        Text(stringResource(list.body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp))
         ChooseAndOrder(list.all, storedIds(handle) ?: list.default, minEnabled = 1, label = { itemLabel(it) }, icon = ::itemIcon, default = list.default, tag = "$key.editor") { next ->
             handle.setRaw(HocketJson.json.encodeToString(ListSerializer(String.serializer()), if (next == list.default) emptyList() else next))
         }
