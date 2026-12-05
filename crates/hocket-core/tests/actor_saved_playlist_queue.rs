@@ -112,3 +112,48 @@ async fn a_restored_shuffled_playlist_queue_comes_back_the_same() {
     t.run_for(500.0).await;
     assert_eq!(queue_ids(&t.queue().await), before);
 }
+
+/// A playlist played with no label is labelled by its name, or, with playlist folders on, by the
+/// last segment of its name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unlabelled_playlist_queue_takes_its_folder_display_name() {
+    let server = seeded_server(4, 200.0);
+    server.add_playlist("pl", r"Rock/AC\/DC", "alice", &["t0", "t1"], false);
+    let t = TestCore::start("playlist-folder-label", server).await;
+    t.wait_until(30_000.0, |t| {
+        t.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, Event::SyncProgress { progress } if progress.finished))
+    })
+    .await;
+    let sid = t.server_id.clone();
+    play_unlabelled(&t, &sid).await;
+    assert_eq!(
+        t.queue().await.context_label.as_deref(),
+        Some(r"Rock/AC\/DC")
+    );
+
+    t.run(Command::SetSetting {
+        key: "library.playlistFolders".into(),
+        value: "true".into(),
+    })
+    .await;
+    play_unlabelled(&t, &sid).await;
+    assert_eq!(t.queue().await.context_label.as_deref(), Some("AC/DC"));
+}
+
+async fn play_unlabelled(t: &TestCore, sid: &str) {
+    let mut ctx = context(sid, ContextKind::Playlist { id: "pl".into() });
+    ctx.label = String::new();
+    t.run(Command::PlayContext {
+        args: PlayContextArgs {
+            context: ctx,
+            start_index: None,
+            shuffle: false,
+            save_outgoing: false,
+            start_position_ms: None,
+        },
+    })
+    .await;
+}
