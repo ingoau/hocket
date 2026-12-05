@@ -227,7 +227,7 @@ impl Actor {
             let result = client.probe().await.map_err(|e| (e.kind(), e.to_string()));
             let _ = tx.send(ActorMsg::Internal(Internal::Probed {
                 account_id,
-                attempt,
+                attempt: Some(attempt),
                 result,
             }));
         });
@@ -567,12 +567,12 @@ impl Actor {
     pub(crate) fn on_probed(
         &mut self,
         account_id: AccountId,
-        attempt: u64,
+        attempt: Option<u64>,
         result: Result<ServerCapabilities, (ErrorKind, String)>,
     ) {
         if let Some(p) = &self.pending_account {
             if p.info.id == account_id {
-                if p.attempt != attempt {
+                if attempt.is_some_and(|a| p.attempt != a) {
                     return;
                 }
                 let pending = self.pending_account.take().expect("pending account");
@@ -611,7 +611,7 @@ impl Actor {
         let Some(s) = self.account_with_id_mut(&account_id) else {
             return;
         };
-        if s.probe_attempt != attempt {
+        if attempt.is_some_and(|a| s.probe_attempt != a) {
             return;
         }
         s.probing = false;

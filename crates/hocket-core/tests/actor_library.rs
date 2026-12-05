@@ -696,6 +696,7 @@ async fn a_forced_lyrics_fetch_asks_a_server_marked_unreachable() {
     t.core
         .post_internal(hocket_core::core::Internal::Probed {
             account_id: t.server_id.clone(),
+            attempt: None,
             result: Err((ErrorKind::Network, "no route".into())),
         })
         .unwrap();
@@ -964,6 +965,7 @@ async fn a_server_reachable_again_has_its_pages_refetched() {
     t.core
         .post_internal(hocket_core::core::Internal::Probed {
             account_id: t.server_id.clone(),
+            attempt: None,
             result: Err((ErrorKind::Network, "no route".into())),
         })
         .unwrap();
@@ -972,6 +974,7 @@ async fn a_server_reachable_again_has_its_pages_refetched() {
     t.core
         .post_internal(hocket_core::core::Internal::Probed {
             account_id: t.server_id.clone(),
+            attempt: None,
             result: Ok(caps),
         })
         .unwrap();
@@ -1781,6 +1784,7 @@ async fn server_backed_queries_fail_fast_and_remember_failures() {
     t.core
         .post_internal(hocket_core::core::Internal::Probed {
             account_id: t.server_id.clone(),
+            attempt: None,
             result: Err((ErrorKind::Network, "no route".into())),
         })
         .unwrap();

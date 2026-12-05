@@ -137,7 +137,8 @@ pub enum Internal {
     },
     Probed {
         account_id: AccountId,
-        attempt: u64,
+        /// Which probe attempt this answers (`None` for synthetic test injections).
+        attempt: Option<u64>,
         result: Result<ServerCapabilities, (ErrorKind, String)>,
     },
     /// Connect I/O reports.
