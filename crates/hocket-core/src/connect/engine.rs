@@ -133,7 +133,7 @@ const ADVERT_MIN_INTERVAL_MS: f64 = 10_000.0;
 /// know the request, an owner that is gone or wedged) this device takes the
 /// lease over itself, from the owner's last stamp.
 pub const PULL_FALLBACK_MS: f64 = 3_000.0;
-/// Headphone handoff (beta): headphones connecting here pull playback from a
+/// Headphone handoff: headphones connecting here pull playback from a
 /// device that is playing, or that paused at most this long ago (its output
 /// went away, most likely the same headphones leaving it).
 pub const HEADPHONE_PULL_WINDOW_MS: f64 = 15_000.0;
@@ -371,7 +371,7 @@ pub enum Input {
     HandoffTo {
         device_id: DeviceId,
     },
-    /// Headphones connected to this device (headphone handoff, beta; the
+    /// Headphones connected to this device (headphone handoff; the
     /// actor checks the setting). Pulls playback here when another device
     /// plays, or paused within [`HEADPHONE_PULL_WINDOW_MS`].
     HeadphonesConnected {

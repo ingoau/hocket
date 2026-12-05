@@ -2581,7 +2581,7 @@ export class FakeCore implements CoreHandle {
       ["swipe.stash.endToStart", "removeFromStash", "accountSynced"],
       ["shortcuts", {}, "deviceLocal"],
       ["developer.mode", false, "deviceLocal"],
-      ["connect.headphone_handoff", false, "deviceLocal"],
+      ["connect.headphone_handoff", true, "deviceLocal"],
       ["sync.enabled", true, "deviceLocal"],
       ["connect.coordinatorUrl", null, "deviceLocal"],
       ["connect.allowInsecureCoordinator", false, "deviceLocal"],

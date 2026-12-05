@@ -3401,7 +3401,7 @@ pub enum Command {
         device_id: DeviceId,
     },
     /// Headphones (Bluetooth or wired) connected to this device. With headphone
-    /// handoff on (beta, `connect.headphone_handoff`), pulls playback here
+    /// handoff on (`connect.headphone_handoff`, the default), pulls playback here
     /// from a device that plays or just paused.
     HeadphonesConnected {
         name: Option<String>,

@@ -115,6 +115,7 @@ val SETTINGS_INDEX: List<SettingEntry> = listOf(
     SettingEntry("connect.coordinator", SettingsCategory.Connect, R.string.coordinator_section, keywords = R.string.settings_search_kw_coordinator),
     SettingEntry("coordinator.joinKey", SettingsCategory.Connect, R.string.coordinator_join_link, keywords = R.string.settings_search_kw_join_link),
     SettingEntry("connect.lan", SettingsCategory.Connect, R.string.settings_lan_discovery, keywords = R.string.settings_search_kw_connect),
+    SettingEntry("connect.headphone_handoff", SettingsCategory.Connect, R.string.settings_headphone_handoff, R.string.settings_headphone_handoff_body, R.string.settings_search_kw_headphone_handoff),
     SettingEntry("pebble.watchapp", SettingsCategory.Pebble, R.string.pebble_watchapp, keywords = R.string.settings_search_kw_pebble),
     SettingEntry("pebble.touchNavigation", SettingsCategory.Pebble, R.string.pebble_touch_navigation, keywords = R.string.settings_search_kw_pebble),
     SettingEntry("pebble.buttonsOnly", SettingsCategory.Pebble, R.string.pebble_buttons_only, keywords = R.string.settings_search_kw_pebble),
@@ -133,7 +134,6 @@ val SETTINGS_INDEX: List<SettingEntry> = listOf(
     SettingEntry("backup.export", SettingsCategory.Backup, R.string.settings_export_config, keywords = R.string.settings_search_kw_backup),
     SettingEntry("backup.import", SettingsCategory.Backup, R.string.settings_import_config, keywords = R.string.settings_search_kw_backup),
     SettingEntry("backup.diagnostics", SettingsCategory.Backup, R.string.settings_copy_diagnostics, keywords = R.string.settings_search_kw_diagnostics),
-    SettingEntry("connect.headphone_handoff", SettingsCategory.Advanced, R.string.settings_headphone_handoff, R.string.settings_headphone_handoff_body, R.string.settings_search_kw_headphone_handoff),
     SettingEntry("developer.mode", SettingsCategory.Advanced, R.string.settings_developer_mode, R.string.settings_developer_mode_body, R.string.settings_search_kw_diagnostics),
     SettingEntry("developer.open", SettingsCategory.Advanced, R.string.settings_developer_diagnostics, R.string.settings_developer_diagnostics_body, R.string.settings_search_kw_diagnostics),
 )

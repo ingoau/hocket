@@ -44,6 +44,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   { id: "deviceName", section: "connect", label: "settings.deviceName", keywords: "settingsSearch.kw.deviceName" },
   { id: "coordinator", section: "connect", label: "coordinator.title", keywords: "settingsSearch.kw.coordinator" },
   { id: "lanDiscovery", section: "connect", label: "settings.lanDiscovery", keywords: "settingsSearch.kw.lanDiscovery" },
+  { id: "headphoneHandoff", section: "connect", label: "settings.headphoneHandoff", desc: "settings.headphoneHandoffDesc", keywords: "settingsSearch.kw.headphoneHandoff" },
   { id: "storageUsage", section: "storage", label: "settings.storageUsage", keywords: "settingsSearch.kw.storage" },
   { id: "cacheUsage", section: "storage", label: "settings.cacheUsage", keywords: "settingsSearch.kw.cache" },
   { id: "cacheBudget", section: "storage", label: "settings.cacheBudget", desc: "settings.cacheBudgetDesc", keywords: "settingsSearch.kw.cache" },
@@ -89,7 +90,6 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   { id: "importConfig", section: "backup", label: "settings.importConfig", keywords: "settingsSearch.kw.backup" },
   { id: "copyDiagnostics", section: "diagnostics", label: "settings.copyDiagnostics", keywords: "settingsSearch.kw.diagnostics" },
   { id: "paletteTelemetry", section: "diagnostics", label: "settings.paletteTelemetry", desc: "settings.paletteTelemetryDesc", keywords: "settingsSearch.kw.paletteTelemetry" },
-  { id: "headphoneHandoff", section: "advanced", label: "settings.headphoneHandoff", desc: "settings.headphoneHandoffDesc", keywords: "settingsSearch.kw.headphoneHandoff" },
   { id: "developerMode", section: "advanced", label: "settings.developerMode", keywords: "settingsSearch.kw.developer" },
   { id: "developerOpen", section: "advanced", label: "settings.developerOpen", desc: "settings.developerOpenDesc", keywords: "settingsSearch.kw.developer" },
 ];

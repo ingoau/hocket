@@ -22,6 +22,12 @@ describe("settings search", () => {
     expect(ids("keys")).toContain("section:shortcuts");
   });
 
+  it("finds headphone handoff under Connect & devices", () => {
+    expect(ids("headphone handoff")).toEqual(["headphoneHandoff"]);
+    expect(ids("earbuds")).toContain("headphoneHandoff");
+    expect(SETTINGS_INDEX.find((s) => s.id === "headphoneHandoff")?.section).toBe("connect");
+  });
+
   it("finds Transitions by the words for mixing", () => {
     for (const q of ["crossfade", "transition", "automix", "mix", "dj", "blend"]) expect(ids(q)).toContain("transitions");
     expect(ids("gapless")).toEqual(["gapless"]);

@@ -324,7 +324,7 @@ class ExoBackend(
     }
 
     /**
-     * Headphone handoff (beta): tells the core when headphones (Bluetooth, wired, USB) connect, so
+     * Headphone handoff: tells the core when headphones (Bluetooth, wired, USB) connect, so
      * it can pull playback here from a device that plays. The core checks the setting. The first
      * list is the baseline: headphones already connected when the app starts don't count.
      */
