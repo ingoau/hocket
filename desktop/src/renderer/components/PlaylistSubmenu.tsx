@@ -230,7 +230,7 @@ export function PlaylistSubmenu({ tracks, anchor, closing, motion, onBack, onClo
     if (!typed) {
       // No name yet: the app's own New playlist dialog, with the songs.
       const target: ActionTarget = { type: "tracks", data: { tracks } };
-      onClose(() => void executeAction("ui.newPlaylist", target));
+      onClose(() => void executeAction("newPlaylist", target));
       return;
     }
     if (!serverId) return;

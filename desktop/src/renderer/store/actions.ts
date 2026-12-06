@@ -32,8 +32,9 @@ export interface ActionContext {
 const RENDERER_HANDLED = new Set([
   "openCommandPalette", "findInList", "toggleQueuePanel", "toggleLyrics", "toggleFullscreen", "toggleMiniPlayer",
   "navigateRecent", "ui.back", "ui.forward", "ui.toggleSidebar", "ui.escape", "selectAll", "remove", "handoff", "sleepTimer", "copyDiagnostics",
-  "goToAlbum", "goToArtist", "ui.info", "addToPlaylist", "ui.newPlaylist", "removeFromPlaylist",
+  "goToAlbum", "goToArtist", "ui.info", "addToPlaylist", "removeFromPlaylist",
   "deletePlaylist", "unpin", "saveQueueAsPlaylist", "ui.developerDiagnostics", "openStash",
+  "newPlaylist", "editPlaylist", "changePlaylistCover", "moveToFolder", "sortPlaylist",
 ]);
 
 export async function executeAction(rawId: string, target: ActionTarget = { type: "none" }, ctx: ActionContext = {}): Promise<void> {
@@ -165,10 +166,23 @@ export async function executeAction(rawId: string, target: ActionTarget = { type
       if (refs.length) app.openPlaylistPicker({ tracks: refs, anchor: pickerAnchor(ctx.anchor) });
       return;
     }
-    case "ui.newPlaylist": {
+    case "newPlaylist": {
       const tracks = await resolveTrackRefs(target);
       if (!app.account) return;
       app.openDialog({ kind: "newPlaylist", tracks, folder: ctx.folder?.length ? ctx.folder : undefined });
+      return;
+    }
+    case "editPlaylist":
+    case "changePlaylistCover":
+    case "sortPlaylist": {
+      const id = target.type === "playlists" ? target.data.ids[0] : ctx.playlistId;
+      if (!id) return;
+      app.openDialog(actionId === "editPlaylist" ? { kind: "editPlaylist", playlistId: id } : actionId === "sortPlaylist" ? { kind: "sortPlaylist", playlistId: id } : { kind: "playlistCover", playlistId: id });
+      return;
+    }
+    case "moveToFolder": {
+      if (target.type !== "playlists" || !target.data.ids.length) return;
+      app.openDialog({ kind: "moveToFolder", playlistIds: target.data.ids });
       return;
     }
     case "removeFromPlaylist": {

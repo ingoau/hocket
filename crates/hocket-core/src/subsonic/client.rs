@@ -939,4 +939,10 @@ impl SubsonicApi for Client {
     fn native_create_playlist(&self, update: NativePlaylistUpdate) -> ApiFuture<'_, String> {
         Box::pin(async move { super::native::create_playlist(self, &update).await })
     }
+    fn native_set_playlist_image(&self, id: &str, image: Option<Vec<u8>>) -> ApiFuture<'_, ()> {
+        let id = id.to_string();
+        Box::pin(
+            async move { super::native::set_playlist_image(self, &id, image.as_deref()).await },
+        )
+    }
 }

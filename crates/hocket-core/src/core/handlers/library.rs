@@ -84,7 +84,8 @@ impl Actor {
             | Mutation::PlaylistRename { playlist_id, .. }
             | Mutation::PlaylistAdd { playlist_id, .. }
             | Mutation::PlaylistRemove { playlist_id, .. }
-            | Mutation::PlaylistMove { playlist_id, .. } => ContextKind::Playlist {
+            | Mutation::PlaylistMove { playlist_id, .. }
+            | Mutation::PlaylistReorder { playlist_id, .. } => ContextKind::Playlist {
                 id: playlist_id.clone(),
             },
             _ => return None,
@@ -655,13 +656,20 @@ impl Actor {
         }
         self.enqueue_on(
             &server_id,
-            Mutation::PlaylistCreate { name, track_ids },
+            Mutation::PlaylistCreate {
+                name,
+                track_ids,
+                copy_of: None,
+            },
             None,
         );
         self.after_library_mutation(vec!["playlists"], vec![]);
     }
 
     pub(crate) fn delete_playlist(&mut self, playlist_id: PlaylistId) {
+        if self.refuse_playlist_edit(&playlist_id, false) {
+            return;
+        }
         // Confirm-instead: no undo entry (the platform asks first).
         if !matches!(self.selection, ActionTarget::None) {
             let sel = std::mem::replace(&mut self.selection, ActionTarget::None);
@@ -702,6 +710,9 @@ impl Actor {
         public: Option<bool>,
         record_undo: bool,
     ) {
+        if self.refuse_playlist_edit(&playlist_id, false) {
+            return;
+        }
         let prior = self
             .db
             .playlist(&playlist_id)
@@ -783,13 +794,342 @@ impl Actor {
         self.db.playlist_track_ids(playlist_id).unwrap_or_default()
     }
 
-    fn playlist_is_smart(&self, playlist_id: &str) -> bool {
+    /// Toasts and returns true when the playlist can't be changed: (for its
+    /// songs) a smart one, or one a Navidrome account knows is someone else's.
+    /// A playlist the mirror doesn't know yet (just created), one without an
+    /// owner, and other providers' (whose ownership is a guess) are left to
+    /// the server.
+    fn refuse_playlist_edit(&mut self, playlist_id: &str, songs: bool) -> bool {
+        let Some(p) = self.db.playlist(playlist_id).ok().flatten() else {
+            return false;
+        };
+        let theirs = !p.is_mine && p.owner.is_some() && self.subsonic_for(&p.server_id).is_some();
+        if songs && p.is_smart {
+            self.toast("Smart playlists are read-only", None);
+            true
+        } else if theirs {
+            self.toast("Only the playlist's owner can change it", None);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn reorder_playlist(&mut self, playlist_id: PlaylistId, track_ids: Vec<TrackId>) {
+        self.reorder_playlist_inner(playlist_id, track_ids, Some("Reorder playlist"));
+    }
+
+    /// `undo_label == None` is the undo/redo path.
+    fn reorder_playlist_inner(
+        &mut self,
+        playlist_id: PlaylistId,
+        track_ids: Vec<TrackId>,
+        undo_label: Option<&str>,
+    ) {
+        if self.refuse_playlist_edit(&playlist_id, true) {
+            return;
+        }
+        let order = self.playlist_order(&playlist_id);
+        let wanted = crate::outbox::rebase_order(&track_ids, &order);
+        if wanted == order {
+            return;
+        }
+        self.enqueue(
+            Mutation::PlaylistReorder {
+                playlist_id: playlist_id.clone(),
+                track_ids: wanted.clone(),
+            },
+            Some(Prior::PlaylistOrder(order.clone())),
+        );
+        if let Some(label) = undo_label {
+            self.push_remote_undo(
+                "playlistReorder",
+                label.into(),
+                vec![RemoteItem {
+                    target: RemoteTarget::Playlist {
+                        id: playlist_id.clone(),
+                    },
+                    prior: RemoteValue::Order(order),
+                    set: RemoteValue::Order(wanted),
+                }],
+            );
+        }
+        self.announce_playlists(std::slice::from_ref(&playlist_id), true);
+        self.after_library_mutation(vec!["playlists", "playlist_tracks"], vec![playlist_id]);
+    }
+
+    /// The playlist's songs, when the mirror has its whole membership; else
+    /// toasts and returns `None`.
+    fn loaded_playlist_tracks(&mut self, playlist_id: &str) -> Option<Vec<Track>> {
+        let synced = self.db.playlist_tracks_synced(playlist_id).unwrap_or(false);
+        let tracks = self
+            .db
+            .playlist_tracks(playlist_id, None)
+            .unwrap_or_default();
+        if !synced {
+            self.toast("This playlist's songs haven't loaded yet", None);
+            return None;
+        }
+        Some(tracks)
+    }
+
+    pub(crate) fn sort_playlist(
+        &mut self,
+        playlist_id: PlaylistId,
+        by: PlaylistSort,
+        descending: bool,
+    ) {
+        if self.refuse_playlist_edit(&playlist_id, true) {
+            return;
+        }
+        let Some(tracks) = self.loaded_playlist_tracks(&playlist_id) else {
+            return;
+        };
+        let ids = sorted_track_ids(tracks, by, descending);
+        self.reorder_playlist_inner(playlist_id, ids, Some("Sort playlist"));
+    }
+
+    pub(crate) fn remove_playlist_duplicates(&mut self, playlist_id: PlaylistId) {
+        if self.refuse_playlist_edit(&playlist_id, true) {
+            return;
+        }
+        if self.loaded_playlist_tracks(&playlist_id).is_none() {
+            return;
+        }
+        let order = self.playlist_order(&playlist_id);
+        let mut seen = std::collections::HashSet::new();
+        let indices: Vec<u32> = order
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| !seen.insert(id.as_str()))
+            .map(|(i, _)| i as u32)
+            .collect();
+        if indices.is_empty() {
+            self.toast("No songs are in this playlist twice", None);
+            return;
+        }
+        let n = indices.len();
+        self.playlist_remove_inner(playlist_id, indices, true);
+        self.toast(
+            if n == 1 {
+                "Removed 1 duplicate".to_string()
+            } else {
+                format!("Removed {n} duplicates")
+            },
+            Some(("Undo".into(), Command::Undo)),
+        );
+    }
+
+    pub(crate) fn duplicate_playlist(&mut self, playlist_id: PlaylistId) {
+        let Some(p) = self.db.playlist(&playlist_id).ok().flatten() else {
+            return;
+        };
+        let name = format!("{} copy", p.name.trim_end());
+        let track_ids = self.playlist_order(&playlist_id);
+        self.enqueue_on(
+            &p.server_id,
+            Mutation::PlaylistCreate {
+                name: name.clone(),
+                track_ids,
+                copy_of: Some(playlist_id),
+            },
+            None,
+        );
+        let shown = self.playlist_display_name(&name);
+        self.toast(format!("Made \u{201c}{shown}\u{201d}"), None);
+        self.after_library_mutation(vec!["playlists"], vec![]);
+    }
+
+    /// Renames for the folder tools, as one undo step: `(playlist, new name)`.
+    fn rename_playlists(&mut self, label: String, renames: Vec<(Playlist, String)>) {
+        let renames: Vec<(Playlist, String)> = renames
+            .into_iter()
+            .filter(|(p, name)| p.is_mine && p.name != *name)
+            .collect();
+        if renames.is_empty() {
+            return;
+        }
+        let mut items = vec![];
+        let mut ids = vec![];
+        for (p, name) in renames {
+            self.enqueue(
+                Mutation::PlaylistRename {
+                    playlist_id: p.id.clone(),
+                    name: Some(name.clone()),
+                    comment: None,
+                    public: None,
+                },
+                None,
+            );
+            items.push(RemoteItem {
+                target: RemoteTarget::Playlist { id: p.id.clone() },
+                prior: RemoteValue::Meta {
+                    name: p.name,
+                    comment: None,
+                    public: None,
+                },
+                set: RemoteValue::Meta {
+                    name,
+                    comment: None,
+                    public: None,
+                },
+            });
+            ids.push(p.id);
+        }
+        self.push_remote_undo("renamePlaylists", label, items);
+        self.announce_playlists(&ids, false);
+        self.after_library_mutation(vec!["playlists"], ids);
+    }
+
+    /// The account's playlists of yours inside the folder `folder`.
+    fn playlists_in_folder(&self, folder: &[String]) -> Vec<(Playlist, Vec<String>)> {
+        let Some(source) = self.account_source() else {
+            return vec![];
+        };
         self.db
-            .playlist(playlist_id)
-            .ok()
-            .flatten()
-            .map(|p| p.is_smart)
-            .unwrap_or(false)
+            .playlists(&source)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.is_mine)
+            .filter_map(|p| {
+                let path = crate::playlist_folders::segments(&p.name);
+                (path.len() > folder.len() && path[..folder.len()] == *folder).then_some((p, path))
+            })
+            .collect()
+    }
+
+    pub(crate) fn move_playlists_to_folder(
+        &mut self,
+        playlist_ids: Vec<PlaylistId>,
+        folder: Vec<String>,
+    ) {
+        let folder: Vec<String> = folder
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut renames = vec![];
+        for id in &playlist_ids {
+            if self.refuse_playlist_edit(id, false) {
+                return;
+            }
+            let Some(p) = self.db.playlist(id).ok().flatten() else {
+                continue;
+            };
+            if let Some(name) =
+                crate::playlist_folders::with_folders(&p.name, |_| Some(folder.clone()))
+            {
+                renames.push((p, name));
+            }
+        }
+        let label = match renames.len() {
+            1 => "Move playlist".to_string(),
+            n => format!("Move {n} playlists"),
+        };
+        self.rename_playlists(label, renames);
+    }
+
+    pub(crate) fn rename_playlist_folder(&mut self, folder: Vec<String>, name: String) {
+        let name = name.trim().to_string();
+        if folder.is_empty() {
+            return;
+        }
+        if name.is_empty() {
+            self.toast("Give the folder a name", None);
+            return;
+        }
+        let at = folder.len() - 1;
+        let renames = self
+            .playlists_in_folder(&folder)
+            .into_iter()
+            .map(|(p, mut path)| {
+                path[at] = name.clone();
+                let n = crate::playlist_folders::join(&path);
+                (p, n)
+            })
+            .collect();
+        self.rename_playlists("Rename folder".into(), renames);
+    }
+
+    pub(crate) fn ungroup_playlist_folder(&mut self, folder: Vec<String>) {
+        if folder.is_empty() {
+            return;
+        }
+        let at = folder.len() - 1;
+        let renames = self
+            .playlists_in_folder(&folder)
+            .into_iter()
+            .map(|(p, mut path)| {
+                path.remove(at);
+                let n = crate::playlist_folders::join(&path);
+                (p, n)
+            })
+            .collect();
+        self.rename_playlists("Ungroup folder".into(), renames);
+    }
+
+    pub(crate) fn set_playlist_cover(&mut self, playlist_id: PlaylistId, path: Option<String>) {
+        if self.refuse_playlist_edit(&playlist_id, false) {
+            return;
+        }
+        let Some(p) = self.db.playlist(&playlist_id).ok().flatten() else {
+            return;
+        };
+        let Some(api) = self.subsonic_for(&p.server_id) else {
+            self.toast("This account can't change playlist covers", None);
+            return;
+        };
+        if !self.server_caps().native_api {
+            self.toast("This server can't change playlist covers", None);
+            return;
+        }
+        let tx = self.tx.clone();
+        let server_id = p.server_id.clone();
+        self.spawn(async move {
+            let fail = |message: String| {
+                let _ = tx.send(ActorMsg::Internal(Internal::Toast { message }));
+            };
+            if let Some(path) = &path {
+                match tokio::fs::metadata(path).await {
+                    Ok(m) if m.len() > MAX_COVER_BYTES as u64 => {
+                        return fail("That image is too big (10 MB at most)".into())
+                    }
+                    Ok(_) => {}
+                    Err(e) => return fail(format!("Couldn't read the image: {e}")),
+                }
+            }
+            let image = match &path {
+                Some(path) => match tokio::fs::read(path).await {
+                    Ok(b) if b.len() > MAX_COVER_BYTES => {
+                        return fail("That image is too big (10 MB at most)".into())
+                    }
+                    Ok(b) if crate::subsonic::native::sniff_image(&b).is_none() => {
+                        return fail("Use a JPEG, PNG, GIF or WebP image".into())
+                    }
+                    Ok(b) => Some(b),
+                    Err(e) => return fail(format!("Couldn't read the image: {e}")),
+                },
+                None => None,
+            };
+            if let Err(e) = api.native_set_playlist_image(&playlist_id, image).await {
+                return fail(format!("Couldn't change the cover: {e}"));
+            }
+            // The new cover id (a content hash on Navidrome 0.64+) is worked
+            // out in the background: read the playlist now and once more soon.
+            for wait_ms in [0u64, 3_000] {
+                if wait_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+                }
+                if let Ok(body) = api.playlist(&playlist_id).await {
+                    let playlist = crate::subsonic::convert::playlist_from_body(
+                        &server_id,
+                        api.username().as_deref(),
+                        &body.playlist,
+                    );
+                    let _ = tx.send(ActorMsg::Internal(Internal::PlaylistRefreshed { playlist }));
+                }
+            }
+        });
     }
 
     pub(crate) fn playlist_add(
@@ -835,8 +1175,7 @@ impl Actor {
         at_index: Option<u32>,
         record_undo: bool,
     ) {
-        if self.playlist_is_smart(&playlist_id) {
-            self.toast("Smart playlists are read-only", None);
+        if self.refuse_playlist_edit(&playlist_id, true) {
             return;
         }
         let order = self.playlist_order(&playlist_id);
@@ -893,8 +1232,7 @@ impl Actor {
         indices: Vec<u32>,
         record_undo: bool,
     ) {
-        if self.playlist_is_smart(&playlist_id) {
-            self.toast("Smart playlists are read-only", None);
+        if self.refuse_playlist_edit(&playlist_id, true) {
             return;
         }
         let order = self.playlist_order(&playlist_id);
@@ -958,8 +1296,7 @@ impl Actor {
         to_index: u32,
         record_undo: bool,
     ) {
-        if self.playlist_is_smart(&playlist_id) {
-            self.toast("Smart playlists are read-only", None);
+        if self.refuse_playlist_edit(&playlist_id, true) {
             return;
         }
         let order = self.playlist_order(&playlist_id);
@@ -1092,6 +1429,20 @@ impl Actor {
                     *new_public,
                     false,
                 );
+                CasResult::Applied
+            }
+            (
+                T::Playlist { id },
+                V::Order(expect),
+                Command::ReorderPlaylist {
+                    playlist_id,
+                    track_ids,
+                },
+            ) => {
+                if self.playlist_order(id) != *expect {
+                    return CasResult::Skipped;
+                }
+                self.reorder_playlist_inner(playlist_id.clone(), track_ids.clone(), None);
                 CasResult::Applied
             }
             _ => CasResult::Failed,
@@ -2605,6 +2956,65 @@ impl AutoplaySource for DbAutoplaySource {
                 .map_err(|e| AutoplayError::Other(e.to_string()))
         })
     }
+}
+
+/// Navidrome's default upload limit for a playlist cover.
+const MAX_COVER_BYTES: usize = 10 * 1024 * 1024;
+
+/// `tracks` (a playlist, in order) sorted by `by`. Ties keep album order,
+/// then the playlist's order (the sort is stable).
+fn sorted_track_ids(tracks: Vec<Track>, by: PlaylistSort, descending: bool) -> Vec<TrackId> {
+    use std::cmp::Ordering;
+    let key = |s: &Option<String>| s.as_deref().unwrap_or("").to_lowercase();
+    let album_order = |a: &Track, b: &Track| {
+        key(&a.album)
+            .cmp(&key(&b.album))
+            .then(a.disc_number.unwrap_or(0).cmp(&b.disc_number.unwrap_or(0)))
+            .then(
+                a.track_number
+                    .unwrap_or(0)
+                    .cmp(&b.track_number.unwrap_or(0)),
+            )
+    };
+    let mut tracks = tracks;
+    if by == PlaylistSort::Shuffle {
+        use rand::seq::SliceRandom;
+        tracks.shuffle(&mut rand::rng());
+        return tracks.into_iter().map(|t| t.id).collect();
+    }
+    tracks.sort_by(|a, b| {
+        let primary: Ordering = match by {
+            PlaylistSort::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+            PlaylistSort::Artist => key(&a.album_artist.clone().or(a.artist.clone()))
+                .cmp(&key(&b.album_artist.clone().or(b.artist.clone()))),
+            PlaylistSort::Album => Ordering::Equal,
+            PlaylistSort::Year => a.year.unwrap_or(0).cmp(&b.year.unwrap_or(0)),
+            PlaylistSort::Duration => a.duration_ms.cmp(&b.duration_ms),
+            PlaylistSort::DateAdded => a
+                .created
+                .unwrap_or(0.0)
+                .partial_cmp(&b.created.unwrap_or(0.0))
+                .unwrap_or(Ordering::Equal),
+            PlaylistSort::Shuffle => Ordering::Equal,
+        };
+        let tie = album_order(a, b);
+        let o = if by == PlaylistSort::Album {
+            tie
+        } else {
+            primary.then(tie)
+        };
+        if descending {
+            // Descending flips the chosen key only; album order stays forward.
+            if by == PlaylistSort::Album {
+                o.reverse()
+            } else {
+                primary.reverse().then(tie)
+            }
+        } else {
+            o
+        }
+    });
+    tracks.into_iter().map(|t| t.id).collect()
 }
 
 #[cfg(test)]

@@ -61,6 +61,7 @@ const bridge: HocketBridge = {
     save: (req: SaveDialogRequest) => ipcRenderer.invoke(IPC.dialogSave, req) as Promise<string | undefined>,
     saveText: (req: SaveDialogRequest & { text: string }) => ipcRenderer.invoke(IPC.dialogSaveText, req) as Promise<string | undefined>,
     openText: (req: OpenDialogRequest) => ipcRenderer.invoke(IPC.dialogOpenText, req) as Promise<OpenedTextFile | undefined>,
+    openImage: (req: OpenDialogRequest) => ipcRenderer.invoke(IPC.dialogOpenImage, req) as Promise<string | undefined>,
   },
   ytm: {
     signIn: () => ipcRenderer.invoke(IPC.ytmSignIn) as Promise<YtmSignInResult>,

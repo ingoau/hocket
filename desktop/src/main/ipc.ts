@@ -3,7 +3,9 @@
 // renderer sends can throw out of a handler (a bad payload is logged and
 // dropped), and the renderer never names a filesystem path: files are read
 // and written inside the dialog handlers, and the one core command that
-// writes a file (ExportNsp) may only target a path a save dialog just chose.
+// writes a file (ExportNsp) may only target a path a save dialog just chose;
+// likewise the one that reads a file (SetPlaylistCover) only a path an open
+// dialog just chose.
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, ShareMenu } from "electron";
 import { copyFile, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
@@ -109,6 +111,8 @@ export function installIpc(deps: IpcDeps): void {
 
   /** Paths a save dialog handed out for a core-written file; consumed by the one ExportNsp that uses them. */
   const allowedExportPaths = new Set<string>();
+  /** Paths an open dialog handed out for a core-read image; consumed by the one SetPlaylistCover that uses them. */
+  const allowedCoverPaths = new Set<string>();
 
   const dispatch = (command: Command): void => {
     try {
@@ -129,6 +133,13 @@ export function installIpc(deps: IpcDeps): void {
       const path = command.data?.path;
       if (path !== undefined && (typeof path !== "string" || !allowedExportPaths.delete(path))) {
         console.warn("[ipc] exportNsp refused: path was not chosen in a save dialog");
+        return;
+      }
+    }
+    if (command.type === "setPlaylistCover") {
+      const path = command.data?.path;
+      if (path !== undefined && path !== null && (typeof path !== "string" || !allowedCoverPaths.delete(path))) {
+        console.warn("[ipc] setPlaylistCover refused: path was not chosen in an open dialog");
         return;
       }
     }
@@ -283,6 +294,17 @@ export function installIpc(deps: IpcDeps): void {
     const path = r.filePaths[0];
     if (r.canceled || !path) return undefined;
     return { path, text: await readFile(path, "utf8") };
+  });
+
+  ipcMain.handle(IPC.dialogOpenImage, async (e, raw: unknown): Promise<string | undefined> => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const req = openRequest(raw);
+    if (!win || !isOurs(windows, e.sender) || !req) throw new Error("rejected");
+    const r = await showOpenDialog(win, { title: req.title, filters: req.filters, properties: ["openFile"] });
+    const path = r.filePaths[0];
+    if (r.canceled || !path) return undefined;
+    allowedCoverPaths.add(path);
+    return path;
   });
 
   // Config backup: the core writes keystore references for passwords; main

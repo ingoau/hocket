@@ -138,6 +138,22 @@ describe("ipc", () => {
     expect(dispatch).toHaveBeenCalledTimes(2);
   });
 
+  it("lets setPlaylistCover read only a path an open dialog just chose, once", async () => {
+    const { dispatch } = setup();
+    const on = listeners.get(IPC.dispatch)!;
+    on(ours, { type: "setPlaylistCover", data: { playlist_id: "p", path: "/home/u/.ssh/id_ed25519" } });
+    expect(dispatch).not.toHaveBeenCalled();
+    dialogs.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: ["/home/u/cover.png"] });
+    expect(await handlers.get(IPC.dialogOpenImage)!(ours, { title: "Cover" })).toBe("/home/u/cover.png");
+    on(ours, { type: "setPlaylistCover", data: { playlist_id: "p", path: "/home/u/cover.png" } });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    on(ours, { type: "setPlaylistCover", data: { playlist_id: "p", path: "/home/u/cover.png" } });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    // Removing the custom cover reads nothing: always fine.
+    on(ours, { type: "setPlaylistCover", data: { playlist_id: "p" } });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
   it("writes and reads files only inside the dialog handlers, never for a renderer-named path", async () => {
     setup();
     dialogs.showSaveDialog.mockResolvedValue({ canceled: false, filePath: "/home/u/x.json" });

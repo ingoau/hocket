@@ -254,7 +254,7 @@ export function SidebarLibrary({ rail, shown, lib, scroller }: { rail: boolean; 
             <button type="button" className="btn sm side-lib-sort" aria-haspopup="menu" title={t("library.sortBy")} onClick={sortMenu} data-testid="side-lib-sort">
               <span>{t(SORT_LABEL[view.sort])}</span><Icon name="sort" size={18} />
             </button>
-            <button type="button" className="btn icon sm" aria-label={t("library.createPlaylist")} title={t("library.createPlaylist")} onClick={() => void executeAction("ui.newPlaylist")} data-testid="side-lib-new"><Icon name="plus" size={20} /></button>
+            <button type="button" className="btn icon sm" aria-label={t("library.createPlaylist")} title={t("library.createPlaylist")} onClick={() => void executeAction("newPlaylist")} data-testid="side-lib-new"><Icon name="plus" size={20} /></button>
           </div>
           {searching ? (
             <div className="side-lib-filter">

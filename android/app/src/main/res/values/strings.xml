@@ -265,6 +265,47 @@
     <string name="playlist_new">New playlist</string>
     <string name="playlist_delete_confirm">Delete “%1$s”? This can’t be undone.</string>
     <string name="playlist_reorder_handle">Drag to reorder</string>
+    <!-- Playlist editing tools: Edit details, Change cover, Move to folder, Sort, folders' menu. -->
+    <string name="playlist_edit_title">Edit details</string>
+    <string name="playlist_edit_in_folder">In %1$s</string>
+    <string name="playlist_edit">Edit details</string>
+    <string name="playlist_description">Description</string>
+    <string name="playlist_public_body">Anyone on the server can see and play it</string>
+    <plurals name="playlist_delete_many_confirm">
+        <item quantity="one">Delete %1$d playlist? This can’t be undone.</item>
+        <item quantity="other">Delete %1$d playlists? This can’t be undone.</item>
+    </plurals>
+    <string name="menu_confirm_action">%1$s? This can’t be undone.</string>
+    <string name="playlist_cover_title">Change cover</string>
+    <string name="playlist_cover_choose">Choose an image</string>
+    <string name="playlist_cover_remove">Remove custom cover</string>
+    <string name="playlist_cover_unreadable">Couldn\'t read that image</string>
+    <string name="playlist_cover_too_big">That image is too big (over 10 MB)</string>
+    <plurals name="playlist_move_title">
+        <item quantity="one">Move to folder</item>
+        <item quantity="other">Move %1$d playlists to folder</item>
+    </plurals>
+    <string name="playlist_move_top_level">Top level</string>
+    <string name="playlist_move_new_folder">New folder…</string>
+    <string name="playlist_move_new_folder_hint">Use / for a folder inside another: Rock/90s</string>
+    <string name="playlist_move">Move</string>
+    <string name="playlist_folder_name">Folder name</string>
+    <string name="playlist_folder_rename">Rename folder</string>
+    <string name="playlist_folder_ungroup">Ungroup</string>
+    <string name="playlist_folder_ungroup_body">Move what’s in it up a level</string>
+    <string name="playlist_folder_menu_a11y">Folder options</string>
+    <string name="playlist_new_here">New playlist here</string>
+    <string name="playlist_sort_dialog_title">Sort playlist</string>
+    <string name="playlist_sort_title">Title</string>
+    <string name="playlist_sort_artist">Artist</string>
+    <string name="playlist_sort_album">Album</string>
+    <string name="playlist_sort_year">Year</string>
+    <string name="playlist_sort_duration">Duration</string>
+    <string name="playlist_sort_date_added">Date added</string>
+    <string name="playlist_sort_shuffle">Shuffle</string>
+    <string name="playlist_sort_ascending">Ascending</string>
+    <string name="playlist_sort_descending">Descending</string>
+    <string name="playlist_sort_apply">Sort</string>
     <plurals name="album_tracks_count">
         <item quantity="one">%1$d song · %2$s</item>
         <item quantity="other">%1$d songs · %2$s</item>

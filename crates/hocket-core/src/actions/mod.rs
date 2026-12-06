@@ -154,6 +154,14 @@ pub struct StateView {
     /// Sources whose accounts keep no library of their own (anonymous
     /// YouTube Music): their songs go into the local saved list.
     pub local_saved_sources: Vec<SourceId>,
+    /// A Playlists target: every playlist is the user's own.
+    pub playlists_mine: bool,
+    /// A Playlists target: one of them is smart (its songs are read-only).
+    pub playlists_smart: bool,
+    /// The `library.playlistFolders` setting.
+    pub playlist_folders: bool,
+    /// The account takes custom playlist covers (Navidrome's native API).
+    pub playlist_covers: bool,
 }
 
 /// One entry of `library.pins`.

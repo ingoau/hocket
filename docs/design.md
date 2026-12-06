@@ -167,7 +167,7 @@ Every mutating action is a command object with an inverse, registered alongside 
 | Tier | Covers | Mechanism |
 |---|---|---|
 | Session state | Queue ops, context replacement, reorder, shuffle toggle, clear | Snapshot. Instant, always undoable, shared across devices in the session. |
-| Remote mutations | Ratings, loves, playlist add / remove / reorder | Still in the outbox: cancel. Already sent: inverse from per-item prior state, run through the job queue. Device-local. |
+| Remote mutations | Ratings, loves, playlist add / remove / reorder / sort, playlist renames (a folder rename or move is one entry) | Still in the outbox: cancel. Already sent: inverse from per-item prior state, run through the job queue. Device-local. |
 | Confirm instead | Playlist deletion, download deletion, config restore | Dialog, no stack entry. No faithful inverse means no stack entry. |
 
 - **Selection is metadata, not an entry.** Each command snapshots the selection it acted on and restores it on undo. A large selection destroyed by something non-undoable gets its own "Selection cleared · Restore" toast instead.
@@ -394,6 +394,16 @@ Subsonic has no batch endpoint for ratings, so rating 3,000 tracks is 3,000 call
 - Shift-range, ctrl-click, full keyboard navigation on desktop.
 - On Android, a list of four screens or more (a playlist's or album's page, the library's songs, playlists, genres, albums and artists) has a fast-scroll thumb at its end edge. It shows while the list scrolls and fades 1.5 s after it stops; while it shows, pressing it and dragging takes the list with the finger, end to end in one sweep (a grid a row at a time). Hidden, it takes no touches, so rows under it work as ever.
 - Screen reader labels from the start — retrofitting them onto a virtualised multi-select list is miserable.
+
+
+### Playlists
+
+- Only the owner edits a playlist. The core refuses edits to anyone else's (the apps don't offer them), and a smart playlist's songs stay read-only.
+- Folders live in the names (`Rock/90s/Grunge`, `\/` for a literal slash, with `library.playlistFolders` on). Moving playlists to a folder, renaming a folder and ungrouping one (its contents move up a level) are renames of every playlist of yours inside it, undone as one step. Someone else's playlist in the same folder stays put.
+- Sort is a one-off reorder, not a live order: title, artist, album, year, duration, date added or shuffle, with ties in album order. Like every playlist edit it is rebased on the server's current order when sent, so songs added elsewhere meanwhile stay, after the sorted ones.
+- Remove duplicates keeps each song's first copy. Duplicate copies the songs the server has when the change is sent, so it works on someone else's playlist or a smart one too, and the copy is yours, named "… copy" in the same folder.
+- Custom covers go through Navidrome's native API (`POST`/`DELETE /api/playlist/{id}/image`, 0.61+; JPEG, PNG, GIF or WebP up to 10 MB). Online only, with no undo. The cover id changes with the image, so cached art refreshes.
+- Editing a smart playlist's rules is tracked in #385.
 
 
 ### Search

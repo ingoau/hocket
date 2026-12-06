@@ -110,6 +110,8 @@ pub enum RemoteValue {
         comment: Option<String>,
         public: Option<bool>,
     },
+    /// A playlist's whole order (track ids).
+    Order(Vec<String>),
 }
 
 /// One item of a remote mutation: what it was, what the command set.
@@ -200,6 +202,10 @@ impl RemoteItem {
                 name: name.clone(),
                 comment: comment.clone(),
                 public: *public,
+            },
+            (T::Playlist { id }, V::Order(order)) => Command::ReorderPlaylist {
+                playlist_id: id.clone(),
+                track_ids: order.clone(),
             },
             _ => return None,
         })

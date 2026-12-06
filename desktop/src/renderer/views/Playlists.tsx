@@ -6,7 +6,8 @@ import { useApp } from "../store/app";
 import { useQuery } from "../store/queries";
 import { bridge } from "../core/bridge";
 import { AlbumGrid, type GridItem } from "../components/AlbumGrid";
-import { openContextMenu } from "../components/ContextMenu";
+import { openContextMenu, openItemsMenu } from "../components/ContextMenu";
+import { folderHasOwn, folderMenuItems } from "../components/PlaylistDialogs";
 import { ListGroups, ListHeader, TileRow, usePinnedIds, usePinsOf, type GroupItem } from "../components/ListGroups";
 import { SortMenu } from "../components/SortMenu";
 import { executeAction } from "../store/actions";
@@ -43,6 +44,11 @@ export function Playlists({ folder = [] }: { folder?: string[] }) {
     const f = byId.get(it.id);
     navigate(f ? { view: "playlists", param: encodeFolder(f.path) } : { view: "playlist", id: it.id });
   };
+  const folderMenu = (e: React.MouseEvent<HTMLElement>, it: GridItem) => {
+    const f = byId.get(it.id);
+    if (f) openItemsMenu(e, folderMenuItems(f.path, folderHasOwn(f)));
+    else e.preventDefault();
+  };
   const play = (id: string, label: string) => bridge().dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "playlist", data: { id } }, label, sort: "default", tracks: [] }, shuffle: false, saveOutgoing: true } } });
   const sorter = <SortMenu list="playlists" value={order} onChange={(v) => { setOrder(v); saveListSort("playlists", v); }} testId="playlists-sort" />;
   return (
@@ -52,10 +58,10 @@ export function Playlists({ folder = [] }: { folder?: string[] }) {
         <span className="muted count-chip">{here.count}</span>
         <div className="actions">
           {top ? null : sorter}
-          <button type="button" className="btn tonal new-playlist" onClick={() => void executeAction("ui.newPlaylist", undefined, { folder: here.path })}><Icon name="plus" size={18} /> {t("playlists.new")}</button>
+          <button type="button" className="btn tonal new-playlist" onClick={() => void executeAction("newPlaylist", undefined, { folder: here.path })}><Icon name="plus" size={18} /> {t("playlists.new")}</button>
         </div>
       </div>
-      <AlbumGrid items={items} total={items.length} scope="playlists" targetKind="playlists" onOpen={open} onPlay={(it) => play(it.id, it.title)} emptyMessage={t("playlists.empty")} loading={data === undefined && !error} testId="playlists-grid" label={top ? t("playlists.title") : here.name}
+      <AlbumGrid items={items} total={items.length} scope="playlists" targetKind="playlists" onOpen={open} onPlay={(it) => play(it.id, it.title)} onFolderMenu={folderMenu} emptyMessage={t("playlists.empty")} loading={data === undefined && !error} testId="playlists-grid" label={top ? t("playlists.title") : here.name}
         header={top ? <><PlaylistGroups playlists={data ?? []} play={play} names={names} /><ListHeader id="playlists-all" title={t("playlists.all")} actions={sorter} className="list-all" /></> : undefined} />
     </div>
   );

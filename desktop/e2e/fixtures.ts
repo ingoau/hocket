@@ -187,7 +187,7 @@ export async function chooseOption(select: Locator, value: string): Promise<void
   await expect(select).toHaveAttribute("aria-expanded", "true");
   // This select's own list: another one may still be leaving through its exit animation.
   const list = await select.getAttribute("aria-controls");
-  await select.page().locator(`[id="${list}"] [role="option"][data-value="${value}"]`).click();
+  await select.page().locator(`[id="${list}"] [role="option"][data-value=${JSON.stringify(value)}]`).click();
   await expect(select).toHaveAttribute("aria-expanded", "false");
   await expect(select).toHaveAttribute("data-value", value);
 }

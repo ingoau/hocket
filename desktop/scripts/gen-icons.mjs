@@ -62,6 +62,8 @@ const MAP = {
   sortAlpha: "text-aa", calendar: "calendar-blank", update: "clock-clockwise", timer: "timer", speed: "gauge",
   // Advanced settings and the developer diagnostics page.
   code: "code", share: "share-network", save: "floppy-disk", refresh: "arrows-clockwise",
+  // Playlist editing: a custom cover, moving to a folder, removing duplicates.
+  image: "image", folderMove: "folder-open", dedupe: "stack-minus",
 };
 
 function body(name) {

@@ -156,6 +156,13 @@ object ActionIds {
     const val PIN_TO_LIBRARY = "pinToLibrary"
     const val UNPIN_FROM_LIBRARY = "unpinFromLibrary"
     const val DELETE_PLAYLIST = "deletePlaylist"
+    const val NEW_PLAYLIST = "newPlaylist" // ui-handled
+    const val EDIT_PLAYLIST = "editPlaylist" // ui-handled
+    const val CHANGE_PLAYLIST_COVER = "changePlaylistCover" // ui-handled
+    const val MOVE_TO_FOLDER = "moveToFolder" // ui-handled
+    const val SORT_PLAYLIST = "sortPlaylist" // ui-handled
+    const val REMOVE_PLAYLIST_DUPLICATES = "removePlaylistDuplicates"
+    const val DUPLICATE_PLAYLIST = "duplicatePlaylist"
     const val SLEEP_TIMER = "sleepTimer" // ui-handled
     const val HANDOFF = "handoff"
     const val TOGGLE_LYRICS = "toggleLyrics" // ui-handled
@@ -171,6 +178,7 @@ object ActionIds {
 
     /** Ids the platform performs itself (`ActionDef::ui_handled`). */
     val UI_HANDLED = setOf(ADD_TO_PLAYLIST, RATE, GO_TO_ALBUM, GO_TO_ARTIST, SLEEP_TIMER, TOGGLE_LYRICS, COPY_DIAGNOSTICS, OPEN_STASH,
+        NEW_PLAYLIST, EDIT_PLAYLIST, CHANGE_PLAYLIST_COVER, MOVE_TO_FOLDER, SORT_PLAYLIST,
         "navigateHome", "navigateLibrary", "navigateTracks", "navigateAlbums", "navigateArtists", "navigatePlaylists", "navigateGenres",
         "navigateRecent", "navigateFilters", "navigateDownloads", "navigateStats", "navigateSettings")
 

@@ -12,7 +12,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { join } from "node:path";
 import type {
   TrackRef, HomeShelf,
-  ActionTarget, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, ShareLink, ShareService, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
+  ActionTarget, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PlaylistSort, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, ShareLink, ShareService, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
 } from "@core/api";
 import type { CoreHandle } from "@shared/core-handle";
 import { accountIdFor } from "../account-id";
@@ -28,6 +28,7 @@ import { FakeStreamCache, trackBytes } from "./stream-cache";
 import { DEFAULT_CUSTOM, parseCustom, parseLevel, resolveSaver } from "./saver";
 import * as Q from "./queue";
 import { AVAILABLE_OFFLINE_FILTER_ID, OFFLINE_NOTICE_CODES } from "@shared/constants";
+import { nameInFolder, samePath, segments } from "@shared/playlist-folders";
 
 const ARTWORK_SIZES = [64, 300, 1000];
 const SEEK_STEP_MS = 10_000;
@@ -633,6 +634,41 @@ export class FakeCore implements CoreHandle {
             this.libraryChanged("playlists", [p.playlist.id]);
           });
         }
+        return;
+      }
+      case "reorderPlaylist":
+        this.reorderPlaylist(cmd.data.playlist_id, cmd.data.track_ids, "Reorder playlist");
+        return;
+      case "sortPlaylist":
+        this.sortPlaylist(cmd.data.playlist_id, cmd.data.by, cmd.data.descending);
+        return;
+      case "removePlaylistDuplicates":
+        this.removePlaylistDuplicates(cmd.data.playlist_id);
+        return;
+      case "duplicatePlaylist":
+        this.duplicatePlaylist(cmd.data.playlist_id);
+        return;
+      case "movePlaylistsToFolder":
+        this.renamePlaylists("Move to folder", (this.lib?.playlists ?? []).filter((p) => cmd.data.playlist_ids.includes(p.playlist.id)).map((p) => [p, joinPath([...cmd.data.folder, segments(p.playlist.name).at(-1) ?? p.playlist.name])]));
+        return;
+      case "renamePlaylistFolder": {
+        const { folder, name } = cmd.data;
+        if (!folder.length || !name.trim()) return;
+        this.renamePlaylists("Rename folder", this.playlistsInFolder(folder).map(([p, path]) => [p, joinPath(path.map((s, i) => (i === folder.length - 1 ? name.trim() : s)))]));
+        return;
+      }
+      case "ungroupPlaylistFolder": {
+        const { folder } = cmd.data;
+        if (!folder.length) return;
+        this.renamePlaylists("Ungroup folder", this.playlistsInFolder(folder).map(([p, path]) => [p, joinPath(path.filter((_, i) => i !== folder.length - 1))]));
+        return;
+      }
+      case "setPlaylistCover": {
+        // The fake has no server to upload to: a custom cover is a fresh generated one, removing it goes back to the first song's.
+        const p = this.lib?.playlists.find((x) => x.playlist.id === cmd.data.playlist_id);
+        if (!p || !p.playlist.isMine) return;
+        p.playlist.coverArt = cmd.data.path ? `pl-cover-${p.playlist.id}-${Date.now()}` : this.lib?.tracksById.get(p.trackIds[0] ?? "")?.coverArt;
+        this.refreshPlaylist(p);
         return;
       }
       case "playlistAdd":
@@ -2271,6 +2307,104 @@ export class FakeCore implements CoreHandle {
     }, apply);
   }
 
+  /** Put the playlist's songs in `ids`' order (one undo). */
+  private reorderPlaylist(playlistId: string, ids: string[], label: string): void {
+    const p = this.lib?.playlists.find((x) => x.playlist.id === playlistId);
+    if (!p || p.playlist.isSmart || !p.playlist.isMine) return;
+    const before = [...p.trackIds];
+    // Like the core: songs not named keep their place after the ones that are.
+    const rest = [...p.trackIds];
+    for (const id of ids) {
+      const i = rest.indexOf(id);
+      if (i >= 0) rest.splice(i, 1);
+    }
+    const after = [...ids.filter((id) => before.includes(id)), ...rest];
+    const apply = () => {
+      p.trackIds = [...after];
+      this.refreshPlaylist(p);
+    };
+    apply();
+    this.pushUndo(label, () => {
+      p.trackIds = [...before];
+      this.refreshPlaylist(p);
+      return undefined;
+    }, apply);
+  }
+
+  private sortPlaylist(playlistId: string, by: PlaylistSort, descending: boolean): void {
+    const p = this.lib?.playlists.find((x) => x.playlist.id === playlistId);
+    if (!p || !this.lib) return;
+    const lib = this.lib;
+    const rows = p.trackIds.map((id, i) => ({ id, i, t: lib.tracksById.get(id) }));
+    if (by === "shuffle") {
+      const rng = new Rng(hash32(`${playlistId}:${Date.now()}`));
+      for (let i = rows.length - 1; i > 0; i--) {
+        const j = Math.floor(rng.next() * (i + 1));
+        [rows[i], rows[j]] = [rows[j]!, rows[i]!];
+      }
+    } else {
+      const key = (t: Track | undefined): string | number => {
+        switch (by) {
+          case "title": return (t?.title ?? "").toLowerCase();
+          case "artist": return (t?.artist ?? "").toLowerCase();
+          case "album": return (t?.album ?? "").toLowerCase();
+          case "year": return t?.year ?? 0;
+          case "duration": return t?.durationMs ?? 0;
+          case "dateAdded": return t?.created ?? 0;
+        }
+      };
+      const sign = descending ? -1 : 1;
+      rows.sort((a, b) => {
+        const ka = key(a.t);
+        const kb = key(b.t);
+        return (ka < kb ? -sign : ka > kb ? sign : 0) || a.i - b.i;
+      });
+    }
+    this.reorderPlaylist(playlistId, rows.map((r) => r.id), "Sort playlist");
+  }
+
+  private removePlaylistDuplicates(playlistId: string): void {
+    const p = this.lib?.playlists.find((x) => x.playlist.id === playlistId);
+    if (!p || p.playlist.isSmart || !p.playlist.isMine) return;
+    const seen = new Set<string>();
+    const indices = p.trackIds.flatMap((id, i) => (seen.has(id) ? [i] : (seen.add(id), [])));
+    if (!indices.length) {
+      this.toast("No songs are in this playlist twice");
+      return;
+    }
+    this.playlistRemove(playlistId, indices);
+    this.toast(indices.length === 1 ? "Removed 1 duplicate" : `Removed ${indices.length} duplicates`);
+  }
+
+  private duplicatePlaylist(playlistId: string): void {
+    const p = this.lib?.playlists.find((x) => x.playlist.id === playlistId);
+    if (!p) return;
+    this.createPlaylist(`${p.playlist.name.trimEnd()} copy`, p.trackIds);
+  }
+
+  /** Your playlists in `folder` or below it, each with its path (folders, then its own name). */
+  private playlistsInFolder(folder: string[]): [FakeLibrary["playlists"][number], string[]][] {
+    return (this.lib?.playlists ?? []).filter((p) => p.playlist.isMine).map((p) => [p, segments(p.playlist.name)] as [FakeLibrary["playlists"][number], string[]]).filter(([, path]) => path.length > folder.length && samePath(path.slice(0, folder.length), folder));
+  }
+
+  /** Rename playlists together (one undo), as the core's folder edits do. */
+  private renamePlaylists(label: string, renames: [FakeLibrary["playlists"][number], string][]): void {
+    const changes = renames.filter(([p, name]) => p.playlist.isMine && p.playlist.name !== name).map(([p, name]) => ({ p, from: p.playlist.name, to: name }));
+    if (!changes.length) return;
+    const set = (pick: (c: (typeof changes)[number]) => string) => {
+      for (const c of changes) {
+        c.p.playlist.name = pick(c);
+        c.p.playlist.changed = Date.now();
+      }
+      this.libraryChanged("playlists", changes.map((c) => c.p.playlist.id));
+    };
+    set((c) => c.to);
+    this.pushUndo(label, () => {
+      set((c) => c.from);
+      return undefined;
+    }, () => set((c) => c.to));
+  }
+
   private refreshPlaylist(p: FakeLibrary["playlists"][number]): void {
     p.playlist.songCount = p.trackIds.length;
     p.playlist.durationMs = p.trackIds.reduce((s, tid) => s + (this.lib?.tracksById.get(tid)?.durationMs ?? 0), 0);
@@ -3051,6 +3185,12 @@ export class FakeCore implements CoreHandle {
       case "redo":
         this.redo();
         return;
+      case "removePlaylistDuplicates":
+      case "duplicatePlaylist": {
+        const id = target.type === "playlists" && target.data.ids.length === 1 ? target.data.ids[0] : undefined;
+        if (id) this.handle({ type: actionId, data: { playlist_id: id } });
+        return;
+      }
       default:
         if (/^rate[0-5]$/.test(actionId)) {
           const r = Number(actionId.slice(4));
@@ -3478,7 +3618,18 @@ export class FakeCore implements CoreHandle {
       inStash: target.type === "tracks" && this.stashItems().some((x) => target.data.tracks.some((r) => r.id === x.track.id)),
       libraryPinned: this.libraryPinned(target),
       libraryFull: this.libraryPins().length >= 200,
+      ...(target.type === "playlists" ? this.playlistFacts(target.data.ids) : {}),
     });
+  }
+
+  private playlistFacts(ids: string[]) {
+    const ps = ids.map((id) => this.lib?.playlists.find((x) => x.playlist.id === id)?.playlist);
+    return {
+      playlistCount: ids.length,
+      playlistsMine: ps.length > 0 && ps.every((p) => p?.isMine),
+      playlistsSmart: ps.some((p) => p?.isSmart),
+      playlistFolders: this.setting<boolean>("library.playlistFolders", false) === true,
+    };
   }
 
   private artworkPath(id: string, size: number): string | undefined {
@@ -3967,4 +4118,10 @@ function parseOrUndefined(raw: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** A playlist name for a path (the core's playlist_folders::join): slashes inside a segment escaped. */
+function joinPath(path: string[]): string {
+  const kept = path.map((s) => s.trim()).filter(Boolean);
+  return nameInFolder(kept.slice(0, -1), (kept.at(-1) ?? "").replaceAll("/", "\\/"));
 }

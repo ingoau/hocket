@@ -2848,6 +2848,22 @@ pub struct YtmJsAnswer {
     pub urls: Vec<String>,
 }
 
+/// What `SortPlaylist` orders by. Ties keep album order (album, disc, track).
+#[typeshare]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaylistSort {
+    Title,
+    Artist,
+    Album,
+    Year,
+    Duration,
+    /// When the song was added to the library.
+    DateAdded,
+    /// A random order (`descending` is ignored).
+    Shuffle,
+}
+
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", tag = "type", content = "data")]
@@ -3177,6 +3193,53 @@ pub enum Command {
         playlist_id: PlaylistId,
         from_index: u32,
         to_index: u32,
+    },
+    /// Put the playlist in exactly this order (track ids, the same songs as
+    /// now). Rebased on the server's order when sent: songs added elsewhere
+    /// meanwhile stay, after the ones named here.
+    ReorderPlaylist {
+        playlist_id: PlaylistId,
+        track_ids: Vec<TrackId>,
+    },
+    /// Sort the playlist's songs once (a reorder, undoable). The playlist's
+    /// songs must be loaded.
+    SortPlaylist {
+        playlist_id: PlaylistId,
+        by: PlaylistSort,
+        descending: bool,
+    },
+    /// Remove every later copy of a song already in the playlist (undoable).
+    RemovePlaylistDuplicates {
+        playlist_id: PlaylistId,
+    },
+    /// A new playlist of yours with the same songs, named "<name> copy" in
+    /// the same folder.
+    DuplicatePlaylist {
+        playlist_id: PlaylistId,
+    },
+    /// Rename playlists so they sit in `folder` (folder names outermost
+    /// first; empty is the top level), keeping their own names. One undo.
+    MovePlaylistsToFolder {
+        playlist_ids: Vec<PlaylistId>,
+        folder: Vec<String>,
+    },
+    /// Rename the folder `folder` (its path, outermost first) to `name`, by
+    /// renaming every playlist of yours inside it. One undo.
+    RenamePlaylistFolder {
+        folder: Vec<String>,
+        name: String,
+    },
+    /// Move everything inside the folder `folder` up one level, so the folder
+    /// goes away. One undo.
+    UngroupPlaylistFolder {
+        folder: Vec<String>,
+    },
+    /// Upload the image at `path` as the playlist's cover (Navidrome 0.61+,
+    /// native API), or remove the custom cover when `path` is `None`.
+    /// JPEG, PNG, GIF or WebP, up to 10 MB.
+    SetPlaylistCover {
+        playlist_id: PlaylistId,
+        path: Option<String>,
     },
     /// Marks a played track on the server (`scrobble submission=true`) — used only by the
     /// core's own scrobbler. The variant stays on the wire for API stability, but it is

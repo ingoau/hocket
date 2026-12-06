@@ -6,6 +6,7 @@ import app.hocket.core.CoreHandle
 import app.hocket.core.CoreKind
 import app.hocket.core.ActionIds
 import app.hocket.core.HocketJson
+import app.hocket.core.PlaylistFolders
 import app.hocket.core.SettingKeys
 import app.hocket.core.SwipeOptions
 import app.hocket.core.api.*
@@ -1141,6 +1142,60 @@ class FakeCore(
                 pushUndo("Reorder playlist") { list.clear(); list.addAll(prior); emitLibrary(listOf(c.data.playlist_id), "playlists") }
                 emitLibrary(listOf(c.data.playlist_id), "playlists")
             }
+            is Command.ReorderPlaylist -> {
+                val list = library.playlistTracks[c.data.playlist_id] ?: return
+                val prior = list.toList()
+                list.clear(); list.addAll(c.data.track_ids)
+                pushUndo("Reorder playlist") { list.clear(); list.addAll(prior); emitLibrary(listOf(c.data.playlist_id), "playlists") }
+                emitLibrary(listOf(c.data.playlist_id), "playlists")
+            }
+            is Command.SortPlaylist -> {
+                // The fake keeps ids only: shuffle shuffles, anything else orders by id.
+                val list = library.playlistTracks[c.data.playlist_id] ?: return
+                val prior = list.toList()
+                val sorted = if (c.data.by == PlaylistSort.Shuffle) prior.shuffled() else prior.sorted().let { if (c.data.descending) it.reversed() else it }
+                list.clear(); list.addAll(sorted)
+                pushUndo("Sort playlist") { list.clear(); list.addAll(prior); emitLibrary(listOf(c.data.playlist_id), "playlists") }
+                emitLibrary(listOf(c.data.playlist_id), "playlists")
+            }
+            is Command.RemovePlaylistDuplicates -> {
+                val list = library.playlistTracks[c.data.playlist_id] ?: return
+                val prior = list.toList()
+                list.clear(); list.addAll(prior.distinct())
+                library.refreshPlaylist(c.data.playlist_id)
+                pushUndo("Remove duplicates") { list.clear(); list.addAll(prior); library.refreshPlaylist(c.data.playlist_id); emitLibrary(listOf(c.data.playlist_id), "playlists") }
+                emitLibrary(listOf(c.data.playlist_id), "playlists")
+            }
+            is Command.DuplicatePlaylist -> {
+                val p = library.playlists.firstOrNull { it.id == c.data.playlist_id } ?: return
+                createPlaylist("${p.name.trimEnd()} copy", library.playlistTracks[p.id].orEmpty().toList())
+                toast("Duplicated “${p.name}”")
+            }
+            is Command.MovePlaylistsToFolder -> {
+                // As the core: blank segments drop out of the folder path.
+                val folder = c.data.folder.map { it.trim() }.filter { it.isNotEmpty() }
+                val label = if (c.data.playlist_ids.size == 1) "Move playlist" else "Move ${c.data.playlist_ids.size} playlists"
+                renamePlaylists(label, c.data.playlist_ids.toSet()) { name -> PlaylistFolders.nameIn(folder, PlaylistFolders.segments(name).last().replace("/", "\\/")) }
+            }
+            is Command.RenamePlaylistFolder -> {
+                val path = c.data.folder
+                val newName = c.data.name.trim()
+                if (path.isEmpty()) return
+                if (newName.isEmpty()) { toast("Give the folder a name"); return }
+                renamePlaylists("Rename folder", library.playlists.filter { PlaylistFolders.segments(it.name).dropLast(1).take(path.size) == path }.map { it.id }.toSet()) { name ->
+                    val segs = PlaylistFolders.segments(name)
+                    PlaylistFolders.nameIn(path.dropLast(1) + newName + segs.drop(path.size).dropLast(1), segs.last().replace("/", "\\/"))
+                }
+            }
+            is Command.UngroupPlaylistFolder -> {
+                val path = c.data.folder
+                if (path.isEmpty()) return
+                renamePlaylists("Ungroup folder", library.playlists.filter { PlaylistFolders.segments(it.name).dropLast(1).take(path.size) == path }.map { it.id }.toSet()) { name ->
+                    val segs = PlaylistFolders.segments(name)
+                    PlaylistFolders.nameIn(path.dropLast(1) + segs.drop(path.size).dropLast(1), segs.last().replace("/", "\\/"))
+                }
+            }
+            is Command.SetPlaylistCover -> toast(if (c.data.path == null) "Cover removed" else "Cover changed")
             is Command.Scrobble -> Unit
 
             is Command.Pin -> pin(c.data.target, c.data.transcode)
@@ -1488,6 +1543,22 @@ class FakeCore(
             }
         }
         if (items.isNotEmpty()) emit(Event.LibraryItemsChanged(EventLibraryItemsChangedInner(serverId, items, null)))
+    }
+
+    /**
+     * Renames each playlist in [ids] by [rename] of its raw name (folder moves), then says so once;
+     * one undo step ([label]) puts the old names back. Nothing to change: no undo step.
+     */
+    private fun renamePlaylists(label: String, ids: Set<String>, rename: (String) -> String) {
+        val prior = library.playlists.filter { it.id in ids }.associate { it.id to it.name }
+        val changed = prior.filter { (_, name) -> rename(name) != name }.keys
+        if (changed.isEmpty()) return
+        library.playlists.indices.forEach { i -> val p = library.playlists[i]; if (p.id in changed) library.playlists[i] = p.copy(name = rename(p.name)) }
+        pushUndo(label) {
+            library.playlists.indices.forEach { i -> val p = library.playlists[i]; prior[p.id]?.takeIf { p.id in changed }?.let { library.playlists[i] = p.copy(name = it) } }
+            emitLibrary(changed.toList(), "playlists")
+        }
+        emitLibrary(changed.toList(), "playlists")
     }
 
     private fun createPlaylist(name: String, ids: List<TrackId>, smart: Boolean = false) {
@@ -1981,6 +2052,8 @@ class FakeCore(
             }
             id == ActionIds.REMOVE_FROM_QUEUE -> (target as? ActionTarget.QueueItems)?.let { handle(Command.RemoveQueueItems(CommandRemoveQueueItemsInner(it.data.keys))) }
             id == ActionIds.DELETE_PLAYLIST -> (target as? ActionTarget.Playlists)?.data?.ids?.forEach { handle(Command.DeletePlaylist(CommandDeletePlaylistInner(it))) }
+            id == ActionIds.REMOVE_PLAYLIST_DUPLICATES -> (target as? ActionTarget.Playlists)?.data?.ids?.singleOrNull()?.let { handle(Command.RemovePlaylistDuplicates(CommandRemovePlaylistDuplicatesInner(it))) }
+            id == ActionIds.DUPLICATE_PLAYLIST -> (target as? ActionTarget.Playlists)?.data?.ids?.singleOrNull()?.let { handle(Command.DuplicatePlaylist(CommandDuplicatePlaylistInner(it))) }
             id == ActionIds.DELETE_SAVED_QUEUE -> (target as? ActionTarget.SavedQueue)?.let { handle(Command.DeleteSavedQueue(CommandDeleteSavedQueueInner(it.data.id))) }
             id == ActionIds.RESTORE_SAVED_QUEUE -> (target as? ActionTarget.SavedQueue)?.let { handle(Command.RestoreSavedQueue(CommandRestoreSavedQueueInner(it.data.id))) }
             id == ActionIds.PIN_SAVED_QUEUE -> (target as? ActionTarget.SavedQueue)?.let { handle(Command.PinSavedQueue(CommandPinSavedQueueInner(it.data.id, true))) }
@@ -2075,7 +2148,23 @@ class FakeCore(
             }
             is ActionTarget.Albums -> library + listOf(d(ActionIds.GO_TO_ARTIST, "Go to artist", "artist", "navigation", undoable = false))
             is ActionTarget.Artists -> library
-            is ActionTarget.Playlists -> library + listOf(d(ActionIds.DELETE_PLAYLIST, "Delete playlist", "delete_forever", "library", undoable = false, destructive = true))
+            is ActionTarget.Playlists -> {
+                // As the core's enabled hooks (actions/defs.rs): editing needs them all to be the user's own.
+                val rows = target.data.ids.mapNotNull { id -> this.library.playlists.firstOrNull { it.id == id } }
+                val mine = rows.isNotEmpty() && rows.size == target.data.ids.size && rows.all { it.isMine }
+                val one = target.data.ids.size == 1
+                val songsEditable = mine && one && rows.none { it.isSmart }
+                val folders = settings[SettingKeys.LIBRARY_PLAYLIST_FOLDERS]?.value?.trim() == "true"
+                library + listOf(
+                    d(ActionIds.EDIT_PLAYLIST, "Edit details", "edit", "library", undoable = false, enabled = mine && one),
+                    d(ActionIds.CHANGE_PLAYLIST_COVER, "Change cover", "image", "library", undoable = false, enabled = mine && one),
+                    d(ActionIds.MOVE_TO_FOLDER, "Move to folder", "drive_file_move", "library", undoable = false, enabled = mine && folders),
+                    d(ActionIds.SORT_PLAYLIST, "Sort playlist", "sort", "library", undoable = false, enabled = songsEditable),
+                    d(ActionIds.REMOVE_PLAYLIST_DUPLICATES, "Remove duplicates", "filter_none", "library", enabled = songsEditable),
+                    d(ActionIds.DUPLICATE_PLAYLIST, "Duplicate playlist", "content_copy", "library", undoable = false, enabled = one),
+                    d(ActionIds.DELETE_PLAYLIST, "Delete playlist", "delete_forever", "library", undoable = false, destructive = true, enabled = mine),
+                )
+            }
             is ActionTarget.QueueItems -> listOf(d(ActionIds.REMOVE_FROM_QUEUE, "Remove from queue", "remove_from_queue", "queue"), d(ActionIds.PLAY_NEXT, "Play next", "playlist_play", "queue"),
                 *addToQueue.toTypedArray(), d(ActionIds.PLAY_LATER, "Play later", "playlist_add", "queue"),
                 d(ActionIds.PREVIEW, "Preview", "headphones", "playback", undoable = false, enabled = target.data.keys.size == 1),

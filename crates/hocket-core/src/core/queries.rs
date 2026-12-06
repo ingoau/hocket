@@ -371,7 +371,7 @@ impl Actor {
             ),
             Query::UndoState => QueryResult::Undo(self.undo.state()),
             Query::Actions { surface, target } => {
-                let state = self.state_view();
+                let state = self.state_view_for(&target);
                 let list = match Surface::parse(&surface) {
                     Some(s) => self.registry.actions_for(s, &target, &state),
                     None => vec![],
@@ -384,7 +384,7 @@ impl Actor {
                 app_items,
                 extras,
             } => {
-                let state = self.state_view();
+                let state = self.state_view_for(&target);
                 let overrides = crate::actions::menu::parse_overrides(
                     &self.settings.get(crate::settings::keys::MENU_OVERRIDES),
                 );

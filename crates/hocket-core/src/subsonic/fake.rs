@@ -39,6 +39,8 @@ pub struct FakeState {
     pub playlists: BTreeMap<String, PlaylistBody>,
     pub playlist_songs: BTreeMap<String, Vec<String>>,
     pub native_rules: BTreeMap<String, serde_json::Value>,
+    /// Custom playlist covers uploaded through the native API.
+    pub playlist_images: BTreeMap<String, Vec<u8>>,
     pub lyrics: HashMap<String, Vec<StructuredLyrics>>,
     pub similar: HashMap<String, Vec<Child>>,
     pub sonic: HashMap<String, Vec<SonicMatch>>,
@@ -1157,6 +1159,35 @@ impl SubsonicApi for FakeServer {
             }
             st.playlist_songs.insert(id.clone(), vec![]);
             Ok(id)
+        })
+    }
+
+    fn native_set_playlist_image(&self, id: &str, image: Option<Vec<u8>>) -> ApiFuture<'_, ()> {
+        let id = id.to_string();
+        Box::pin(async move {
+            if !self.caps.lock().native_api {
+                return Err(SubsonicError::Unsupported("native api".into()));
+            }
+            self.gate("native:playlistImage")?;
+            let mut st = self.state.lock();
+            if !st.playlists.contains_key(&id) {
+                return Err(SubsonicError::NotFound(format!("playlist {id}")));
+            }
+            st.next_id += 1;
+            let stamp = st.next_id;
+            match image {
+                Some(data) => {
+                    st.playlist_images.insert(id.clone(), data);
+                }
+                None => {
+                    st.playlist_images.remove(&id);
+                }
+            }
+            // Navidrome changes the cover id when the image changes.
+            if let Some(p) = st.playlists.get_mut(&id) {
+                p.cover_art = Some(format!("pl-{id}_{stamp:x}"));
+            }
+            Ok(())
         })
     }
 }

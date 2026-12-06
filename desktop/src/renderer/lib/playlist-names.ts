@@ -2,7 +2,7 @@
 // (shared/playlist-folders.ts): its last segment when on, its whole name when off. Rename fields and
 // what is sent to the server keep the raw name.
 import { SK } from "@shared/settings-keys";
-import { displayName, folderLabel, folderOf } from "@shared/playlist-folders";
+import { displayName, folderLabel, folderOf, nameInFolder } from "@shared/playlist-folders";
 import { useApp } from "../store/app";
 import { settingValue } from "../store/reducer";
 
@@ -46,4 +46,14 @@ export function usePlaylistNamer(): PlaylistNamer {
 /** [usePlaylistNamer] outside a component (actions, toasts): the setting as it is now. */
 export function playlistNamer(): PlaylistNamer {
   return playlistFoldersOn(useApp.getState()) ? ON : OFF;
+}
+
+/**
+ * The name to send for a playlist renamed to [leaf] from [raw]: with folders on it stays in its
+ * folder, and a slash typed in the name is part of the name rather than a new folder (Move to
+ * folder moves it).
+ */
+export function renamedPlaylist(raw: string, leaf: string, folders: boolean): string {
+  if (!folders) return leaf;
+  return nameInFolder(folderOf(raw, true), leaf.replaceAll("/", "\\/"));
 }

@@ -205,7 +205,8 @@ pub fn playlist_from_body(
         changed: p.changed.as_deref().and_then(parse_iso_ms),
         is_smart: p.readonly.unwrap_or(false),
         is_mine: match (username, p.owner.as_deref()) {
-            (Some(u), Some(o)) => u == o,
+            // Navidrome matches user names regardless of case.
+            (Some(u), Some(o)) => u.to_lowercase() == o.to_lowercase(),
             _ => false,
         },
         offline: OfflineState::None,

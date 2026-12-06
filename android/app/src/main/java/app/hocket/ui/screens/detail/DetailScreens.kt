@@ -908,6 +908,8 @@ fun PlaylistDetailScreen(nav: NavHostController, id: String, embedded: Boolean =
     val songMenu = app.hocket.ui.components.rememberSongMenu()
     val resources = androidx.compose.ui.platform.LocalResources.current
     var playlistSheet by remember { mutableStateOf(false) }
+    // Edit details from the bar (the menu has it too, with the playlist's other tools).
+    var editing by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val reorderable = rememberReorderableLazyListState(listState) { from, to ->
         val list = entries ?: return@rememberReorderableLazyListState
@@ -956,6 +958,7 @@ fun PlaylistDetailScreen(nav: NavHostController, id: String, embedded: Boolean =
     // A playlist's cover (often a mosaic of its albums) shows as a tile, never edge to edge.
     DetailScaffold(nav, embedded, shown, p.coverArt, immersive = false, shareKey = shareKey, listState = listState,
         barActions = {
+            if (p.isMine) DetailBarButton(HocketIcons.Filled.Edit, stringResource(R.string.playlist_edit), onClick = { editing = true }, modifier = Modifier.testTag("playlist.edit"))
             DetailDownloadButton(downloaded, onToggle = { client.dispatch(Commands.runAction(if (it) ActionIds.DOWNLOAD else ActionIds.UNPIN, target)) })
         },
         eyebrow = {
@@ -1036,6 +1039,7 @@ fun PlaylistDetailScreen(nav: NavHostController, id: String, embedded: Boolean =
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.contentMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp))
         }
     }
+    if (editing) app.hocket.ui.components.MenuDialogHost(app.hocket.ui.components.MenuDialog.EditPlaylist(p.id), onDone = { editing = false })
     if (playlistSheet) ActionSheet(target, shown, p.owner, onDismiss = { playlistSheet = false },
         // Choosing songs starts here (a long press on one does too).
         extras = if (entries.isNullOrEmpty()) emptyList() else listOf(app.hocket.ui.components.SongMenuExtra(resources.getString(R.string.detail_select), HocketIcons.Filled.SelectAll,

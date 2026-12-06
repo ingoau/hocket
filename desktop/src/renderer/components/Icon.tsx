@@ -34,6 +34,7 @@ export const MATERIAL: Record<string, string> = {
   play_circle: "resume", close: "close", bug_report: "bug", home: "home", music_note: "song", category: "genre",
   insights: "stats", settings: "settings", filter_alt: "filter", info: "info", library_music: "library",
   stash: "stash", inventory_2: "stash", library_add: "plus", library_remove: "remove", headphones: "headphones", left_panel_close: "sidebarClose", left_panel_open: "sidebarOpen",
+  image: "image", drive_file_move: "folderMove", filter_none: "dedupe", content_copy: "copy",
 };
 
 export interface IconProps {

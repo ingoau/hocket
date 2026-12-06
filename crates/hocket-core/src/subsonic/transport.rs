@@ -113,6 +113,34 @@ impl HttpRequest {
         self.headers.push((name.to_string(), value.to_string()));
         self
     }
+    /// A `multipart/form-data` body of one file field.
+    pub fn with_file_part(
+        mut self,
+        method: Method,
+        field: &str,
+        filename: &str,
+        content_type: &str,
+        data: &[u8],
+    ) -> Self {
+        let boundary = format!("----hocket{}", crate::util::new_id().replace('-', ""));
+        let mut body = Vec::with_capacity(data.len() + 256);
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(data);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        self.method = method;
+        self.headers.push((
+            "content-type".into(),
+            format!("multipart/form-data; boundary={boundary}"),
+        ));
+        self.body = Some(Bytes::from(body));
+        self
+    }
+
     pub fn with_json_body(mut self, method: Method, json: &str) -> Self {
         self.method = method;
         self.headers

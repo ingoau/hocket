@@ -33,7 +33,7 @@ export interface GridItem {
   round?: boolean;
   /** Icon name shown in the tile corner (e.g. "download" for offline items). */
   badge?: string;
-  /** A playlist folder: its icon for artwork; it opens, but isn't selected, played, dragged or given a menu. */
+  /** A playlist folder: its icon for artwork; it opens, but isn't selected, played or dragged, and its menu is [AlbumGridProps.onFolderMenu]'s. */
   folder?: boolean;
 }
 
@@ -44,6 +44,8 @@ export interface AlbumGridProps {
   targetKind: "albums" | "artists" | "playlists";
   onOpen: (item: GridItem) => void;
   onPlay?: (item: GridItem) => void;
+  /** A folder tile's context menu (playlist folders); none without it. */
+  onFolderMenu?: (e: React.MouseEvent<HTMLElement>, item: GridItem) => void;
   onNeedRange?: (start: number, end: number) => void;
   tileWidth?: number;
   emptyMessage: string;
@@ -56,7 +58,7 @@ export interface AlbumGridProps {
   header?: ReactNode;
 }
 
-export function AlbumGrid({ items, total, scope, targetKind, onOpen, onPlay, onNeedRange, tileWidth = 160, emptyMessage, loading = false, testId, label, header }: AlbumGridProps) {
+export function AlbumGrid({ items, total, scope, targetKind, onOpen, onPlay, onFolderMenu, onNeedRange, tileWidth = 160, emptyMessage, loading = false, testId, label, header }: AlbumGridProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
@@ -211,7 +213,7 @@ export function AlbumGrid({ items, total, scope, targetKind, onOpen, onPlay, onN
                   return (
                     <div key={c} className={`tile folder-tile ${focusIdx === i ? "focused" : ""}`} role="gridcell" aria-label={`${t("playlists.folder")}: ${it.title}${it.subtitle ? `, ${it.subtitle}` : ""}`} aria-colindex={c + 1} tabIndex={focusIdx === i ? 0 : -1} data-index={i}
                       onFocus={(e) => { if (e.target === e.currentTarget && focusIdx !== i) setFocusIdx(i); }}
-                      onClick={(e) => click(e, i, it)} onDoubleClick={() => onOpen(it)} onContextMenu={(e) => e.preventDefault()}
+                      onClick={(e) => click(e, i, it)} onDoubleClick={() => onOpen(it)} onContextMenu={(e) => { if (onFolderMenu) onFolderMenu(e, it); else e.preventDefault(); }}
                       data-testid="grid-folder" data-id={it.id}>
                       <div className="art placeholder folder-art" aria-hidden="true"><Icon name="folder" size={48} /></div>
                       <div className="t1" title={it.title}>{it.title}</div>
