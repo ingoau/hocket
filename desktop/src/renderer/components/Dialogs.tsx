@@ -1,4 +1,4 @@
-// Modal dialogs: prompt, confirm, shared links, add-to-playlist, sleep timer, Connect picker, track info, Save to Coordinator, sign in again.
+// Modal dialogs: prompt, confirm, the playlist editing ones (PlaylistDialogs.tsx), shared links, add-to-playlist, sleep timer, Connect picker, track info, Save to Coordinator, sign in again.
 import { useEffect, useRef, useState } from "react";
 import type { Album, DeviceInfo, ShareLink, TrackRef } from "@core/api";
 import { t } from "@shared/strings";
@@ -20,6 +20,7 @@ import { ReportDialog } from "./ReportDialog";
 import { SignInAgainDialog } from "./SignInAgain";
 import { trapTab, useReturnFocus } from "../lib/focus";
 import { usePresence } from "../lib/presence";
+import { EditPlaylistDialog, MoveToFolderDialog, PlaylistCoverDialog, SortPlaylistDialog } from "./PlaylistDialogs";
 
 export function Dialogs() {
   const live = useApp((s) => s.dialog);
@@ -56,6 +57,10 @@ export function Dialogs() {
       <div {...exitProps} className={`dialog ${dialog.kind === "trackInfo" ? "dialog-wide" : ""} ${dialog.kind === "shareLinks" ? "dialog-share" : ""} ${dialog.kind === "report" ? "dialog-report" : ""} ${dialog.kind === "connect" ? "dialog-popover connect-popover" : ""} ${motion}`} role={dialog.kind === "confirm" ? "alertdialog" : "dialog"} aria-modal="true" aria-labelledby="dialog-title" aria-describedby={dialog.kind === "confirm" ? "dialog-message" : undefined} onKeyDown={onKey} data-testid={`dialog-${dialog.kind}`}>
         {dialog.kind === "prompt" ? <Prompt {...dialog} /> : null}
         {dialog.kind === "newPlaylist" ? <NewPlaylist tracks={dialog.tracks} initial={dialog.initial} folder={dialog.folder} /> : null}
+        {dialog.kind === "editPlaylist" ? <EditPlaylistDialog playlistId={dialog.playlistId} /> : null}
+        {dialog.kind === "playlistCover" ? <PlaylistCoverDialog playlistId={dialog.playlistId} /> : null}
+        {dialog.kind === "moveToFolder" ? <MoveToFolderDialog playlistIds={dialog.playlistIds} /> : null}
+        {dialog.kind === "sortPlaylist" ? <SortPlaylistDialog playlistId={dialog.playlistId} /> : null}
         {dialog.kind === "confirm" ? <Confirm {...dialog} /> : null}
         {dialog.kind === "sleepTimer" ? <SleepTimerDialog /> : null}
         {dialog.kind === "connect" ? <ConnectDialog /> : null}

@@ -86,6 +86,14 @@ export type DialogState =
   | { kind: "trackInfo"; track: TrackRef }
   /** Name a new playlist (it goes to the account). */
   | { kind: "newPlaylist"; tracks: TrackRef[]; initial?: string; /** The playlist folder to make it in (shared/playlist-folders.ts). */ folder?: string[] }
+  /** A playlist's name (its own, the folder kept), description and public flag (Command.RenamePlaylist). */
+  | { kind: "editPlaylist"; playlistId: string }
+  /** Choose or remove a playlist's custom cover (Command.SetPlaylistCover). */
+  | { kind: "playlistCover"; playlistId: string }
+  /** Move playlists into a folder, a new one or the top level (Command.MovePlaylistsToFolder). */
+  | { kind: "moveToFolder"; playlistIds: string[] }
+  /** Sort a playlist's songs once (Command.SortPlaylist). */
+  | { kind: "sortPlaylist"; playlistId: string }
   | { kind: "albumInfo"; albumId: string }
   /** Save to Coordinator; `allDevices` as the diagnostics page's bundle options. */
   | { kind: "report"; allDevices: boolean }

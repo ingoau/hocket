@@ -51,6 +51,12 @@ export const REGISTRY: RegistryEntry[] = [
   { id: "removeFromQueue", label: "Remove from queue", icon: "remove", category: "queue", targets: ["queueItems"], surfaces: ["contextMenu"], undoable: true },
   { id: "removeFromPlaylist", label: "Remove from playlist", icon: "remove", category: "library", targets: ["tracks"], surfaces: ["contextMenu"], undoable: true },
   { id: "deletePlaylist", label: "Delete playlist", icon: "trash", category: "library", targets: ["playlists"], surfaces: ["contextMenu"], destructive: true },
+  { id: "editPlaylist", label: "Edit details", icon: "edit", category: "library", targets: ["playlists"], surfaces: ["contextMenu", "palette"] },
+  { id: "changePlaylistCover", label: "Change cover", icon: "image", category: "library", targets: ["playlists"], surfaces: ["contextMenu", "palette"] },
+  { id: "moveToFolder", label: "Move to folder", icon: "drive_file_move", category: "library", targets: ["playlists"], surfaces: ["contextMenu", "palette"] },
+  { id: "sortPlaylist", label: "Sort playlist", icon: "sort", category: "library", targets: ["playlists"], surfaces: ["contextMenu", "palette"] },
+  { id: "removePlaylistDuplicates", label: "Remove duplicates", icon: "filter_none", category: "library", targets: ["playlists"], surfaces: ["contextMenu", "palette"], undoable: true },
+  { id: "duplicatePlaylist", label: "Duplicate playlist", icon: "content_copy", category: "library", targets: ["playlists"], surfaces: ["contextMenu", "palette"] },
   { id: "restoreSavedQueue", label: "Restore", icon: "restore", category: "queue", targets: ["savedQueue"], surfaces: ["contextMenu"], undoable: true },
   { id: "pinSavedQueue", label: "Pin", icon: "pin", category: "queue", targets: ["savedQueue"], surfaces: ["contextMenu"] },
   { id: "unpinSavedQueue", label: "Unpin", icon: "pinOff", category: "queue", targets: ["savedQueue"], surfaces: ["contextMenu"] },
@@ -85,7 +91,7 @@ export const REGISTRY: RegistryEntry[] = [
   { id: "sleepTimer", label: "Sleep timer", icon: "sleep", category: "playback", targets: ["none"], surfaces: ["palette"] },
   { id: "navigateSettings", label: "Settings", icon: "settings", category: "app", targets: ["none"], surfaces: ["palette"], defaultShortcut: "Mod+," },
   { id: "ui.newFilter", label: "New filter", icon: "filterAdd", category: "library", targets: ["none"], surfaces: ["palette"] },
-  { id: "ui.newPlaylist", label: "New playlist…", icon: "playlistAdd", category: "library", targets: ["none", "tracks"], surfaces: ["palette", "contextMenu"] },
+  { id: "newPlaylist", label: "New playlist", icon: "playlist_add", category: "library", targets: ["none"], surfaces: ["palette"] },
   { id: "copyDiagnostics", label: "Copy diagnostics", icon: "bug", category: "app", targets: ["none"], surfaces: ["palette"] },
   { id: "selectAll", label: "Select all", icon: "selectAll", category: "edit", targets: ["none"], surfaces: [], defaultShortcut: "Mod+A" },
   { id: "remove", label: "Remove from playlist or queue", icon: "remove", category: "edit", targets: ["none"], surfaces: [], defaultShortcut: "Delete" },
@@ -134,6 +140,12 @@ export interface ActionContext {
   libraryPinned?: boolean;
   /** `library.pins` is at its limit (the core's LIBRARY_PINS_MAX). */
   libraryFull?: boolean;
+  /** A Playlists target: how many, whether all are the user's own, whether one is smart. */
+  playlistCount?: number;
+  playlistsMine?: boolean;
+  playlistsSmart?: boolean;
+  /** The `library.playlistFolders` setting. */
+  playlistFolders?: boolean;
 }
 
 export function describeActions(surface: string, target: ActionTarget, order: string[] | undefined, ctx: ActionContext): ActionDescriptor[] {
@@ -198,6 +210,13 @@ function enabledFor(id: string, ctx: ActionContext): boolean {
   if (id === "redo") return ctx.canRedo;
   if (id === "pinToLibrary") return ctx.libraryPinned === false && !ctx.libraryFull;
   if (id === "unpinFromLibrary") return ctx.libraryPinned === true;
+  // Like the core's playlist editing guards (defs.rs): your own playlists only.
+  const one = ctx.playlistCount === 1;
+  if (id === "deletePlaylist") return !!ctx.playlistsMine;
+  if (id === "editPlaylist" || id === "changePlaylistCover") return !!ctx.playlistsMine && one;
+  if (id === "moveToFolder") return !!ctx.playlistsMine && !!ctx.playlistFolders;
+  if (id === "sortPlaylist" || id === "removePlaylistDuplicates") return !!ctx.playlistsMine && one && !ctx.playlistsSmart;
+  if (id === "duplicatePlaylist") return one;
   return true;
 }
 

@@ -176,6 +176,11 @@ export interface HocketBridge {
     saveText(req: SaveDialogRequest & { text: string }): Promise<string | undefined>;
     /** Ask which file to open, then read it in main. Undefined when cancelled. */
     openText(req: OpenDialogRequest): Promise<OpenedTextFile | undefined>;
+    /**
+     * Ask for an image file (a playlist cover). The chosen path is the only one main lets the
+     * next `setPlaylistCover` read; undefined when cancelled.
+     */
+    openImage(req: OpenDialogRequest): Promise<string | undefined>;
   };
   config: {
     /**
@@ -317,6 +322,7 @@ export const IPC = {
   dialogSave: "hocket:dialog:save",
   dialogSaveText: "hocket:dialog:save-text",
   dialogOpenText: "hocket:dialog:open-text",
+  dialogOpenImage: "hocket:dialog:open-image",
   configExport: "hocket:config:export",
   configImport: "hocket:config:import",
   ytmSignIn: "hocket:ytm:sign-in",

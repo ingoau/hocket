@@ -31,6 +31,8 @@ export function PlaylistDetail({ id }: { id: string }) {
   // Resting on a play button primes that track's start (the album primer, per track).
   const primer = usePlayIntent(`playlist:${id}`);
   const editable = !!p && !p.isSmart && p.isMine;
+  // Your own playlist's name, description and public flag (smart ones too: only their songs are the rules').
+  const edit = p?.isMine ? () => void executeAction("editPlaylist", { type: "playlists", data: { ids: [p.id] } }) : undefined;
   const play = (start?: number, shuffle = false) => bridge().dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "playlist", data: { id } }, label: name, sort: "default", tracks: [] }, startIndex: start, shuffle, saveOutgoing: true } } });
   const by = p?.owner ? t("playlist.by", { owner: p.owner }) : "";
   // Downloaded or on its way; fully in the stream cache is not kept, so the button offers to download it.
@@ -46,11 +48,12 @@ export function PlaylistDetail({ id }: { id: string }) {
           <button type="button" className="btn primary fab" onClick={() => play()} {...primer.bind(primeKey(rows[0]))} data-testid="playlist-play"><Icon name="play" size={24} filled /> {t("album.play")}</button>
           <button type="button" className="btn icon" aria-label={t("album.shuffle")} title={t("album.shuffle")} onClick={() => play(undefined, true)} data-testid="playlist-shuffle"><Icon name="shuffle" size={24} /></button>
           <button type="button" className={`btn icon ${kept ? "on" : ""}`} aria-pressed={kept} aria-label={kept ? t("album.downloaded") : t("album.download")} title={kept ? t("album.downloaded") : t("album.download")} onClick={() => p && void executeAction(kept ? "unpin" : "download", { type: "playlists", data: { ids: [p.id] } })} data-testid="playlist-download"><Icon name="download" size={24} filled={kept} /></button>
+          {edit ? <button type="button" className="btn icon" aria-label={t("playlist.edit")} title={t("playlist.edit")} onClick={edit} data-testid="playlist-edit"><Icon name="edit" size={24} /></button> : null}
           <button type="button" className="btn icon" aria-label={t("misc.more")} aria-haspopup="menu" title={t("misc.more")} onClick={(e) => p && openMenuFromButton(e, { type: "playlists", data: { ids: [p.id] } })} data-testid="playlist-more"><Icon name="more" /></button>
         </>
       }>
           {p ? <span className="eyebrow">{p.isSmart ? t("playlists.smart") : p.public ? t("playlist.public") : t("playlist.private")}</span> : null}
-          <h1>{name}</h1>
+          <h1>{edit ? <button type="button" className="detail-title-edit" title={t("playlist.edit")} onClick={edit} data-testid="playlist-title-edit">{name}</button> : name}</h1>
           <div className="detail-sub"><span>{[by, t("playlist.tracks", { count: p?.songCount ?? 0, duration: fmtDuration(p?.durationMs ?? 0) })].filter(Boolean).join(" · ")}</span></div>
           {p?.comment ? <div className="detail-note">{p.comment}</div> : null}
           {p?.isSmart ? <div className="detail-sub"><span><Icon name="info" size={12} /> {t("playlists.readOnly")}</span></div> : null}

@@ -851,6 +851,7 @@ const MENU_ITEM_ICONS: Record<string, string> = {
   restoreSavedQueue: "restore", pinSavedQueue: "pin", saveQueueAsPlaylist: "playlistAdd", goToAlbum: "album", goToArtist: "artist",
   download: "download", share: "share", info: "info", genius: "external", lyricsTiming: "lyrics",
   removeFromQueue: "remove", removeFromPlaylist: "remove", deleteSavedQueue: "trash", deletePlaylist: "trash",
+  editPlaylist: "edit", changePlaylistCover: "image", moveToFolder: "folderMove", sortPlaylist: "sort", removePlaylistDuplicates: "dedupe", duplicatePlaylist: "copy",
 };
 
 /**

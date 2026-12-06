@@ -798,6 +798,14 @@ button.qrow { width: 100%; }
 /* Supporting text under the title, the same in every dialog. */
 .dialog-body { margin: 0; font-size: var(--fs-md); color: var(--fg-muted); line-height: 1.45; }
 .dialog-status { margin: 0; font-size: var(--fs-sm); }
+/* A prose field (a playlist's description): the body font, not the code one. */
+.dialog .dialog-textarea { font-family: inherit; font-size: var(--fs-md); color: var(--fg); }
+/* Your own playlist's title opens Edit details: it reads as the title, with a hover hint. */
+.detail-title-edit { all: unset; cursor: pointer; border-radius: var(--shape-sm); }
+.detail-title-edit:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.detail-title-edit:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.playlist-cover-preview { align-self: center; width: 160px; height: 160px; }
+.playlist-cover-preview .art { width: 100%; height: 100%; border-radius: var(--shape-md); object-fit: cover; }
 /* Shared links: the options, each a row with its control at the end, over the text they make. */
 .dialog.dialog-share { width: 560px; }
 .share-options { display: flex; flex-direction: column; gap: 10px; }
