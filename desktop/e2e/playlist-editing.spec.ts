@@ -1,8 +1,13 @@
 // Playlist editing: Edit details (from the header, the title and the menu), New playlist (the
 // Playlists button and the palette), Move to folder, a folder tile's menu (rename, ungroup), Sort
-// playlist and Change cover.
+// playlist and Change cover. The screenshots run only with HOCKET_SCREENSHOT_DIR:
+//
+//   pnpm build && HOCKET_SCREENSHOT_DIR=/tmp/shots xvfb-run -a pnpm exec playwright test e2e/playlist-editing.spec.ts
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { chooseOption, completeSetup, expect, openPlace, stubDialogs, test } from "./fixtures";
+import { chooseOption, completeSetup, expect, launchFake, openPlace, resizeWindow, stubDialogs, test } from "./fixtures";
 
 interface Row { id: string; title: string }
 
@@ -221,4 +226,78 @@ test("sort playlist from the detail's More menu, and change its cover", async ({
   await menuItem(page, "changePlaylistCover").click();
   await page.getByTestId("cover-remove").click();
   await expect.poll(async () => (await playlistByName(page, "Mix")).coverArt ?? "").not.toMatch(/^pl-cover-/);
+});
+
+const out = process.env.HOCKET_SCREENSHOT_DIR;
+
+async function settle(page: Page): Promise<void> {
+  await page.waitForTimeout(300);
+  await page.evaluate(() => Promise.race([
+    Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Number.POSITIVE_INFINITY).map((a) => a.finished.catch(() => undefined))),
+    new Promise((r) => setTimeout(r, 2000)),
+  ]));
+}
+
+test("playlist editing screenshots", async () => {
+  test.skip(!out, "set HOCKET_SCREENSHOT_DIR");
+  test.setTimeout(0);
+  mkdirSync(out!, { recursive: true });
+  for (const theme of ["dark", "light"] as const) {
+    const userData = mkdtempSync(join(tmpdir(), "hocket-edit-shots-"));
+    const { app, page } = await launchFake(userData);
+    const shot = async (name: string) => {
+      await settle(page);
+      await page.screenshot({ path: join(out!, `desktop-${theme}-playlist-editing-${name}.png`) });
+    };
+    try {
+      await completeSetup(page);
+      await page.addStyleTag({ content: '[data-testid="toasts"], [data-testid="dev-banner"] { display: none !important; }' });
+      await resizeWindow(app, page, 1280, 800);
+      await page.evaluate((theme) => window.hocket.dispatch({ type: "setSetting", data: { key: "display.theme", value: JSON.stringify(theme) } }), theme);
+      await createPlaylists(page, ["Rock/90s/Grunge", "Rock/Classics", "Chill/Late night", "Road trip"]);
+      await setFolders(page, true);
+      await openPlace(page, "playlists");
+      await page.locator("#playlists-all").evaluate((el) => el.scrollIntoView({ block: "start" }));
+
+      // A playlist's menu: the new rows.
+      await tile(page, "Road trip").click({ button: "right" });
+      await expect(menuItem(page, "editPlaylist")).toBeVisible();
+      await shot("playlist-menu");
+      await menuItem(page, "moveToFolder").click();
+      await expect(page.getByTestId("dialog-moveToFolder")).toBeVisible();
+      await shot("move-to-folder");
+      await page.keyboard.press("Escape");
+
+      // A folder's menu.
+      await folder(page, "Rock").click({ button: "right" });
+      await expect(menuItem(page, "renameFolder")).toBeVisible();
+      await shot("folder-menu");
+      await page.keyboard.press("Escape");
+
+      // The playlist page: the edit button, Edit details, Sort and Change cover.
+      await folder(page, "Rock").dblclick();
+      await folder(page, "90s").dblclick();
+      await tile(page, "Grunge").dblclick();
+      await expect(page.getByTestId("view-playlist").locator("h1")).toHaveText("Grunge");
+      await shot("detail");
+      await page.getByTestId("playlist-edit").click();
+      await page.getByTestId("edit-playlist-comment").fill("Flannel and feedback");
+      await shot("edit-details");
+      await page.keyboard.press("Escape");
+      await page.getByTestId("playlist-more").click();
+      await expect(menuItem(page, "sortPlaylist")).toBeVisible();
+      await shot("detail-more");
+      await menuItem(page, "sortPlaylist").click();
+      await expect(page.getByTestId("dialog-sortPlaylist")).toBeVisible();
+      await shot("sort");
+      await page.keyboard.press("Escape");
+      await page.getByTestId("playlist-more").click();
+      await menuItem(page, "changePlaylistCover").click();
+      await expect(page.getByTestId("dialog-playlistCover")).toBeVisible();
+      await shot("cover");
+      await page.keyboard.press("Escape");
+    } finally {
+      await app.close();
+    }
+  }
 });
