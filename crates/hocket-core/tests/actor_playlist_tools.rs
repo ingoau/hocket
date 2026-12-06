@@ -179,6 +179,40 @@ async fn duplicate_copies_the_servers_songs_into_a_new_playlist() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_duplicates_made_offline_are_two_copies() {
+    let server = seeded_server(6, 180.0);
+    server.add_playlist("pl", "Mix", "alice", &["t0", "t1"], false);
+    let t = synced("pl-copy-twice", server).await;
+    t.server.set_offline(true);
+    t.run(Command::SetNetworkState {
+        state: NetworkState {
+            kind: NetworkKind::Offline,
+            metered: false,
+            network_id: None,
+        },
+    })
+    .await;
+    for _ in 0..2 {
+        t.run(Command::DuplicatePlaylist {
+            playlist_id: "pl".into(),
+        })
+        .await;
+    }
+    t.run_for(2_000.0).await;
+    t.server.set_offline(false);
+    t.run(Command::SetNetworkState {
+        state: NetworkState {
+            kind: NetworkKind::Wifi,
+            metered: false,
+            network_id: None,
+        },
+    })
+    .await;
+    t.run_for(40_000.0).await;
+    assert_eq!(names(&t), ["Mix", "Mix copy", "Mix copy"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn folder_tools_rename_playlists_and_undo_as_one() {
     let server = seeded_server(4, 180.0);
     server.add_playlist("a", "Rock/90s/Grunge", "alice", &[], false);

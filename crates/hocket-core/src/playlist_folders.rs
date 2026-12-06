@@ -38,10 +38,11 @@ pub fn segments(name: &str) -> Vec<String> {
 }
 
 /// The name for a path ([`segments`]' inverse): segments joined by `/`, a slash within one
-/// escaped as `\/`. Segments are trimmed and empty ones dropped, as [`segments`] would.
+/// escaped as `\/`. Segments are trimmed and empty ones dropped, as [`segments`] would. A
+/// backslash ending a segment would escape the separator after it, so it is dropped.
 pub fn join(path: &[String]) -> String {
     path.iter()
-        .map(|s| s.trim())
+        .map(|s| s.trim().trim_end_matches('\\').trim_end())
         .filter(|s| !s.is_empty())
         .map(|s| s.replace('/', "\\/"))
         .collect::<Vec<_>>()
@@ -106,6 +107,7 @@ mod tests {
         assert_eq!(join(&p(&["Rock", "90s", "Grunge"])), "Rock/90s/Grunge");
         assert_eq!(join(&p(&["AC/DC", "Best of"])), r"AC\/DC/Best of");
         assert_eq!(join(&p(&[" Rock ", "", "x"])), "Rock/x");
+        assert_eq!(join(&p(&[r"Back\", "Grunge"])), "Back/Grunge");
         for name in ["Rock/90s/Grunge", r"AC\/DC/Best of", "Plain"] {
             assert_eq!(segments(&join(&segments(name))), segments(name));
         }

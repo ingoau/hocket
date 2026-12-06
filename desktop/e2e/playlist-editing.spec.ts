@@ -161,7 +161,7 @@ test("move to folder, then rename and ungroup a folder from its tile's menu", as
   // Into an existing folder, picked from the list.
   await tile(page, "Late night").click({ button: "right" });
   await menuItem(page, "moveToFolder").click();
-  await chooseOption(page.getByTestId("move-folder-select"), "0");
+  await chooseOption(page.getByTestId("move-folder-select"), JSON.stringify(["Rock"]));
   await page.getByTestId("move-folder-ok").click();
   await expect(folder(page, "Rock")).toContainText("3 playlists");
   expect(await playlistNames(page, lib)).toEqual(["Rock/90s/Chill", "Rock/Grunge", "Rock/Late night"]);

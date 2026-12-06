@@ -794,17 +794,20 @@ impl Actor {
         self.db.playlist_track_ids(playlist_id).unwrap_or_default()
     }
 
-    /// Toasts and returns true when the playlist can't be changed: someone
-    /// else's, or (for its songs) a smart one. A playlist the mirror doesn't
-    /// know yet (just created) is let through.
+    /// Toasts and returns true when the playlist can't be changed: (for its
+    /// songs) a smart one, or one a Navidrome account knows is someone else's.
+    /// A playlist the mirror doesn't know yet (just created), one without an
+    /// owner, and other providers' (whose ownership is a guess) are left to
+    /// the server.
     fn refuse_playlist_edit(&mut self, playlist_id: &str, songs: bool) -> bool {
         let Some(p) = self.db.playlist(playlist_id).ok().flatten() else {
             return false;
         };
+        let theirs = !p.is_mine && p.owner.is_some() && self.subsonic_for(&p.server_id).is_some();
         if songs && p.is_smart {
             self.toast("Smart playlists are read-only", None);
             true
-        } else if !p.is_mine {
+        } else if theirs {
             self.toast("Only the playlist's owner can change it", None);
             true
         } else {
@@ -1086,6 +1089,15 @@ impl Actor {
             let fail = |message: String| {
                 let _ = tx.send(ActorMsg::Internal(Internal::Toast { message }));
             };
+            if let Some(path) = &path {
+                match tokio::fs::metadata(path).await {
+                    Ok(m) if m.len() > MAX_COVER_BYTES as u64 => {
+                        return fail("That image is too big (10 MB at most)".into())
+                    }
+                    Ok(_) => {}
+                    Err(e) => return fail(format!("Couldn't read the image: {e}")),
+                }
+            }
             let image = match &path {
                 Some(path) => match tokio::fs::read(path).await {
                     Ok(b) if b.len() > MAX_COVER_BYTES => {

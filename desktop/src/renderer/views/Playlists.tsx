@@ -7,7 +7,7 @@ import { useQuery } from "../store/queries";
 import { bridge } from "../core/bridge";
 import { AlbumGrid, type GridItem } from "../components/AlbumGrid";
 import { openContextMenu, openItemsMenu } from "../components/ContextMenu";
-import { folderMenuItems } from "../components/PlaylistDialogs";
+import { folderHasOwn, folderMenuItems } from "../components/PlaylistDialogs";
 import { ListGroups, ListHeader, TileRow, usePinnedIds, usePinsOf, type GroupItem } from "../components/ListGroups";
 import { SortMenu } from "../components/SortMenu";
 import { executeAction } from "../store/actions";
@@ -46,7 +46,7 @@ export function Playlists({ folder = [] }: { folder?: string[] }) {
   };
   const folderMenu = (e: React.MouseEvent<HTMLElement>, it: GridItem) => {
     const f = byId.get(it.id);
-    if (f) openItemsMenu(e, folderMenuItems(f.path));
+    if (f) openItemsMenu(e, folderMenuItems(f.path, folderHasOwn(f)));
     else e.preventDefault();
   };
   const play = (id: string, label: string) => bridge().dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "playlist", data: { id } }, label, sort: "default", tracks: [] }, shuffle: false, saveOutgoing: true } } });

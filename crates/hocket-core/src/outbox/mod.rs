@@ -798,11 +798,24 @@ impl Outbox {
                 }
                 if existing.is_none() && replay {
                     let me = api.username();
+                    // Another entry's playlist of the same name (two
+                    // duplicates of one playlist) is not ours to adopt.
+                    let taken: std::collections::HashSet<String> = self
+                        .db
+                        .with_conn(|c| {
+                            let mut st = c.prepare(
+                                "SELECT server_ref FROM outbox WHERE server_ref IS NOT NULL AND id != ?1",
+                            )?;
+                            let rows = st.query_map([&entry.id], |r| r.get::<_, String>(0))?;
+                            Ok(rows.collect::<Result<_, _>>()?)
+                        })
+                        .map_err(db_err)?;
                     let mut candidates: Vec<_> = api
                         .playlists()
                         .await?
                         .into_iter()
                         .filter(|p| p.name == *name)
+                        .filter(|p| !taken.contains(&p.id))
                         .filter(|p| me.is_none() || p.owner.is_none() || p.owner == me)
                         .filter(|p| {
                             p.created
@@ -1793,6 +1806,30 @@ impl JobRunner for OutboxFlushRunner {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn rebase_order_keeps_new_songs_and_drops_gone_ones() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Same songs: exactly the wanted order.
+        assert_eq!(
+            rebase_order(&v(&["c", "a", "b"]), &v(&["a", "b", "c"])),
+            v(&["c", "a", "b"])
+        );
+        // Added elsewhere: after the wanted ones. Gone: dropped.
+        assert_eq!(
+            rebase_order(&v(&["c", "x", "a"]), &v(&["a", "d", "c"])),
+            v(&["c", "a", "d"])
+        );
+        // Duplicates match copy for copy; a spare copy goes at the end.
+        assert_eq!(
+            rebase_order(&v(&["b", "a"]), &v(&["a", "b", "a"])),
+            v(&["b", "a", "a"])
+        );
+        assert_eq!(
+            rebase_order(&v(&["a", "a", "b"]), &v(&["b", "a"])),
+            v(&["a", "b"])
+        );
+    }
     use super::*;
     use crate::jobs::{JobQueue, JobSpec};
     use crate::subsonic::fake::FakeServer;

@@ -2379,7 +2379,7 @@ export class FakeCore implements CoreHandle {
   private duplicatePlaylist(playlistId: string): void {
     const p = this.lib?.playlists.find((x) => x.playlist.id === playlistId);
     if (!p) return;
-    this.createPlaylist(`${p.playlist.name} copy`, p.trackIds);
+    this.createPlaylist(`${p.playlist.name.trimEnd()} copy`, p.trackIds);
   }
 
   /** Your playlists in `folder` or below it, each with its path (folders, then its own name). */
@@ -3185,6 +3185,12 @@ export class FakeCore implements CoreHandle {
       case "redo":
         this.redo();
         return;
+      case "removePlaylistDuplicates":
+      case "duplicatePlaylist": {
+        const id = target.type === "playlists" && target.data.ids.length === 1 ? target.data.ids[0] : undefined;
+        if (id) this.handle({ type: actionId, data: { playlist_id: id } });
+        return;
+      }
       default:
         if (/^rate[0-5]$/.test(actionId)) {
           const r = Number(actionId.slice(4));

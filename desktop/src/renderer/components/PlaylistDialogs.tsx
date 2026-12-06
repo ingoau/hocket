@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 import { PlaylistSortValues, type Playlist, type PlaylistSort } from "@core/api";
 import { t, type StringId } from "@shared/strings";
-import { encodeFolder, folderLabel, folderOf, folderTree, samePath, segments, type PlaylistFolder } from "@shared/playlist-folders";
+import { decodeFolder, encodeFolder, folderLabel, folderOf, folderTree, samePath, segments, type PlaylistFolder } from "@shared/playlist-folders";
 import { useApp, type MenuItem } from "../store/app";
 import { useQuery } from "../store/queries";
 import { bridge } from "../core/bridge";
@@ -113,9 +113,10 @@ export function MoveToFolderDialog({ playlistIds }: { playlistIds: string[] }) {
   const [newPath, setNewPath] = useState("");
   // Where they are now, when they're all in one folder; else the top level.
   const here = moving.length && moving.every((p) => samePath(folderOf(p.name, true), folderOf(moving[0]!.name, true))) ? folderOf(moving[0]!.name, true) : [];
-  const hereAt = folders.findIndex((f) => samePath(f, here));
-  const value = choice ?? (hereAt >= 0 ? String(hereAt) : TOP_LEVEL);
-  const target = value === NEW_FOLDER ? (newPath.trim() ? segments(newPath.trim()) : undefined) : value === TOP_LEVEL ? [] : folders[Number(value)];
+  // Options are keyed by the folder's path, not its place in the list: a sync
+  // can add or rename folders while the dialog is open.
+  const value = choice ?? (here.length && folders.some((f) => samePath(f, here)) ? encodeFolder(here) : TOP_LEVEL);
+  const target = value === NEW_FOLDER ? (newPath.trim() ? segments(newPath.trim()) : undefined) : value === TOP_LEVEL ? [] : decodeFolder(value);
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!target) return;
@@ -130,7 +131,7 @@ export function MoveToFolderDialog({ playlistIds }: { playlistIds: string[] }) {
         {t("dialog.playlistFolder")}
         <Select value={value} onChange={(e) => setChoice(e.target.value)} aria-label={t("dialog.playlistFolder")} data-testid="move-folder-select">
           <option value={TOP_LEVEL}>{t("dialog.topLevel")}</option>
-          {folders.map((f, i) => <option key={encodeFolder(f)} value={String(i)}>{folderLabel(f)}</option>)}
+          {folders.map((f) => <option key={encodeFolder(f)} value={encodeFolder(f)}>{folderLabel(f)}</option>)}
           <option value={NEW_FOLDER}>{t("dialog.newFolder")}</option>
         </Select>
       </label>
@@ -186,18 +187,23 @@ export function SortPlaylistDialog({ playlistId }: { playlistId: string }) {
 }
 
 /** A folder tile's menu: rename it, ungroup it (its contents move up a level), or make a playlist in it. */
-export function folderMenuItems(path: string[]): MenuItem[] {
+/** Whether any playlist in `folder`, all the way down, is the user's own (only those move). */
+export function folderHasOwn(folder: PlaylistFolder<{ isMine: boolean }>): boolean {
+  return folder.playlists.some((p) => p.isMine) || folder.folders.some(folderHasOwn);
+}
+
+export function folderMenuItems(path: string[], editable = true): MenuItem[] {
   const app = useApp.getState();
   const name = path.at(-1) ?? "";
   return [
     { id: "newPlaylistHere", label: t("playlists.newPlaylistHere"), icon: "plus", enabled: true, run: () => void executeAction("newPlaylist", undefined, { folder: path }) },
     {
-      id: "renameFolder", label: t("playlists.renameFolder"), icon: "edit", enabled: true,
+      id: "renameFolder", label: t("playlists.renameFolder"), icon: "edit", enabled: editable,
       run: () => app.openDialog({ kind: "prompt", title: t("dialog.renameFolder"), label: t("dialog.folderName"), initial: name, confirmLabel: t("dialog.save"), onConfirm: (v) => {
         // One folder level: a slash is part of its name.
         if (v !== name) bridge().dispatch({ type: "renamePlaylistFolder", data: { folder: path, name: v } });
       } }),
     },
-    { id: "ungroupFolder", label: t("playlists.ungroupFolder"), icon: "folderMove", enabled: true, run: () => bridge().dispatch({ type: "ungroupPlaylistFolder", data: { folder: path } }) },
+    { id: "ungroupFolder", label: t("playlists.ungroupFolder"), icon: "folderMove", enabled: editable, run: () => bridge().dispatch({ type: "ungroupPlaylistFolder", data: { folder: path } }) },
   ];
 }
