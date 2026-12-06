@@ -237,7 +237,7 @@ class FakeLibrary(seed: Long = 42L, val serverId: ServerId = "fake-server") {
         var cursor = 8_000L
         val step = ((t.durationMs.toLong() - 16_000L) / verses.size).coerceAtLeast(3_000L)
         verses.forEachIndexed { li, text ->
-            if (li == 8) cursor += 6_000L // instrumental gap: longer than the cursor's GAP_MS
+            if (li == 8) cursor += 10_000L // instrumental gap: longer than the cursor's GAP_MS
             val lineDur = (step * 0.8).toLong()
             lines += RawLine(cursor, text)
             val agent = if (li in 8..11) "v2" else "v1"

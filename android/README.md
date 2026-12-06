@@ -343,17 +343,17 @@ Symbols name in the script, list it under its group, and re-run; the output is c
   30 fps with battery saver's lighter lyrics (whole lines at ~12 fps with simple lyrics), stopped
   when not visible; AGSL warp background on Android 13+, static
   blurred still otherwise or when battery saver / "animated background off" applies. Holding a line
-  (`LyricsShareDialog`) flies its text out of the lyrics into its place on a share card, which forms
-  around it over a fading scrim while the options slide up (two copies of the line crossfade in
-  flight, one laid out like the list, one like the card; the line in the list and its copy on the
-  card are hidden meanwhile): album art, title and artist at the top, the chosen lines (up to six) on the blurred artwork
+  (`LyricsShareDialog`) opens a swipeable bottom drawer with a share card emerging from the held
+  line over a fading scrim: album art, title and artist at the top, the chosen lines (up to six) on the blurred artwork
   (or the artwork's colour), the brand lockup in one light colour at the bottom (`ui/brand`: the
   bare wave and the Unbounded word mark, docs/brand.md); alignment and square / tall
-  shape. The card is recorded into a `GraphicsLayer` at 1080 px wide (drawn from it scaled down)
+  shape. When exporting, the card is recorded into a `GraphicsLayer` at 1080 px wide
   and exported as a PNG: Share through
   `ShareFileProvider` (`cache/shared/`, never exported, a read grant per intent), Save to
-  Pictures/Hocket (MediaStore, Android 10+) or to a picked document before that. Closing runs the
-  motion back into the line; reduced motion makes it appear and go at once.
+  Pictures/Hocket (MediaStore, Android 10+) or to a picked document before that. Swiping the drawer
+  down dismisses it cleanly; closing via Close, back or the scrim returns the card to the held line
+  only if that line is still visibly on screen and selected (otherwise the drawer slides and fades
+  out); reduced motion makes it appear and go at once.
 - Touch targets are at least 48 dp; every interactive element has a content description; strings
   live in `res/values/strings.xml`.
 

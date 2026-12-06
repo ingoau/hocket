@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.captureToImage
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import app.hocket.core.Commands
 import app.hocket.core.CoreHandle
 import app.hocket.core.api.LyricsTier
@@ -22,6 +24,7 @@ import app.hocket.core.api.QueryResult
 import app.hocket.core.client.CoreClient
 import app.hocket.core.fake.FakeCore
 import app.hocket.ui.nav.AppRoot
+import app.hocket.ui.nav.LocalFakeCoreBanner
 import app.hocket.ui.theme.HocketTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -84,7 +87,9 @@ class LyricsShareScreenshotTest {
         val fake = FakeCore(seed = 7L, startWithServer = true, startPlaying = false, timers = false, now = now, dispatcher = Dispatchers.Unconfined)
         val client = CoreClient(CoverHandle(fake, cover), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate), now)
         compose.setContent {
-            HocketTheme(client = client) { CompositionLocalProvider(LocalCoreClient provides client) { AppRoot(client) } }
+            HocketTheme(client = client) {
+                CompositionLocalProvider(LocalCoreClient provides client, LocalFakeCoreBanner provides false) { AppRoot(client) }
+            }
         }
         client.requestSnapshot()
         compose.waitUntil(5_000) { client.started.value }
@@ -128,6 +133,156 @@ class LyricsShareScreenshotTest {
             idleLooper()
             save(dir, "share-close-frame-%03d".format(i))
         }
+    }
+
+    /**
+     * Smooth 60 fps recording of the lyrics share drawer:
+     * 1) long-press open -> interactive finger swipe down to dismiss,
+     * 2) long-press open -> line scrolls off screen -> close (slides/fades out without flying back),
+     * 3) long-press open -> close while line is still on screen (flies smoothly back into place).
+     */
+    @Test
+    fun shareDrawerVideo() {
+        val dir = File(env("HOCKET_SCREENSHOT_DIR")!!, "drawer")
+        dir.mkdirs()
+        val cover = env("HOCKET_COVERS")?.let { File(it).listFiles()?.filter { f -> f.isFile }?.minByOrNull { f -> f.name } }
+        var clock = 1_000_000.0
+        val now = { clock }
+        val fake = FakeCore(seed = 7L, startWithServer = true, startPlaying = false, timers = false, now = now, dispatcher = Dispatchers.Unconfined)
+        val client = CoreClient(CoverHandle(fake, cover), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate), now)
+        compose.setContent {
+            HocketTheme(client = client) {
+                CompositionLocalProvider(LocalCoreClient provides client, LocalFakeCoreBanner provides false) { AppRoot(client) }
+            }
+        }
+        client.requestSnapshot()
+        compose.waitUntil(5_000) { client.started.value }
+        val (trackId, doc) = fake.library.lyricsByTrack.entries.first { it.value?.tier == LyricsTier.Syllable && it.value!!.lines.any { l -> l.background } }
+        client.dispatch(Commands.playTracks(listOf(TrackRef(fake.library.serverId, trackId)), 0, "ShareVideo"))
+        awaitTag("miniPlayer")
+        compose.onNodeWithTag("miniPlayer.info").performSemanticsAction(SemanticsActions.OnClick)
+        awaitTag("player.mode.lyrics")
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithTag("player.mode.lyrics").performSemanticsAction(SemanticsActions.OnClick)
+        val held = 2
+        clock = 1_000_000.0 + doc!!.lines[held].startMs!!.toDouble() + 600
+        settle(1_200)
+
+        var frame = 0
+        fun step(count: Int, advanceSong: Boolean = false) {
+            repeat(count) {
+                if (advanceSong) clock += 16.666
+                compose.mainClock.advanceTimeByFrame()
+                idleLooper()
+                save(dir, "f%04d".format(frame++))
+            }
+        }
+
+        // Brief pause on lyrics before holding.
+        step(20, advanceSong = true)
+
+        // 1) Hold -> smooth open -> drag drawer handle down to swipe away.
+        compose.onNodeWithTag("lyrics.line.$held").performSemanticsAction(SemanticsActions.OnLongClick)
+        step(45)
+        val handle = compose.onNodeWithTag("lyrics.share.handle")
+        var down = false
+        val dragSteps = 18
+        for (i in 0..dragSteps) {
+            val y = i * 48f
+            handle.performTouchInput {
+                if (!down) {
+                    down(Offset(centerX, centerY))
+                    down = true
+                } else {
+                    moveTo(Offset(centerX, centerY + y))
+                }
+            }
+            compose.mainClock.advanceTimeByFrame()
+            idleLooper()
+            save(dir, "f%04d".format(frame++))
+        }
+        handle.performTouchInput { up() }
+        step(35, advanceSong = true)
+
+        // 2) Hold -> song advances so held line scrolls off screen -> tap Close (no fly-back).
+        compose.onNodeWithTag("lyrics.line.$held").performSemanticsAction(SemanticsActions.OnLongClick)
+        step(40)
+        val mainLines = doc.lines.indices.filter { !doc.lines[it].background && doc.lines[it].startMs != null }
+        val farLine = mainLines[mainLines.size - 3]
+        clock = 1_000_000.0 + doc.lines[farLine].startMs!!.toDouble() + 400
+        step(25)
+        compose.onNodeWithTag("lyrics.share.close").performSemanticsAction(SemanticsActions.OnClick)
+        step(35, advanceSong = true)
+
+        // 3) Hold current on-screen line -> tap Close while still visible (smooth fly-back).
+        compose.onNodeWithTag("lyrics.line.$farLine").performSemanticsAction(SemanticsActions.OnLongClick)
+        step(40)
+        compose.onNodeWithTag("lyrics.share.close").performSemanticsAction(SemanticsActions.OnClick)
+        step(35, advanceSong = true)
+    }
+
+    /**
+     * Smooth 60 fps recording of lyrics playback in the full player:
+     * syllable sweep, staggered line changes, smooth interlude dots open (no layout jump),
+     * breathing, and smooth interlude close + glide to the next line.
+     */
+    @Test
+    fun lyricsMotionVideo() {
+        val dir = File(env("HOCKET_SCREENSHOT_DIR")!!, "motion")
+        dir.mkdirs()
+        val cover = env("HOCKET_COVERS")?.let { File(it).listFiles()?.filter { f -> f.isFile }?.minByOrNull { f -> f.name } }
+        var clock = 1_000_000.0
+        val now = { clock }
+        val fake = FakeCore(seed = 7L, startWithServer = true, startPlaying = false, timers = false, now = now, dispatcher = Dispatchers.Unconfined)
+        val client = CoreClient(CoverHandle(fake, cover), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate), now)
+        compose.setContent {
+            HocketTheme(client = client) {
+                CompositionLocalProvider(LocalCoreClient provides client, LocalFakeCoreBanner provides false) { AppRoot(client) }
+            }
+        }
+        client.requestSnapshot()
+        compose.waitUntil(5_000) { client.started.value }
+        val (trackId, doc) = fake.library.lyricsByTrack.entries.first { it.value?.tier == LyricsTier.Syllable && it.value!!.lines.any { l -> l.background } }
+        client.dispatch(Commands.playTracks(listOf(TrackRef(fake.library.serverId, trackId)), 0, "MotionVideo"))
+        awaitTag("miniPlayer")
+        compose.onNodeWithTag("miniPlayer.info").performSemanticsAction(SemanticsActions.OnClick)
+        awaitTag("player.mode.lyrics")
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithTag("player.mode.lyrics").performSemanticsAction(SemanticsActions.OnClick)
+
+        // Line 8 precedes the 10 s instrumental gap; line 7 -> 8 shows a normal transition + interlude open.
+        val gapBeforeLine = 8
+        val line7Start = doc!!.lines[gapBeforeLine - 1].startMs!!.toDouble()
+        val line8End = doc.lines[gapBeforeLine].endMs!!.toDouble()
+        val line9Start = doc.lines.drop(gapBeforeLine + 1).first { !it.background }.startMs!!.toDouble()
+
+        clock = 1_000_000.0 + line7Start + 1_500
+        settle(1_200)
+
+        var frame = 0
+        fun playFrames(count: Int, msPerFrame: Double = 16.666) {
+            repeat(count) {
+                clock += msPerFrame
+                compose.mainClock.advanceTimeByFrame()
+                idleLooper()
+                save(dir, "f%04d".format(frame++))
+            }
+        }
+
+        // Segment 1: line 7 -> line 8 smooth staggered transition & syllable sweep.
+        val line8Start = doc.lines[gapBeforeLine].startMs!!.toDouble()
+        clock = 1_000_000.0 + line8Start - 600
+        settle(600)
+        playFrames(110)
+
+        // Segment 2: end of line 8 -> 1 s grace -> smooth interlude dots open (lines ripple down, no jump).
+        clock = 1_000_000.0 + line8End - 600
+        settle(200)
+        playFrames(190)
+
+        // Segment 3: last 1.5 s of the gap -> dots swell & vanish -> smooth space close + glide into line 9.
+        clock = 1_000_000.0 + line9Start - 1_500
+        playFrames(180)
     }
 
     private fun tap(tag: String) {

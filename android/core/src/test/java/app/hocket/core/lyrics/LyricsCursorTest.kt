@@ -17,7 +17,7 @@ class LyricsCursorTest {
 
     private val syllableDoc = lyrics(LyricsTier.Syllable, listOf(
         line(1000, 3000, "Hel lo", listOf(syl("Hel", 1000, 1500), syl("lo", 1500, 3000))),
-        line(10_000, 12_000, "World", listOf(syl("World", 10_000, 12_000))),
+        line(12_000, 14_000, "World", listOf(syl("World", 12_000, 14_000))),
     ))
 
     @Test
@@ -46,7 +46,26 @@ class LyricsCursorTest {
         assertEquals(0, c.lineIndex)
         assertTrue(c.inGap)
         assertEquals(1f, c.syllableProgress, 0f)
-        assertFalse(LyricsCursor.at(syllableDoc, 3500).inGap) // within GAP_MS of the end: no flash
+        assertFalse(LyricsCursor.at(syllableDoc, 3500).inGap) // within GAP_GRACE_MS of the end: no flash
+    }
+
+    @Test
+    fun gapsAtOrUnderThresholdDoNotOpenInterlude() {
+        val atThreshold = lyrics(LyricsTier.Syllable, listOf(
+            line(1000, 3000, "First", listOf(syl("First", 1000, 3000))),
+            line(3000 + LyricsCursor.GAP_MS, 13_000, "Second", listOf(syl("Second", 3000 + LyricsCursor.GAP_MS, 13_000))),
+        ))
+        // Exactly GAP_MS (8 000 ms) is not strictly greater than the threshold: no interlude.
+        assertFalse(LyricsCursor.at(atThreshold, 6000).inGap)
+        assertFalse(LyricsCursor.at(atThreshold, 3000 + LyricsCursor.GAP_MS - 100).inGap)
+
+        val justOverThreshold = lyrics(LyricsTier.Syllable, listOf(
+            line(1000, 3000, "First", listOf(syl("First", 1000, 3000))),
+            line(3000 + LyricsCursor.GAP_MS + 1, 13_000, "Second", listOf(syl("Second", 3000 + LyricsCursor.GAP_MS + 1, 13_000))),
+        ))
+        // GAP_MS + 1 ms (8 001 ms) opens the interlude once past GAP_GRACE_MS.
+        assertFalse(LyricsCursor.at(justOverThreshold, 3000 + LyricsCursor.GAP_GRACE_MS - 1).inGap)
+        assertTrue(LyricsCursor.at(justOverThreshold, 3000 + LyricsCursor.GAP_GRACE_MS).inGap)
     }
 
     @Test

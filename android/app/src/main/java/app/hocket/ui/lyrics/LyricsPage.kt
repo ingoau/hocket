@@ -49,7 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -181,13 +180,15 @@ fun LyricsPage(visible: Boolean, modifier: Modifier = Modifier, embedded: Boolea
         Column(Modifier.fillMaxSize()) {
             // A new song starts from a fresh list: no scroll, shift or line state carried over.
             // (The position is read in the list, so its per-frame ticks recompose only the list.)
-            key(doc.trackId) { LyricsList(doc, { positionMs }, reducedMotion, lowPower = batterySaver, simple = simple, onSeek = { client.dispatch(Commands.seekTo(it)) }, onShare = { share = it }, sharing = share?.line ?: -1, modifier = Modifier.weight(1f).then(listModifier)) }
+            key(doc.trackId) { LyricsList(doc, { positionMs }, reducedMotion, lowPower = batterySaver, simple = simple, onSeek = { client.dispatch(Commands.seekTo(it)) }, onShare = { share = it }, modifier = Modifier.weight(1f).then(listModifier)) }
             // Inside the full player the timing lives in the song menu instead ([LyricsTimingSheet]).
             if (!embedded) OffsetControl(doc, onOffset = { client.dispatch(Commands.setLyricsOffset(doc.trackId, it)) })
         }
         val track = entry?.track
         share?.let { request ->
-            if (track != null && track.id == doc.trackId && request.line in doc.lines.indices) LyricsShareDialog(doc, track, request, onDismiss = { share = null })
+            if (track != null && track.id == doc.trackId && request.line in doc.lines.indices) {
+                LyricsShareDialog(doc, track, request, onDismiss = { share = null })
+            }
         }
     }
 }
@@ -428,6 +429,36 @@ internal fun interlude(doc: Lyrics, cursor: LyricsCursor): Interlude? {
     return Interlude(next, sungUntil + LyricsCursor.GAP_GRACE_MS, nextStart)
 }
 
+/**
+ * Every line index before which an instrumental gap (or a long intro) can show breathing dots,
+ * computed once from the document's timings (independent of [Lyrics.offsetMs], which shifts every
+ * timestamp equally) so interlude slots keep stable lazy indices and open/close smoothly.
+ */
+internal fun interludeSlots(doc: Lyrics): List<Int> {
+    if (doc.tier == LyricsTier.Unsynced || doc.lines.isEmpty()) return emptyList()
+    val timed = doc.lines.indices.mapNotNull { i -> doc.lines[i].startMs?.toLong()?.let { i to it } }
+        .sortedWith(compareBy<Pair<Int, Long>> { it.second }.thenBy { it.first })
+    if (timed.isEmpty()) return emptyList()
+    val slots = ArrayList<Int>()
+    val (firstIdx, firstStart) = timed[0]
+    if (firstStart >= LyricsMotion.INTRO_GAP_MS) slots += firstIdx
+    var sungUntil = LyricsCursor.lineEnd(doc.lines, firstIdx)
+    for (k in 1 until timed.size) {
+        val (idx, start) = timed[k]
+        if (start - sungUntil > LyricsCursor.GAP_MS) slots += idx
+        sungUntil = maxOf(sungUntil, LyricsCursor.lineEnd(doc.lines, idx))
+    }
+    return slots.distinct().sorted()
+}
+
+/** Whether a lyric line's screen bounds are visibly inside the lyrics viewport (not scrolled off). */
+internal fun isLineVisibleInViewport(line: androidx.compose.ui.geometry.Rect, viewport: androidx.compose.ui.geometry.Rect): Boolean {
+    if (line.height <= 0f || viewport.height <= 0f) return false
+    val visibleTop = maxOf(line.top, viewport.top)
+    val visibleBottom = minOf(line.bottom, viewport.bottom)
+    return (visibleBottom - visibleTop) >= line.height * 0.75f
+}
+
 /** Depth of field: lines two or more from the focus soften with distance, as AMLL's do toward the edges. */
 internal fun lineBlur(distance: Int): Float = when {
     distance <= 1 -> 0f
@@ -436,8 +467,13 @@ internal fun lineBlur(distance: Int): Float = when {
     else -> 2.4f
 }
 
+private sealed class LyricsSlot(val key: Any) {
+    class Line(val index: Int) : LyricsSlot(index)
+    class Gap(val before: Int) : LyricsSlot("interlude:$before")
+}
+
 @Composable
-private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean, lowPower: Boolean, simple: Boolean, onSeek: (Long) -> Unit, onShare: (LyricsShareRequest) -> Unit, sharing: Int, modifier: Modifier) {
+private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean, lowPower: Boolean, simple: Boolean, onSeek: (Long) -> Unit, onShare: (LyricsShareRequest) -> Unit, modifier: Modifier) {
     val positionMs = position()
     val cursor = remember(doc, positionMs) { LyricsCursor.at(doc, positionMs) }
     val focus = remember(doc, cursor) { focusLine(doc, cursor) }
@@ -445,12 +481,29 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
     val feel = LocalLyricsFeel.current
     val ahead = remember(doc, positionMs, feel) { focusLine(doc, LyricsCursor.at(doc, positionMs + feel.leadMs)) }
     val gap = remember(doc, cursor) { interlude(doc, cursor) }
-    val dotsAt = gap?.before ?: -1
-    fun lazyIndex(line: Int) = if (dotsAt in 0..line) line + 1 else line
+    // Static slot layout: every line and every possible instrumental gap keeps one permanent lazy
+    // index for the song, so opening or closing the breathing dots never shifts indices or jumps.
+    val slots = remember(doc) { interludeSlots(doc).toSet() }
+    val items = remember(doc, slots) {
+        buildList<LyricsSlot>(doc.lines.size + slots.size) {
+            for (i in doc.lines.indices) {
+                if (i in slots) add(LyricsSlot.Gap(i))
+                add(LyricsSlot.Line(i))
+            }
+        }
+    }
+    val lineToLazy = remember(items, doc.lines.size) {
+        IntArray(doc.lines.size).also { arr ->
+            items.forEachIndexed { lazy, slot -> if (slot is LyricsSlot.Line) arr[slot.index] = lazy }
+        }
+    }
+    val gapToLazy = remember(items) {
+        buildMap { items.forEachIndexed { lazy, slot -> if (slot is LyricsSlot.Gap) put(slot.before, lazy) } }
+    }
     val target = when {
-        gap != null && cursor.effectiveMs + feel.leadMs < gap.endMs -> dotsAt
-        ahead >= 0 -> lazyIndex(ahead)
-        else -> lazyIndex(doc.lines.indexOfFirst { it.startMs != null }.coerceAtLeast(0))
+        gap != null && cursor.effectiveMs + feel.leadMs < gap.endMs -> gapToLazy[gap.before] ?: lineToLazy.getOrElse(gap.before) { 0 }
+        ahead >= 0 -> lineToLazy.getOrElse(ahead) { 0 }
+        else -> lineToLazy.getOrElse(doc.lines.indexOfFirst { it.startMs != null }.coerceAtLeast(0)) { 0 }
     }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -466,8 +519,8 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
         if (target < 0 || held) return@LaunchedEffect
         val previous = scroller.target
         val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == target }
-        // A seek, the first lines, or coming back from far away: jump. With reduced motion: always.
-        if (reducedMotion || previous < 0 || !visible || kotlin.math.abs(target - previous) > 3) scroller.snap(target)
+        // A far seek or the first lines: jump. Any line already on screen glides smoothly.
+        if (reducedMotion || previous < 0 || !visible) scroller.snap(target)
         else scroller.follow(target) { held }
     }
     val sides = remember(doc) { doc.agents.associate { it.id to it.side.toInt() } }
@@ -490,9 +543,10 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
     // Lines drawn as with reduced motion (no rise, swell, sweep or scale); [simple] alone still scrolls and fades.
     val still = reducedMotion || simple
     val instrumental = stringResource(R.string.lyrics_instrumental)
+    val listCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
 
     @Composable
-    fun LineRow(i: Int, line: LyricLine) {
+    fun LineRow(i: Int, line: LyricLine, lazy: Int) {
         // Lit: every line being sung right now (main, duet, background), and the focused main
         // line held after it ends until the gap state. Each lit line sweeps its own syllables
         // from the same position; a finished background line goes dim with its main line.
@@ -508,26 +562,114 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
         val main = mains[i]
         val revealed = !line.background || !collapse || lit || (main >= 0 && (main in cursor.activeLines || (main == focus && !cursor.inGap)))
         val blur = if (still || lowPower || lit || doc.tier == LyricsTier.Unsynced) 0f else lineBlur(distance)
-        val lazy = lazyIndex(i)
         // The core compares `position - offset` against the line start, so seeking to a line's
         // start means `start + offset` in audio time.
-        LyricLineView(i, line, doc.tier, lit, focused, lit || distance <= 1, revealed, side, duet, lineCursor, past, still, blur.dp, simple = simple, lag = { scroller.lag(lazy) }, onShift = { scroller.shift(lazy, it) }, shifts = remember(scroller, lazy) { LineShifts(scroller, lazy) }, onClick = { line.startMs?.let { onSeek((it.toLong() + doc.offsetMs).coerceAtLeast(0)) } }, onShare = { onShare(LyricsShareRequest(i, it)) }, hidden = i == sharing)
+        LyricLineView(
+            i, line, doc.tier, lit, focused, lit || distance <= 1, revealed, side, duet, lineCursor, past, still, blur.dp,
+            simple = simple,
+            lag = { scroller.lag(lazy) },
+            onShift = { scroller.shift(lazy, it) },
+            shifts = remember(scroller, lazy) { LineShifts(scroller, lazy) },
+            viewport = { view -> screenBounds(view, listCoords[0]) },
+            onClick = { line.startMs?.let { onSeek((it.toLong() + doc.offsetMs).coerceAtLeast(0)) } },
+            onShare = { onShare(LyricsShareRequest(i, it)) },
+        )
     }
 
-    BoxWithConstraints(modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { listCoords[0] = it }) {
         // Room above and below for the first and last lines to reach the focus line.
         val padding = PaddingValues(start = 24.dp, end = 24.dp, top = maxHeight * LyricsMotion.FOCUS_POSITION, bottom = maxHeight * (1 - LyricsMotion.FOCUS_POSITION))
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag("lyrics.list"), contentPadding = padding) {
-            if (gap == null) {
-                itemsIndexed(doc.lines, key = { i, _ -> i }) { i, line -> LineRow(i, line) }
-            } else {
-                items(dotsAt, key = { it }) { i -> LineRow(i, doc.lines[i]) }
-                item(key = "interlude") {
-                    val side = doc.lines[dotsAt].agent?.let { sides[it] } ?: 0
-                    InterludeDots(gap, cursor.effectiveMs, side, still, instrumental, lag = { scroller.lag(dotsAt) }, modifier = Modifier.animateItem())
+            itemsIndexed(items, key = { _, slot -> slot.key }) { lazy, slot ->
+                when (slot) {
+                    is LyricsSlot.Line -> LineRow(slot.index, doc.lines[slot.index], lazy)
+                    is LyricsSlot.Gap -> {
+                        val slotGap = gap?.takeIf { it.before == slot.before }
+                        val ending = slotGap != null && cursor.effectiveMs + feel.leadMs >= slotGap.endMs
+                        val side = doc.lines[slot.before].agent?.let { sides[it] } ?: 0
+                        InterludeSlot(
+                            gap = slotGap,
+                            ending = ending,
+                            timeMs = cursor.effectiveMs,
+                            side = side,
+                            reducedMotion = still,
+                            label = instrumental,
+                            lag = { scroller.lag(lazy) },
+                            isVisible = { listState.layoutInfo.visibleItemsInfo.any { it.index == lazy } },
+                            onShift = { scroller.shift(lazy, it) },
+                            shifts = remember(scroller, lazy) { LineShifts(scroller, lazy) },
+                        )
+                    }
                 }
-                items(doc.lines.size - dotsAt, key = { dotsAt + it }) { k -> LineRow(dotsAt + k, doc.lines[dotsAt + k]) }
             }
+        }
+    }
+}
+
+private val INTERLUDE_HEIGHT = 44.dp
+
+/**
+ * Collapsible slot for an instrumental gap's breathing dots: zero height while inactive, opens
+ * and closes via [StaggeredScroll] shifts so neighbouring lines ripple smoothly instead of jumping.
+ */
+@Composable
+private fun InterludeSlot(
+    gap: Interlude?,
+    ending: Boolean,
+    timeMs: Long,
+    side: Int,
+    reducedMotion: Boolean,
+    label: String,
+    lag: () -> Float,
+    isVisible: () -> Boolean,
+    onShift: (Float) -> Unit,
+    shifts: LineShifts,
+) {
+    val active = gap != null
+    val heightPx = with(androidx.compose.ui.platform.LocalDensity.current) { INTERLUDE_HEIGHT.roundToPx() }
+    val open = remember { mutableStateOf(active && !ending) }
+    val closing = remember { arrayOfNulls<StaggeredScroll.Kick>(1) }
+    DisposableEffect(shifts) {
+        onDispose { closing[0]?.let { shifts.cancel(it); closing[0] = null } }
+    }
+    LaunchedEffect(active, ending, reducedMotion) {
+        when {
+            active && !ending -> {
+                closing[0]?.let { shifts.cancel(it); closing[0] = null }
+                if (!open.value) {
+                    if (reducedMotion || !isVisible()) open.value = true
+                    else withFrameNanos { onShift(heightPx.toFloat()); open.value = true }
+                }
+            }
+            active && ending -> {
+                if (open.value && !reducedMotion && closing[0] == null) {
+                    withFrameNanos { closing[0] = shifts.begin(-heightPx.toFloat()) }
+                }
+            }
+            else -> {
+                val pending = closing[0]
+                if (open.value) {
+                    when {
+                        pending != null -> withFrameNanos { shifts.apply(pending); closing[0] = null; open.value = false }
+                        reducedMotion || !isVisible() -> open.value = false
+                        else -> withFrameNanos { onShift(-heightPx.toFloat()); open.value = false }
+                    }
+                } else if (pending != null) {
+                    shifts.cancel(pending)
+                    closing[0] = null
+                }
+            }
+        }
+    }
+    Box(
+        Modifier.fillMaxWidth().layout { measurable, constraints ->
+            val h = if (open.value) heightPx else 0
+            val placeable = if (open.value) measurable.measure(constraints.copy(minHeight = h, maxHeight = h)) else null
+            layout(constraints.maxWidth, h) { placeable?.place(0, 0) }
+        },
+    ) {
+        if (open.value && gap != null) {
+            InterludeDots(gap, timeMs, side, reducedMotion, label, lag = lag)
         }
     }
 }
@@ -553,7 +695,7 @@ private val dotLight = androidx.compose.animation.core.CubicBezierEasing(0.56f, 
 @Composable
 private fun InterludeDots(gap: Interlude, timeMs: Long, side: Int, reducedMotion: Boolean, label: String, lag: () -> Float, modifier: Modifier = Modifier) {
     Box(
-        modifier.fillMaxWidth().height(44.dp)
+        modifier.fillMaxWidth().height(INTERLUDE_HEIGHT)
             .graphicsLayer { translationY = lag() }
             .semantics { contentDescription = label }
             .testTag("lyrics.interlude")
@@ -598,7 +740,7 @@ private fun InterludeDots(gap: Interlude, timeMs: Long, side: Int, reducedMotion
 }
 
 @Composable
-private fun LyricLineView(index: Int, line: LyricLine, tier: LyricsTier, lit: Boolean, focused: Boolean, near: Boolean, revealed: Boolean, side: Int, duet: Boolean, cursor: LyricsCursor, past: Boolean, reducedMotion: Boolean, blur: Dp, lag: () -> Float, onShift: (Float) -> Unit, shifts: LineShifts, onClick: () -> Unit, onShare: (() -> SourceLine?) -> Unit, hidden: Boolean = false, simple: Boolean = false) {
+private fun LyricLineView(index: Int, line: LyricLine, tier: LyricsTier, lit: Boolean, focused: Boolean, near: Boolean, revealed: Boolean, side: Int, duet: Boolean, cursor: LyricsCursor, past: Boolean, reducedMotion: Boolean, blur: Dp, lag: () -> Float, onShift: (Float) -> Unit, shifts: LineShifts, viewport: (android.view.View) -> androidx.compose.ui.geometry.Rect?, onClick: () -> Unit, onShare: (() -> SourceLine?) -> Unit, simple: Boolean = false) {
     // [reducedMotion] is also on for simple lyrics (battery saver): everything snaps but the line's
     // lighting, which takes a short fade rather than a jump.
     // Read while drawing only: the line grows, lights and (background vocals) slides out without
@@ -623,11 +765,14 @@ private fun LyricLineView(index: Int, line: LyricLine, tier: LyricsTier, lit: Bo
     val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     // Balanced rows (no lone word on the last one), as Apple Music wraps.
     val lineStyle = TextStyle(fontSize = baseSize, fontWeight = weight, lineHeight = baseSize * 1.2, textAlign = if (side == 1) TextAlign.End else TextAlign.Start, lineBreak = LineBreak.Heading)
-    val lineColor = if (lit) LyricsContrast.active else tone.idle
-    val currentLineStyle by rememberUpdatedState(lineStyle)
-    val currentLineColor by rememberUpdatedState(lineColor)
     val share: (() -> Unit)? = if (line.text.isBlank()) null else ({
-        onShare { coords[0]?.let { c -> screenBounds(view, c)?.let { SourceLine(it, c.size.width, currentLineStyle, currentLineColor) } } }
+        onShare {
+            val c = coords[0] ?: return@onShare null
+            val bounds = screenBounds(view, c) ?: return@onShare null
+            val visible = viewport(view)
+            if (visible != null && !isLineVisibleInViewport(bounds, visible)) return@onShare null
+            SourceLine(bounds)
+        }
     })
     val currentShare by rememberUpdatedState(share)
     val a11yText = listOfNotNull(line.text, line.translation).joinToString(". ")
@@ -727,7 +872,7 @@ private fun LyricLineView(index: Int, line: LyricLine, tier: LyricsTier, lit: Bo
                     transformOrigin = if (line.background) androidx.compose.ui.graphics.TransformOrigin(if (side == 1) 1f else 0f, 0f) else origin
                     // A blurred line (or one still easing out of its blur) is a layer already, the
                     // blur's: no second one around it.
-                    compositingStrategy = if (reducedMotion || blur > 0.dp || blurRadius.value > 0f) androidx.compose.ui.graphics.CompositingStrategy.Auto else androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                    compositingStrategy = if (reducedMotion || blur > 0.dp || blurRadius.value > 0.05f) androidx.compose.ui.graphics.CompositingStrategy.Auto else androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                 }
                 // Inside the moving layer (a blur outside it would cut off a line moved past its box).
                 // Eased from one radius to the next as the focus moves on, not stepped, and set on
@@ -744,9 +889,7 @@ private fun LyricLineView(index: Int, line: LyricLine, tier: LyricsTier, lit: Bo
                 // larger fonts, and a little more than 4 dp for background vocals already).
                 .padding(vertical = maxOf(if (line.background) 4.dp else 10.dp, riseRoom))
                 // Inside the scale: the bounds as drawn, the size as laid out.
-                .onGloballyPositioned { coords[0] = it }
-                // Hidden while it is on the share card (its text flies there and back).
-                .alpha(if (hidden) 0f else 1f),
+                .onGloballyPositioned { coords[0] = it },
             horizontalAlignment = if (side == 1) Alignment.End else Alignment.Start,
         ) {
             if (tier == LyricsTier.Syllable && line.syllables.isNotEmpty()) {

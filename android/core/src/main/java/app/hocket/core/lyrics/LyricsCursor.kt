@@ -44,7 +44,7 @@ data class LyricsCursor(
     companion object {
         const val NONE = -1
         /** Gaps shorter than this keep the previous line lit rather than flashing an empty state. */
-        const val GAP_MS = 4_000L
+        const val GAP_MS = 8_000L
         /** The previous line stays lit this long after its end before the gap state shows. */
         const val GAP_GRACE_MS = 1_000L
 

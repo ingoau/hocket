@@ -5,11 +5,18 @@ import android.view.View
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.foundation.Image
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.AnchoredDraggableDefaults
+import androidx.compose.foundation.gestures.AnchoredDraggableState
+import androidx.compose.foundation.gestures.DraggableAnchors
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.anchoredDraggable
+import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,14 +27,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.layout.requiredWidth
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -35,7 +40,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -49,10 +53,13 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,23 +70,23 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.GraphicsLayerScope
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.colorResource
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -94,6 +101,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Dialog
@@ -118,23 +126,16 @@ import kotlinx.coroutines.launch
 /** Lines a card can hold: past this it stops reading as a quote. */
 internal const val MAX_SHARED_LINES = 6
 
-/**
- * A held lyric line as the list draws it: its [bounds] on screen (with the list's scaling of the
- * line), the width its text is laid out in, and its text style and colour.
- */
+/** A held lyric line's drawn screen bounds, for the share card to emerge from and return to. */
 @Immutable
-internal class SourceLine(val bounds: Rect, val layoutWidth: Int, val style: TextStyle, val color: Color)
+internal class SourceLine(val bounds: Rect)
 
 /**
  * A long-press on lyric [line]. [source] says where that line sits on screen now (null once it has
- * scrolled away): its text flies from there into the card, and back on close.
+ * scrolled away): the card emerges from there on open and returns there on close if still visible.
  */
 @Immutable
 internal class LyricsShareRequest(val line: Int, val source: () -> SourceLine?)
-
-/** Where the held line's text sits in the card (relative to the card) and how the card draws it. */
-@Immutable
-private class TrackedText(val offset: Offset, val width: Int, val style: TextStyle, val color: Color)
 
 internal enum class CardBackground { Artwork, Colour }
 internal enum class CardAlign { Start, Centre }
@@ -168,41 +169,67 @@ internal fun toggleSharedLine(selected: Set<Int>, index: Int): Set<Int> = when {
 /** The exported card's width in pixels, whatever its size on screen. */
 private const val EXPORT_WIDTH_PX = 1080f
 
+private enum class ShareSheetAt { Hidden, Open }
+
+private enum class ShareTransition { Opening, Settled, DismissingDrawer, DismissingToLine }
+
 /**
- * The lyrics share screen, from a long-press on a lyric line: a card (album art, title and artist at
- * the top, the chosen lines, the app's icon and name at the bottom, over the player's blurred
- * artwork) with the options (which lines, background, alignment, shape) and Save / Share below it.
+ * Whether closing via Close, back, or the scrim should animate the card back toward the held line
+ * (rather than sliding and fading away like a plain drawer): only when motion is enabled, the held
+ * line is still visibly on screen and selected, and the user has not already dragged the drawer
+ * down (closing mid-open still reverses smoothly back to the line).
+ */
+internal fun shouldReturnToLine(
+    hasSource: Boolean,
+    lineSelected: Boolean,
+    reducedMotion: Boolean,
+    opening: Boolean,
+    sheetOffset: Float,
+): Boolean = !reducedMotion && hasSource && lineSelected && (opening || sheetOffset < 1f)
+
+/**
+ * The lyrics share drawer, from a long-press on a lyric line: a card (album art, title and artist
+ * at the top, the chosen lines, the app's icon and name at the bottom, over the player's blurred
+ * artwork) with a swipeable bottom drawer of options (which lines, background, alignment, shape)
+ * and Save / Share below it.
  *
- * The held line's text flies out of the lyrics into its place on the card, moving and resizing from
- * the list's type to the card's (two copies crossfading on the way, each laid out as its end draws
- * it), while the card forms around it from the line and the screen behind dims. Meanwhile the line
- * in the list and its copy on the card are hidden, so neither end jumps. Closing runs it all back
- * into wherever the line is now. With reduced motion the card simply appears.
+ * On open, the card emerges smoothly from the held line's position while the drawer glides up from
+ * the bottom. Dragging down anywhere on the drawer, handle, or card swipes the drawer away
+ * smoothly. Closing via Close, back, or the scrim returns the card toward the held line only if
+ * that line is still visibly on screen and selected; if it has scrolled away, the drawer simply
+ * slides and fades out instead of animating back to an old spot.
  */
 @Composable
-internal fun LyricsShareDialog(doc: Lyrics, track: TrackSummary, request: LyricsShareRequest, onDismiss: () -> Unit) {
+internal fun LyricsShareDialog(
+    doc: Lyrics,
+    track: TrackSummary,
+    request: LyricsShareRequest,
+    onDismiss: () -> Unit,
+) {
     val reducedMotion = LocalReducedMotion.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val progress = remember { Animatable(0f) }
-    // Where the card grows from and shrinks back to: the held line, re-read on close (the lyrics
-    // keep scrolling under the dialog while the song plays).
-    var from by remember { mutableStateOf(request.source()) }
-    var closing by remember { mutableStateOf(false) }
-    val close: () -> Unit = {
-        if (!closing) {
-            closing = true
-            request.source()?.let { from = it }
-            scope.launch { progress.animateTo(0f, if (reducedMotion) snap() else Motion.mode); onDismiss() }
-        }
+    val density = LocalDensity.current
+    val sheetState = remember { AnchoredDraggableState(ShareSheetAt.Hidden) }
+    val openSpec: AnimationSpec<Float> = remember(reducedMotion) {
+        if (reducedMotion) snap() else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f, visibilityThreshold = 0.5f)
     }
+    val flingSpec: AnimationSpec<Float> = remember(reducedMotion) {
+        if (reducedMotion) snap() else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 700f, visibilityThreshold = 0.5f)
+    }
+    // Where the card emerges from (and returns to on button/scrim close when still visible on screen).
+    var from by remember { mutableStateOf(request.source()) }
+    var mode by remember { mutableStateOf(ShareTransition.Opening) }
+    var sheetH by remember { mutableIntStateOf(0) }
+    var opened by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf(false) }
+    var dismissed by remember { mutableStateOf(false) }
     var selected by remember(request.line) { mutableStateOf(setOf(request.line)) }
     var style by remember { mutableStateOf(LyricsCardStyle()) }
     var target by remember { mutableStateOf<Rect?>(null) }
-    var tracked by remember { mutableStateOf<TrackedText?>(null) }
-    var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
     var busy by remember { mutableStateOf(false) }
-    // The card's recording; created in the dialog's window, which draws it.
+    var recordingExport by remember { mutableStateOf(false) }
+    // The card's recording; created in the dialog's window, recorded only when exporting.
     val layerRef = remember { arrayOfNulls<GraphicsLayer>(1) }
     val name = remember(track.title) { ShareImages.fileName(track.title) }
     val failed = stringResource(R.string.lyrics_share_failed)
@@ -210,6 +237,51 @@ internal fun LyricsShareDialog(doc: Lyrics, track: TrackSummary, request: Lyrics
     val savedDocument = stringResource(R.string.lyrics_share_saved_document)
     val chooserTitle = stringResource(R.string.lyrics_share)
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+
+    fun sheetOffset(): Float {
+        val dist = sheetH.toFloat()
+        if (dist <= 0f) return 0f
+        val offset = sheetState.offset
+        return if (offset.isNaN()) (if (sheetState.currentValue == ShareSheetAt.Open) 0f else dist) else offset.coerceAtLeast(0f)
+    }
+
+    fun openProgress(): Float {
+        val dist = sheetH.toFloat()
+        if (dist <= 0f) return 0f
+        return (1f - sheetOffset() / dist).coerceIn(0f, 1f)
+    }
+
+    fun finishDismiss() {
+        if (!dismissed) {
+            dismissed = true
+            onDismiss()
+        }
+    }
+
+    val close: () -> Unit = {
+        if (!closing) {
+            closing = true
+            val liveSource = request.source()
+            val canReturnToLine = shouldReturnToLine(
+                hasSource = liveSource != null,
+                lineSelected = request.line in selected,
+                reducedMotion = reducedMotion,
+                opening = mode == ShareTransition.Opening,
+                sheetOffset = sheetOffset(),
+            )
+            from = if (canReturnToLine) liveSource else null
+            mode = if (canReturnToLine) ShareTransition.DismissingToLine else ShareTransition.DismissingDrawer
+            scope.launch {
+                try {
+                    if (sheetState.anchors.hasPositionFor(ShareSheetAt.Hidden)) {
+                        sheetState.animateTo(ShareSheetAt.Hidden, openSpec)
+                    }
+                } finally {
+                    finishDismiss()
+                }
+            }
+        }
+    }
 
     // Before Android 10 the image goes to a document the user picks (MediaStore needs a permission).
     var pending by remember { mutableStateOf<Bitmap?>(null) }
@@ -221,37 +293,140 @@ internal fun LyricsShareDialog(doc: Lyrics, track: TrackSummary, request: Lyrics
 
     fun withImage(block: suspend (Bitmap) -> Unit) {
         val layer = layerRef[0]
-        // Only once settled: in flight the card's copy of the held line is hidden (its flying text
-        // stands in for it), so the recording would come out without it.
-        if (busy || layer == null || closing || progress.isRunning) return
+        if (busy || layer == null || closing || mode != ShareTransition.Settled) return
         busy = true
         scope.launch {
             try {
-                block(layer.toImageBitmap().asAndroidBitmap())
+                recordingExport = true
+                withFrameNanos { }
+                withFrameNanos { }
+                val bitmap = layer.toImageBitmap().asAndroidBitmap()
+                recordingExport = false
+                block(bitmap)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // No image, no room to write it, or no app to take it.
                 toast(failed)
-            } finally { busy = false }
+            } finally {
+                recordingExport = false
+                busy = false
+            }
+        }
+    }
+
+    val velocityThreshold = with(density) { 125.dp.toPx() }
+    suspend fun settleDrag(velocity: Float) {
+        val at = sheetState.offset
+        val dist = sheetH.toFloat()
+        if (at.isNaN() || dist <= 0f || sheetState.isAnimationRunning || closing || !opened) return
+        if (at <= 0.5f) return
+        if (at >= dist - 0.5f) {
+            closing = true
+            from = null
+            mode = ShareTransition.DismissingDrawer
+            finishDismiss()
+            return
+        }
+        val dismiss = velocity > velocityThreshold || (velocity >= -velocityThreshold && at > dist * 0.35f)
+        if (dismiss) {
+            closing = true
+            from = null
+            mode = ShareTransition.DismissingDrawer
+            try {
+                sheetState.animateTo(ShareSheetAt.Hidden, flingSpec)
+            } finally {
+                finishDismiss()
+            }
+        } else {
+            sheetState.animateTo(ShareSheetAt.Open, flingSpec)
+        }
+    }
+    val followDrag = remember(sheetState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+                if (opened && !closing && source == NestedScrollSource.UserInput && available.y < 0f && !sheetState.offset.isNaN() && sheetState.offset > 0f) {
+                    Offset(0f, sheetState.dispatchRawDelta(available.y))
+                } else Offset.Zero
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+                if (opened && !closing && source == NestedScrollSource.UserInput && available.y > 0f) {
+                    Offset(0f, sheetState.dispatchRawDelta(available.y))
+                } else Offset.Zero
+
+            override suspend fun onPreFling(available: Velocity): Velocity =
+                if (opened && !closing && available.y < 0f && !sheetState.offset.isNaN() && sheetState.offset > 0.5f) {
+                    settleDrag(available.y); available
+                } else Velocity.Zero
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (opened && !closing) settleDrag(available.y)
+                return available
+            }
+        }
+    }
+    val fling = AnchoredDraggableDefaults.flingBehavior(
+        state = sheetState,
+        positionalThreshold = { d -> d * 0.35f },
+        animationSpec = flingSpec,
+    )
+
+    LaunchedEffect(sheetH) {
+        if (sheetH <= 0) return@LaunchedEffect
+        val dist = sheetH.toFloat()
+        sheetState.updateAnchors(
+            DraggableAnchors {
+                ShareSheetAt.Open at 0f
+                ShareSheetAt.Hidden at dist
+            },
+            sheetState.targetValue,
+        )
+    }
+
+    val ready = sheetH > 0 && target != null && sheetState.anchors.hasPositionFor(ShareSheetAt.Open)
+    LaunchedEffect(ready) {
+        if (!ready || opened || closing) return@LaunchedEffect
+        try {
+            sheetState.animateTo(ShareSheetAt.Open, openSpec)
+        } finally {
+            if (!closing) {
+                opened = true
+                mode = ShareTransition.Settled
+            }
+        }
+    }
+
+    LaunchedEffect(sheetState) {
+        snapshotFlow { sheetState.settledValue }.collect { value ->
+            if (value == ShareSheetAt.Open && !closing) {
+                opened = true
+                mode = ShareTransition.Settled
+            } else if (opened && value == ShareSheetAt.Hidden) {
+                finishDismiss()
+            }
         }
     }
 
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        // The window's own dim would snap in; the scrim below fades with the card instead.
+        // Disable the system dialog window dim & enter/exit fade so our drawer owns every frame.
         val dialogView = LocalView.current
-        SideEffect { (dialogView.parent as? DialogWindowProvider)?.window?.setDimAmount(0f) }
+        SideEffect {
+            (dialogView.parent as? DialogWindowProvider)?.window?.let { w ->
+                w.setDimAmount(0f)
+                w.setWindowAnimations(0)
+            }
+        }
         val layer = rememberGraphicsLayer()
         SideEffect { layerRef[0] = layer }
-        // Grow once the card's place is known, so the first frame starts at the line.
-        LaunchedEffect(target != null) {
-            if (target != null && !closing) progress.animateTo(1f, if (reducedMotion) snap() else Motion.mode)
-        }
-        // The progress is read in the layers only: the motion redraws, it does not recompose.
-        val shown = Modifier.graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
-        // Settled open: the card shows its own copy of the line, and nothing flies.
-        val settled = { !closing && !progress.isRunning && target != null }
-        Box(Modifier.fillMaxSize().testTag("lyrics.share")) {
+        val shown = Modifier.graphicsLayer { alpha = openProgress() }
+        val cardInFlight = (mode == ShareTransition.Opening || mode == ShareTransition.DismissingToLine) && from != null
+        Box(
+            Modifier
+                .fillMaxSize()
+                .nestedScroll(followDrag)
+                .anchoredDraggable(sheetState, Orientation.Vertical, enabled = ready && !closing, flingBehavior = fling)
+                .testTag("lyrics.share"),
+        ) {
             Box(
                 Modifier.fillMaxSize()
                     .then(shown)
@@ -262,7 +437,18 @@ internal fun LyricsShareDialog(doc: Lyrics, track: TrackSummary, request: Lyrics
             BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding()) {
                 val optionsMax = maxHeight * 0.6f
                 Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp).then(shown).consumeTaps(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .graphicsLayer {
+                                val p = openProgress()
+                                alpha = ((p - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                                translationY = (1f - p) * -16.dp.toPx()
+                            }
+                            .consumeTaps(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         IconButton(onClick = close, modifier = Modifier.testTag("lyrics.share.close")) {
                             Icon(HocketIcons.Filled.Close, stringResource(R.string.lyrics_share_close), tint = Color.White)
                         }
@@ -272,27 +458,26 @@ internal fun LyricsShareDialog(doc: Lyrics, track: TrackSummary, request: Lyrics
                     Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 32.dp, vertical = 16.dp), contentAlignment = Alignment.Center) {
                         val view = LocalView.current
                         val lines = remember(doc, selected) { doc.lines.filterIndexed { i, _ -> i in selected } }
-                        // The held line's place among the card's lines (they keep the lyrics' order).
-                        val heldPosition = heldAt(selected, request.line)
                         Box(Modifier.aspectRatio(ratio).onGloballyPositioned { target = screenBounds(view, it) }.consumeTaps()) {
                             LyricsCard(
                                 track, lines, style, layer,
-                                tracked = heldPosition,
-                                trackedAlpha = { if (settled()) 1f else 0f },
-                                onTracked = { offset, width, textStyle, color -> tracked = TrackedText(offset, width, textStyle, color) },
+                                recordExport = recordingExport,
                                 modifier = Modifier.fillMaxSize().graphicsLayer {
-                                    val p = progress.value
+                                    val p = openProgress()
                                     val start = from?.bounds
                                     val to = target
-                                    // From the held line (its centre, as tall as the line) to the card's place.
-                                    if (start != null && to != null && to.width > 0f && to.height > 0f) {
-                                        val s = lerp(minOf(start.width / to.width, start.height / to.height).coerceIn(0.1f, 1f), 1f, p)
+                                    if (cardInFlight && start != null && to != null && to.width > 0f && to.height > 0f) {
+                                        val s = lerp(0.72f, 1f, p)
                                         scaleX = s; scaleY = s
-                                        translationX = lerp(start.center.x - to.center.x, 0f, p)
+                                        translationX = lerp((start.center.x - to.center.x) * 0.5f, 0f, p)
                                         translationY = lerp(start.center.y - to.center.y, 0f, p)
+                                        alpha = (p / 0.45f).coerceIn(0f, 1f)
+                                    } else {
+                                        val s = lerp(0.90f, 1f, p)
+                                        scaleX = s; scaleY = s
+                                        translationY = sheetOffset() * 0.45f
+                                        alpha = p
                                     }
-                                    // Forms around the text as it flies in, a little behind it.
-                                    alpha = (p * 1.6f).coerceIn(0f, 1f)
                                 },
                             )
                         }
@@ -314,59 +499,23 @@ internal fun LyricsShareDialog(doc: Lyrics, track: TrackSummary, request: Lyrics
                         },
                         onShare = { withImage { ShareImages.share(context, it, name, chooserTitle) } },
                         initialLine = request.line,
-                        modifier = Modifier.heightIn(max = optionsMax).graphicsLayer {
-                            // Slides up from below as the card grows.
-                            val p = progress.value
-                            translationY = (1f - p) * size.height
-                            alpha = p.coerceIn(0f, 1f)
-                        },
+                        modifier = Modifier
+                            .heightIn(max = optionsMax)
+                            .onSizeChanged { sheetH = it.height }
+                            .graphicsLayer {
+                                // Slides 1:1 with the anchored drawer offset (never lifting past 0).
+                                translationY = if (sheetH <= 0) size.height else sheetOffset()
+                            }
+                            .consumeTaps(),
                     )
-                }
-            }
-            // The held line in flight, over everything (and out of the accessibility tree: the
-            // card already speaks its lines).
-            val view = LocalView.current
-            Box(Modifier.fillMaxSize().onGloballyPositioned { c -> screenBounds(view, c)?.let { overlayOrigin = it.topLeft } }.clearAndSetSemantics { }) {
-                val start = from
-                val end = tracked
-                val text = doc.lines.getOrNull(request.line)?.text
-                if (start != null && end != null && text != null && heldAt(selected, request.line) >= 0) {
-                    // Both copies follow one path: the top-left corner and the type size move from
-                    // the list's to the card's; each is scaled from its own type size to that.
-                    fun GraphicsLayerScope.fly(ownSize: Float, visible: (Float) -> Float) {
-                        val card = target
-                        val p = progress.value
-                        if (card == null || settled()) { alpha = 0f; return }
-                        val from0 = start.bounds.topLeft - overlayOrigin
-                        val to0 = card.topLeft + end.offset - overlayOrigin
-                        val sourceSize = start.style.fontSize.toPx() * (start.bounds.width / start.layoutWidth.coerceAtLeast(1))
-                        val typeSize = lerp(sourceSize, end.style.fontSize.toPx(), p)
-                        transformOrigin = TransformOrigin(0f, 0f)
-                        translationX = lerp(from0.x, to0.x, p)
-                        translationY = lerp(from0.y, to0.y, p)
-                        scaleX = typeSize / ownSize; scaleY = scaleX
-                        alpha = visible(((p - 0.2f) / 0.5f).coerceIn(0f, 1f))
-                    }
-                    FlyingText(text, start.style, start.color, start.layoutWidth) { fly(start.style.fontSize.toPx()) { 1f - it } }
-                    FlyingText(text, end.style, end.color, end.width) { fly(end.style.fontSize.toPx()) { it } }
                 }
             }
         }
     }
 }
 
-/** Takes taps without doing anything, so they do not reach the scrim (which closes). */
-private fun Modifier.consumeTaps(): Modifier = pointerInput(Unit) { detectTapGestures { } }
-
-/** [line]'s place among the [selected] lines on the card (they keep the lyrics' order), or -1. */
-private fun heldAt(selected: Set<Int>, line: Int): Int = if (line in selected) selected.count { it < line } else -1
-
-/** A copy of the held line laid out [widthPx] wide at the top-left corner, moved by [layer]. */
-@Composable
-private fun FlyingText(text: String, style: TextStyle, color: Color, widthPx: Int, layer: GraphicsLayerScope.() -> Unit) {
-    val width = with(LocalDensity.current) { widthPx.toDp() }
-    Text(text, style = style, color = color, modifier = Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).graphicsLayer(layer).requiredWidth(width))
-}
+/** Blocks taps from reaching the sibling scrim behind this node without stealing drags from [anchoredDraggable]. */
+private fun Modifier.consumeTaps(): Modifier = pointerInput(Unit) { }
 
 /**
  * The shareable card. Every size is relative to the card's width (a 320 dp reference, 250 dp when
@@ -381,23 +530,13 @@ internal fun LyricsCard(
     style: LyricsCardStyle,
     layer: GraphicsLayer?,
     modifier: Modifier = Modifier,
-    tracked: Int = -1,
-    trackedAlpha: () -> Float = { 1f },
-    onTracked: (offset: Offset, width: Int, style: TextStyle, color: Color) -> Unit = { _, _, _, _ -> },
+    recordExport: Boolean = false,
 ) {
-    // Where line [tracked] is laid out in the card, reported whenever the card or it moves.
-    val placed = remember { arrayOfNulls<LayoutCoordinates>(2) }
-    val trackedLook = remember { arrayOfNulls<Any>(2) }
-    fun report() {
-        val root = placed[0]; val text = placed[1]
-        if (root == null || text == null || !root.isAttached || !text.isAttached) return
-        onTracked(root.localPositionOf(text, Offset.Zero), text.size.width, trackedLook[0] as TextStyle, trackedLook[1] as Color)
-    }
     val cardLabel = stringResource(R.string.lyrics_share_card_a11y, lines.joinToString(" ") { it.text })
     BoxWithConstraints(
         modifier
             .let { m ->
-                if (layer == null) m else m.drawWithContent {
+                if (layer == null || !recordExport) m else m.drawWithContent {
                     val k = (EXPORT_WIDTH_PX / size.width).coerceAtLeast(1f)
                     layer.record(size = IntSize(kotlin.math.ceil(size.width * k).toInt(), kotlin.math.ceil(size.height * k).toInt())) {
                         scale(k, k, pivot = Offset.Zero) { this@drawWithContent.drawContent() }
@@ -405,7 +544,6 @@ internal fun LyricsCard(
                     scale(1f / k, 1f / k, pivot = Offset.Zero) { drawLayer(layer) }
                 }
             }
-            .onGloballyPositioned { placed[0] = it; report() }
             .clip(RoundedCornerShape(percent = 7))
             .testTag("lyrics.share.card")
             // One node: the lines once, not the description and then each line again.
@@ -467,14 +605,10 @@ internal fun LyricsCard(
                 verticalArrangement = Arrangement.spacedBy(d(8.dp), Alignment.CenterVertically),
                 horizontalAlignment = if (centred) Alignment.CenterHorizontally else Alignment.Start,
             ) {
-                lines.forEachIndexed { i, line ->
+                lines.forEach { line ->
                     val lineStyle = lineStyle(line, fit)
                     val color = if (line.background) LyricsContrast.secondary else Color.White
-                    val modifier = if (i != tracked) Modifier.fillMaxWidth() else {
-                        trackedLook[0] = lineStyle; trackedLook[1] = color
-                        Modifier.fillMaxWidth().onGloballyPositioned { placed[1] = it; report() }.graphicsLayer { alpha = trackedAlpha() }
-                    }
-                    Text(line.text, style = lineStyle, color = color, modifier = modifier)
+                    Text(line.text, style = lineStyle, color = color, modifier = Modifier.fillMaxWidth())
                 }
             }
             // The brand's lockup in white (docs/brand.md): the bare wave and the word mark.
@@ -498,8 +632,18 @@ private fun ShareOptions(
     initialLine: Int,
     modifier: Modifier = Modifier,
 ) {
-    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(top = 16.dp, bottom = 12.dp)) {
+    Surface(
+        modifier.fillMaxWidth().testTag("lyrics.share.drawer"),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shadowElevation = 8.dp,
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            // Proper drawer handle outside the scroll container so dragging it always moves the drawer.
+            Box(Modifier.fillMaxWidth().height(28.dp).testTag("lyrics.share.handle"), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(width = 32.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)))
+            }
+            Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(top = 4.dp, bottom = 12.dp).testTag("lyrics.share.options")) {
             Text(stringResource(R.string.lyrics_share_lines, MAX_SHARED_LINES), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp))
             val pickable = remember(doc) { doc.lines.withIndex().filter { it.value.text.isNotBlank() } }
             val start = remember(doc) { (pickable.indexOfFirst { it.index == initialLine } - 1).coerceAtLeast(0) }
@@ -553,6 +697,7 @@ private fun ShareOptions(
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.lyrics_share_send))
                 }
+            }
             }
         }
     }

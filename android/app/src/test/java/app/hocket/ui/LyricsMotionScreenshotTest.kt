@@ -120,7 +120,7 @@ class LyricsMotionScreenshotTest {
         val gapAfter = doc.lines.indices.firstOrNull { i ->
             val end = doc.lines[i].endMs?.toLong() ?: return@firstOrNull false
             val next = doc.lines.drop(i + 1).mapNotNull { it.startMs?.toLong() }.filter { it > end }.minOrNull() ?: return@firstOrNull false
-            next - end > 6_000 && doc.lines.none { it.startMs != null && it.startMs!!.toLong() < next && (it.endMs?.toLong() ?: 0) > end }
+            next - end > app.hocket.core.lyrics.LyricsCursor.GAP_MS && doc.lines.none { it.startMs != null && it.startMs!!.toLong() < next && (it.endMs?.toLong() ?: 0) > end }
         }
         if (gapAfter != null) {
             at(doc.lines[gapAfter].endMs!!.toLong() + 2_000)
@@ -129,7 +129,7 @@ class LyricsMotionScreenshotTest {
         }
     }
 
-    /** The breathing dots, in the fake library's 6 s instrumental gap. */
+    /** The breathing dots, in the fake library's 10 s instrumental gap. */
     @Test
     fun interlude() {
         val dir = outDir

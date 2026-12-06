@@ -30,7 +30,7 @@ internal object LyricsMotion {
     /** How far a sung word rises (twice that on a background vocal). */
     const val LIFT_EM = 0.05f
     /** A first line starting this late gets the breathing dots before it. */
-    const val INTRO_GAP_MS = 3_000L
+    const val INTRO_GAP_MS = 5_000L
 }
 
 /**
@@ -72,14 +72,15 @@ internal data class LyricsFeel(
     val settleS: Float = 9.2f / (dampingRatio.coerceAtMost(1f) * omega)
 
     /** Each line's delay after line [first] when the focus is [focus], seconds. */
-    fun staggerDelays(first: Int, focus: Int, count: Int): FloatArray {
+    fun staggerDelays(first: Int, focus: Int, count: Int, reverse: Boolean = false): FloatArray {
         val delays = FloatArray(count.coerceAtLeast(1))
         var delay = 0f
         var step = staggerS
         for (rank in delays.indices) {
             delays[rank] = delay
             delay += step
-            if (first + rank >= focus) step /= 1.05f
+            val pastFocus = if (reverse) first - rank <= focus else first + rank >= focus
+            if (pastFocus) step /= 1.05f
         }
         return delays
     }
@@ -136,7 +137,10 @@ internal class StaggeredScroll(private val state: LazyListState, private val sco
         val now = frame.longValue
         if (kicks.isEmpty() && shifts.isEmpty()) return 0f
         var lag = 0f
-        for (k in kicks) lag += k.delta * (feel.scrollResponse(k.elapsed(now)) - feel.scrollResponse(k.elapsed(now, index - k.first)))
+        for (k in kicks) {
+            val rank = if (k.above) k.first - index else index - k.first
+            lag += k.delta * (feel.scrollResponse(k.elapsed(now)) - feel.scrollResponse(k.elapsed(now, rank)))
+        }
         for (s in shifts) {
             val rank = if (s.above) s.first - index else index - s.first
             if (rank < 0) continue
@@ -162,7 +166,8 @@ internal class StaggeredScroll(private val state: LazyListState, private val sco
         shifts.clear()
         target = index
         val viewport = state.layoutInfo.viewportSize.height
-        state.scrollToItem(index, -(viewport * LyricsMotion.FOCUS_POSITION + state.layoutInfo.viewportStartOffset).toInt())
+        val itemHalf = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.size?.div(2) ?: 0
+        state.scrollToItem(index, -(viewport * LyricsMotion.FOCUS_POSITION + state.layoutInfo.viewportStartOffset - itemHalf).toInt())
         // Now it is laid out: put its centre (not its top) on the focus line.
         withFrameNanos { }
         error(index)?.let { state.dispatchRawDelta(it) }
@@ -255,13 +260,16 @@ internal class StaggeredScroll(private val state: LazyListState, private val sco
             val reachable = if (off > 0) state.canScrollForward else state.canScrollBackward
             if (abs(off) > 1f && reachable) {
                 val info = state.layoutInfo
-                val first = info.visibleItemsInfo.firstOrNull()?.index ?: target
-                kicks += Kick(off, first, feel.staggerDelays(first, target, info.visibleItemsInfo.size + 2)).also { it.startNanos = now }
+                val reverse = off < 0f
+                val anchor = if (reverse) info.visibleItemsInfo.lastOrNull()?.index ?: target else info.visibleItemsInfo.firstOrNull()?.index ?: target
+                kicks += Kick(off, anchor, feel.staggerDelays(anchor, target, info.visibleItemsInfo.size + 2, reverse), above = reverse).also { it.startNanos = now }
             }
         }
-        state.dispatchRawDelta(total - applied)
+        val requested = total - applied
+        if (requested != 0f) state.dispatchRawDelta(requested)
         applied = total
         for (k in kicks.filter { it.elapsed(now) > it.settleS }) { applied -= k.delta * feel.scrollResponse(k.elapsed(now)); kicks.remove(k) }
+        if (kicks.isEmpty()) applied = 0f
         shifts.removeAll { !it.pending && it.elapsed(now) > it.settleS }
         frame.longValue = now
     }
