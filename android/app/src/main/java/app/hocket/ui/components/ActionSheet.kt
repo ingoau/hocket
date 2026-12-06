@@ -70,6 +70,12 @@ fun actionIcon(name: String): ImageVector = when (name) {
     "lyrics" -> HocketIcons.Filled.Lyrics
     "undo" -> HocketIcons.AutoMirrored.Filled.Undo
     "redo" -> HocketIcons.AutoMirrored.Filled.Redo
+    "edit" -> HocketIcons.Filled.Edit
+    "image" -> HocketIcons.Filled.Image
+    "drive_file_move" -> HocketIcons.Filled.DriveFileMove
+    "sort" -> HocketIcons.Filled.Sort
+    "filter_none" -> HocketIcons.Filled.FilterNone
+    "content_copy" -> HocketIcons.Filled.ContentCopy
     else -> HocketIcons.Filled.Add
 }
 
@@ -82,7 +88,9 @@ fun actionIcon(name: String): ImageVector = when (name) {
  * customisation. [title] and [subtitle] head it until (or where) nothing more is known.
  * The registry's ui-handled ids are performed here: Add to playlist opens as a sub-page of the
  * sheet, go-to
- * navigates, Album info opens the album's details. [extraTop] sits under the header.
+ * navigates, Album info opens the album's details, and a playlist's tools (Edit details, Change
+ * cover, Move to folder, Sort, Delete's confirm: [MenuDialog]) open their dialogs once the sheet
+ * has gone. [extraTop] sits under the header.
  */
 @Composable
 fun ActionSheet(
@@ -113,20 +121,23 @@ fun ActionSheet(
     // The sheet, then what it opened (the album's details); the caller hears once all are gone.
     var sheetOpen by remember { mutableStateOf(true) }
     var info by remember { mutableStateOf<Album?>(null) }
+    var dialog by remember { mutableStateOf<MenuDialog?>(null) }
     val current = loaded
     if (sheetOpen && current != null) {
         val (subject, album, menu) = current
         MenuSheet(
             subject, target, menu,
-            onDismiss = { sheetOpen = false; if (info == null) onDismiss() },
+            onDismiss = { sheetOpen = false; if (info == null && dialog == null) onDismiss() },
             extras = menuExtras,
             onGoToAlbum = onGoToAlbum,
             onGoToArtist = onGoToArtist ?: navigator?.let { n -> { id -> n.openArtist(id) } },
             onInfo = album?.let { a -> { info = a } },
             extraTop = extraTop,
             tag = "itemMenu",
+            onHosted = { a -> dialog = MenuDialog.of(a, target) },
         )
     }
+    dialog?.let { d -> MenuDialogHost(d, onDismiss = { dialog = null; onDismiss() }) }
     info?.let { a ->
         ModalBottomSheet(onDismissRequest = { info = null; onDismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("itemMenu.infoSheet")) {
             app.hocket.ui.player.AlbumAbout(a, stringResource(R.string.menu_album_info), Modifier.fillMaxWidth().navigationBarsPadding(),

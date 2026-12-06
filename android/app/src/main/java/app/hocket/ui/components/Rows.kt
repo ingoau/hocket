@@ -106,6 +106,8 @@ fun SelectableRow(
     shape: androidx.compose.ui.graphics.Shape = androidx.compose.ui.graphics.RectangleShape,
     /** The row's colour when not selected (the screen's surface for a flat row). */
     color: Color = MaterialTheme.colorScheme.surface,
+    /** What a long press does when it isn't selecting (a folder's menu); null: Select / Deselect. */
+    longClickLabel: String? = null,
     content: @Composable () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -127,7 +129,7 @@ fun SelectableRow(
                 onClick = { if (selectionActive) onToggleSelect() else onClick() },
                 onClickLabel = if (!selectionActive) openLabel else if (selected) deselectLabel else selectLabel,
                 onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onToggleSelect() },
-                onLongClickLabel = if (selected) deselectLabel else selectLabel,
+                onLongClickLabel = longClickLabel ?: if (selected) deselectLabel else selectLabel,
             )
             .semantics(mergeDescendants = true) {
                 contentDescription = label
@@ -536,12 +538,16 @@ fun PlaylistRow(playlist: Playlist, onClick: () -> Unit, modifier: Modifier = Mo
     }
 }
 
-/** A playlist folder ([app.hocket.core.PlaylistFolder]): its name and how many playlists are in it, all the way down. */
+/**
+ * A playlist folder ([app.hocket.core.PlaylistFolder]): its name and how many playlists are in it, all
+ * the way down. [onMenu]: a long press opens the folder's menu ([PlaylistFolderMenu]).
+ */
 @Composable
-fun PlaylistFolderRow(name: String, count: Int, onClick: () -> Unit, modifier: Modifier = Modifier, segment: Pair<Int, Int>? = null) {
+fun PlaylistFolderRow(name: String, count: Int, onClick: () -> Unit, modifier: Modifier = Modifier, segment: Pair<Int, Int>? = null, onMenu: (() -> Unit)? = null) {
     val playlists = pluralStringResource(R.plurals.library_count_playlists, count, count)
-    SelectableRow(false, false, onClick, {}, stringResource(R.string.row_playlist_folder_a11y, name, playlists), modifier,
-        shape = segment?.let { (i, n) -> segmentedShape(i, n) } ?: androidx.compose.ui.graphics.RectangleShape, color = if (segment != null) segmentColor() else MaterialTheme.colorScheme.surface) {
+    SelectableRow(false, false, onClick, onMenu ?: {}, stringResource(R.string.row_playlist_folder_a11y, name, playlists), modifier,
+        shape = segment?.let { (i, n) -> segmentedShape(i, n) } ?: androidx.compose.ui.graphics.RectangleShape, color = if (segment != null) segmentColor() else MaterialTheme.colorScheme.surface,
+        longClickLabel = onMenu?.let { stringResource(R.string.playlist_folder_menu_a11y) }) {
         Row(Modifier.heightIn(min = 64.dp).padding(start = if (segment != null) 8.dp else 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(48.dp).clip(RoundedCornerShape(ListArtCorner)).background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
                 Icon(HocketIcons.Filled.Folder, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)

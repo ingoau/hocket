@@ -234,8 +234,13 @@ private fun Drawer(
     /** Navigates away from the selection, which ends it. */
     fun leaveTo(open: (DetailNavigator) -> Unit): (() -> Unit)? = navigator?.let { n -> { client.clearSelection(); open(n) } }
 
-    // Bulk actions: navigation and per-item ui-handled entries make no sense for a selection.
-    val toolbarActions = actions.filter { it.id !in ActionIds.UI_HANDLED || it.id == ActionIds.ADD_TO_PLAYLIST }.filter { !it.id.matches(Regex("rate[0-4]")) }
+    // Bulk actions: navigation and per-item ui-handled entries make no sense for a selection. The
+    // playlist tools that take several (Move to folder) open their dialog; the rest are disabled for several.
+    val toolbarActions = actions.filter {
+        it.id !in ActionIds.UI_HANDLED || it.id == ActionIds.ADD_TO_PLAYLIST || (it.id != ActionIds.NEW_PLAYLIST && it.enabled && MenuDialog.hosted(it))
+    }.filter { !it.id.matches(Regex("rate[0-4]")) }
+    // What a playlist tool or a destructive action without undo opened (over the drawer, which keeps the selection).
+    var dialog by remember { mutableStateOf<MenuDialog?>(null) }
     val playIds = PlayActionIds
     val quick = actions.filter { it.id in playIds }.sortedBy { playIds.indexOf(it.id) }.ifEmpty { toolbarActions.take(4) }
     val rest = toolbarActions.filter { a -> quick.none { it.id == a.id } }
@@ -246,7 +251,10 @@ private fun Drawer(
         when (a.id) {
             ActionIds.ADD_TO_PLAYLIST -> playlistPicker = true
             ActionIds.rate(5) -> rating = true
-            else -> { client.dispatch(Commands.runAction(a.id, client.selectionTarget())); client.clearSelection() }
+            else -> when {
+                MenuDialog.hosted(a) -> dialog = MenuDialog.of(a, client.selectionTarget())
+                else -> { client.dispatch(Commands.runAction(a.id, client.selectionTarget())); client.clearSelection() }
+            }
         }
     }
 
@@ -434,6 +442,7 @@ private fun Drawer(
                                 onDismiss = { if (client.selection.value.active) settleTo(DrawerValue.Peek) },
                                 onRan = { client.clearSelection() },
                                 tag = "selectionMenu",
+                                onHosted = { a -> dialog = MenuDialog.of(a, client.selectionTarget()) },
                                 embedded = true,
                                 showPlay = false,
                                 resetKey = menuResets,
@@ -477,6 +486,7 @@ private fun Drawer(
                 onOpenArtist = navigator?.let { n -> { id -> albumInfo = null; client.clearSelection(); n.openArtist(id) } })
         }
     }
+    dialog?.let { d -> MenuDialogHost(d, onDismiss = { dialog = null; client.clearSelection() }) }
     if (playlistPicker) PlaylistPicker(target = client.selectionTarget(), onDismiss = { playlistPicker = false; client.clearSelection() })
     shareSheet?.let { service ->
         val target = remember { client.selectionTarget() }

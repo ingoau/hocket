@@ -1,6 +1,11 @@
 package app.hocket.ui.screens.library
 
 import app.hocket.ui.components.FastScrollbar
+import app.hocket.ui.components.MenuDialog
+import app.hocket.ui.components.MenuDialogHost
+import app.hocket.ui.components.NewPlaylistRow
+import app.hocket.ui.components.PlaylistFolderMenu
+import app.hocket.core.PlaylistFolder
 import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.nav.ScrollToTopOnReselect
 import androidx.compose.foundation.layout.Box
@@ -327,7 +332,16 @@ internal fun PlaylistsTab(serverId: String, control: SortControl, open: (DetailT
         if (!atRoot) ListGroups(emptyList(), emptyList())
         else ListGroups(pinnedIds.take(PINNED_LIMIT).mapNotNull { byId[it] }, recentPlaylists(list.orEmpty(), RECENT_ROWS, pinnedIds))
     }
-    if (list != null && (list.isEmpty() || (folders && level == null))) { EmptyState(stringResource(R.string.empty_playlists_title), stringResource(R.string.empty_playlists_body), Modifier.padding(top = topPadding)); return }
+    // New playlist (inside a folder, in it) and a folder's menu (a long press on its row).
+    var creating by remember { mutableStateOf(false) }
+    var folderMenu by remember { mutableStateOf<PlaylistFolder<Playlist>?>(null) }
+    if (creating) MenuDialogHost(MenuDialog.NewPlaylist(if (folders) folder else emptyList()), onDismiss = { creating = false })
+    folderMenu?.let { f -> PlaylistFolderMenu(f.path, f.count, onDismiss = { folderMenu = null }) }
+    if (list != null && (list.isEmpty() || (folders && level == null))) {
+        EmptyState(stringResource(R.string.empty_playlists_title), stringResource(R.string.empty_playlists_body), Modifier.padding(top = topPadding),
+            actionLabel = stringResource(R.string.playlist_new), onAction = { creating = true })
+        return
+    }
     val listState = rememberLazyListState()
     ScrollToTopOnReselect(listState)
     KeepTopForGroups(groups, { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }) { listState.requestScrollToItem(0) }
@@ -337,10 +351,11 @@ internal fun PlaylistsTab(serverId: String, control: SortControl, open: (DetailT
         LazyColumn(state = listState, contentPadding = maxWidthListPadding(maxWidth, topPadding, BottomContentInset), modifier = Modifier.fillMaxSize().testTag("library.playlists")) {
             // Pinned and Recent mix folders: each row says which it is in.
             listGroups(groups, if (atRoot) R.string.library_all_playlists else R.string.library_playlists, control, { it.id }) { p, _ -> Item(p, Modifier, showFolder = true) }
+            if (sorted != null) item(key = "new", contentType = "new") { NewPlaylistRow(onClick = { creating = true }, modifier = Modifier.testTag("library.newPlaylist")) }
             if (sorted == null) items(SKELETON_COUNT, contentType = { "skeleton" }) { TrackRowSkeleton() }
             else if (level != null) {
                 items(level.folders, key = { "folder." + PlaylistFolders.encodePath(it.path) }, contentType = { "folder" }) { f ->
-                    PlaylistFolderRow(f.name, f.count, onClick = { openFolder(f.path) }, modifier = Modifier.animateItem().testTag("library.playlistFolder"))
+                    PlaylistFolderRow(f.name, f.count, onClick = { openFolder(f.path) }, modifier = Modifier.animateItem().testTag("library.playlistFolder"), onMenu = { folderMenu = f })
                 }
                 items(level.items, key = { it.id }, contentType = { "playlist" }) { p -> Item(p, Modifier.animateItem().testTag("library.playlist")) }
             }

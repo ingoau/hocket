@@ -52,6 +52,8 @@ const SYMBOLS = {
   NestWifiPoint: "nest_wifi_point",
   OpenInNew: "open_in_new", Laptop: "laptop_windows", DesktopWindows: "desktop_windows", Warning: "warning", Equalizer: "equalizer",
   QrCode2: "qr_code_2", QrCodeScanner: "qr_code_scanner",
+  Image: "image", HideImage: "hide_image", DriveFileMove: "drive_file_move", DriveFileRenameOutline: "drive_file_rename_outline",
+  FilterNone: "filter_none", CreateNewFolder: "create_new_folder", FolderOff: "folder_off",
   AutoAwesome: "auto_awesome", SwipeLeft: "swipe_left",
   SwipeRight: "swipe_right", Eco: "eco", Block: "block", AddCircle: "add_circle", Folder: "folder",
 };
@@ -85,6 +87,8 @@ const GROUPS = [
     "QrCode2", "QrCodeScanner",
     // Settings: option previews and the swipe and list editors.
     "AutoAwesome", "Eco", "Block", "AddCircle",
+    // Playlist editing: covers, folders, duplicates.
+    "Image", "HideImage", "DriveFileMove", "DriveFileRenameOutline", "FilterNone", "CreateNewFolder", "FolderOff",
   ] },
   { path: ["Outlined"], fill: false, mirror: false, names: [
     "Album", "BarChart", "Category", "CloudOff", "Download", "FilterAlt", "History", "Home", "Info", "LibraryMusic", "MusicNote",

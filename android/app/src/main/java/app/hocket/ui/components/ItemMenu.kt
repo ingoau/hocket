@@ -402,6 +402,11 @@ fun MenuSheet(
     wholeAlbums: Boolean = false,
     /** Whether a sub-page (Share, Add to playlist…) is in view instead of the menu: the stash hides its songs for it. */
     onSubPage: ((Boolean) -> Unit)? = null,
+    /**
+     * The host's dialogs ([MenuDialog]): an action that asks first (a playlist tool, a destructive
+     * one without undo) closes the menu and goes here instead of running. Null: those run as before.
+     */
+    onHosted: ((ActionDescriptor) -> Unit)? = null,
 ) {
     val client = LocalCoreClient.current
     val context = LocalContext.current
@@ -500,7 +505,12 @@ fun MenuSheet(
         value = subject.trackRef?.let { (client.query(Queries.track(it)) as? QueryResult.TrackDetail)?.data?.sizeBytes }
     }
     fun run(a: ActionDescriptor) = client.dispatch(Commands.runAction(a.id, target))
-    fun runAndClose(a: ActionDescriptor) { if (a.id !in ActionIds.UI_HANDLED) run(a); hideThen(onRan) }
+    fun runAndClose(a: ActionDescriptor) {
+        val host = onHosted
+        if (host != null && MenuDialog.hosted(a)) { hideThen { host(a) }; return }
+        if (a.id !in ActionIds.UI_HANDLED) run(a)
+        hideThen(onRan)
+    }
     val canExpand = layout.hidden > 0
     val canExpandNow by rememberUpdatedState(canExpand)
     // How far the rest of the menu is open, 0 to 1: [openness] animates it, and while a finger holds

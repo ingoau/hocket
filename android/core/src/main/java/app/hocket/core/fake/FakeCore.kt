@@ -6,6 +6,7 @@ import app.hocket.core.CoreHandle
 import app.hocket.core.CoreKind
 import app.hocket.core.ActionIds
 import app.hocket.core.HocketJson
+import app.hocket.core.PlaylistFolders
 import app.hocket.core.SettingKeys
 import app.hocket.core.SwipeOptions
 import app.hocket.core.api.*
@@ -1141,6 +1142,53 @@ class FakeCore(
                 pushUndo("Reorder playlist") { list.clear(); list.addAll(prior); emitLibrary(listOf(c.data.playlist_id), "playlists") }
                 emitLibrary(listOf(c.data.playlist_id), "playlists")
             }
+            is Command.ReorderPlaylist -> {
+                val list = library.playlistTracks[c.data.playlist_id] ?: return
+                val prior = list.toList()
+                list.clear(); list.addAll(c.data.track_ids)
+                pushUndo("Reorder playlist") { list.clear(); list.addAll(prior); emitLibrary(listOf(c.data.playlist_id), "playlists") }
+                emitLibrary(listOf(c.data.playlist_id), "playlists")
+            }
+            is Command.SortPlaylist -> {
+                // The fake keeps ids only: shuffle shuffles, anything else orders by id.
+                val list = library.playlistTracks[c.data.playlist_id] ?: return
+                val prior = list.toList()
+                val sorted = if (c.data.by == PlaylistSort.Shuffle) prior.shuffled() else prior.sorted().let { if (c.data.descending) it.reversed() else it }
+                list.clear(); list.addAll(sorted)
+                pushUndo("Sort playlist") { list.clear(); list.addAll(prior); emitLibrary(listOf(c.data.playlist_id), "playlists") }
+                emitLibrary(listOf(c.data.playlist_id), "playlists")
+            }
+            is Command.RemovePlaylistDuplicates -> {
+                val list = library.playlistTracks[c.data.playlist_id] ?: return
+                val prior = list.toList()
+                list.clear(); list.addAll(prior.distinct())
+                library.refreshPlaylist(c.data.playlist_id)
+                pushUndo("Remove duplicates") { list.clear(); list.addAll(prior); library.refreshPlaylist(c.data.playlist_id); emitLibrary(listOf(c.data.playlist_id), "playlists") }
+                emitLibrary(listOf(c.data.playlist_id), "playlists")
+            }
+            is Command.DuplicatePlaylist -> {
+                val p = library.playlists.firstOrNull { it.id == c.data.playlist_id } ?: return
+                createPlaylist("${p.name} (copy)", library.playlistTracks[p.id].orEmpty().toList())
+                toast("Duplicated “${p.name}”")
+            }
+            is Command.MovePlaylistsToFolder -> {
+                renamePlaylists(c.data.playlist_ids.toSet()) { name -> PlaylistFolders.nameIn(c.data.folder, PlaylistFolders.segments(name).last().replace("/", "\\/")) }
+            }
+            is Command.RenamePlaylistFolder -> {
+                val path = c.data.folder
+                renamePlaylists(library.playlists.filter { PlaylistFolders.segments(it.name).dropLast(1).take(path.size) == path }.map { it.id }.toSet()) { name ->
+                    val segs = PlaylistFolders.segments(name)
+                    PlaylistFolders.nameIn(path.dropLast(1) + c.data.name + segs.drop(path.size).dropLast(1), segs.last().replace("/", "\\/"))
+                }
+            }
+            is Command.UngroupPlaylistFolder -> {
+                val path = c.data.folder
+                renamePlaylists(library.playlists.filter { PlaylistFolders.segments(it.name).dropLast(1).take(path.size) == path }.map { it.id }.toSet()) { name ->
+                    val segs = PlaylistFolders.segments(name)
+                    PlaylistFolders.nameIn(path.dropLast(1) + segs.drop(path.size).dropLast(1), segs.last().replace("/", "\\/"))
+                }
+            }
+            is Command.SetPlaylistCover -> toast(if (c.data.path == null) "Cover removed" else "Cover changed")
             is Command.Scrobble -> Unit
 
             is Command.Pin -> pin(c.data.target, c.data.transcode)
@@ -1488,6 +1536,13 @@ class FakeCore(
             }
         }
         if (items.isNotEmpty()) emit(Event.LibraryItemsChanged(EventLibraryItemsChangedInner(serverId, items, null)))
+    }
+
+    /** Renames each playlist in [ids] by [rename] of its raw name (folder moves), then says so once. */
+    private fun renamePlaylists(ids: Set<String>, rename: (String) -> String) {
+        if (ids.isEmpty()) return
+        library.playlists.indices.forEach { i -> val p = library.playlists[i]; if (p.id in ids) library.playlists[i] = p.copy(name = rename(p.name)) }
+        emitLibrary(ids.toList(), "playlists")
     }
 
     private fun createPlaylist(name: String, ids: List<TrackId>, smart: Boolean = false) {

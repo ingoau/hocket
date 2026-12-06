@@ -93,6 +93,23 @@ object Commands {
         Command.PlaylistRemove(CommandPlaylistRemoveInner(playlistId, indices.map { it.toUInt() }))
     fun playlistMove(playlistId: PlaylistId, from: Int, to: Int) =
         Command.PlaylistMove(CommandPlaylistMoveInner(playlistId, from.toUInt(), to.toUInt()))
+    /** Puts the playlist's songs in the order of [trackIds] (every entry, by id; undoable). */
+    fun reorderPlaylist(playlistId: PlaylistId, trackIds: List<TrackId>) =
+        Command.ReorderPlaylist(CommandReorderPlaylistInner(playlistId, trackIds))
+    /** Sorts the playlist's songs once (undoable); [descending] is ignored for [PlaylistSort.Shuffle]. */
+    fun sortPlaylist(playlistId: PlaylistId, by: PlaylistSort, descending: Boolean) =
+        Command.SortPlaylist(CommandSortPlaylistInner(playlistId, by, descending))
+    fun removePlaylistDuplicates(playlistId: PlaylistId) = Command.RemovePlaylistDuplicates(CommandRemovePlaylistDuplicatesInner(playlistId))
+    fun duplicatePlaylist(playlistId: PlaylistId) = Command.DuplicatePlaylist(CommandDuplicatePlaylistInner(playlistId))
+    /** Moves the playlists into [folder] (outermost first; empty: the top level), keeping their own names. */
+    fun movePlaylistsToFolder(playlistIds: List<PlaylistId>, folder: List<String>) =
+        Command.MovePlaylistsToFolder(CommandMovePlaylistsToFolderInner(playlistIds, folder))
+    /** Renames the folder at [folder] (its path, outermost first) to [name], for every playlist in it. */
+    fun renamePlaylistFolder(folder: List<String>, name: String) = Command.RenamePlaylistFolder(CommandRenamePlaylistFolderInner(folder, name))
+    /** Moves everything in the folder at [folder] up one level, so the folder goes. */
+    fun ungroupPlaylistFolder(folder: List<String>) = Command.UngroupPlaylistFolder(CommandUngroupPlaylistFolderInner(folder))
+    /** Uploads the image at the local [path] as the playlist's cover (the core reads it later); null removes the custom cover. */
+    fun setPlaylistCover(playlistId: PlaylistId, path: String?) = Command.SetPlaylistCover(CommandSetPlaylistCoverInner(playlistId, path))
 
     fun pin(target: PinTarget, transcode: Boolean = false) = Command.Pin(CommandPinInner(target, transcode))
     fun unpin(target: PinTarget) = Command.Unpin(CommandUnpinInner(target))
