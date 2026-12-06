@@ -2,9 +2,12 @@ package app.hocket.ui
 
 import app.hocket.core.api.TrackRef
 
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.core.Commands
 import app.hocket.core.api.Event
@@ -14,6 +17,8 @@ import app.hocket.core.lyrics.LyricsCursor
 import app.hocket.ui.lyrics.LyricsPage
 import app.hocket.ui.lyrics.LyricsSemantics
 import app.hocket.ui.lyrics.MAX_SHARED_LINES
+import app.hocket.ui.lyrics.interludeSlots
+import app.hocket.ui.lyrics.isLineVisibleInViewport
 import app.hocket.ui.lyrics.toggleSharedLine
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -214,7 +219,7 @@ class LyricsPageTest {
     @Test
     fun aLongGapHoldsTheLastSyllableAndShowsTheInstrumentalMarker() {
         val doc = play()
-        // The fake leaves a 6 s instrumental gap before its ninth verse; the line before it is index 8
+        // The fake leaves a 10 s instrumental gap before its ninth verse; the line before it is index 8
         // (one background line was inserted above it).
         val line = 8
         val next = doc.lines.drop(line + 1).first { !it.background }
@@ -235,6 +240,9 @@ class LyricsPageTest {
         assertEquals(listOf("Instrumental"), compose.onNodeWithTag("lyrics.interlude").fetchSemanticsNode().config[SemanticsProperties.ContentDescription])
         assertFalse(lit(line))
         assertSweep(doc.lines[line].syllables.map { 1f }, sweep(line))
+        // Once the next line begins, the interlude closes cleanly.
+        at(next.startMs!!.toLong() + 200)
+        assertFalse(exists("lyrics.interlude"))
     }
 
     @Test
@@ -315,5 +323,51 @@ class LyricsPageTest {
         val full = (0 until MAX_SHARED_LINES).toSet()
         assertEquals(full, toggleSharedLine(full, 99))
         assertEquals("Hocket - a_b_c.png", app.hocket.share.ShareImages.fileName("a/b:c"))
+    }
+
+    @Test
+    fun shareDrawerCanBeSwipedAway() {
+        val doc = play()
+        val first = doc.lines.indexOfFirst { !it.background && it.text.isNotBlank() }
+        compose.onNodeWithTag("lyrics.line.$first").performSemanticsAction(SemanticsActions.OnLongClick)
+        advanceUntil("the share drawer") { exists("lyrics.share.drawer") }
+        // Let the open spring settle before dragging.
+        repeat(40) { compose.mainClock.advanceTimeByFrame() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("lyrics.share.handle").performTouchInput {
+            swipeDown(startY = centerY, endY = centerY + 600f, durationMillis = 150)
+        }
+        advanceUntil("the share drawer to swipe away") { !exists("lyrics.share") }
+    }
+
+    @Test
+    fun closingShareDrawerAfterHeldLineScrollsOffScreenDismissesCleanly() {
+        val doc = play()
+        val first = doc.lines.indexOfFirst { !it.background && it.text.isNotBlank() }
+        val farLine = doc.lines.indexOfLast { !it.background && it.startMs != null }
+        assertTrue(farLine > first + 5)
+        at(doc.lines[first].startMs!!.toLong() + 200)
+        compose.onNodeWithTag("lyrics.line.$first").performSemanticsAction(SemanticsActions.OnLongClick)
+        advanceUntil("the share drawer") { exists("lyrics.share.drawer") }
+        repeat(40) { compose.mainClock.advanceTimeByFrame() }
+        // Playback moves far past the held line so it scrolls off screen underneath the drawer.
+        at(doc.lines[farLine].startMs!!.toLong() + 200)
+        assertFalse("the held line scrolled off screen", exists("lyrics.line.$first"))
+        compose.onNodeWithTag("lyrics.share.close").performSemanticsAction(SemanticsActions.OnClick)
+        advanceUntil("the share drawer to close") { !exists("lyrics.share") }
+    }
+
+    @Test
+    fun interludeSlotsAndViewportVisibilityChecks() {
+        val doc = play()
+        val slots = interludeSlots(doc)
+        // Intro is 8 s (>= 5 s) and gap before line 9 (after line 8) is > 8 s.
+        assertTrue("intro slot present: $slots", 0 in slots)
+        assertTrue("mid-song long gap slot present: $slots", slots.size >= 2)
+        val viewport = Rect(0f, 100f, 400f, 700f)
+        assertTrue(isLineVisibleInViewport(Rect(20f, 200f, 380f, 280f), viewport))
+        assertFalse("scrolled off top", isLineVisibleInViewport(Rect(20f, -20f, 380f, 60f), viewport))
+        assertFalse("mostly clipped at top", isLineVisibleInViewport(Rect(20f, 60f, 380f, 140f), viewport))
+        assertFalse("scrolled off bottom", isLineVisibleInViewport(Rect(20f, 720f, 380f, 800f), viewport))
     }
 }

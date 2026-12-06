@@ -17,7 +17,7 @@ class LyricsCursorTest {
 
     private val syllableDoc = lyrics(LyricsTier.Syllable, listOf(
         line(1000, 3000, "Hel lo", listOf(syl("Hel", 1000, 1500), syl("lo", 1500, 3000))),
-        line(10_000, 12_000, "World", listOf(syl("World", 10_000, 12_000))),
+        line(12_000, 14_000, "World", listOf(syl("World", 12_000, 14_000))),
     ))
 
     @Test
@@ -46,7 +46,18 @@ class LyricsCursorTest {
         assertEquals(0, c.lineIndex)
         assertTrue(c.inGap)
         assertEquals(1f, c.syllableProgress, 0f)
-        assertFalse(LyricsCursor.at(syllableDoc, 3500).inGap) // within GAP_MS of the end: no flash
+        assertFalse(LyricsCursor.at(syllableDoc, 3500).inGap) // within GAP_GRACE_MS of the end: no flash
+    }
+
+    @Test
+    fun gapsAtOrUnderThresholdDoNotOpenInterlude() {
+        val mediumGap = lyrics(LyricsTier.Syllable, listOf(
+            line(1000, 3000, "First", listOf(syl("First", 1000, 3000))),
+            line(10_500, 12_000, "Second", listOf(syl("Second", 10_500, 12_000))),
+        ))
+        // 7.5 s gap is below the 8 s threshold: stays on the previous line without dots.
+        assertFalse(LyricsCursor.at(mediumGap, 6000).inGap)
+        assertFalse(LyricsCursor.at(mediumGap, 9500).inGap)
     }
 
     @Test
