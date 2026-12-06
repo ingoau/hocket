@@ -24,9 +24,10 @@ test.describe("renderer isolation", () => {
     expect(await status(`hocket-art://art/${"0".repeat(32)}`)).toBe(404);
     expect(await status(`hocket-art://art/..%2F..%2Fcredentials.json`)).toBe(404);
 
-    // The bridge has no path-taking file helpers at all.
+    // The bridge has no path-taking file helpers at all. `openImage` only hands back the path
+    // the user picked in main's own dialog, and main takes that path once (a playlist cover).
     const dialogKeys = await page.evaluate(() => Object.keys(window.hocket.dialog).sort());
-    expect(dialogKeys).toEqual(["open" + "Text", "save", "saveText"].sort());
+    expect(dialogKeys).toEqual(["open" + "Image", "open" + "Text", "save", "saveText"].sort());
     // And the page can't fetch artwork bytes (connect-src no longer lists the scheme).
     const fetched = await page.evaluate(async (u) => { try { await fetch(u); return "ok"; } catch { return "blocked"; } }, src);
     expect(fetched).toBe("blocked");
