@@ -137,7 +137,7 @@ fun ActionSheet(
             onHosted = { a -> dialog = MenuDialog.of(a, target) },
         )
     }
-    dialog?.let { d -> MenuDialogHost(d, onDismiss = { dialog = null; onDismiss() }) }
+    dialog?.let { d -> MenuDialogHost(d, onDone = { dialog = null; onDismiss() }) }
     info?.let { a ->
         ModalBottomSheet(onDismissRequest = { info = null; onDismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("itemMenu.infoSheet")) {
             app.hocket.ui.player.AlbumAbout(a, stringResource(R.string.menu_album_info), Modifier.fillMaxWidth().navigationBarsPadding(),

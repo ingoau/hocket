@@ -332,14 +332,16 @@ internal fun PlaylistsTab(serverId: String, control: SortControl, open: (DetailT
         if (!atRoot) ListGroups(emptyList(), emptyList())
         else ListGroups(pinnedIds.take(PINNED_LIMIT).mapNotNull { byId[it] }, recentPlaylists(list.orEmpty(), RECENT_ROWS, pinnedIds))
     }
-    // New playlist (inside a folder, in it) and a folder's menu (a long press on its row).
-    var creating by remember { mutableStateOf(false) }
+    // New playlist (inside a folder, in it; the folder it goes in, fixed when it opens) and a folder's
+    // menu (a long press on its row).
+    var creating by remember { mutableStateOf<List<String>?>(null) }
     var folderMenu by remember { mutableStateOf<PlaylistFolder<Playlist>?>(null) }
-    if (creating) MenuDialogHost(MenuDialog.NewPlaylist(if (folders) folder else emptyList()), onDismiss = { creating = false })
+    creating?.let { inFolder -> MenuDialogHost(MenuDialog.NewPlaylist(inFolder), onDone = { creating = null }) }
     folderMenu?.let { f -> PlaylistFolderMenu(f.path, f.count, onDismiss = { folderMenu = null }) }
     if (list != null && (list.isEmpty() || (folders && level == null))) {
+        // This folder may be gone (its last playlist moved out): a new playlist goes to the top level, not back into it.
         EmptyState(stringResource(R.string.empty_playlists_title), stringResource(R.string.empty_playlists_body), Modifier.padding(top = topPadding),
-            actionLabel = stringResource(R.string.playlist_new), onAction = { creating = true })
+            actionLabel = stringResource(R.string.playlist_new), onAction = { creating = emptyList() })
         return
     }
     val listState = rememberLazyListState()
@@ -351,7 +353,7 @@ internal fun PlaylistsTab(serverId: String, control: SortControl, open: (DetailT
         LazyColumn(state = listState, contentPadding = maxWidthListPadding(maxWidth, topPadding, BottomContentInset), modifier = Modifier.fillMaxSize().testTag("library.playlists")) {
             // Pinned and Recent mix folders: each row says which it is in.
             listGroups(groups, if (atRoot) R.string.library_all_playlists else R.string.library_playlists, control, { it.id }) { p, _ -> Item(p, Modifier, showFolder = true) }
-            if (sorted != null) item(key = "new", contentType = "new") { NewPlaylistRow(onClick = { creating = true }, modifier = Modifier.testTag("library.newPlaylist")) }
+            if (sorted != null) item(key = "new", contentType = "new") { NewPlaylistRow(onClick = { creating = if (folders) folder else emptyList() }, modifier = Modifier.testTag("library.newPlaylist")) }
             if (sorted == null) items(SKELETON_COUNT, contentType = { "skeleton" }) { TrackRowSkeleton() }
             else if (level != null) {
                 items(level.folders, key = { "folder." + PlaylistFolders.encodePath(it.path) }, contentType = { "folder" }) { f ->

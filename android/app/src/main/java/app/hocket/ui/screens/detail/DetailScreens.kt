@@ -1039,7 +1039,7 @@ fun PlaylistDetailScreen(nav: NavHostController, id: String, embedded: Boolean =
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.contentMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp))
         }
     }
-    if (editing) app.hocket.ui.components.MenuDialogHost(app.hocket.ui.components.MenuDialog.EditPlaylist(p.id), onDismiss = { editing = false })
+    if (editing) app.hocket.ui.components.MenuDialogHost(app.hocket.ui.components.MenuDialog.EditPlaylist(p.id), onDone = { editing = false })
     if (playlistSheet) ActionSheet(target, shown, p.owner, onDismiss = { playlistSheet = false },
         // Choosing songs starts here (a long press on one does too).
         extras = if (entries.isNullOrEmpty()) emptyList() else listOf(app.hocket.ui.components.SongMenuExtra(resources.getString(R.string.detail_select), HocketIcons.Filled.SelectAll,

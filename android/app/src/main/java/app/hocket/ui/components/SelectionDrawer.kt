@@ -486,7 +486,7 @@ private fun Drawer(
                 onOpenArtist = navigator?.let { n -> { id -> albumInfo = null; client.clearSelection(); n.openArtist(id) } })
         }
     }
-    dialog?.let { d -> MenuDialogHost(d, onDismiss = { dialog = null; client.clearSelection() }) }
+    dialog?.let { d -> MenuDialogHost(d, onDone = { applied -> dialog = null; if (applied) client.clearSelection() }) }
     if (playlistPicker) PlaylistPicker(target = client.selectionTarget(), onDismiss = { playlistPicker = false; client.clearSelection() })
     shareSheet?.let { service ->
         val target = remember { client.selectionTarget() }

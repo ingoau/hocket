@@ -279,6 +279,8 @@
     <string name="playlist_cover_title">Change cover</string>
     <string name="playlist_cover_choose">Choose an image</string>
     <string name="playlist_cover_remove">Remove custom cover</string>
+    <string name="playlist_cover_unreadable">Couldn\'t read that image</string>
+    <string name="playlist_cover_too_big">That image is too big (over 10 MB)</string>
     <plurals name="playlist_move_title">
         <item quantity="one">Move to folder</item>
         <item quantity="other">Move %1$d playlists to folder</item>

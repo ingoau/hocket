@@ -1,6 +1,8 @@
 package app.hocket.ui.components
 
 import android.content.Context
+import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -125,27 +128,37 @@ sealed interface MenuDialog {
     }
 }
 
-/** Shows [dialog]; [onDismiss] once it is done with (applied or cancelled). */
+/**
+ * Shows [dialog]; [onDone] once it is done with: `true` when it applied something (sent its
+ * command), `false` when it was cancelled. Called once, whichever comes first.
+ */
 @Composable
-fun MenuDialogHost(dialog: MenuDialog, onDismiss: () -> Unit) {
+fun MenuDialogHost(dialog: MenuDialog, onDone: (applied: Boolean) -> Unit) {
     val client = LocalCoreClient.current
+    val latest by rememberUpdatedState(onDone)
+    val done = remember(dialog) {
+        var called = false
+        { applied: Boolean -> if (!called) { called = true; latest(applied) } }
+    }
+    val cancel = { done(false) }
     when (dialog) {
         is MenuDialog.NewPlaylist -> NewPlaylistDialog(onCreate = { name ->
             // Inside a folder, the new playlist goes in it.
             client.dispatch(Commands.createPlaylist(PlaylistFolders.nameIn(dialog.folder, name.trim()), emptyList()))
-            onDismiss()
-        }, onDismiss = onDismiss)
-        is MenuDialog.EditPlaylist -> EditPlaylistDialog(dialog.id, onDismiss)
-        is MenuDialog.PlaylistCover -> PlaylistCoverSheet(dialog.id, onDismiss)
-        is MenuDialog.MoveToFolder -> MoveToFolderDialog(dialog.ids, onDismiss)
-        is MenuDialog.SortPlaylist -> SortPlaylistDialog(dialog.id, onDismiss)
-        is MenuDialog.DeletePlaylists -> DeletePlaylistsDialog(dialog.ids, onDismiss)
-        is MenuDialog.RenameFolder -> RenameFolderDialog(dialog.path, onDismiss)
+            done(true)
+        }, onDismiss = cancel)
+        is MenuDialog.EditPlaylist -> EditPlaylistDialog(dialog.id, done)
+        is MenuDialog.PlaylistCover -> PlaylistCoverSheet(dialog.id, done)
+        is MenuDialog.MoveToFolder -> MoveToFolderDialog(dialog.ids, done)
+        is MenuDialog.SortPlaylist -> SortPlaylistDialog(dialog.id, done)
+        is MenuDialog.DeletePlaylists -> DeletePlaylistsDialog(dialog.ids, done)
+        is MenuDialog.RenameFolder -> RenameFolderDialog(dialog.path, done)
         is MenuDialog.Confirm -> ConfirmDialog(
             text = stringResource(R.string.menu_confirm_action, dialog.action.label),
             confirmLabel = dialog.action.label,
-            onConfirm = { client.dispatch(Commands.runAction(dialog.action.id, dialog.target)) },
-            onDismiss = onDismiss,
+            // ConfirmDialog dismisses after confirming: done(true) has already been called by then.
+            onConfirm = { client.dispatch(Commands.runAction(dialog.action.id, dialog.target)); done(true) },
+            onDismiss = cancel,
         )
     }
 }
@@ -194,7 +207,7 @@ internal fun editedPlaylistName(raw: String, typed: String, namer: PlaylistNamer
  * folder changes it.
  */
 @Composable
-private fun EditPlaylistDialog(id: String, onDismiss: () -> Unit) {
+private fun EditPlaylistDialog(id: String, onDone: (applied: Boolean) -> Unit) {
     val client = LocalCoreClient.current
     val namer = rememberPlaylistNamer()
     val p = rememberPlaylist(id)
@@ -202,7 +215,7 @@ private fun EditPlaylistDialog(id: String, onDismiss: () -> Unit) {
     var comment by remember(p) { mutableStateOf(p?.comment.orEmpty()) }
     var public by remember(p) { mutableStateOf(p?.public == true) }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { onDone(false) },
         title = { Text(stringResource(R.string.playlist_edit_title)) },
         text = {
             if (p == null) DialogLoading()
@@ -238,10 +251,10 @@ private fun EditPlaylistDialog(id: String, onDismiss: () -> Unit) {
                     comment = comment.trim().takeIf { it != p.comment.orEmpty().trim() },
                     public = public.takeIf { it != p.public },
                 ))
-                onDismiss()
+                onDone(p != null)
             }) { Text(stringResource(R.string.action_save)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+        dismissButton = { TextButton(onClick = { onDone(false) }) { Text(stringResource(R.string.action_cancel)) } },
     )
 }
 
@@ -249,42 +262,92 @@ private fun EditPlaylistDialog(id: String, onDismiss: () -> Unit) {
 private const val COVER_DIR = "playlist-covers"
 /** Picked covers older than this are gone by the next pick: the core has long since read them. */
 private const val COVER_KEEP_MS = 10 * 60_000L
+/** The largest image the sheet copies for upload. */
+internal const val COVER_MAX_BYTES = 10L * 1024 * 1024
 
-/**
- * Copies the picked image into the cache for the core to read (it takes a path). Older copies go
- * first. Null when it couldn't be read.
- */
-private fun copyCover(context: Context, uri: android.net.Uri): File? = runCatching {
-    val dir = File(context.cacheDir, COVER_DIR).apply { mkdirs() }
-    val now = System.currentTimeMillis()
-    dir.listFiles()?.filter { now - it.lastModified() > COVER_KEEP_MS }?.forEach { it.delete() }
-    val type = context.contentResolver.getType(uri)
-    val ext = type?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) } ?: "img"
-    val file = File(dir, "cover-$now.$ext")
-    context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use { input.copyTo(it) } } ?: return null
-    file
+/** What became of a picked cover: copied ([Copied]), [TooBig] (refused before copying) or [Unreadable]. */
+private sealed interface CoverCopy {
+    data class Copied(val file: File) : CoverCopy
+    data object TooBig : CoverCopy
+    data object Unreadable : CoverCopy
+}
+
+/** The picked image's size as its provider reports it (OpenableColumns.SIZE); null when it doesn't say. */
+private fun coverSize(context: Context, uri: android.net.Uri): Long? = runCatching {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+        val i = c.getColumnIndex(OpenableColumns.SIZE)
+        if (i >= 0 && c.moveToFirst() && !c.isNull(i)) c.getLong(i) else null
+    }
 }.getOrNull()
 
 /**
+ * Copies the picked image into the cache for the core to read (it takes a path). Older copies go
+ * first. Refuses one over [COVER_MAX_BYTES] (by its reported size, or while copying when it
+ * reports none).
+ */
+private fun copyCover(context: Context, uri: android.net.Uri): CoverCopy {
+    if ((coverSize(context, uri) ?: 0L) > COVER_MAX_BYTES) return CoverCopy.TooBig
+    var file: File? = null
+    return try {
+        val dir = File(context.cacheDir, COVER_DIR).apply { mkdirs() }
+        val now = System.currentTimeMillis()
+        dir.listFiles()?.filter { now - it.lastModified() > COVER_KEEP_MS }?.forEach { it.delete() }
+        val type = context.contentResolver.getType(uri)
+        val ext = type?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) } ?: "img"
+        val out = File(dir, "cover-$now.$ext").also { file = it }
+        val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+            out.outputStream().use { output ->
+                val buf = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > COVER_MAX_BYTES) return@use false
+                    output.write(buf, 0, n)
+                }
+                true
+            }
+        } ?: return CoverCopy.Unreadable.also { out.delete() }
+        if (copied) CoverCopy.Copied(out) else CoverCopy.TooBig.also { out.delete() }
+    } catch (e: Exception) {
+        file?.delete()
+        CoverCopy.Unreadable
+    }
+}
+
+/**
  * Change cover: choose an image (the photo picker) to upload as the playlist's cover, or remove the
- * custom one (back to the server's own). The core checks the image and says when it can't.
+ * custom one (back to the server's own). The copy runs in the app's scope, so closing the sheet
+ * while it copies doesn't drop it; an unreadable or oversized image says so in a snackbar. The core
+ * checks the image and says when it can't.
  */
 @Composable
-private fun PlaylistCoverSheet(id: String, onDismiss: () -> Unit) {
+private fun PlaylistCoverSheet(id: String, onDone: (applied: Boolean) -> Unit) {
     val client = LocalCoreClient.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current.applicationContext
+    val snackbar = LocalAppSnackbar.current
+    val fallbackScope = rememberCoroutineScope()
     var copying by remember { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         copying = true
-        scope.launch {
-            val file = withContext(Dispatchers.IO) { copyCover(context.applicationContext, uri) }
-            if (file != null) client.dispatch(Commands.setPlaylistCover(id, file.absolutePath))
-            onDismiss()
+        fun tell(text: Int) {
+            val message = context.getString(text)
+            if (snackbar != null) snackbar.showOnce(message) else Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
+        // Not the sheet's own scope: swiping it away mustn't cancel the copy and drop the command.
+        val work: suspend kotlinx.coroutines.CoroutineScope.() -> Unit = {
+            when (val result = withContext(Dispatchers.IO) { copyCover(context, uri) }) {
+                is CoverCopy.Copied -> { client.dispatch(Commands.setPlaylistCover(id, result.file.absolutePath)); onDone(true) }
+                CoverCopy.TooBig -> { tell(R.string.playlist_cover_too_big); copying = false }
+                CoverCopy.Unreadable -> { tell(R.string.playlist_cover_unreadable); copying = false }
+            }
+        }
+        if (snackbar != null) snackbar.launch(work) else fallbackScope.launch(block = work)
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("playlistCover")) {
+    // Closed while copying: done with as far as the host goes; the copy still finishes (or says why not).
+    ModalBottomSheet(onDismissRequest = { onDone(copying) }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("playlistCover")) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(stringResource(R.string.playlist_cover_title), style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(start = 8.dp, bottom = 12.dp).semantics { heading() })
@@ -295,7 +358,7 @@ private fun PlaylistCoverSheet(id: String, onDismiss: () -> Unit) {
                 }
                 MenuRow(AnnotatedString(stringResource(R.string.playlist_cover_remove)), HocketIcons.Filled.HideImage, connectedShape(1, 2), tag = "playlistCover.remove") {
                     client.dispatch(Commands.setPlaylistCover(id, null))
-                    onDismiss()
+                    onDone(true)
                 }
             }
         }
@@ -324,19 +387,22 @@ private fun <T> allFolders(tree: app.hocket.core.PlaylistFolder<T>): List<List<S
  * (typed as a path, `Rock/90s`). Starts on the folder the (first) playlist is in.
  */
 @Composable
-private fun MoveToFolderDialog(ids: List<String>, onDismiss: () -> Unit) {
+private fun MoveToFolderDialog(ids: List<String>, onDone: (applied: Boolean) -> Unit) {
     val client = LocalCoreClient.current
     val namer = rememberPlaylistNamer()
     val playlists = rememberPlaylists()
     val folders = remember(playlists) { playlists?.let { allFolders(PlaylistFolders.tree(it) { p -> p.name }) } }
-    val current = remember(playlists) { playlists?.firstOrNull { it.id in ids }?.let { namer.folder(it) } }
+    val moving = remember(playlists, ids) { playlists?.filter { it.id in ids } }
+    val current = remember(moving) { moving?.firstOrNull()?.let { namer.folder(it) } }
+    // The folder every one of them is already in (null when they are spread out): moving there does nothing.
+    val shared = remember(moving) { moving?.map { namer.folder(it) }?.distinct()?.singleOrNull() }
     // The chosen folder; null: a new one, typed in [path].
     var chosen by remember(current) { mutableStateOf<List<String>?>(current ?: emptyList()) }
     var path by remember { mutableStateOf("") }
     val typed = path.takeIf { it.isNotBlank() }?.let { PlaylistFolders.segments(it) }
     val target = chosen ?: typed
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { onDone(false) },
         title = { Text(pluralStringResource(R.plurals.playlist_move_title, ids.size, ids.size)) },
         text = {
             if (folders == null) DialogLoading()
@@ -354,12 +420,12 @@ private fun MoveToFolderDialog(ids: List<String>, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(enabled = folders != null && target != null, modifier = Modifier.testTag("moveToFolder.move"), onClick = {
+            TextButton(enabled = folders != null && target != null && target != shared, modifier = Modifier.testTag("moveToFolder.move"), onClick = {
                 target?.let { client.dispatch(Commands.movePlaylistsToFolder(ids, it)) }
-                onDismiss()
+                onDone(target != null)
             }) { Text(stringResource(R.string.playlist_move)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+        dismissButton = { TextButton(onClick = { onDone(false) }) { Text(stringResource(R.string.action_cancel)) } },
     )
 }
 
@@ -377,12 +443,12 @@ private fun sortLabel(by: PlaylistSort): String = stringResource(when (by) {
 
 /** Sort playlist: puts its songs in an order once (undoable), by a key, ascending or descending (not for Shuffle). */
 @Composable
-private fun SortPlaylistDialog(id: String, onDismiss: () -> Unit) {
+private fun SortPlaylistDialog(id: String, onDone: (applied: Boolean) -> Unit) {
     val client = LocalCoreClient.current
     var by by remember { mutableStateOf(PlaylistSort.Title) }
     var descending by remember { mutableStateOf(false) }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { onDone(false) },
         title = { Text(stringResource(R.string.playlist_sort_dialog_title)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -399,32 +465,32 @@ private fun SortPlaylistDialog(id: String, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(modifier = Modifier.testTag("sortPlaylist.sort"), onClick = { client.dispatch(Commands.sortPlaylist(id, by, descending)); onDismiss() }) {
+            TextButton(modifier = Modifier.testTag("sortPlaylist.sort"), onClick = { client.dispatch(Commands.sortPlaylist(id, by, descending)); onDone(true) }) {
                 Text(stringResource(R.string.playlist_sort_apply))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+        dismissButton = { TextButton(onClick = { onDone(false) }) { Text(stringResource(R.string.action_cancel)) } },
     )
 }
 
 /** Delete playlist: one confirm for all of them (no undo: the server forgets them). */
 @Composable
-private fun DeletePlaylistsDialog(ids: List<String>, onDismiss: () -> Unit) {
+private fun DeletePlaylistsDialog(ids: List<String>, onDone: (applied: Boolean) -> Unit) {
     val client = LocalCoreClient.current
     val namer = rememberPlaylistNamer()
     val one = if (ids.size == 1) rememberPlaylist(ids.single()) else null
     val text = if (ids.size == 1) stringResource(R.string.playlist_delete_confirm, one?.let { namer.name(it) } ?: stringResource(R.string.kind_playlist))
         else pluralStringResource(R.plurals.playlist_delete_many_confirm, ids.size, ids.size)
-    ConfirmDialog(text, stringResource(R.string.action_delete), onConfirm = { ids.forEach { client.dispatch(Commands.deletePlaylist(it)) } }, onDismiss = onDismiss)
+    ConfirmDialog(text, stringResource(R.string.action_delete), onConfirm = { ids.forEach { client.dispatch(Commands.deletePlaylist(it)) }; onDone(true) }, onDismiss = { onDone(false) })
 }
 
 /** Rename folder: every playlist in it (and its subfolders) follows. */
 @Composable
-private fun RenameFolderDialog(path: List<String>, onDismiss: () -> Unit) {
+private fun RenameFolderDialog(path: List<String>, onDone: (applied: Boolean) -> Unit) {
     val client = LocalCoreClient.current
     var name by remember(path) { mutableStateOf(path.lastOrNull().orEmpty()) }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { onDone(false) },
         title = { Text(stringResource(R.string.playlist_folder_rename)) },
         text = {
             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(stringResource(R.string.playlist_folder_name)) }, singleLine = true,
@@ -433,10 +499,10 @@ private fun RenameFolderDialog(path: List<String>, onDismiss: () -> Unit) {
         confirmButton = {
             TextButton(enabled = name.isNotBlank() && name.trim() != path.lastOrNull(), modifier = Modifier.testTag("folderRename.save"), onClick = {
                 client.dispatch(Commands.renamePlaylistFolder(path, name.trim()))
-                onDismiss()
+                onDone(true)
             }) { Text(stringResource(R.string.playlist_rename)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+        dismissButton = { TextButton(onClick = { onDone(false) }) { Text(stringResource(R.string.action_cancel)) } },
     )
 }
 
@@ -476,14 +542,14 @@ fun PlaylistFolderMenu(path: List<String>, count: Int, onDismiss: () -> Unit) {
             }
         }
     }
-    dialog?.let { d -> MenuDialogHost(d, onDismiss = { dialog = null; onDismiss() }) }
+    dialog?.let { d -> MenuDialogHost(d, onDone = { dialog = null; onDismiss() }) }
 }
 
 /** "New playlist" at the head of the Playlists list (inside a folder, it goes in that folder). */
 @Composable
 fun NewPlaylistRow(onClick: () -> Unit, modifier: Modifier = Modifier) {
     Row(
-        modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(onClick = onClick).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+        modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(role = Role.Button, onClick = onClick).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(48.dp).clip(RoundedCornerShape(ListArtCorner)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
