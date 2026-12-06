@@ -2946,36 +2946,6 @@ impl AutoplaySource for DbAutoplaySource {
     }
 }
 
-#[cfg(test)]
-mod path_tests {
-    use super::validate_nsp_export_path;
-
-    #[test]
-    fn nsp_export_paths_are_absolute_dotdot_free_and_nsp() {
-        let dir = tempfile::tempdir().unwrap();
-        let ok = dir.path().join("mine.nsp");
-        assert!(validate_nsp_export_path(ok.to_str().unwrap()).is_ok());
-        let upper = dir.path().join("MINE.NSP");
-        assert!(validate_nsp_export_path(upper.to_str().unwrap()).is_ok());
-        assert!(validate_nsp_export_path("relative.nsp").is_err());
-        let dots = dir.path().join("../escape.nsp");
-        assert!(validate_nsp_export_path(dots.to_str().unwrap()).is_err());
-        let bashrc = dir.path().join(".bashrc");
-        assert!(validate_nsp_export_path(bashrc.to_str().unwrap()).is_err());
-        let noext = dir.path().join("mine");
-        assert!(validate_nsp_export_path(noext.to_str().unwrap()).is_err());
-        // An existing directory or symlink named *.nsp is refused too.
-        std::fs::create_dir(dir.path().join("dir.nsp")).unwrap();
-        assert!(validate_nsp_export_path(dir.path().join("dir.nsp").to_str().unwrap()).is_err());
-        #[cfg(unix)]
-        {
-            let link = dir.path().join("link.nsp");
-            std::os::unix::fs::symlink(&bashrc, &link).unwrap();
-            assert!(validate_nsp_export_path(link.to_str().unwrap()).is_err());
-        }
-    }
-}
-
 /// Navidrome's default upload limit for a playlist cover.
 const MAX_COVER_BYTES: usize = 10 * 1024 * 1024;
 
@@ -3033,4 +3003,34 @@ fn sorted_track_ids(tracks: Vec<Track>, by: PlaylistSort, descending: bool) -> V
         }
     });
     tracks.into_iter().map(|t| t.id).collect()
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::validate_nsp_export_path;
+
+    #[test]
+    fn nsp_export_paths_are_absolute_dotdot_free_and_nsp() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = dir.path().join("mine.nsp");
+        assert!(validate_nsp_export_path(ok.to_str().unwrap()).is_ok());
+        let upper = dir.path().join("MINE.NSP");
+        assert!(validate_nsp_export_path(upper.to_str().unwrap()).is_ok());
+        assert!(validate_nsp_export_path("relative.nsp").is_err());
+        let dots = dir.path().join("../escape.nsp");
+        assert!(validate_nsp_export_path(dots.to_str().unwrap()).is_err());
+        let bashrc = dir.path().join(".bashrc");
+        assert!(validate_nsp_export_path(bashrc.to_str().unwrap()).is_err());
+        let noext = dir.path().join("mine");
+        assert!(validate_nsp_export_path(noext.to_str().unwrap()).is_err());
+        // An existing directory or symlink named *.nsp is refused too.
+        std::fs::create_dir(dir.path().join("dir.nsp")).unwrap();
+        assert!(validate_nsp_export_path(dir.path().join("dir.nsp").to_str().unwrap()).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.nsp");
+            std::os::unix::fs::symlink(&bashrc, &link).unwrap();
+            assert!(validate_nsp_export_path(link.to_str().unwrap()).is_err());
+        }
+    }
 }

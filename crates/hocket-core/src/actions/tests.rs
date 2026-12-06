@@ -860,7 +860,10 @@ fn handlers_map_to_commands() {
             &ActionTarget::Playlists {
                 ids: vec!["p".into()]
             },
-            &s,
+            &StateView {
+                playlists_mine: true,
+                ..s.clone()
+            },
             &res
         )
         .unwrap(),
