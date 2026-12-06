@@ -1706,6 +1706,28 @@ impl Actor {
         self.emit(Event::DevicesChanged { devices });
     }
 
+    /// [`Self::state_view`] with what an action on `target` needs to know.
+    pub(crate) fn state_view_for(&self, target: &ActionTarget) -> StateView {
+        let mut s = self.state_view();
+        if let ActionTarget::Playlists { ids } = target {
+            let rows: Vec<_> = ids
+                .iter()
+                .filter_map(|id| self.db.playlist(id).ok().flatten())
+                .collect();
+            s.playlists_mine =
+                !rows.is_empty() && rows.len() == ids.len() && rows.iter().all(|p| p.is_mine);
+            s.playlists_smart = rows.iter().any(|p| p.is_smart);
+            s.playlist_covers = rows
+                .iter()
+                .all(|p| self.subsonic_for(&p.server_id).is_some())
+                && self.server_caps().native_api;
+        }
+        s.playlist_folders = self
+            .settings
+            .get_bool(crate::settings::registry::keys::LIBRARY_PLAYLIST_FOLDERS);
+        s
+    }
+
     pub(crate) fn state_view(&self) -> StateView {
         let doc = self.doc();
         let current = doc.and_then(|d| d.current.as_ref());
@@ -1780,6 +1802,7 @@ impl Actor {
                 .filter(|d| d.current.is_some())
                 .map(|d| d.upcoming.iter().take_while(|i| i.queued).count() as u32)
                 .unwrap_or(0),
+            ..Default::default()
         }
     }
 

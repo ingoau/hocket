@@ -197,6 +197,69 @@ pub(super) async fn update_playlist(
     parse_native(resp, "playlist update")
 }
 
+/// The image types Navidrome takes for a playlist cover, by their magic bytes.
+pub fn sniff_image(data: &[u8]) -> Option<(&'static str, &'static str)> {
+    if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(("image/jpeg", "jpg"))
+    } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(("image/png", "png"))
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some(("image/gif", "gif"))
+    } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        Some(("image/webp", "webp"))
+    } else {
+        None
+    }
+}
+
+/// `POST /api/playlist/:id/image` (multipart field `image`), or `DELETE` to
+/// go back to the generated cover. Navidrome 0.61+.
+pub(super) async fn set_playlist_image(
+    client: &Client,
+    id: &str,
+    image: Option<&[u8]>,
+) -> SubsonicResult<()> {
+    let url = native_url(client, &format!("api/playlist/{id}/image"))?;
+    let req = match image {
+        Some(data) => {
+            let (mime, ext) = sniff_image(data).ok_or_else(|| {
+                SubsonicError::Protocol("not a JPEG, PNG, GIF or WebP image".into())
+            })?;
+            HttpRequest::get(url).with_file_part(
+                Method::Post,
+                "image",
+                &format!("cover.{ext}"),
+                mime,
+                data,
+            )
+        }
+        None => {
+            let mut r = HttpRequest::get(url);
+            r.method = Method::Delete;
+            r
+        }
+    };
+    let resp = authed(client, req).await?;
+    match resp.status {
+        200..=299 => Ok(()),
+        // An older Navidrome has no such route (its SPA answers 404/405).
+        404 | 405 => Err(SubsonicError::Unsupported(
+            "this server can't take playlist covers (Navidrome 0.61 or later can)".into(),
+        )),
+        400 => Err(SubsonicError::Server {
+            code: 400,
+            message: String::from_utf8_lossy(&resp.body).trim().to_string(),
+        }),
+        401 | 403 => Err(SubsonicError::Auth(
+            "the server doesn't allow changing this playlist's cover".into(),
+        )),
+        s => Err(SubsonicError::Server {
+            code: s as u32,
+            message: format!("playlist image http {s}"),
+        }),
+    }
+}
+
 #[derive(Deserialize)]
 struct Created {
     id: String,

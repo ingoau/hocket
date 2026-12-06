@@ -881,6 +881,18 @@ impl Actor {
                     ids: vec![],
                 });
             }
+            Internal::PlaylistRefreshed { playlist } => {
+                let id = playlist.id.clone();
+                if let Err(e) = self.db.upsert_playlists(std::slice::from_ref(&playlist), 0) {
+                    tracing::warn!(error = %e, "playlist refresh");
+                    return;
+                }
+                self.emit(Event::LibraryChanged {
+                    server_id: playlist.server_id,
+                    tables: vec!["playlists".into()],
+                    ids: vec![id],
+                });
+            }
             Internal::Toast { message } => self.toast(message, None),
             Internal::StreamCacheChanged { tracks } => self.on_stream_cache_changed(tracks),
             Internal::PrefetchDone {

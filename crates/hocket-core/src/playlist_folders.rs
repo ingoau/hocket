@@ -37,6 +37,30 @@ pub fn segments(name: &str) -> Vec<String> {
     }
 }
 
+/// The name for a path ([`segments`]' inverse): segments joined by `/`, a slash within one
+/// escaped as `\/`. Segments are trimmed and empty ones dropped, as [`segments`] would.
+pub fn join(path: &[String]) -> String {
+    path.iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.replace('/', "\\/"))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// `name` with its folders swapped by `edit` (given the folder path, it returns the new one),
+/// keeping the playlist's own name. `None` when the name has no folders `edit` touches.
+pub fn with_folders(
+    name: &str,
+    edit: impl FnOnce(&[String]) -> Option<Vec<String>>,
+) -> Option<String> {
+    let mut path = segments(name);
+    let leaf = path.pop()?;
+    let mut folders = edit(&path)?;
+    folders.push(leaf);
+    Some(join(&folders))
+}
+
 /// What to call the playlist `name`: its last segment with folders on, the whole name off.
 pub fn display_name(name: &str, folders: bool) -> String {
     if folders {
@@ -74,6 +98,35 @@ mod tests {
         assert_eq!(segments("  "), ["  "]);
         assert_eq!(segments("Rock\u{85}/\u{3000}x"), ["Rock", "x"]);
         assert_eq!(segments("\u{1c}x\u{feff}"), ["\u{1c}x\u{feff}"]);
+    }
+
+    #[test]
+    fn join_is_the_inverse_of_segments() {
+        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(join(&p(&["Rock", "90s", "Grunge"])), "Rock/90s/Grunge");
+        assert_eq!(join(&p(&["AC/DC", "Best of"])), r"AC\/DC/Best of");
+        assert_eq!(join(&p(&[" Rock ", "", "x"])), "Rock/x");
+        for name in ["Rock/90s/Grunge", r"AC\/DC/Best of", "Plain"] {
+            assert_eq!(segments(&join(&segments(name))), segments(name));
+        }
+    }
+
+    #[test]
+    fn with_folders_keeps_the_playlist_name() {
+        let to = |f: &[&str]| Some(f.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            with_folders("Rock/Grunge", |_| to(&["Jazz"])).unwrap(),
+            "Jazz/Grunge"
+        );
+        assert_eq!(
+            with_folders("Grunge", |_| to(&["A", "B"])).unwrap(),
+            "A/B/Grunge"
+        );
+        assert_eq!(
+            with_folders(r"Rock/AC\/DC", |_| to(&[])).unwrap(),
+            r"AC\/DC"
+        );
+        assert_eq!(with_folders("Rock/x", |_| None), None);
     }
 
     #[test]

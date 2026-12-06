@@ -77,9 +77,13 @@ pub enum Mutation {
         target: LoveTarget,
         loved: bool,
     },
+    /// With `copy_of`, the songs are that playlist's as the server has them
+    /// when sent (a duplicate); `track_ids` is only the local guess.
     PlaylistCreate {
         name: String,
         track_ids: Vec<String>,
+        #[serde(default)]
+        copy_of: Option<String>,
     },
     PlaylistDelete {
         playlist_id: String,
@@ -108,6 +112,12 @@ pub enum Mutation {
         track_id: String,
         from_index: u32,
         to_index: u32,
+    },
+    /// The whole order (a sort). Rebased on the server's order with
+    /// [`rebase_order`].
+    PlaylistReorder {
+        playlist_id: String,
+        track_ids: Vec<String>,
     },
     /// `submission=false` is "now playing"; `history_id` links to `play_history`.
     Scrobble {
@@ -152,7 +162,8 @@ impl Mutation {
             | Mutation::PlaylistRename { playlist_id, .. }
             | Mutation::PlaylistAdd { playlist_id, .. }
             | Mutation::PlaylistRemove { playlist_id, .. }
-            | Mutation::PlaylistMove { playlist_id, .. } => format!("playlist:{playlist_id}"),
+            | Mutation::PlaylistMove { playlist_id, .. }
+            | Mutation::PlaylistReorder { playlist_id, .. } => format!("playlist:{playlist_id}"),
             Mutation::Scrobble {
                 track_id,
                 played_at,
@@ -769,7 +780,11 @@ impl Outbox {
                 }
                 Ok(PostCall::None)
             }
-            Mutation::PlaylistCreate { name, track_ids } => {
+            Mutation::PlaylistCreate {
+                name,
+                track_ids,
+                copy_of,
+            } => {
                 // Replay-safe: reuse the id recorded on a previous attempt,
                 // else (if this is a retry) a playlist of ours with this name
                 // created after the entry, else create.
@@ -808,7 +823,19 @@ impl Outbox {
                 }
                 let created = match existing {
                     Some(p) => p,
-                    None => api.create_playlist(name, track_ids).await?,
+                    None => {
+                        let songs = match copy_of {
+                            Some(src) => api
+                                .playlist(src)
+                                .await?
+                                .entry
+                                .iter()
+                                .map(|c| c.id.clone())
+                                .collect(),
+                            None => track_ids.clone(),
+                        };
+                        api.create_playlist(name, &songs).await?
+                    }
                 };
                 // Record the server id before any mirror work.
                 self.db
@@ -832,7 +859,7 @@ impl Outbox {
                 let ids: Vec<String> = created.entry.iter().map(|c| c.id.clone()).collect();
                 Ok(PostCall::Playlist {
                     playlist: p,
-                    track_ids: if ids.is_empty() {
+                    track_ids: if ids.is_empty() && copy_of.is_none() {
                         track_ids.clone()
                     } else {
                         ids
@@ -967,6 +994,18 @@ impl Outbox {
                 }
                 self.refresh_playlist(api, playlist_id).await
             }
+            Mutation::PlaylistReorder {
+                playlist_id,
+                track_ids,
+            } => {
+                let current = api.playlist(playlist_id).await?;
+                let order: Vec<String> = current.entry.iter().map(|c| c.id.clone()).collect();
+                let wanted = rebase_order(track_ids, &order);
+                if wanted != order {
+                    api.replace_playlist(playlist_id, &wanted).await?;
+                }
+                self.refresh_playlist(api, playlist_id).await
+            }
             Mutation::Scrobble { .. } => self.execute_scrobble(provider, entry).await,
             Mutation::SavePlayQueue {
                 track_ids,
@@ -1033,13 +1072,21 @@ impl Outbox {
                 provider.write(w).await?;
                 return Ok(PostCall::None);
             }
-            Mutation::PlaylistCreate { name, track_ids } => {
+            Mutation::PlaylistCreate {
+                name,
+                track_ids,
+                copy_of,
+            } => {
+                let songs = match (&entry.server_ref, copy_of) {
+                    (None, Some(src)) => provider.playlist(src).await?.visible_ids(),
+                    _ => track_ids.clone(),
+                };
                 let id = match &entry.server_ref {
                     Some(r) => r.clone(),
                     None => match provider
                         .write(ProviderWrite::CreatePlaylist {
                             name: name.clone(),
-                            track_ids: track_ids.clone(),
+                            track_ids: songs,
                         })
                         .await?
                     {
@@ -1134,6 +1181,34 @@ impl Outbox {
                         to_index: *to_index,
                     })
                     .await?;
+                refresh(playlist_id)
+            }
+            Mutation::PlaylistReorder {
+                playlist_id,
+                track_ids,
+            } => {
+                // No replace call: walk the order into place one move at a time.
+                let mut order = provider.playlist(playlist_id).await?.visible_ids();
+                let wanted = rebase_order(track_ids, &order);
+                for (to, id) in wanted.iter().enumerate() {
+                    if order.get(to) == Some(id) {
+                        continue;
+                    }
+                    let Some(from) = order.iter().skip(to).position(|t| t == id).map(|p| p + to)
+                    else {
+                        continue;
+                    };
+                    provider
+                        .write(ProviderWrite::PlaylistMove {
+                            id: playlist_id.clone(),
+                            track_id: id.clone(),
+                            from_index: from as u32,
+                            to_index: to as u32,
+                        })
+                        .await?;
+                    let item = order.remove(from);
+                    order.insert(to, item);
+                }
                 refresh(playlist_id)
             }
             Mutation::Scrobble { .. } => return self.execute_scrobble(provider, entry).await,
@@ -1460,11 +1535,53 @@ fn apply_local(tx: &rusqlite::Connection, server_id: &str, m: &Mutation) -> DbRe
                 crate::db::queries::set_playlist_tracks_in(tx, &sid, playlist_id, &order)?;
             }
         }
+        Mutation::PlaylistReorder {
+            playlist_id,
+            track_ids,
+        } => {
+            let Some((sid, order)) = local_order(tx, playlist_id)? else {
+                return Ok(());
+            };
+            let order = rebase_order(track_ids, &order);
+            crate::db::queries::set_playlist_tracks_in(tx, &sid, playlist_id, &order)?;
+        }
         Mutation::PlaylistCreate { .. }
         | Mutation::Scrobble { .. }
         | Mutation::SavePlayQueue { .. } => {}
     }
     Ok(())
+}
+
+/// `wanted` applied to the playlist as it is now (`current`): the songs both
+/// name, in `wanted`'s order, then any `current` has that `wanted` doesn't
+/// (added elsewhere meanwhile) in their own order. Songs `wanted` names that
+/// are gone are dropped. Duplicates are matched copy for copy.
+pub(crate) fn rebase_order(wanted: &[String], current: &[String]) -> Vec<String> {
+    let mut left: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for id in current {
+        *left.entry(id.as_str()).or_default() += 1;
+    }
+    let mut out = Vec::with_capacity(current.len());
+    for id in wanted {
+        if let Some(n) = left.get_mut(id.as_str()).filter(|n| **n > 0) {
+            *n -= 1;
+            out.push(id.clone());
+        }
+    }
+    // The rest: for each id, its last `left` copies in current order.
+    let mut skip: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for id in wanted {
+        if current.contains(id) {
+            *skip.entry(id.as_str()).or_default() += 1;
+        }
+    }
+    for id in current {
+        match skip.get_mut(id.as_str()).filter(|n| **n > 0) {
+            Some(n) => *n -= 1,
+            None => out.push(id.clone()),
+        }
+    }
+    out
 }
 
 /// The mirror's `(server_id, order)` for a playlist; `None` when the mirror
@@ -1561,7 +1678,8 @@ fn revert_local(
         (
             Mutation::PlaylistAdd { playlist_id, .. }
             | Mutation::PlaylistRemove { playlist_id, .. }
-            | Mutation::PlaylistMove { playlist_id, .. },
+            | Mutation::PlaylistMove { playlist_id, .. }
+            | Mutation::PlaylistReorder { playlist_id, .. },
             Prior::PlaylistOrder(order),
         ) => {
             if let Some((sid, _)) = local_order(tx, playlist_id)? {
@@ -2136,6 +2254,7 @@ mod tests {
                 Mutation::PlaylistCreate {
                     name: "New".into(),
                     track_ids: vec!["t0".into(), "t1".into()],
+                    copy_of: None,
                 },
                 None,
             )
@@ -2290,6 +2409,7 @@ mod tests {
                 Mutation::PlaylistCreate {
                     name: "New".into(),
                     track_ids: vec!["t0".into(), "t1".into()],
+                    copy_of: None,
                 },
                 None,
             )
@@ -2346,6 +2466,7 @@ mod tests {
                 Mutation::PlaylistCreate {
                     name: "New".into(),
                     track_ids: vec!["t2".into()],
+                    copy_of: None,
                 },
                 None,
             )

@@ -290,4 +290,7 @@ pub trait SubsonicApi: Send + Sync + 'static {
     ) -> ApiFuture<'_, NativePlaylist>;
     /// Create a (smart) playlist through the native API; returns its id.
     fn native_create_playlist(&self, update: NativePlaylistUpdate) -> ApiFuture<'_, String>;
+    /// Upload (`Some`) or remove (`None`) a playlist's custom cover
+    /// (Navidrome 0.61+).
+    fn native_set_playlist_image(&self, id: &str, image: Option<Vec<u8>>) -> ApiFuture<'_, ()>;
 }

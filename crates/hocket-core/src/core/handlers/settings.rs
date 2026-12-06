@@ -541,7 +541,7 @@ impl Actor {
 
     pub(crate) fn run_action(&mut self, action_id: &str, target: ActionTarget) {
         let id = canonical_id(action_id).to_string();
-        let state = self.state_view();
+        let state = self.state_view_for(&target);
         let commands = {
             let resolver = DbResolver { actor: self };
             self.registry.commands(&id, &target, &state, &resolver)

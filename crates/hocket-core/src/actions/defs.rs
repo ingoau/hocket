@@ -165,6 +165,32 @@ fn in_editable_playlist(t: &ActionTarget, s: &StateView) -> bool {
         && !s.viewing_playlist_is_smart
 }
 
+/// Playlists that are all the user's own.
+fn playlists_mine(t: &ActionTarget, s: &StateView) -> bool {
+    matches!(t, ActionTarget::Playlists { .. }) && has_selection(t, s) && s.playlists_mine
+}
+
+/// One playlist of the user's whose songs can change (not smart).
+fn playlist_songs_editable(t: &ActionTarget, s: &StateView) -> bool {
+    playlists_mine(t, s) && single_id(t).is_some() && !s.playlists_smart
+}
+
+fn edit_playlist_enabled(t: &ActionTarget, s: &StateView) -> bool {
+    playlists_mine(t, s) && single_id(t).is_some()
+}
+
+fn move_to_folder_enabled(t: &ActionTarget, s: &StateView) -> bool {
+    playlists_mine(t, s) && s.playlist_folders
+}
+
+fn playlist_cover_enabled(t: &ActionTarget, s: &StateView) -> bool {
+    edit_playlist_enabled(t, s) && s.playlist_covers
+}
+
+fn one_playlist(t: &ActionTarget, _: &StateView) -> bool {
+    matches!(t, ActionTarget::Playlists { .. }) && single_id(t).is_some()
+}
+
 fn remove_enabled(t: &ActionTarget, s: &StateView) -> bool {
     match t {
         ActionTarget::QueueItems { .. } => has_selection(t, s),
@@ -544,6 +570,24 @@ fn delete_playlist(t: &ActionTarget, _: &StateView, _: &dyn Resolver) -> Vec<Com
             .collect(),
         _ => vec![],
     }
+}
+
+fn remove_playlist_duplicates(t: &ActionTarget, _: &StateView, _: &dyn Resolver) -> Vec<Command> {
+    single_id(t)
+        .map(|id| Command::RemovePlaylistDuplicates {
+            playlist_id: id.to_string(),
+        })
+        .into_iter()
+        .collect()
+}
+
+fn duplicate_playlist(t: &ActionTarget, _: &StateView, _: &dyn Resolver) -> Vec<Command> {
+    single_id(t)
+        .map(|id| Command::DuplicatePlaylist {
+            playlist_id: id.to_string(),
+        })
+        .into_iter()
+        .collect()
 }
 
 macro_rules! cmd_fn {
@@ -1260,12 +1304,81 @@ static ALL: &[ActionDef] = &[
         ui_handled = true
     ),
     action!(
+        "newPlaylist",
+        "New playlist",
+        "playlist_add",
+        Library,
+        GLOBAL,
+        always,
+        none,
+        ui_handled = true
+    ),
+    action!(
+        "editPlaylist",
+        "Edit details",
+        "edit",
+        Library,
+        &[TargetKind::Playlists],
+        edit_playlist_enabled,
+        none,
+        ui_handled = true
+    ),
+    action!(
+        "changePlaylistCover",
+        "Change cover",
+        "image",
+        Library,
+        &[TargetKind::Playlists],
+        playlist_cover_enabled,
+        none,
+        ui_handled = true
+    ),
+    action!(
+        "moveToFolder",
+        "Move to folder",
+        "drive_file_move",
+        Library,
+        &[TargetKind::Playlists],
+        move_to_folder_enabled,
+        none,
+        ui_handled = true
+    ),
+    action!(
+        "sortPlaylist",
+        "Sort playlist",
+        "sort",
+        Library,
+        &[TargetKind::Playlists],
+        playlist_songs_editable,
+        none,
+        ui_handled = true
+    ),
+    action!(
+        "removePlaylistDuplicates",
+        "Remove duplicates",
+        "filter_none",
+        Library,
+        &[TargetKind::Playlists],
+        playlist_songs_editable,
+        remove_playlist_duplicates,
+        undoable = true
+    ),
+    action!(
+        "duplicatePlaylist",
+        "Duplicate playlist",
+        "content_copy",
+        Library,
+        &[TargetKind::Playlists],
+        one_playlist,
+        duplicate_playlist
+    ),
+    action!(
         "deletePlaylist",
         "Delete playlist",
         "delete_forever",
         Library,
         &[TargetKind::Playlists],
-        has_selection,
+        playlists_mine,
         delete_playlist,
         destructive = true
     ),

@@ -243,6 +243,10 @@ pub enum Internal {
     PlaylistCreated {
         server_id: ServerId,
     },
+    /// A playlist row read back from the server (a new cover).
+    PlaylistRefreshed {
+        playlist: crate::api::Playlist,
+    },
     /// A user action failed asynchronously right after it was issued.
     Toast {
         message: String,

@@ -155,6 +155,30 @@ impl Actor {
                 from_index,
                 to_index,
             } => self.playlist_move(playlist_id, from_index, to_index),
+            Command::ReorderPlaylist {
+                playlist_id,
+                track_ids,
+            } => self.reorder_playlist(playlist_id, track_ids),
+            Command::SortPlaylist {
+                playlist_id,
+                by,
+                descending,
+            } => self.sort_playlist(playlist_id, by, descending),
+            Command::RemovePlaylistDuplicates { playlist_id } => {
+                self.remove_playlist_duplicates(playlist_id)
+            }
+            Command::DuplicatePlaylist { playlist_id } => self.duplicate_playlist(playlist_id),
+            Command::MovePlaylistsToFolder {
+                playlist_ids,
+                folder,
+            } => self.move_playlists_to_folder(playlist_ids, folder),
+            Command::RenamePlaylistFolder { folder, name } => {
+                self.rename_playlist_folder(folder, name)
+            }
+            Command::UngroupPlaylistFolder { folder } => self.ungroup_playlist_folder(folder),
+            Command::SetPlaylistCover { playlist_id, path } => {
+                self.set_playlist_cover(playlist_id, path)
+            }
             // Only the core's own scrobbler decides what is submitted: an
             // arbitrary caller must not bypass the threshold, dedupe and the
             // scrobble setting. The variant is honoured under `sim` for tests.
