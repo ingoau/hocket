@@ -51,13 +51,21 @@ class LyricsCursorTest {
 
     @Test
     fun gapsAtOrUnderThresholdDoNotOpenInterlude() {
-        val mediumGap = lyrics(LyricsTier.Syllable, listOf(
+        val atThreshold = lyrics(LyricsTier.Syllable, listOf(
             line(1000, 3000, "First", listOf(syl("First", 1000, 3000))),
-            line(10_500, 12_000, "Second", listOf(syl("Second", 10_500, 12_000))),
+            line(3000 + LyricsCursor.GAP_MS, 13_000, "Second", listOf(syl("Second", 3000 + LyricsCursor.GAP_MS, 13_000))),
         ))
-        // 7.5 s gap is below the 8 s threshold: stays on the previous line without dots.
-        assertFalse(LyricsCursor.at(mediumGap, 6000).inGap)
-        assertFalse(LyricsCursor.at(mediumGap, 9500).inGap)
+        // Exactly GAP_MS (8 000 ms) is not strictly greater than the threshold: no interlude.
+        assertFalse(LyricsCursor.at(atThreshold, 6000).inGap)
+        assertFalse(LyricsCursor.at(atThreshold, 3000 + LyricsCursor.GAP_MS - 100).inGap)
+
+        val justOverThreshold = lyrics(LyricsTier.Syllable, listOf(
+            line(1000, 3000, "First", listOf(syl("First", 1000, 3000))),
+            line(3000 + LyricsCursor.GAP_MS + 1, 13_000, "Second", listOf(syl("Second", 3000 + LyricsCursor.GAP_MS + 1, 13_000))),
+        ))
+        // GAP_MS + 1 ms (8 001 ms) opens the interlude once past GAP_GRACE_MS.
+        assertFalse(LyricsCursor.at(justOverThreshold, 3000 + LyricsCursor.GAP_GRACE_MS - 1).inGap)
+        assertTrue(LyricsCursor.at(justOverThreshold, 3000 + LyricsCursor.GAP_GRACE_MS).inGap)
     }
 
     @Test

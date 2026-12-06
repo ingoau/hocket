@@ -17,8 +17,10 @@ import app.hocket.core.lyrics.LyricsCursor
 import app.hocket.ui.lyrics.LyricsPage
 import app.hocket.ui.lyrics.LyricsSemantics
 import app.hocket.ui.lyrics.MAX_SHARED_LINES
+import app.hocket.ui.lyrics.interlude
 import app.hocket.ui.lyrics.interludeSlots
 import app.hocket.ui.lyrics.isLineVisibleInViewport
+import app.hocket.ui.lyrics.shouldReturnToLine
 import app.hocket.ui.lyrics.toggleSharedLine
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -341,6 +343,22 @@ class LyricsPageTest {
     }
 
     @Test
+    fun shareDrawerCanBeSwipedAwayFromOptionsListAllTheWayPastBottom() {
+        val doc = play()
+        val first = doc.lines.indexOfFirst { !it.background && it.text.isNotBlank() }
+        compose.onNodeWithTag("lyrics.line.$first").performSemanticsAction(SemanticsActions.OnLongClick)
+        advanceUntil("the share drawer") { exists("lyrics.share.options") }
+        repeat(40) { compose.mainClock.advanceTimeByFrame() }
+        compose.waitForIdle()
+        // Dragging inside the scrollable options past the full drawer height clamps offset at dist
+        // via nestedScroll.onPostScroll; release must still dismiss the dialog cleanly.
+        compose.onNodeWithTag("lyrics.share.options").performTouchInput {
+            swipeDown(startY = top + 20f, endY = bottom + 1200f, durationMillis = 300)
+        }
+        advanceUntil("the share drawer to dismiss after full options drag") { !exists("lyrics.share") }
+    }
+
+    @Test
     fun closingShareDrawerAfterHeldLineScrollsOffScreenDismissesCleanly() {
         val doc = play()
         val first = doc.lines.indexOfFirst { !it.background && it.text.isNotBlank() }
@@ -358,12 +376,31 @@ class LyricsPageTest {
     }
 
     @Test
-    fun interludeSlotsAndViewportVisibilityChecks() {
+    fun returnToLineDecisionRespectsVisibilitySelectionSwipeAndOpenState() {
+        assertTrue("on-screen selected line returns to place", shouldReturnToLine(hasSource = true, lineSelected = true, reducedMotion = false, opening = false, sheetOffset = 0f))
+        assertFalse("scrolled-off line does not return to place", shouldReturnToLine(hasSource = false, lineSelected = true, reducedMotion = false, opening = false, sheetOffset = 0f))
+        assertFalse("deselected line does not return to place", shouldReturnToLine(hasSource = true, lineSelected = false, reducedMotion = false, opening = false, sheetOffset = 0f))
+        assertFalse("already-dragged drawer finishes as drawer", shouldReturnToLine(hasSource = true, lineSelected = true, reducedMotion = false, opening = false, sheetOffset = 40f))
+        assertTrue("closing mid-open reverses smoothly to line", shouldReturnToLine(hasSource = true, lineSelected = true, reducedMotion = false, opening = true, sheetOffset = 180f))
+        assertFalse("reduced motion skips return motion", shouldReturnToLine(hasSource = true, lineSelected = true, reducedMotion = true, opening = false, sheetOffset = 0f))
+    }
+
+    @Test
+    fun interludeSlotsMatchInterludeAcrossTheEntireSong() {
         val doc = play()
         val slots = interludeSlots(doc)
-        // Intro is 8 s (>= 5 s) and gap before line 9 (after line 8) is > 8 s.
-        assertTrue("intro slot present: $slots", 0 in slots)
-        assertTrue("mid-song long gap slot present: $slots", slots.size >= 2)
+        // Intro is 8 s (>= 5 s) before line 0, and the 10 s instrumental gap sits before line 9
+        // (line 8 is the eighth verse after one inserted background vocal).
+        assertEquals(listOf(0, 9), slots)
+        val endMs = doc.lines.mapNotNull { it.endMs?.toLong() ?: it.startMs?.toLong() }.maxOrNull() ?: 0L
+        var t = 0L
+        while (t <= endMs + 2_000L) {
+            val activeGap = interlude(doc, LyricsCursor.at(doc, t))
+            if (activeGap != null) {
+                assertTrue("interlude before ${activeGap.before} at ${t}ms missing from slots $slots", activeGap.before in slots)
+            }
+            t += 250L
+        }
         val viewport = Rect(0f, 100f, 400f, 700f)
         assertTrue(isLineVisibleInViewport(Rect(20f, 200f, 380f, 280f), viewport))
         assertFalse("scrolled off top", isLineVisibleInViewport(Rect(20f, -20f, 380f, 60f), viewport))

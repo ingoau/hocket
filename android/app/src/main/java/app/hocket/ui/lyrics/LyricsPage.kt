@@ -211,7 +211,7 @@ internal fun rememberLyricsPlayhead(visible: Boolean, reducedMotion: Boolean, ba
             reducedMotion -> 250_000_000L
             simple -> 80_000_000L
             batterySaver -> 33_000_000L
-            else -> 12_000_000L
+            else -> 15_000_000L
         }
         var last = 0L
         val smoother = PlayheadSmoother()
@@ -595,6 +595,7 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
                             reducedMotion = still,
                             label = instrumental,
                             lag = { scroller.lag(lazy) },
+                            isVisible = { listState.layoutInfo.visibleItemsInfo.any { it.index == lazy } },
                             onShift = { scroller.shift(lazy, it) },
                             shifts = remember(scroller, lazy) { LineShifts(scroller, lazy) },
                         )
@@ -620,6 +621,7 @@ private fun InterludeSlot(
     reducedMotion: Boolean,
     label: String,
     lag: () -> Float,
+    isVisible: () -> Boolean,
     onShift: (Float) -> Unit,
     shifts: LineShifts,
 ) {
@@ -635,7 +637,7 @@ private fun InterludeSlot(
             active && !ending -> {
                 closing[0]?.let { shifts.cancel(it); closing[0] = null }
                 if (!open.value) {
-                    if (reducedMotion) open.value = true
+                    if (reducedMotion || !isVisible()) open.value = true
                     else withFrameNanos { onShift(heightPx.toFloat()); open.value = true }
                 }
             }
@@ -649,7 +651,7 @@ private fun InterludeSlot(
                 if (open.value) {
                     when {
                         pending != null -> withFrameNanos { shifts.apply(pending); closing[0] = null; open.value = false }
-                        reducedMotion -> open.value = false
+                        reducedMotion || !isVisible() -> open.value = false
                         else -> withFrameNanos { onShift(-heightPx.toFloat()); open.value = false }
                     }
                 } else if (pending != null) {
@@ -693,7 +695,7 @@ private val dotLight = androidx.compose.animation.core.CubicBezierEasing(0.56f, 
 @Composable
 private fun InterludeDots(gap: Interlude, timeMs: Long, side: Int, reducedMotion: Boolean, label: String, lag: () -> Float, modifier: Modifier = Modifier) {
     Box(
-        modifier.fillMaxWidth().height(44.dp)
+        modifier.fillMaxWidth().height(INTERLUDE_HEIGHT)
             .graphicsLayer { translationY = lag() }
             .semantics { contentDescription = label }
             .testTag("lyrics.interlude")
@@ -763,16 +765,13 @@ private fun LyricLineView(index: Int, line: LyricLine, tier: LyricsTier, lit: Bo
     val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     // Balanced rows (no lone word on the last one), as Apple Music wraps.
     val lineStyle = TextStyle(fontSize = baseSize, fontWeight = weight, lineHeight = baseSize * 1.2, textAlign = if (side == 1) TextAlign.End else TextAlign.Start, lineBreak = LineBreak.Heading)
-    val lineColor = if (lit) LyricsContrast.active else tone.idle
-    val currentLineStyle by rememberUpdatedState(lineStyle)
-    val currentLineColor by rememberUpdatedState(lineColor)
     val share: (() -> Unit)? = if (line.text.isBlank()) null else ({
         onShare {
             val c = coords[0] ?: return@onShare null
             val bounds = screenBounds(view, c) ?: return@onShare null
             val visible = viewport(view)
             if (visible != null && !isLineVisibleInViewport(bounds, visible)) return@onShare null
-            SourceLine(bounds, c.size.width, currentLineStyle, currentLineColor)
+            SourceLine(bounds)
         }
     })
     val currentShare by rememberUpdatedState(share)

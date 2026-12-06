@@ -126,12 +126,9 @@ import kotlinx.coroutines.launch
 /** Lines a card can hold: past this it stops reading as a quote. */
 internal const val MAX_SHARED_LINES = 6
 
-/**
- * A held lyric line as the list draws it: its [bounds] on screen (with the list's scaling of the
- * line), the width its text is laid out in, and its text style and colour.
- */
+/** A held lyric line's drawn screen bounds, for the share card to emerge from and return to. */
 @Immutable
-internal class SourceLine(val bounds: Rect, val layoutWidth: Int, val style: TextStyle, val color: Color)
+internal class SourceLine(val bounds: Rect)
 
 /**
  * A long-press on lyric [line]. [source] says where that line sits on screen now (null once it has
@@ -177,16 +174,30 @@ private enum class ShareSheetAt { Hidden, Open }
 private enum class ShareTransition { Opening, Settled, DismissingDrawer, DismissingToLine }
 
 /**
+ * Whether closing via Close, back, or the scrim should animate the card back toward the held line
+ * (rather than sliding and fading away like a plain drawer): only when motion is enabled, the held
+ * line is still visibly on screen and selected, and the user has not already dragged the drawer
+ * down (closing mid-open still reverses smoothly back to the line).
+ */
+internal fun shouldReturnToLine(
+    hasSource: Boolean,
+    lineSelected: Boolean,
+    reducedMotion: Boolean,
+    opening: Boolean,
+    sheetOffset: Float,
+): Boolean = !reducedMotion && hasSource && lineSelected && (opening || sheetOffset < 1f)
+
+/**
  * The lyrics share drawer, from a long-press on a lyric line: a card (album art, title and artist
  * at the top, the chosen lines, the app's icon and name at the bottom, over the player's blurred
  * artwork) with a swipeable bottom drawer of options (which lines, background, alignment, shape)
  * and Save / Share below it.
  *
- * On open, the held line's text flies smoothly out of the lyrics into its place on the card while
- * the drawer glides up from the bottom. Dragging down anywhere on the drawer or card swipes the
- * drawer away smoothly. Closing via Close, back or the scrim returns the lyric to its place only
- * if that line is still visibly on screen and selected; if it has scrolled away, the drawer simply
- * slides and fades out instead of flying back to an old spot.
+ * On open, the card emerges smoothly from the held line's position while the drawer glides up from
+ * the bottom. Dragging down anywhere on the drawer, handle, or card swipes the drawer away
+ * smoothly. Closing via Close, back, or the scrim returns the card toward the held line only if
+ * that line is still visibly on screen and selected; if it has scrolled away, the drawer simply
+ * slides and fades out instead of animating back to an old spot.
  */
 @Composable
 internal fun LyricsShareDialog(
@@ -251,14 +262,23 @@ internal fun LyricsShareDialog(
         if (!closing) {
             closing = true
             val liveSource = request.source()
-            val canReturnToLine = !reducedMotion && sheetOffset() < 1f && liveSource != null && request.line in selected
+            val canReturnToLine = shouldReturnToLine(
+                hasSource = liveSource != null,
+                lineSelected = request.line in selected,
+                reducedMotion = reducedMotion,
+                opening = mode == ShareTransition.Opening,
+                sheetOffset = sheetOffset(),
+            )
             from = if (canReturnToLine) liveSource else null
             mode = if (canReturnToLine) ShareTransition.DismissingToLine else ShareTransition.DismissingDrawer
             scope.launch {
-                if (sheetState.anchors.hasPositionFor(ShareSheetAt.Hidden)) {
-                    sheetState.animateTo(ShareSheetAt.Hidden, openSpec)
+                try {
+                    if (sheetState.anchors.hasPositionFor(ShareSheetAt.Hidden)) {
+                        sheetState.animateTo(ShareSheetAt.Hidden, openSpec)
+                    }
+                } finally {
+                    finishDismiss()
                 }
-                finishDismiss()
             }
         }
     }
@@ -300,14 +320,24 @@ internal fun LyricsShareDialog(
         val at = sheetState.offset
         val dist = sheetH.toFloat()
         if (at.isNaN() || dist <= 0f || sheetState.isAnimationRunning || closing || !opened) return
-        if (at <= 0.5f || at >= dist - 0.5f) return
+        if (at <= 0.5f) return
+        if (at >= dist - 0.5f) {
+            closing = true
+            from = null
+            mode = ShareTransition.DismissingDrawer
+            finishDismiss()
+            return
+        }
         val dismiss = velocity > velocityThreshold || (velocity >= -velocityThreshold && at > dist * 0.35f)
         if (dismiss) {
             closing = true
             from = null
             mode = ShareTransition.DismissingDrawer
-            sheetState.animateTo(ShareSheetAt.Hidden, flingSpec)
-            finishDismiss()
+            try {
+                sheetState.animateTo(ShareSheetAt.Hidden, flingSpec)
+            } finally {
+                finishDismiss()
+            }
         } else {
             sheetState.animateTo(ShareSheetAt.Open, flingSpec)
         }
@@ -613,7 +643,7 @@ private fun ShareOptions(
             Box(Modifier.fillMaxWidth().height(28.dp).testTag("lyrics.share.handle"), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(width = 32.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)))
             }
-            Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(top = 4.dp, bottom = 12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(top = 4.dp, bottom = 12.dp).testTag("lyrics.share.options")) {
             Text(stringResource(R.string.lyrics_share_lines, MAX_SHARED_LINES), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp))
             val pickable = remember(doc) { doc.lines.withIndex().filter { it.value.text.isNotBlank() } }
             val start = remember(doc) { (pickable.indexOfFirst { it.index == initialLine } - 1).coerceAtLeast(0) }
