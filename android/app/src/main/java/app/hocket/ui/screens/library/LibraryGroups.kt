@@ -63,18 +63,44 @@ internal fun rememberPinnedIds(kind: PinKind): List<String> {
 private const val GENERATION_SETTLE_MS = 500L
 
 /**
- * The library generation, settled: it bumps on every play and sync batch, and the groups re-query on
- * it, so a burst of bumps reloads them once, [GENERATION_SETTLE_MS] after the last. Starts from the
- * current generation, so a page's first query goes out with its first frame (callers still treat
- * -1 as not read yet).
+ * The library generation, settled and optionally filtered: it bumps on every play, stream-cache
+ * change, and sync batch, so callers pass the [tables] (and optionally [ids]) they actually read.
+ * An empty [tables] set watches every event; a sync with empty `event.tables` always counts. When
+ * [ignoreTrackRowEdits] is true, per-track updates (`tables == ["tracks"]` with non-empty `ids`,
+ * such as stream-cache offline state changes) are skipped unless [ids] intersects them.
  */
 @OptIn(FlowPreview::class)
 @Composable
-internal fun rememberSettledGeneration(): Int {
+internal fun rememberSettledGeneration(
+    tables: Set<String> = emptySet(),
+    ids: Set<String> = emptySet(),
+    ignoreTrackRowEdits: Boolean = false,
+): Int {
     val client = LocalCoreClient.current
-    val generation by produceState(client.libraryGeneration.value, client) {
-        value = client.libraryGeneration.value
-        client.libraryGeneration.drop(1).debounce(GENERATION_SETTLE_MS).collect { value = it }
+    val generation by produceState(client.libraryGeneration.value, client, tables, ids, ignoreTrackRowEdits) {
+        var lastSeen = client.libraryGeneration.value
+        value = lastSeen
+        client.libraryGeneration.drop(1).debounce(GENERATION_SETTLE_MS).collect { next ->
+            val relevant = if (tables.isEmpty() && !ignoreTrackRowEdits) {
+                true
+            } else {
+                val changes = client.libraryChanges(lastSeen, next)
+                changes == null || changes.any { e ->
+                    if (e.tables.isEmpty()) return@any true
+                    val tableHit = tables.isEmpty() || e.tables.any { it in tables }
+                    if (!tableHit) return@any false
+                    if (ignoreTrackRowEdits && e.ids.isNotEmpty() && e.tables.all { it == "tracks" }) {
+                        return@any ids.isNotEmpty() && e.ids.any { it in ids }
+                    }
+                    if (ids.isNotEmpty() && e.ids.isNotEmpty() && e.tables.all { it == "tracks" || it == "play_history" }) {
+                        return@any e.ids.any { it in ids }
+                    }
+                    true
+                }
+            }
+            lastSeen = next
+            if (relevant) value = next
+        }
     }
     return generation
 }
@@ -90,7 +116,9 @@ internal fun rememberServerId(): String? = LocalCoreClient.current.account.colle
 @Composable
 internal fun rememberRecentHistory(): List<PlayHistoryEntry>? {
     val client = LocalCoreClient.current
-    val generation = rememberSettledGeneration()
+    // Only play history updates (recorded scrobbles / syncs) can change recent plays; stream-cache
+    // track events during skipping must not trigger redundant Queries.recentlyPlayed calls.
+    val generation = rememberSettledGeneration(tables = setOf("play_history"))
     var history by rememberCachedState<List<PlayHistoryEntry>?>(listOf("library.history", rememberServerId())) { null }
     LaunchedEffect(generation) {
         if (generation < 0) return@LaunchedEffect

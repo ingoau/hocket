@@ -160,6 +160,15 @@ pub trait SessionReducer: Send + Sync {
         op: &SessionOp,
         ctx: &OpContext,
     ) -> Result<SessionDocument, ReduceFailure>;
+
+    fn apply_with_effects(
+        &self,
+        doc: &SessionDocument,
+        op: &SessionOp,
+        ctx: &OpContext,
+    ) -> Result<(SessionDocument, Vec<crate::session::Effect>), ReduceFailure> {
+        self.apply(doc, op, ctx).map(|d| (d, Vec::new()))
+    }
 }
 
 /// Shared handle to a reducer.
@@ -200,37 +209,70 @@ pub fn apply_op(
     ctx: &OpContext,
     revision: u32,
 ) -> Result<SessionDocument, ReduceFailure> {
+    apply_op_with_effects(reducer, doc, op, ctx, revision).map(|(next, _)| next)
+}
+
+pub fn apply_op_with_effects(
+    reducer: &dyn SessionReducer,
+    doc: &SessionDocument,
+    op: &SessionOp,
+    ctx: &OpContext,
+    revision: u32,
+) -> Result<(SessionDocument, Vec<crate::session::Effect>), ReduceFailure> {
     let mut session_id = doc.session_id.clone();
-    let mut next = match op {
+    let (mut next, effects) = match op {
         SessionOp::Replace { document, .. } => {
             if doc_is_trivial(doc) {
                 session_id = document.session_id.clone();
             }
             let mut d = document.clone();
             d.transport.lease = doc.transport.lease.clone();
-            d
+            (d, Vec::new())
         }
-        other => reducer.apply(doc, other, ctx)?,
+        other => reducer.apply_with_effects(doc, other, ctx)?,
     };
     next.revision = revision;
     next.session_id = session_id;
     next.scope = doc.scope.clone();
     next.updated_at = ctx.now;
-    Ok(next)
+    Ok((next, effects))
 }
 
 /// True when two documents are the same apart from revision, timestamps and
-/// transport (which the lease and stamps own).
+/// transport (which the lease and stamps own). Field by field, without cloning
+/// either document, checking small fields first.
 pub fn same_session_state(a: &SessionDocument, b: &SessionDocument) -> bool {
-    let mut x = a.clone();
-    let mut y = b.clone();
-    x.revision = 0;
-    y.revision = 0;
-    x.updated_at = 0.0;
-    y.updated_at = 0.0;
-    x.transport = Default::default();
-    y.transport = Default::default();
-    x == y
+    let SessionDocument {
+        schema_version,
+        session_id,
+        scope,
+        revision: _,
+        updated_at: _,
+        context,
+        history,
+        current,
+        upcoming,
+        shuffle,
+        repeat,
+        autoplay,
+        transport: _,
+        saved_queues,
+        saved_queue_deletions,
+        extra,
+    } = a;
+    *schema_version == b.schema_version
+        && *repeat == b.repeat
+        && *autoplay == b.autoplay
+        && *shuffle == b.shuffle
+        && *current == b.current
+        && *session_id == b.session_id
+        && *scope == b.scope
+        && *upcoming == b.upcoming
+        && *history == b.history
+        && *saved_queues == b.saved_queues
+        && *saved_queue_deletions == b.saved_queue_deletions
+        && *extra == b.extra
+        && *context == b.context
 }
 
 /// Nothing worth keeping: no context and nothing current or queued.

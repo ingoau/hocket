@@ -256,7 +256,8 @@ class CoreClientTest {
         runCurrent()
         assertTrue(client.trackPages.state(key).value.known)
         client.onEvent(Event.LibraryChanged(EventLibraryChangedInner(core.library.serverId, listOf("tracks"), emptyList())))
-        assertEquals(0, client.trackPages.state(key).value.pages.size)
+        assertTrue("stale-while-revalidate keeps existing rows visible", client.trackPages.state(key).value.known)
+        assertEquals(setOf(0), client.trackPages.state(key).value.stalePages)
         assertEquals(1, client.trackPages.state(key).value.generation)
     }
 
@@ -274,8 +275,9 @@ class CoreClientTest {
         runCurrent()
         val playlistGen = client.playlistTrackPages.state(playlists).value.generation
         client.onEvent(Event.LibraryChanged(EventLibraryChangedInner(core.library.serverId, listOf("tracks"), emptyList())))
-        assertEquals(0, client.trackPages.state(tracks).value.pages.size)
+        assertEquals(setOf(0), client.trackPages.state(tracks).value.stalePages)
         assertEquals(playlistGen, client.playlistTrackPages.state(playlists).value.generation)
+        assertEquals(emptySet<Int>(), client.playlistTrackPages.state(playlists).value.stalePages)
     }
 
     @Test

@@ -4526,6 +4526,44 @@ pub struct ConfigDocument {
     pub extra: HashMap<String, String>,
 }
 
+/// Empties a [`SessionDocument`]'s track lists (`history`, `upcoming`,
+/// `context.tracks`, and each saved queue's own), which UI shells never read:
+/// they render the queue from `QueueChanged`, read only the context's metadata
+/// from the document, and label saved queues by `track_count`. On a long queue
+/// those lists are hundreds of KB to MB of JSON on every track advance.
+pub fn slim_session(doc: &mut SessionDocument) {
+    doc.history = Vec::new();
+    doc.upcoming = Vec::new();
+    if let Some(context) = &mut doc.context {
+        context.tracks = Vec::new();
+    }
+    slim_saved(&mut doc.saved_queues);
+}
+
+/// Empties each [`SavedQueue`]'s track lists (UI shells render `track_count`).
+pub fn slim_saved(queues: &mut [SavedQueue]) {
+    for saved in queues {
+        saved.history = Vec::new();
+        saved.upcoming = Vec::new();
+        saved.context.tracks = Vec::new();
+    }
+}
+
+/// Strips redundant track lists from UI-facing [`Event`]s before JSON
+/// serialisation across FFI/IPC bridges (`hocket-android`, `hocket-node`).
+pub fn slim_ui_event(event: &mut Event) {
+    match event {
+        Event::SessionChanged { document } => slim_session(document),
+        Event::SavedQueuesChanged { queues } => slim_saved(queues),
+        Event::Started { snapshot } | Event::Snapshot { snapshot } => {
+            if let Some(doc) = &mut snapshot.session {
+                slim_session(doc);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod redaction_tests {
     use super::*;

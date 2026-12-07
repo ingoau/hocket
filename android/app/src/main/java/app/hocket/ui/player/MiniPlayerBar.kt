@@ -348,6 +348,21 @@ internal fun miniContainer(scheme: ColorScheme, dark: Boolean): Color =
     androidx.compose.ui.graphics.lerp(scheme.surfaceContainerHighest, scheme.primaryContainer, if (dark) 0.85f else 0.8f)
 
 /**
+ * The mini player's container fill as an animated [androidx.compose.runtime.State] so callers can
+ * read `.value` inside `drawBehind` without recomposing their outer scope on every animation frame.
+ */
+@Composable
+internal fun miniPlayerContainerColorState(coverArt: String?): androidx.compose.runtime.State<Color> {
+    val dark = app.hocket.ui.theme.LocalDarkTheme.current
+    val scheme = nowPlayingScheme(coverArt) ?: MaterialTheme.colorScheme
+    return androidx.compose.animation.animateColorAsState(
+        miniContainer(scheme, dark),
+        androidx.compose.animation.core.tween(Motion.COLOUR_MS),
+        label = "miniContainer",
+    )
+}
+
+/**
  * The mini player's colours for [coverArt] ([nowPlayingScheme], the app's own without artwork): the
  * primary container behind, its text, the artist and progress in the accent, and the play/pause
  * circle in the accent. Crossfades ([Motion.COLOUR_MS]) when the track changes.

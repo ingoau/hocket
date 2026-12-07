@@ -631,8 +631,24 @@ class CoreClient(
             is Event.LibraryChanged -> {
                 val sid = event.data.server_id
                 val tables = event.data.tables
+                val ids = event.data.ids
                 val all = tables.isEmpty()
-                if (all || "tracks" in tables) trackPages.invalidate { it.serverId == sid }
+                if (all || "tracks" in tables) {
+                    if (!all && ids.isNotEmpty() && tables.all { it == "tracks" || it == "play_history" }) {
+                        val idSet = ids.toHashSet()
+                        trackPages.invalidateMatching(
+                            keyPredicate = { it.serverId == sid },
+                            invalidateAllForKey = { k ->
+                                // Filtered lists (e.g. Available offline, Loved, Smart filters) or
+                                // play-count/rating sorts can add/remove/reorder rows on a track update.
+                                k.filter != null || k.sort == SortOrder.PlayCount || k.sort == SortOrder.Rating
+                            },
+                            pageMatches = { items -> items.any { it.id in idSet } },
+                        )
+                    } else {
+                        trackPages.invalidate { it.serverId == sid }
+                    }
+                }
                 if (all || "albums" in tables) albumPages.invalidate { it.serverId == sid }
                 if (all || "artists" in tables) artistPages.invalidate { it.serverId == sid }
                 if (all || "playlists" in tables) playlistTrackPages.invalidate()

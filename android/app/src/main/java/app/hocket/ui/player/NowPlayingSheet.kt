@@ -655,10 +655,13 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         // last style holds around the new cover (never the last cover itself: that is another
         // song's art). A slow one gives up waiting after [SCENE_HOLD_MS] and shows as a card until
         // it is known.
-        val trackLayout by rememberArtworkLayout(trackCover, preference, dark = appDark)
+        // Expensive full-player cover analysis (bitmap decode + FaceDetector + Rust layout +
+        // neighbour palettes) is only needed once the sheet starts opening; skipping songs while
+        // collapsed should not burn CPU decoding 3 covers and running face detection.
+        val trackLayout by rememberArtworkLayout(if (sheetOpen) trackCover else null, preference, dark = appDark)
         val trackSeed by artworkSeed(trackCover)
         val carousel = remember { SkipCarousel() }
-        val ready = trackLayout != null && (trackSeed != null || trackCover == null)
+        val ready = (!sheetOpen || trackLayout != null) && (trackSeed != null || trackCover == null)
         var held by remember { mutableStateOf<Scene?>(null) }
         var holdOver by remember(trackCover) { mutableStateOf(false) }
         LaunchedEffect(trackCover) { kotlinx.coroutines.delay(SCENE_HOLD_MS); holdOver = true }
@@ -678,13 +681,13 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         val neighbours = carousel.shown(liveNeighbours)
         val previousCover = neighbours.previous?.track?.coverArt
         val nextCover = neighbours.next?.track?.coverArt
-        val previousLayout = rememberArtworkLayout(previousCover, preference, dark = appDark).value?.layout.immersiveOrNull()
-        val nextLayout = rememberArtworkLayout(nextCover, preference, dark = appDark).value?.layout.immersiveOrNull()
-        val previousSeed by artworkSeed(previousCover)
-        val nextSeed by artworkSeed(nextCover)
+        val previousLayout = rememberArtworkLayout(if (sheetOpen) previousCover else null, preference, dark = appDark).value?.layout.immersiveOrNull()
+        val nextLayout = rememberArtworkLayout(if (sheetOpen) nextCover else null, preference, dark = appDark).value?.layout.immersiveOrNull()
+        val previousSeed by artworkSeed(if (sheetOpen) previousCover else null)
+        val nextSeed by artworkSeed(if (sheetOpen) nextCover else null)
         val (mixTransition, mixProgress) = rememberAutomixTransition(entry?.item?.key)
-        val mixFromLayout = rememberArtworkLayout(mixTransition?.fromCoverArt, preference, dark = appDark).value?.layout.immersiveOrNull()
-        val mixToLayout = rememberArtworkLayout(mixTransition?.toCoverArt, preference, dark = appDark).value?.layout.immersiveOrNull()
+        val mixFromLayout = rememberArtworkLayout(if (sheetOpen) mixTransition?.fromCoverArt else null, preference, dark = appDark).value?.layout.immersiveOrNull()
+        val mixToLayout = rememberArtworkLayout(if (sheetOpen) mixTransition?.toCoverArt else null, preference, dark = appDark).value?.layout.immersiveOrNull()
         val swiping by remember(carousel) { derivedStateOf { carousel.offset != 0f } }
         // The swipe's fraction towards a neighbour in steps (1 = previous, -1 = next): the backdrop
         // and the colours follow it, recomposing a few times a swipe, not every frame.
@@ -769,9 +772,9 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         val thumbFallback = fallbackThumb(density)
         // Below the thumbnail in the mini player: the room the card keeps under the artwork in flight.
         val thumbPad = (miniHeightPx - with(density) { HeroGeometry.THUMB_SIZE.toPx() }) / 2f
-        // The card's own fill, opaque throughout: the mini player's container under the full
-        // player's backdrop, so the card never shows the page through it while one fades into the other.
-        val cardFill = miniPlayerColours(coverArt).container
+        // The card's own fill, opaque throughout: read inside drawBehind so its 500 ms crossfade
+        // never recomposes NowPlayingSheet and its children on every frame.
+        val cardFill = miniPlayerContainerColorState(coverArt)
         val sheetOffset: () -> Float = { state.draggable.offset.takeIf { !it.isNaN() } ?: if (state.draggable.currentValue == SheetValue.Expanded) 0f else collapsedOffset }
         // The sheet, and above it (outside its clip) the artwork in flight, so the artwork is
         // whole while it grows out of the small card at the start of a swipe up.
@@ -835,14 +838,11 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                 .testTag("nowPlaying.sheet"),
         ) {
             // (The fill only while the backdrop over it is not yet opaque.)
-            Box(Modifier.fillMaxSize().onPlaced { hero.root = it }.drawBehind { if (backgroundAlpha(state.progress) < 1f) drawRect(cardFill) }) {
-                // The full player's backdrop: blurred artwork over the artwork's colour fading to
-                // near black, fading in as the sheet opens (Metrolist's curve: nothing for the first
-                // tenth, then quickly opaque). Before Android 13 it is a full-screen RenderEffect
-                // blur, rendered offscreen every frame even at alpha 0, so it is only composed once
-                // it can show: under the collapsed card it cost a full-screen blur per frame, and on
-                // a Galaxy S10 (Android 12) the card's own content stopped drawing.
-                if (Build.VERSION.SDK_INT >= 33 || backdropShown) {
+            Box(Modifier.fillMaxSize().onPlaced { hero.root = it }.drawBehind { if (backgroundAlpha(state.progress) < 1f) drawRect(cardFill.value) }) {
+                // Only compose the full player's blurred/shader backdrop while it can show: while
+                // collapsed, skipping songs otherwise decoded artwork and ran 4-pass CPU Kawase
+                // blur + luminance scans at alpha 0 on Android 13+ too.
+                if (backdropShown) {
                     PlayerBackground(coverArt, seed, moving = settledOpen, Modifier.fillMaxSize().graphicsLayer { alpha = backgroundAlpha(state.progress) })
                 }
                 // While the artwork is swiped, the neighbour's backdrop fades in with the swipe.
@@ -1384,30 +1384,8 @@ private fun Color.darken(factor: Float): Color = Color(red * factor, green * fac
  * the player's colours instead of snapping; with [animate] false it follows the target at once.
  */
 @Composable
-private fun animateColorScheme(target: ColorScheme, animate: Boolean): ColorScheme {
-    val spec: AnimationSpec<Color> = if (animate) tween(Motion.COLOUR_MS) else snap()
-    @Composable fun a(c: Color) = animateColorAsState(c, spec, label = "scheme").value
-    return target.copy(
-        primary = a(target.primary),
-        onPrimary = a(target.onPrimary),
-        primaryContainer = a(target.primaryContainer),
-        onPrimaryContainer = a(target.onPrimaryContainer),
-        secondary = a(target.secondary),
-        onSecondary = a(target.onSecondary),
-        secondaryContainer = a(target.secondaryContainer),
-        onSecondaryContainer = a(target.onSecondaryContainer),
-        tertiary = a(target.tertiary),
-        onTertiary = a(target.onTertiary),
-        surface = a(target.surface),
-        onSurface = a(target.onSurface),
-        onSurfaceVariant = a(target.onSurfaceVariant),
-        surfaceContainer = a(target.surfaceContainer),
-        surfaceContainerHigh = a(target.surfaceContainerHigh),
-        surfaceContainerHighest = a(target.surfaceContainerHighest),
-        outline = a(target.outline),
-        outlineVariant = a(target.outlineVariant),
-    )
-}
+private fun animateColorScheme(target: ColorScheme, animate: Boolean): ColorScheme =
+    app.hocket.ui.theme.animatedScheme(target, reducedMotion = !animate)
 
 /** Resolves the artwork's seed colour: palette from the cached file, else the id-derived placeholder hue. */
 @Composable

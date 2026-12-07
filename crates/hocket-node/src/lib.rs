@@ -35,7 +35,8 @@ pub(crate) type JsonCallback = ThreadsafeFunction<String, (), String, Status, fa
 struct Bridge(JsonCallback);
 
 impl hocket_core::EventSink for Bridge {
-    fn on_event(&self, event: Event) {
+    fn on_event(&self, mut event: Event) {
+        hocket_core::api::slim_ui_event(&mut event);
         match serde_json::to_string(&event) {
             Ok(json) => {
                 self.0.call(json, ThreadsafeFunctionCallMode::NonBlocking);

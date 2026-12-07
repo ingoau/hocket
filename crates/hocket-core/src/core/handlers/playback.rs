@@ -2073,6 +2073,7 @@ impl Actor {
         // The play is recorded and its pending record cleared together.
         let pending_key = self.scope.as_deref().map(pending_scrobbles_key);
         let now = self.now();
+        let before_gen = self.db.tracks_generation();
         let r = self.recorder().record_verdict(
             &server_id,
             &track_id,
@@ -2091,6 +2092,11 @@ impl Actor {
                 }
                 Ok(())
             },
+        );
+        self.db.note_dirty_tracks(
+            before_gen,
+            self.db.tracks_generation(),
+            vec![TrackRef::new(server_id.clone(), track_id.clone())],
         );
         if let Err(e) = r {
             self.log("warn", format!("record play: {e}"));

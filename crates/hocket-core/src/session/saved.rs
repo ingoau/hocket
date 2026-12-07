@@ -277,6 +277,20 @@ pub fn visible(list: &[SavedQueue], cap: u32) -> Vec<SavedQueue> {
         .collect()
 }
 
+/// Count of [`visible`] saved queues without cloning any queue or track list.
+pub fn visible_count(list: &[SavedQueue], cap: u32) -> usize {
+    let mut unpinned = 0u32;
+    list.iter()
+        .filter(|q| {
+            if q.pinned {
+                return true;
+            }
+            unpinned += 1;
+            unpinned <= cap
+        })
+        .count()
+}
+
 fn sort_recent_first(list: &mut [SavedQueue]) {
     list.sort_by(|a, b| {
         b.last_interacted_at

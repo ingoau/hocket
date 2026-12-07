@@ -902,6 +902,19 @@ impl Engine {
     ) {
         self.ensure_output();
         self.generation += 1;
+        // On a manual Next, the backend has often already opened and decoded the
+        // upcoming track in `self.next`: promote it instead of tearing down and
+        // reopening the stream from scratch.
+        let reusable_next = if position_ms == 0
+            && self
+                .next
+                .as_ref()
+                .is_some_and(|n| n.key() == &source.key && n.media.url == source.url)
+        {
+            self.next.take()
+        } else {
+            None
+        };
         self.current = None;
         self.next = None;
         self.awaiting_next = false;
@@ -920,11 +933,14 @@ impl Engine {
         if let Some(n) = next {
             self.spawn_load(Role::Next, self.next_generation, n, 0);
         }
-        // Reuse the handoff pre-buffer when it is the same item nearby.
-        let reuse = self.pre_buffer_key.as_ref() == Some(&source.key)
+        // Reuse the preloaded next item or the handoff pre-buffer when it is the same item nearby.
+        let reused = if let Some(mut pre) = reusable_next {
+            pre.media = source;
+            Some(pre)
+        } else if self.pre_buffer_key.as_ref() == Some(&source.key)
             && self.pre_buffer.is_some()
-            && self.pre_buffer_position_ms.abs_diff(position_ms) <= PREBUFFER_REUSE_TOLERANCE_MS;
-        if reuse {
+            && self.pre_buffer_position_ms.abs_diff(position_ms) <= PREBUFFER_REUSE_TOLERANCE_MS
+        {
             let mut pre = self.pre_buffer.take().expect("checked");
             self.pre_buffer_key = None;
             pre.media = source;
@@ -932,6 +948,11 @@ impl Engine {
                 let frame = pre.ms_to_frames(position_ms);
                 pre.rewind(frame);
             }
+            Some(pre)
+        } else {
+            None
+        };
+        if let Some(pre) = reused {
             let key = pre.key().clone();
             let duration = pre.duration_ms;
             self.begin_source(pre);

@@ -751,12 +751,22 @@ impl Db {
         id: &str,
         state: OfflineState,
     ) -> DbResult<bool> {
-        self.with_conn(|c| {
-            Ok(c.execute(
+        let (changed, before_gen, after_gen) = self.with_conn(|c| {
+            let before = self.tracks_generation();
+            let changed = c.execute(
                 "UPDATE tracks SET offline = ?3 WHERE server_id = ?1 AND id = ?2",
                 params![server_id, id, offline_to_i64(state)],
-            )? > 0)
-        })
+            )? > 0;
+            Ok((changed, before, self.tracks_generation()))
+        })?;
+        if changed {
+            self.note_dirty_tracks(
+                before_gen,
+                after_gen,
+                vec![api::TrackRef::new(server_id, id)],
+            );
+        }
+        Ok(changed)
     }
 
     pub fn set_track_has_lyrics(&self, server_id: &str, id: &str, has: bool) -> DbResult<bool> {

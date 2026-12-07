@@ -47,8 +47,8 @@ use crate::connect::wire::{
     WireMessage, PROTOCOL, PROTOCOL_MIN,
 };
 use crate::connect::{
-    apply_op, doc_is_trivial, op_context, same_session_state, PeerId, ReducerHandle, SessionOp,
-    SyncPoint, LOOPBACK,
+    apply_op, apply_op_with_effects, doc_is_trivial, op_context, same_session_state, PeerId,
+    ReducerHandle, SessionOp, SyncPoint, LOOPBACK,
 };
 use crate::util::Clock;
 
@@ -857,6 +857,9 @@ pub struct Engine {
     /// actor takes it when that op's document lands; the document itself does
     /// not store it.
     resume_load_ms: Option<Ms>,
+    /// Reducer effects from the last `Input::LocalOp` (`None` when the op was
+    /// rejected or not applicable). Taken by the actor right after `handle`.
+    last_local_effects: Option<Vec<crate::session::Effect>>,
     /// Switched rooms while playing here: the room only has whatever stamp
     /// it kept from before, so re-send ours once it grants the lease. Holds
     /// whether that grant comes from our own room (`true`) or a remote one.
@@ -1032,6 +1035,7 @@ impl Engine {
             held_remote_epoch: None,
             stamp: None,
             resume_load_ms: None,
+            last_local_effects: None,
             restamp_on_grant: None,
             let_go_at: None,
             given_back: None,
@@ -1093,6 +1097,10 @@ impl Engine {
     /// Position from the remote play op just applied, once.
     pub fn take_resume_load_ms(&mut self) -> Option<Ms> {
         self.resume_load_ms.take()
+    }
+
+    pub fn take_local_effects(&mut self) -> Option<Vec<crate::session::Effect>> {
+        self.last_local_effects.take()
     }
 
     /// Persist this next to the document.
@@ -3933,14 +3941,16 @@ impl Engine {
         let at = self.now_session_ms();
         let position_ms = self.local_position();
         let ctx = op_context(&op_id, at, position_ms);
-        match apply_op(
+        self.last_local_effects = None;
+        match apply_op_with_effects(
             self.reducer.as_ref(),
             &self.doc,
             &op,
             &ctx,
             base.saturating_add(1),
         ) {
-            Ok(next) => {
+            Ok((next, effects)) => {
+                self.last_local_effects = Some(effects);
                 self.doc = next;
                 let d = self.doc.clone();
                 self.out.push(Output::DocumentChanged {

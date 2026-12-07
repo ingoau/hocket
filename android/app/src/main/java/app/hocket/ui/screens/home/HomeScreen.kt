@@ -156,12 +156,15 @@ fun HomeScreen(nav: NavHostController) {
     val serverId = server?.id ?: return
     val settings by client.settings.collectAsStateWithLifecycle()
     val namer = app.hocket.ui.rememberPlaylistNamer()
-    val libraryGen = rememberSettledGeneration()
+    // Home shelves and feed change on recorded plays (play_history), server home updates, or
+    // structural library changes — never on transient stream-cache track updates or bare skips.
+    val libraryGen = rememberSettledGeneration(
+        tables = setOf("play_history", "albums", "artists", "playlists", "home"),
+        ignoreTrackRowEdits = true,
+    )
     val filters by client.filters.collectAsStateWithLifecycle()
     val saved by client.savedQueues.collectAsStateWithLifecycle()
-    // A new song starting changes what "most played" and "lately" mean: re-read on track change.
     val playing = client.nowPlaying.collectAsStateWithLifecycle().value?.track
-    val nowPlayingId = playing?.id
     val resumePoints = client.albumResumes.collectAsStateWithLifecycle().value
     // Spotlight's Resume slide: resume points can arrive after Home does; that's worth a reload,
     // any later change isn't (playback saves and clears them as songs change). A latch: once seen,
@@ -171,7 +174,7 @@ fun HomeScreen(nav: NavHostController) {
     LaunchedEffect(offerable) { if (offerable) resumesSeen = true }
     // The core's shelves (Continue listening and the account's) are sections too.
     var shelves by rememberCachedState<List<HomeShelf>?>(listOf("home.shelves", serverId)) { null }
-    LaunchedEffect(serverId, libraryGen, nowPlayingId) {
+    LaunchedEffect(serverId, libraryGen) {
         if (libraryGen < 0) return@LaunchedEffect
         shelves = (client.query(Queries.homeShelves) as? QueryResult.HomeShelves)?.data.orEmpty()
     }
@@ -187,7 +190,7 @@ fun HomeScreen(nav: NavHostController) {
     val feedSections = shownSet - HomeSection.Spotlight
     // The sections read so far on a cold load (no feed yet), for a reveal that can't wait any longer.
     var partial by remember(serverId) { mutableStateOf<Map<HomeSection, SectionContent>>(emptyMap()) }
-    LaunchedEffect(serverId, libraryGen, feedSections, nowPlayingId) {
+    LaunchedEffect(serverId, libraryGen, feedSections) {
         if (libraryGen < 0) return@LaunchedEffect
         // Merged, not replaced: a reload mid-cold-load (a track change, a sync) keeps what's revealed.
         feed = loadHomeFeed(client, serverId, feedSections) { if (feed == null) partial = partial + it }

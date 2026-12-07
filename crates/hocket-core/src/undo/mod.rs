@@ -327,8 +327,34 @@ impl SessionUndo {
     }
 }
 
-fn json_size<T: serde::Serialize>(v: &T) -> usize {
-    serde_json::to_vec(v).map(|b| b.len()).unwrap_or(0)
+/// O(1) structural estimate of a `SessionDocument`'s serialised byte size, used
+/// only to bound the undo stack's memory budget without serialising multi-megabyte
+/// JSON on every skip.
+fn estimate_session_doc_bytes(doc: &SessionDocument) -> usize {
+    // Typical serialised QueueItem (~110 B) and TrackRef (~40 B), plus base envelope.
+    const BASE_BYTES: usize = 384;
+    const QUEUE_ITEM_BYTES: usize = 112;
+    const TRACK_REF_BYTES: usize = 44;
+    const SAVED_QUEUE_BASE_BYTES: usize = 256;
+
+    let mut total = BASE_BYTES
+        + (doc.history.len() + doc.upcoming.len() + usize::from(doc.current.is_some()))
+            * QUEUE_ITEM_BYTES;
+    if let Some(ctx) = &doc.context {
+        total += 96 + ctx.label.len() + ctx.tracks.len() * TRACK_REF_BYTES;
+    }
+    for sq in &doc.saved_queues {
+        total += SAVED_QUEUE_BASE_BYTES
+            + sq.label.len()
+            + (sq.history.len() + sq.upcoming.len() + usize::from(sq.current.is_some()))
+                * QUEUE_ITEM_BYTES
+            + sq.context.tracks.len() * TRACK_REF_BYTES;
+    }
+    total += doc.saved_queue_deletions.tombstones.len() * 48;
+    for (k, v) in &doc.extra {
+        total += k.len() + v.len() + 8;
+    }
+    total
 }
 
 impl SessionUndo {
@@ -357,7 +383,7 @@ impl UndoableCommand for SessionUndo {
         UndoAction::RestoreDocument(Box::new(self.before.clone()), self.own_deletions())
     }
     fn size_bytes(&self) -> usize {
-        json_size(&self.before) + json_size(&self.after)
+        estimate_session_doc_bytes(&self.before) + estimate_session_doc_bytes(&self.after)
     }
     fn coalesce(&mut self, next: &dyn UndoableCommand) -> bool {
         match next.as_any().downcast_ref::<SessionUndo>() {

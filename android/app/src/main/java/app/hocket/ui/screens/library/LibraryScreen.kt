@@ -310,7 +310,7 @@ internal fun ArtistsTab(serverId: String, control: SortControl, open: (DetailTar
 @Composable
 internal fun PlaylistsTab(serverId: String, control: SortControl, open: (DetailTarget) -> Unit, topPadding: Dp = 0.dp, folder: List<String> = emptyList(), openFolder: (List<String>) -> Unit = {}) {
     val client = LocalCoreClient.current
-    val libraryGen = rememberSettledGeneration()
+    val libraryGen = rememberSettledGeneration(tables = setOf("playlists"))
     var playlists by rememberCachedState<List<Playlist>?>(listOf("library.playlists", serverId)) { null }
     LaunchedEffect(serverId, libraryGen) {
         if (libraryGen < 0) return@LaunchedEffect
@@ -397,7 +397,11 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
     val groups = if (control == null) ListGroups(emptyList(), emptyList()) else {
         val pinnedIds = rememberPinnedIds(PinKind.Track)
         val history = rememberRecentHistory()
-        val generation = rememberSettledGeneration()
+        val generation = rememberSettledGeneration(
+            tables = setOf("tracks"),
+            ids = pinnedIds.toSet(),
+            ignoreTrackRowEdits = true,
+        )
         val pinned by produceState(emptyList<TrackSummary>(), pinnedIds, generation) {
             if (generation < 0) return@produceState
             // One batch lookup, back in pin order.
@@ -471,7 +475,7 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
 @Composable
 internal fun GenresTab(serverId: String, control: SortControl, open: (DetailTarget) -> Unit, topPadding: Dp = 0.dp) {
     val client = LocalCoreClient.current
-    val libraryGen = rememberSettledGeneration()
+    val libraryGen = rememberSettledGeneration(tables = setOf("genres", "tracks"), ignoreTrackRowEdits = true)
     var genres by remember { mutableStateOf<List<Genre>?>(null) }
     LaunchedEffect(serverId, libraryGen) {
         if (libraryGen < 0) return@LaunchedEffect

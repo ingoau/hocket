@@ -121,6 +121,9 @@ pub(crate) struct Actor {
     hot: Arc<AtomicBool>,
 
     pub db: Db,
+    /// Read-only handle onto the WAL read pool so hot-path lookups (skips,
+    /// queue summaries) never contend on the single SQLite writer mutex.
+    pub reader: Db,
     pub settings: Settings,
     settings_store: DbSettingsStore,
     /// Why the stored settings document could not be used (defaults are in
@@ -527,6 +530,7 @@ impl Actor {
             .flatten()
             .unwrap_or(false);
         let now = clock.now_ms();
+        let reader = db.reader();
         let mut actor = Actor {
             cfg,
             clock: clock.clone(),
@@ -536,6 +540,7 @@ impl Actor {
             processed,
             hot,
             db,
+            reader,
             settings,
             settings_store,
             settings_corrupt,

@@ -119,38 +119,8 @@ fn android_reads(event: &Event) -> bool {
     ) && !matches!(event, Event::Log { .. } | Event::ShortcutsChanged { .. })
 }
 
-/// Empties the session document's track lists, which the app never reads: it renders the queue
-/// from `QueueChanged`, takes only the context's kind from the document, and labels saved queues
-/// by `track_count`. On a long queue those lists (history, upcoming, the context's tracks and each
-/// saved queue's own) are megabytes of JSON on every track advance.
-fn slim_session(doc: &mut hocket_core::api::SessionDocument) {
-    doc.history = Vec::new();
-    doc.upcoming = Vec::new();
-    if let Some(context) = &mut doc.context {
-        context.tracks = Vec::new();
-    }
-    slim_saved(&mut doc.saved_queues);
-}
-
-fn slim_saved(queues: &mut [hocket_core::api::SavedQueue]) {
-    for saved in queues {
-        saved.history = Vec::new();
-        saved.upcoming = Vec::new();
-        saved.context.tracks = Vec::new();
-    }
-}
-
 fn slim(event: &mut Event) {
-    match event {
-        Event::SessionChanged { document } => slim_session(document),
-        Event::SavedQueuesChanged { queues } => slim_saved(queues),
-        Event::Started { snapshot } | Event::Snapshot { snapshot } => {
-            if let Some(doc) = &mut snapshot.session {
-                slim_session(doc);
-            }
-        }
-        _ => {}
-    }
+    hocket_core::api::slim_ui_event(event);
 }
 
 impl hocket_core::EventSink for Bridge {

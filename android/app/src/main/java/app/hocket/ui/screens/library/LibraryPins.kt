@@ -9,6 +9,7 @@ import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
@@ -206,8 +207,28 @@ fun rememberResolvedPins(): List<ResolvedPin>? {
     val client = LocalCoreClient.current
     val settings by client.settings.collectAsStateWithLifecycle()
     val filters by client.filters.collectAsStateWithLifecycle()
-    val libraryGen by client.libraryGeneration.collectAsStateWithLifecycle()
     val pins = LibraryPins.parse(settings[SettingKeys.LIBRARY_PINS]?.value)
+    val pinTables = remember(pins) {
+        pins.mapNotNull {
+            when (it.pinKind) {
+                PinKind.Album -> "albums"
+                PinKind.Artist -> "artists"
+                PinKind.Playlist -> "playlists"
+                PinKind.Track -> "tracks"
+                else -> null
+            }
+        }.toSet()
+    }
+    val pinnedTrackIds = remember(pins) {
+        pins.filter { it.pinKind == PinKind.Track }.map { it.id }.toSet()
+    }
+    // Debounced and scoped to the pinned tables/track IDs so unrelated stream-cache/scrobble
+    // track events during skips do not sequentially re-query every pin over FFI.
+    val libraryGen = rememberSettledGeneration(
+        tables = pinTables,
+        ids = pinnedTrackIds,
+        ignoreTrackRowEdits = true,
+    )
     val namer = app.hocket.ui.rememberPlaylistNamer()
     // Starts from the last answer, so the hub's pins are there on the first frame of a pop back to it.
     var resolved by rememberCachedState<List<ResolvedPin>?>(listOf("library.pins", rememberServerId())) { null }

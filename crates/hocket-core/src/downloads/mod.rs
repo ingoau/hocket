@@ -1927,11 +1927,25 @@ impl Downloads {
                 none = code(OfflineState::None),
             );
             let args = std::iter::once(server_id).chain(chunk.iter().map(|id| id.as_ref()));
-            self.db.with_conn(|c| {
+            let refs = if chunk.len() <= 32 {
+                Some(
+                    chunk
+                        .iter()
+                        .map(|id| crate::api::TrackRef::new(server_id, id.as_ref()))
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                None
+            };
+            let (before_gen, after_gen) = self.db.with_conn(|c| {
+                let before = self.db.tracks_generation();
                 c.prepare_cached(&sql)?
                     .execute(rusqlite::params_from_iter(args))?;
-                Ok(())
+                Ok((before, self.db.tracks_generation()))
             })?;
+            if let Some(refs) = refs {
+                self.db.note_dirty_tracks(before_gen, after_gen, refs);
+            }
         }
         Ok(())
     }
