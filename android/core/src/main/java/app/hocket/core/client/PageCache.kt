@@ -83,6 +83,7 @@ class PageCache<K, T>(
         val flow = flowFor(key)
         val current = flow.value
         if (current.pages.containsKey(page) && page !in current.stalePages) return
+        val startedGen = current.generation
         val id = key to page
         // Composition calls this for every row, so each row of a page still loading would otherwise
         // launch a coroutine only to find the fetch already running.
@@ -98,10 +99,13 @@ class PageCache<K, T>(
                     } else {
                         it.pages
                     }
+                    // If an invalidation landed while this fetch was in flight, keep `page` marked
+                    // stale so the next composition triggers a fresh fetch instead of caching old data.
+                    val nextStale = if (it.generation == startedGen) it.stalePages - page else it.stalePages + page
                     it.copy(
                         pages = trimmed + (page to result.items),
                         total = result.total,
-                        stalePages = (it.stalePages - page).filterTo(HashSet()) { p -> p <= lastPage },
+                        stalePages = nextStale.filterTo(HashSet()) { p -> p <= lastPage },
                     )
                 }
             } catch (e: Exception) {

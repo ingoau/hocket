@@ -70,6 +70,7 @@ async fn the_play_log_is_persisted_and_read_back_from_a_mark() {
                 batch: 1,
                 log_id,
                 last_seq,
+                ..
             } => Some((log_id.clone(), *last_seq)),
             _ => None,
         })

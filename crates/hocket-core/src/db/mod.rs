@@ -423,9 +423,12 @@ impl Db {
     }
 
     /// Record that a `tracks` mutation moving `tracks_generation` from
-    /// `from_gen` to `to_gen` touched only `refs`.
+    /// `from_gen` to `to_gen` touched only `refs`. When `to_gen - from_gen`
+    /// exceeds `refs.len()` (meaning a concurrent writer bumped the generation
+    /// in between), skip recording so `dirty_tracks_since` safely falls back
+    /// to a full cache clear instead of attributing another writer's change.
     pub fn note_dirty_tracks(&self, from_gen: u64, to_gen: u64, refs: Vec<crate::api::TrackRef>) {
-        if to_gen <= from_gen || refs.is_empty() {
+        if to_gen <= from_gen || refs.is_empty() || (to_gen - from_gen) > refs.len() as u64 {
             return;
         }
         let mut q = self.inner.dirty_tracks.lock();

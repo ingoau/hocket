@@ -57,9 +57,19 @@ use crate::api::{
 /// and the handshake is a mutual HMAC over the nonces keyed by the room's
 /// pre-shared key ([`crate::connect::auth`]); a Navidrome device may answer
 /// the hosted coordinator with a [`Credential`] instead.
-pub const PROTOCOL: u32 = 7;
+/// 8 = CBOR + raw-deflate binary frames, conditional hash-checked Welcome,
+/// delta sync for settings/stash/saved queues, and merged Heartbeat/HeartbeatAck.
+pub const PROTOCOL: u32 = 8;
 /// Hard floor. The handshake refuses anything older.
-pub const PROTOCOL_MIN: u32 = 7;
+pub const PROTOCOL_MIN: u32 = 8;
+
+/// Maximum encoded / inflated binary frame size accepted on the wire (matches
+/// `MAX_FRAME_BYTES` in the transport and coordinator).
+pub const MAX_DECODED_FRAME_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum raw-deflate expansion ratio accepted from a peer (guards against
+/// zip bombs inflating a tiny frame into megabytes of serde buffering).
+const MAX_DEFLATE_RATIO: usize = 64;
+const MIN_DEFLATE_CAP: usize = 4096;
 
 /// Extra fields preserved verbatim. Typeshare never sees it.
 pub type Extra = HashMap<String, Value>;
@@ -101,6 +111,12 @@ impl WireMessage {
         use std::io::Write;
         let mut cbor = Vec::with_capacity(128);
         ciborium::into_writer(self, &mut cbor).map_err(|e| WireError::Frame(e.to_string()))?;
+        if cbor.len() > MAX_DECODED_FRAME_BYTES {
+            return Err(WireError::Frame(format!(
+                "encoded CBOR frame too large ({} bytes)",
+                cbor.len()
+            )));
+        }
         const COMPRESS_THRESHOLD: usize = 192;
         if cbor.len() > COMPRESS_THRESHOLD {
             let mut enc = flate2::write::DeflateEncoder::new(
@@ -126,26 +142,51 @@ impl WireMessage {
     /// Parse one binary WebSocket frame produced by [`Self::encode_frame`] (or
     /// fall back to JSON UTF-8 if the frame starts with `{`).
     pub fn decode_frame(bytes: &[u8]) -> Result<Self, WireError> {
+        Self::decode_frame_checked(bytes, true)
+    }
+
+    /// Same as [`Self::decode_frame`], with `allow_deflate = false` for
+    /// unadmitted sockets so unauthenticated peers cannot trigger decompression
+    /// work before completing the handshake.
+    pub fn decode_frame_checked(bytes: &[u8], allow_deflate: bool) -> Result<Self, WireError> {
         use std::io::Read;
         let Some((&tag, rest)) = bytes.split_first() else {
             return Err(WireError::Frame("empty frame".into()));
         };
         match tag {
             b'{' => {
+                if bytes.len() > MAX_DECODED_FRAME_BYTES {
+                    return Err(WireError::Frame("frame too large".into()));
+                }
                 let text =
                     std::str::from_utf8(bytes).map_err(|e| WireError::Frame(e.to_string()))?;
                 Self::decode(text)
             }
-            FRAME_CBOR_RAW => Self::decode_cbor(rest),
+            FRAME_CBOR_RAW => {
+                if rest.len() > MAX_DECODED_FRAME_BYTES {
+                    return Err(WireError::Frame("frame too large".into()));
+                }
+                Self::decode_cbor(rest)
+            }
             FRAME_CBOR_DEFLATE => {
-                // Guard against zip bombs: cap inflated size to 2× MAX_FRAME_BYTES.
+                if !allow_deflate {
+                    return Err(WireError::Frame(
+                        "compressed frames require admission".into(),
+                    ));
+                }
+                // Guard against zip bombs: cap both absolute inflated size and
+                // expansion ratio relative to the compressed payload.
+                let cap = rest
+                    .len()
+                    .saturating_mul(MAX_DEFLATE_RATIO)
+                    .clamp(MIN_DEFLATE_CAP, MAX_DECODED_FRAME_BYTES);
                 let mut dec = flate2::read::DeflateDecoder::new(rest);
                 let mut buf = Vec::new();
                 dec.by_ref()
-                    .take((16 * 1024 * 1024 + 1) as u64)
+                    .take((cap + 1) as u64)
                     .read_to_end(&mut buf)
                     .map_err(|e| WireError::Frame(e.to_string()))?;
-                if buf.len() > 16 * 1024 * 1024 {
+                if buf.len() > cap {
                     return Err(WireError::Frame("decompressed frame too large".into()));
                 }
                 Self::decode_cbor(&buf)
@@ -155,22 +196,35 @@ impl WireMessage {
     }
 
     fn decode_cbor(bytes: &[u8]) -> Result<Self, WireError> {
-        // Fast path: deserialize directly into WireMessage; only fall back to
-        // Value inspection (to map future unknown Msg tags to Msg::Unknown) on error.
-        match ciborium::from_reader::<Self, _>(bytes) {
+        // Parse once into ciborium::Value to (a) reject non-finite floats
+        // (NaN / ±Inf cannot exist in JSON and would corrupt LWW merges and
+        // JSON replica persistence) and (b) fall back to Msg::Unknown without
+        // parsing the payload a second time.
+        let mut val: ciborium::Value =
+            ciborium::from_reader(bytes).map_err(|e| WireError::Frame(e.to_string()))?;
+        check_cbor_finite(&val)?;
+        match val.deserialized::<Self>() {
             Ok(m) => Ok(m),
             Err(first_err) => {
-                let mut v: Value = ciborium::from_reader(bytes)
-                    .map_err(|_| WireError::Frame(first_err.to_string()))?;
-                let unknown = v
-                    .get("msg")
-                    .and_then(|m| m.get("type"))
-                    .and_then(|t| t.as_str())
+                let unknown = cbor_map_get(&val, "msg")
+                    .and_then(|m| cbor_map_get(m, "type"))
+                    .and_then(|t| t.as_text())
                     .map(|t| !Msg::is_known(t))
                     .unwrap_or(false);
                 if unknown {
-                    v["msg"] = serde_json::json!({ "type": "unknown" });
-                    serde_json::from_value(v).map_err(WireError::Json)
+                    if let ciborium::Value::Map(entries) = &mut val {
+                        for (k, v) in entries.iter_mut() {
+                            if k.as_text() == Some("msg") {
+                                *v = ciborium::Value::Map(vec![(
+                                    ciborium::Value::Text("type".into()),
+                                    ciborium::Value::Text("unknown".into()),
+                                )]);
+                                break;
+                            }
+                        }
+                    }
+                    val.deserialized::<Self>()
+                        .map_err(|e| WireError::Frame(e.to_string()))
                 } else {
                     Err(WireError::Frame(first_err.to_string()))
                 }
@@ -198,6 +252,39 @@ impl WireMessage {
 
 const FRAME_CBOR_RAW: u8 = 0x00;
 const FRAME_CBOR_DEFLATE: u8 = 0x01;
+
+fn check_cbor_finite(v: &ciborium::Value) -> Result<(), WireError> {
+    match v {
+        ciborium::Value::Float(f) if !f.is_finite() => {
+            Err(WireError::Frame("non-finite float in CBOR frame".into()))
+        }
+        ciborium::Value::Array(items) => {
+            for item in items {
+                check_cbor_finite(item)?;
+            }
+            Ok(())
+        }
+        ciborium::Value::Map(entries) => {
+            for (k, val) in entries {
+                check_cbor_finite(k)?;
+                check_cbor_finite(val)?;
+            }
+            Ok(())
+        }
+        ciborium::Value::Tag(_, inner) => check_cbor_finite(inner),
+        _ => Ok(()),
+    }
+}
+
+fn cbor_map_get<'a>(v: &'a ciborium::Value, key: &str) -> Option<&'a ciborium::Value> {
+    let ciborium::Value::Map(entries) = v else {
+        return None;
+    };
+    entries
+        .iter()
+        .find(|(k, _)| k.as_text() == Some(key))
+        .map(|(_, v)| v)
+}
 
 /// `Hello.extra` key: `[saved_queues_hash, settings_hash, stash_hash, scrobbles_hash]`
 /// so the room omits matching sections from `Welcome`.
@@ -1566,6 +1653,11 @@ pub enum Msg {
     PlaysPushed {
         batch: u32,
         log_id: String,
+        /// Sequence number immediately before the plays added by this batch;
+        /// the pusher only advances its mark to `last_seq` when its current
+        /// mark already reaches `prev_seq` (no un-imported gap).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        prev_seq: u32,
         /// Highest sequence number now in `log_id` after this push, so the
         /// pusher advances its mark without echoing `PlaysLog` back to itself.
         #[serde(default, skip_serializing_if = "is_zero")]
@@ -2770,5 +2862,74 @@ mod float_roundtrip_tests {
             let back: f64 = serde_json::from_str(&json).unwrap();
             assert_eq!(back.to_bits(), x.to_bits(), "{x} → {json} → {back}");
         }
+    }
+
+    #[test]
+    fn cbor_frame_rejects_non_finite_floats_and_zip_bombs() {
+        use super::*;
+        use std::io::Write;
+
+        // 1. Round-trip both raw CBOR and deflated CBOR frames.
+        let small = WireMessage::new(Msg::Heartbeat {
+            epoch: 3,
+            t0: 1_700_000_000_123.5,
+        });
+        let raw = small.encode_frame().unwrap();
+        assert_eq!(raw[0], FRAME_CBOR_RAW);
+        assert_eq!(WireMessage::decode_frame(&raw).unwrap(), small);
+
+        let large = WireMessage::new(Msg::Bye {
+            reason: "repeated reason text ".repeat(40),
+        });
+        let compressed = large.encode_frame().unwrap();
+        assert_eq!(compressed[0], FRAME_CBOR_DEFLATE);
+        assert_eq!(WireMessage::decode_frame(&compressed).unwrap(), large);
+        // Unadmitted sockets reject compressed frames.
+        assert!(WireMessage::decode_frame_checked(&compressed, false).is_err());
+
+        // 2. Non-finite floats (NaN, +Inf, -Inf) are rejected in CBOR.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let m = WireMessage::new(Msg::Heartbeat { epoch: 1, t0: bad });
+            let mut cbor = vec![FRAME_CBOR_RAW];
+            ciborium::into_writer(&m, &mut cbor).unwrap();
+            assert!(
+                WireMessage::decode_frame(&cbor).is_err(),
+                "non-finite {bad} must be rejected"
+            );
+        }
+
+        // 3. Zip bomb (high expansion ratio) is rejected before decoding.
+        let bomb_payload = vec![0xf6u8; 512 * 1024];
+        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(&bomb_payload).unwrap();
+        let mut bomb = vec![FRAME_CBOR_DEFLATE];
+        bomb.extend_from_slice(&enc.finish().unwrap());
+        assert!(bomb.len() < 4096);
+        assert!(WireMessage::decode_frame(&bomb).is_err());
+
+        // 4. Unknown msg.type inside CBOR maps cleanly to Msg::Unknown.
+        let val = ciborium::Value::Map(vec![
+            (
+                ciborium::Value::Text("protocolVersion".into()),
+                ciborium::Value::Integer(PROTOCOL.into()),
+            ),
+            (
+                ciborium::Value::Text("msg".into()),
+                ciborium::Value::Map(vec![
+                    (
+                        ciborium::Value::Text("type".into()),
+                        ciborium::Value::Text("futureMessageType".into()),
+                    ),
+                    (
+                        ciborium::Value::Text("payload".into()),
+                        ciborium::Value::Integer(42.into()),
+                    ),
+                ]),
+            ),
+        ]);
+        let mut unknown_frame = vec![FRAME_CBOR_RAW];
+        ciborium::into_writer(&val, &mut unknown_frame).unwrap();
+        let decoded = WireMessage::decode_frame(&unknown_frame).unwrap();
+        assert_eq!(decoded.msg, Msg::Unknown);
     }
 }

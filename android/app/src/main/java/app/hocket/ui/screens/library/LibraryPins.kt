@@ -209,25 +209,30 @@ fun rememberResolvedPins(): List<ResolvedPin>? {
     val filters by client.filters.collectAsStateWithLifecycle()
     val pins = LibraryPins.parse(settings[SettingKeys.LIBRARY_PINS]?.value)
     val pinTables = remember(pins) {
-        pins.mapNotNull {
+        pins.flatMap {
             when (it.pinKind) {
-                PinKind.Album -> "albums"
-                PinKind.Artist -> "artists"
-                PinKind.Playlist -> "playlists"
-                PinKind.Track -> "tracks"
-                else -> null
+                PinKind.Album -> listOf("albums")
+                PinKind.Artist -> listOf("artists")
+                PinKind.Playlist -> listOf("playlists")
+                PinKind.Track -> listOf("tracks")
+                PinKind.Genre -> listOf("genres", "tracks")
+                PinKind.Filter -> listOf("tracks")
+                else -> emptyList()
             }
         }.toSet()
     }
-    val pinnedTrackIds = remember(pins) {
-        pins.filter { it.pinKind == PinKind.Track }.map { it.id }.toSet()
+    val hasFilterPin = remember(pins) { pins.any { it.pinKind == PinKind.Filter } }
+    val pinnedTrackIds = remember(pins, hasFilterPin) {
+        if (hasFilterPin) emptySet()
+        else pins.filter { it.pinKind == PinKind.Track }.map { it.id }.toSet()
     }
     // Debounced and scoped to the pinned tables/track IDs so unrelated stream-cache/scrobble
-    // track events during skips do not sequentially re-query every pin over FFI.
+    // track events during skips do not sequentially re-query every pin over FFI (unless a
+    // Filter pin such as "Available offline" is present and depends on per-track cache edits).
     val libraryGen = rememberSettledGeneration(
         tables = pinTables,
         ids = pinnedTrackIds,
-        ignoreTrackRowEdits = true,
+        ignoreTrackRowEdits = !hasFilterPin,
     )
     val namer = app.hocket.ui.rememberPlaylistNamer()
     // Starts from the last answer, so the hub's pins are there on the first frame of a pop back to it.

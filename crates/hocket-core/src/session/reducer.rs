@@ -895,6 +895,10 @@ fn try_reduce_fast(
     if doc.extra.contains_key(OFFLINE_SKIPPED_FIELD) {
         return None;
     }
+    // Preserve Flat::take's normalization of odd docs with `current: None` and non-empty `upcoming`.
+    if doc.current.is_none() && !doc.upcoming.is_empty() {
+        return None;
+    }
     let total = doc.history.len() + usize::from(doc.current.is_some()) + doc.upcoming.len();
     if doc.history.len() > HISTORY_CAP || total > MAX_QUEUE_LEN {
         return None;

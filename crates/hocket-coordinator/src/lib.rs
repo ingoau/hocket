@@ -1360,13 +1360,17 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>, ip: IpAddr) {
                     continue;
                 }
             },
-            Ok(Message::Binary(b)) => match WireMessage::decode_frame(&b) {
-                Ok(m) => m,
-                Err(e) => {
-                    debug!(peer, error = %e, "bad binary frame");
-                    continue;
+            Ok(Message::Binary(b)) => {
+                // Disallow compressed frames until the socket has entered a
+                // room (`scope.is_some()`), preventing unauthenticated zip-bomb CPU/RAM use.
+                match WireMessage::decode_frame_checked(&b, scope.is_some()) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        debug!(peer, error = %e, "bad binary frame");
+                        continue;
+                    }
                 }
-            },
+            }
             Ok(Message::Close(_)) | Err(_) => break,
             Ok(_) => continue,
         };

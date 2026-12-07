@@ -312,8 +312,15 @@ async function main(): Promise<void> {
     }
     if (event.type === "nowPlayingChanged") lastNowPlaying = event.data.entry ? `${event.data.entry.track.title} · ${event.data.entry.track.artist ?? ""}` : undefined;
     const snapshot = snapshotOf(event);
-    // Every snapshot (an imported configuration answers with one) is the core's word on offline mode.
-    if (snapshot) showOfflineMode(snapshot.settings.some((s) => s.key === SK.networkOfflineMode && s.value === "true"));
+    // Every snapshot (an imported configuration answers with one) is the core's word on offline mode
+    // and also populates the tray since Started/Snapshot no longer re-emit nowPlayingChanged/transportChanged.
+    if (snapshot) {
+      showOfflineMode(snapshot.settings.some((s) => s.key === SK.networkOfflineMode && s.value === "true"));
+      const t = snapshot.queue.current?.track;
+      lastNowPlaying = t ? `${t.title} · ${t.artist ?? ""}` : undefined;
+      lastPlaying = snapshot.transport.position.isPlaying;
+      tray.update(lastNowPlaying, lastPlaying);
+    }
     if (snapshot && !replayed) {
       // Replay the stored credential once per process: the core never persists
       // passwords. Only the account the core reports is signed in again; any

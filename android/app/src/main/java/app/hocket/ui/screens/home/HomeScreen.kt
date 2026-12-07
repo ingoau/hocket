@@ -159,9 +159,11 @@ fun HomeScreen(nav: NavHostController) {
     val settings by client.settings.collectAsStateWithLifecycle()
     val namer = app.hocket.ui.rememberPlaylistNamer()
     // Home shelves and feed change on recorded plays (play_history), server home updates, or
-    // structural library changes — never on transient stream-cache track updates or bare skips.
+    // structural library changes (including tracks-only structural changes like removing a
+    // download, clearing cache, or local saves), while `ignoreTrackRowEdits = true` still drops
+    // transient per-track stream-cache events during skips.
     val libraryGen = rememberSettledGeneration(
-        tables = setOf("play_history", "albums", "artists", "playlists", "home"),
+        tables = setOf("tracks", "play_history", "albums", "artists", "playlists", "home"),
         ignoreTrackRowEdits = true,
     )
     val filters by client.filters.collectAsStateWithLifecycle()

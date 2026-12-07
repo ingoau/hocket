@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -699,6 +700,24 @@ private val dotLight = androidx.compose.animation.core.CubicBezierEasing(0.56f, 
  */
 @Composable
 private fun InterludeDots(gap: Interlude, timeMs: Long, side: Int, reducedMotion: Boolean, label: String, lag: () -> Float, modifier: Modifier = Modifier) {
+    val playing by LocalCoreClient.current.isPlaying.collectAsStateWithLifecycle()
+    // Keep the 3-dot breathing animation at display refresh rate even when line-synced lyrics run
+    // the outer playhead at ~12 Hz, without ticking while paused or under reduced motion.
+    var liveMs by remember(gap) { mutableLongStateOf(timeMs) }
+    LaunchedEffect(timeMs) { liveMs = timeMs }
+    LaunchedEffect(gap, reducedMotion, playing) {
+        if (reducedMotion || !playing) return@LaunchedEffect
+        var lastFrame = 0L
+        while (true) {
+            androidx.compose.animation.core.withInfiniteAnimationFrameNanos { now ->
+                if (lastFrame != 0L) {
+                    val dt = ((now - lastFrame) / 1_000_000L).coerceIn(0L, 100L)
+                    liveMs = (liveMs + dt).coerceAtMost(gap.endMs)
+                }
+                lastFrame = now
+            }
+        }
+    }
     Box(
         modifier.fillMaxWidth().height(INTERLUDE_HEIGHT)
             .graphicsLayer { translationY = lag() }
@@ -706,7 +725,7 @@ private fun InterludeDots(gap: Interlude, timeMs: Long, side: Int, reducedMotion
             .testTag("lyrics.interlude")
             .drawBehind {
                 val total = (gap.endMs - gap.startMs).toFloat()
-                val elapsed = (timeMs - gap.startMs).toFloat()
+                val elapsed = (liveMs - gap.startMs).toFloat()
                 if (total <= 0f || elapsed >= total) return@drawBehind
                 val e = elapsed.coerceAtLeast(0f)
                 val exit = minOf(600f, total * 0.25f)

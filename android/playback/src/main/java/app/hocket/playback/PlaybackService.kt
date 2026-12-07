@@ -194,9 +194,11 @@ class PlaybackService : MediaLibraryService() {
             is Event.AccountChanged -> serverId = event.data.account?.id
             is Event.LibraryChanged -> {
                 val tables = event.data.tables
-                // Single-track offline/play updates during playback do not change the MediaLibraryService
-                // browse tree (albums/artists/playlists/genres); skip waking Android Auto controllers.
-                val structural = tables.isEmpty() ||
+                // Single-track offline/play updates during online playback do not change the
+                // MediaLibraryService browse tree (albums/artists/playlists/genres); skip waking
+                // Android Auto controllers unless offline (where "Available offline" leads the root).
+                val structural = browser.offline ||
+                    tables.isEmpty() ||
                     event.data.ids.isEmpty() ||
                     tables.any { it != "tracks" && it != "play_history" }
                 if (structural) scheduleLibraryNotify()

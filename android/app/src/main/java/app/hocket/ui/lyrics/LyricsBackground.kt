@@ -123,7 +123,8 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
     val nativePaint = remember { android.graphics.Paint() }
     LaunchedEffect(shouldAnimate) {
         if (!shouldAnimate) return@LaunchedEffect
-        val start = System.nanoTime()
+        // Resume smoothly from the frozen pose instead of snapping back to time 0 on play/pause.
+        val start = System.nanoTime() - (time.toDouble() * 1_000_000_000.0).toLong()
         var last = 0L
         // ~15 fps: the warp is slow (`time * 0.12`) so 60 Hz was wasted composition. Between
         // updates it sleeps rather than waking every vsync to check the clock: a frame (or more)
@@ -159,7 +160,7 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
         Canvas(modifier.fillMaxSize().graphicsLayer { compositingStrategy = if (still) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
             .semantics { this[LyricsBackgroundAnimated] = shouldAnimate }.testTag(tag)) {
             shader.setFloatUniform("size", size.width, size.height)
-            shader.setFloatUniform("time", if (shouldAnimate) time else 0f)
+            shader.setFloatUniform("time", time)
             nativePaint.shader = shader
             drawIntoCanvas { c ->
                 c.nativeCanvas.drawRect(0f, 0f, size.width, size.height, nativePaint)

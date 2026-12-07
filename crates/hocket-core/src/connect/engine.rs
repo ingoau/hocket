@@ -620,6 +620,7 @@ pub enum Output {
     PlaysPushed {
         batch: u32,
         log_id: String,
+        prev_seq: u32,
         last_seq: u32,
     },
     /// Plays from the shared log: record each one not yet known. When
@@ -814,13 +815,19 @@ pub struct Engine {
 
     doc: SessionDocument,
     confirmed: SessionDocument,
-    /// Snapshot of `self.doc` at the moment an in-flight remote `Hello` was
-    /// hashed, so a local op committed while the handshake is in flight never
-    /// corrupts `UC_DOCUMENT` reconstruction in `on_welcome`.
+    /// Snapshot of `self.doc` and the section hashes at the moment an in-flight
+    /// remote `Hello` was sent, so local ops or settings/stash/saved-queue edits
+    /// committed during the handshake never get masked by `UC_*` flags in `on_welcome`.
     hello_doc: Option<SessionDocument>,
-    /// Recent pre-op confirmed documents by revision, so remote peers can apply
-    /// `UndoEntryShared` without transmitting full `SessionDocument`s per skip.
-    doc_history: VecDeque<(u32, SessionDocument)>,
+    hello_hashes: Option<[u64; 5]>,
+    /// Recent pre-op confirmed documents by `(session_id, revision)` (populated
+    /// only when peers are present), so remote peers can apply `UndoEntryShared`
+    /// without transmitting full `SessionDocument`s per skip.
+    doc_history: VecDeque<(crate::api::SessionId, u32, Arc<SessionDocument>)>,
+    /// `(session_id, base_revision)` of the latest clean (non-pipelined,
+    /// non-fenced) `on_local_op`, consumed by the matching `UndoEntryCreated` so
+    /// it can omit `before` on the wire even if `OpAck` landed synchronously.
+    last_clean_op_base: Option<(crate::api::SessionId, u32)>,
     /// True while the mobile app has no visible screen (`Input::SetBackground`).
     background: bool,
     pending: VecDeque<PendingOp>,
@@ -1028,7 +1035,9 @@ impl Engine {
             confirmed: document.clone(),
             doc: document,
             hello_doc: None,
+            hello_hashes: None,
             doc_history: VecDeque::with_capacity(16),
+            last_clean_op_base: None,
             background: false,
             pending: VecDeque::new(),
             abandoned: VecDeque::new(),
@@ -1772,16 +1781,25 @@ impl Engine {
             Input::UndoEntryCreated {
                 entry,
                 before_revision,
-                before: _,
+                before,
             } => {
-                // Undo entries are purely peer-relayed (never stored by the room),
-                // and connected peers snapshot pre-op documents locally by `before_revision`.
+                // Undo entries are purely peer-relayed (never stored by the room).
+                // Connected peers snapshot confirmed pre-op docs locally by
+                // `(session_id, revision)`; omit `before` on the common clean path
+                // and fall back to sending `before` when speculative ops are in
+                // flight so peers never restore the wrong document.
                 if !self.alone_in_room() {
+                    let clean = self.last_clean_op_base.take().is_some_and(|(sid, rev)| {
+                        sid == self.confirmed.session_id && rev == before_revision
+                    });
+                    let wire_before = if clean { None } else { before };
                     self.upstream_send(Msg::UndoEntryShared {
                         entry,
                         before_revision,
-                        before: None,
+                        before: wire_before,
                     });
+                } else {
+                    self.last_clean_op_base = None;
                 }
             }
             Input::LibraryEdited { items, playlists } => {
@@ -2212,7 +2230,7 @@ impl Engine {
         self.to_room.push_back(WireMessage::new(hello));
     }
 
-    fn hello_msg(&self) -> Msg {
+    fn current_hello_hashes(&self) -> [u64; 5] {
         let doc_h = hash_session_doc(&self.doc);
         let sq_h = hash_saved_queues(&self.saved_queues, &self.saved_queue_deletions);
         let set_h = hash_settings(&self.settings);
@@ -2222,12 +2240,17 @@ impl Engine {
                 .iter()
                 .map(|(t, s, d)| (t, *s, d.as_str())),
         );
+        [doc_h, sq_h, set_h, st_h, sc_h]
+    }
+
+    fn hello_msg(&self) -> Msg {
+        let [doc_h, sq_h, set_h, st_h, sc_h] = self.current_hello_hashes();
+        // Do not assume solo cadence from a previous room's device list; if
+        // the room turns out to be solo, `Welcome` + `sync_cadence()` slows down.
         let desired_cadence = if self.background && !self.playing_here() {
             SOLO_CADENCE_MS
         } else if self.cfg.slow_sync || self.background {
             SLOW_SYNC_CADENCE_MS
-        } else if self.alone_in_room() {
-            SOLO_CADENCE_MS
         } else {
             PING_INTERVAL_MS
         };
@@ -2364,8 +2387,8 @@ impl Engine {
                 || !lan_alternative);
 
         // Stop mDNS + LAN listener when LAN discovery is off, the physical
-        // network has no LAN (cellular / offline), or the mobile app is
-        // backgrounded with no active LAN peers.
+        // network has no LAN (cellular), or the mobile app is backgrounded
+        // while not playing and with no active LAN peers.
         let lan_in_use = !self.inbound.is_empty()
             || self
                 .remote
@@ -2373,11 +2396,14 @@ impl Engine {
                 .is_some_and(|r| r.tier == ConnectionTier::Lan);
         let want_listener = self.cfg.lan_enabled
             && self.cfg.lan_network_available
-            && (!self.background || lan_in_use);
+            && (!self.background || lan_in_use || self.playing_here());
         if want_listener != self.listener_wanted {
             self.listener_wanted = want_listener;
-            if !want_listener && self.last_advert.take().is_some() {
-                self.out.push(Output::Advertise(None));
+            if !want_listener {
+                self.lan_peers.clear();
+                if self.last_advert.take().is_some() {
+                    self.out.push(Output::Advertise(None));
+                }
             }
             self.out.push(if want_listener {
                 Output::StartListener
@@ -2590,6 +2616,7 @@ impl Engine {
 
     fn on_upstream_lost(&mut self, error: Option<String>) {
         self.hello_doc = None;
+        self.hello_hashes = None;
         self.set_analysis_store(false);
         let now = self.now_local_ms();
         let Some(r) = &self.remote else { return };
@@ -2954,6 +2981,7 @@ impl Engine {
                 });
                 // Everything from here on is sealed (the Hello included).
                 self.hello_doc = Some(self.doc.clone());
+                self.hello_hashes = Some(self.current_hello_hashes());
                 let hello = self.hello_msg();
                 let mut hello = WireMessage::new(hello);
                 if let Some(ch) = &mut channel {
@@ -3647,12 +3675,13 @@ impl Engine {
                 before,
             } => {
                 if entry.device_id != self.cfg.device.id {
+                    let sid = &self.doc.session_id;
                     let resolved_before = before.or_else(|| {
                         self.doc_history
                             .iter()
                             .rev()
-                            .find(|(rev, _)| *rev == before_revision)
-                            .map(|(_, d)| d.clone())
+                            .find(|(s, rev, _)| s == sid && *rev == before_revision)
+                            .map(|(_, _, d)| (**d).clone())
                     });
                     if resolved_before.is_some() {
                         self.out.push(Output::UndoEntryReceived {
@@ -3679,10 +3708,12 @@ impl Engine {
             Msg::PlaysPushed {
                 batch,
                 log_id,
+                prev_seq,
                 last_seq,
             } => self.out.push(Output::PlaysPushed {
                 batch,
                 log_id,
+                prev_seq,
                 last_seq,
             }),
             Msg::PlaysLog {
@@ -3879,7 +3910,7 @@ impl Engine {
             if let Some(h) = &mut self.held {
                 h.reset_window();
             }
-            if !alone_after_join && self.held.is_none() {
+            if !alone_after_join {
                 self.send_ping();
             }
             self.rebase_stamp();
@@ -3914,6 +3945,11 @@ impl Engine {
         // -- reconcile --------------------------------------------------------
         let previous = self.doc.clone();
         let hello_doc = if remote { self.hello_doc.take() } else { None };
+        let hello_hashes = if remote {
+            self.hello_hashes.take()
+        } else {
+            None
+        };
         let doc_unchanged = (uc & UC_DOCUMENT) != 0;
         let sq_unchanged = (uc & UC_SAVED_QUEUES) != 0;
         let set_unchanged = (uc & UC_SETTINGS) != 0;
@@ -4077,7 +4113,17 @@ impl Engine {
             }
             if remote {
                 let now = self.now_session_ms();
-                if !sq_unchanged {
+                let sq_dirty_in_flight = hello_hashes.is_some_and(|h| {
+                    hash_saved_queues(&self.saved_queues, &self.saved_queue_deletions) != h[1]
+                });
+                let set_dirty_in_flight =
+                    hello_hashes.is_some_and(|h| hash_settings(&self.settings) != h[2]);
+                let st_dirty_in_flight =
+                    hello_hashes.is_some_and(|h| hash_stash(&self.stash) != h[3]);
+                if sq_unchanged && sq_dirty_in_flight {
+                    let msg = self.saved_sync_msg();
+                    self.upstream_send(msg);
+                } else if !sq_unchanged {
                     let (_, _, ours_has_more) = merge_saved_sets(
                         SavedSet::new(&rep.saved_queues, &rep.saved_queue_deletions),
                         SavedSet::new(&self.saved_queues, &self.saved_queue_deletions),
@@ -4088,7 +4134,13 @@ impl Engine {
                         self.upstream_send(msg);
                     }
                 }
-                if !set_unchanged {
+                if set_unchanged && set_dirty_in_flight {
+                    if !self.settings.is_empty() {
+                        self.upstream_send(Msg::SettingsSync {
+                            settings: self.settings.clone(),
+                        });
+                    }
+                } else if !set_unchanged {
                     let (_, ours_has_more) = merge_settings(&rep.settings, &self.settings);
                     if ours_has_more {
                         let delta: Vec<Setting> = self
@@ -4102,7 +4154,13 @@ impl Engine {
                         }
                     }
                 }
-                if !st_unchanged {
+                if st_unchanged && st_dirty_in_flight {
+                    if !self.stash.is_empty() {
+                        self.upstream_send(Msg::StashSync {
+                            entries: self.stash.clone(),
+                        });
+                    }
+                } else if !st_unchanged {
                     let (_, ours_has_more) = crate::stash::merge(&rep.stash, &self.stash);
                     if ours_has_more {
                         let delta: Vec<StashEntry> = self
@@ -4217,6 +4275,14 @@ impl Engine {
                     }
                     self.moved.insert(key.clone(), self.op_counter);
                 }
+                self.last_clean_op_base = if self.pending.is_empty()
+                    && self.fenced.is_none()
+                    && base == self.confirmed.revision
+                {
+                    Some((self.confirmed.session_id.clone(), base))
+                } else {
+                    None
+                };
                 self.send_op(
                     PendingOp {
                         op_id,
@@ -4622,6 +4688,7 @@ impl Engine {
             // are monotonic, so this can only be a duplicate or a late frame.
             return;
         }
+        self.last_clean_op_base = None;
         if revision > self.confirmed.revision.saturating_add(1) {
             self.log(
                 "warn",
@@ -4656,14 +4723,20 @@ impl Engine {
         };
         match apply_op(self.reducer.as_ref(), &self.confirmed, &op, &ctx, revision) {
             Ok(next) => {
-                // Keep a short ring buffer of pre-op documents so remote
+                // Keep a short ring buffer of pre-op documents only when peers
+                // are present, keyed by `(session_id, revision)`, so remote
                 // `UndoEntryShared { before: None }` can reconstruct `before`
-                // locally without transmitting full documents over the wire.
-                if self.doc_history.len() >= 16 {
-                    self.doc_history.pop_front();
+                // locally without cloning on solo skips or colliding across sessions.
+                if !self.alone_in_room() {
+                    if self.doc_history.len() >= 16 {
+                        self.doc_history.pop_front();
+                    }
+                    self.doc_history.push_back((
+                        self.confirmed.session_id.clone(),
+                        self.confirmed.revision,
+                        Arc::new(self.confirmed.clone()),
+                    ));
                 }
-                self.doc_history
-                    .push_back((self.confirmed.revision, self.confirmed.clone()));
                 self.confirmed = next;
                 self.doc = self.confirmed.clone();
                 self.resume_load_ms = load_at.filter(|position| *position > 0);
@@ -4704,6 +4777,10 @@ impl Engine {
     }
 
     fn adopt(&mut self, document: SessionDocument, cause: DocChange) {
+        if self.doc.session_id != document.session_id {
+            self.doc_history.clear();
+        }
+        self.last_clean_op_base = None;
         self.pending.clear();
         self.abandoned.clear();
         self.confirmed = document.clone();

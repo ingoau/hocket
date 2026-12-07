@@ -416,6 +416,11 @@ fn measure_coordinator_device_bandwidth() {
             h.stats.total_bytes(),
             h.stats.by_kind
         );
+        assert!(
+            h.stats.total_bytes() < 5_000,
+            "10 skips alone regressed to {} B",
+            h.stats.total_bytes()
+        );
     }
 
     // --- Scenario B: 10 track skips WITH 1 PEER in room ---
@@ -435,6 +440,11 @@ fn measure_coordinator_device_bandwidth() {
             h.stats.total_bytes(),
             h.stats.by_kind
         );
+        assert!(
+            h.stats.total_bytes() < 8_000,
+            "10 skips with peer regressed to {} B (UndoEntryShared before omitted?)",
+            h.stats.total_bytes()
+        );
     }
 
     // --- Scenario C: Clean mobile reconnect (0 state changes) ---
@@ -453,6 +463,11 @@ fn measure_coordinator_device_bandwidth() {
             h.stats.down_bytes,
             h.stats.total_bytes(),
             h.stats.by_kind
+        );
+        assert!(
+            h.stats.total_bytes() < 4_000,
+            "clean reconnect regressed to {} B",
+            h.stats.total_bytes()
         );
     }
 
@@ -649,5 +664,15 @@ async fn measure_startup_snapshot_event_storm() {
         *counter.count.lock(),
         *counter.setting_changed.lock(),
         *counter.bytes.lock()
+    );
+    assert_eq!(
+        *counter.setting_changed.lock(),
+        0,
+        "RequestSnapshot should not re-emit individual SettingChanged events"
+    );
+    assert!(
+        *counter.count.lock() <= 25,
+        "RequestSnapshot event storm regressed: {} events",
+        *counter.count.lock()
     );
 }

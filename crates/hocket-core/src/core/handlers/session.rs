@@ -655,8 +655,9 @@ impl Actor {
             Output::PlaysPushed {
                 batch,
                 log_id,
+                prev_seq,
                 last_seq,
-            } => self.on_plays_pushed(batch, log_id, last_seq),
+            } => self.on_plays_pushed(batch, log_id, prev_seq, last_seq),
             Output::PlaysReceived {
                 log_id,
                 after,

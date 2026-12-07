@@ -181,11 +181,11 @@ private val SelectedChrome = 16.dp + 24.dp + 8.dp + 16.dp
 private fun FloatingNavItem(item: NavItem, selected: Boolean, colours: NavBarColours, labelMax: Dp, onClick: () -> Unit) {
     val reduced = LocalReducedMotion.current
     val label = item.barLabel()
-    val content = if (selected) colours.selected else colours.unselected
     // How open the place is (0, an icon-only cell; 1, the capsule round its label). It drives the
     // layout without overshoot, so the bar's own width never bulges past where it lands; the
     // capsule's drawn width follows [bounce], which overshoots, and so it alone springs.
     val open = remember { androidx.compose.animation.core.Animatable(if (selected) 1f else 0f) }
+    val content = lerp(colours.unselected, colours.selected, open.value.coerceIn(0f, 1f))
     val bounce = remember { androidx.compose.animation.core.Animatable(if (selected) 1f else 0f) }
     val interactions = remember { MutableInteractionSource() }
     val press = app.hocket.ui.theme.rememberPressScale(interactions, app.hocket.ui.theme.PressScale.CONTROL)

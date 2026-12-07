@@ -655,19 +655,30 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         // last style holds around the new cover (never the last cover itself: that is another
         // song's art). A slow one gives up waiting after [SCENE_HOLD_MS] and shows as a card until
         // it is known.
-        // Expensive full-player cover analysis (bitmap decode + FaceDetector + Rust layout +
-        // neighbour palettes) is only needed once the sheet starts opening; skipping songs while
-        // collapsed should not burn CPU decoding 3 covers and running face detection.
-        val trackLayout by rememberArtworkLayout(if (sheetOpen) trackCover else null, preference, dark = appDark)
+        // While collapsed, debounce the current track's cover analysis (500 ms settle) so rapid
+        // skip bursts do zero FaceDetector/layout work, while a settled song has its immersive
+        // layout warm before the user drags open (preventing a card -> immersive snap mid-drag).
+        // Neighbour and AutoMix layouts stay gated strictly on `sheetOpen`.
+        var settledLayoutCover by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(trackCover, sheetOpen) {
+            if (sheetOpen || trackCover == null) {
+                settledLayoutCover = trackCover
+            } else {
+                kotlinx.coroutines.delay(500L)
+                settledLayoutCover = trackCover
+            }
+        }
+        val layoutCover = if (sheetOpen) trackCover else settledLayoutCover
+        val trackLayout by rememberArtworkLayout(layoutCover, preference, dark = appDark)
         val trackSeed by artworkSeed(trackCover)
         val carousel = remember { SkipCarousel() }
         val ready = (!sheetOpen || trackLayout != null) && (trackSeed != null || trackCover == null)
         var held by remember { mutableStateOf<Scene?>(null) }
-        var holdOver by remember(trackCover) { mutableStateOf(false) }
-        LaunchedEffect(trackCover) { kotlinx.coroutines.delay(SCENE_HOLD_MS); holdOver = true }
+        var holdOver by remember(trackCover, sheetOpen) { mutableStateOf(false) }
+        LaunchedEffect(trackCover, sheetOpen) { kotlinx.coroutines.delay(SCENE_HOLD_MS); holdOver = true }
         // A skip swipe has already shown the new song in its own style: no holding the old one.
         val scene = sceneShown(Scene(trackCover, trackLayout?.layout.immersiveOrNull(), trackSeed), ready, held, holding = !holdOver && !carousel.committing)
-        SideEffect { if (ready) held = scene }
+        SideEffect { if (ready && (sheetOpen || trackLayout != null)) held = scene }
         val coverArt = scene.coverArt
         val seed = scene.seed ?: coverArt?.let { ArtworkColors.seedFor(it) }
         val artworkLayout = scene.layout

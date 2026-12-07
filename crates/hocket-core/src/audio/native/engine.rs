@@ -935,6 +935,11 @@ impl Engine {
         }
         // Reuse the preloaded next item or the handoff pre-buffer when it is the same item nearby.
         let reused = if let Some(mut pre) = reusable_next {
+            // AutoMix tail preparation or gapless pre-push may have moved `pre`
+            // off frame 0; rewind so manual Next always starts from the beginning.
+            if pre.start_frame != 0 || pre.pushed_frames != 0 {
+                pre.rewind(0);
+            }
             pre.media = source;
             Ok(pre)
         } else if self.pre_buffer_key.as_ref() == Some(&source.key)

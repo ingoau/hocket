@@ -1242,8 +1242,7 @@ impl Room {
             answers_diagnostics,
         });
         // Build a conditional Welcome when the joiner sent state hashes: any
-        // section already matching the joiner's local state is omitted, and
-        // saved_queues are never duplicated inside replica.document.
+        // section already matching the joiner's local state is omitted.
         let mut rep = self.replica_without_plays();
         let mut welcome_extra = Extra::new();
         if hint.cadence_ms.is_some() {
@@ -1951,11 +1950,13 @@ impl Room {
                 let added = self.replica.add_plays(&plays, now);
                 let log_id = self.mint_play_log_id();
                 let last_seq = self.replica.play_seq;
+                let prev_seq = added.first().map(|p| p.seq - 1).unwrap_or(last_seq);
                 self.send(
                     peer,
                     Msg::PlaysPushed {
                         batch,
                         log_id: log_id.clone(),
+                        prev_seq,
                         last_seq,
                     },
                 );
@@ -3605,6 +3606,7 @@ mod tests {
             Msg::PlaysPushed {
                 batch: 7,
                 log_id,
+                prev_seq: 0,
                 last_seq: 1,
             } => log_id.clone(),
             other => panic!("{other:?}"),

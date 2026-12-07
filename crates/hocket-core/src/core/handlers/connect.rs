@@ -197,6 +197,7 @@ impl Actor {
             let _ = stop.send(());
         }
         self.listener_port = None;
+        self.lan_adverts.clear();
         if let Some(mut d) = self.discovery.take() {
             let _ = d.advertise(None);
             d.stop();

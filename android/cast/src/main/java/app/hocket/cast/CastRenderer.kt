@@ -101,7 +101,9 @@ internal class CastRenderer(
     private var positionJob: Job? = null
     private val wakeLock = (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hocket:cast").apply { setReferenceCounted(false) }
-    private val wifiLock = if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+    // WIFI_MODE_FULL_HIGH_PERF remained functional through Android 13 (API 33) and became a no-op
+    // on Android 14 (API 34); keep it on API < 34 so screen-off Cast control stays responsive.
+    private val wifiLock = if (android.os.Build.VERSION.SDK_INT < 34) {
         (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager).let {
             @Suppress("DEPRECATION")
             it.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "hocket:cast")
