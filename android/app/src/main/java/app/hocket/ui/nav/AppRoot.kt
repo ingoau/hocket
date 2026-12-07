@@ -932,8 +932,8 @@ private fun MainShell(snackbar: SnackbarHostState) {
                 fun navigateFromSheet(route: Route) {
                     val before = nav.currentBackStackEntry?.id
                     nav.navigate(route) { launchSingleTop = true }
-                    val after = nav.currentBackStackEntry?.id
-                    if (after != null && after != before) transitions.markSheetEntry(after)
+                    val after = nav.currentBackStackEntry
+                    if (after != null && after.id != before) after.markSheetOrigin()
                 }
                 AccountSheet(
                     onAccount = { accountOpen = false; navigateFromSheet(Route.SettingsAccount) },
@@ -1016,7 +1016,7 @@ private inline fun <reified T : Any> NavGraphBuilder.screen(transitions: ShellTr
 @Composable
 private fun AppNavHost(nav: NavHostController, transitions: ShellTransitionInfo, modifier: Modifier) {
     SharedTransitionLayout(modifier) {
-        CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+        CompositionLocalProvider(LocalSharedTransitionScope provides this, LocalShellTransitions provides transitions) {
             NavHost(
                 nav,
                 startDestination = Route.Home,
@@ -1090,10 +1090,7 @@ private fun NavigationSettleBackGuard(nav: NavHostController, transitions: Shell
     val visible by nav.visibleEntries.collectAsState()
     LaunchedEffect(transitions.navigating, visible) {
         // Read the flow's live value: the collected one can lag a navigate() by a frame.
-        if (transitions.navigating && nav.visibleEntries.value.size <= 1) {
-            transitions.navigating = false
-            transitions.retainSheetEntries(nav.currentBackStack.value.mapTo(mutableSetOf()) { it.id })
-        }
+        if (transitions.navigating && nav.visibleEntries.value.size <= 1) transitions.navigating = false
     }
     BackHandler(enabled = transitions.navigating && nav.previousBackStackEntry != null) {
         // `enabled` lags a pop by a frame; never pop the start destination on a second quick back.

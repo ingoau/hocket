@@ -113,6 +113,17 @@ internal enum class PageMotion { Push, Pop, Predictive, SheetPush, SheetPop, She
 internal val PageMotion.isSheet: Boolean
     get() = this == PageMotion.SheetPush || this == PageMotion.SheetPop || this == PageMotion.SheetPredictive
 
+private const val SHEET_ORIGIN_KEY = "hocket.fromSheet"
+
+/** Marks a back-stack entry as opened from the Account sheet; stored in SavedStateHandle so it survives save/restore and process death. */
+internal fun NavBackStackEntry.markSheetOrigin() {
+    savedStateHandle[SHEET_ORIGIN_KEY] = true
+}
+
+internal fun NavBackStackEntry.isSheetOrigin(): Boolean = savedStateHandle.get<Boolean>(SHEET_ORIGIN_KEY) == true
+
+internal val LocalShellTransitions = androidx.compose.runtime.compositionLocalOf<ShellTransitionInfo?> { null }
+
 /**
  * What the shell tells the transitions about the navigation it just made. Not snapshot state: it is
  * written right before `navigate` and read by the transition lambdas when the change is animated.
@@ -130,21 +141,6 @@ internal class ShellTransitionInfo {
     var layoutDirection: LayoutDirection = LayoutDirection.Ltr
     /** Pixels per dp, for fixed-dp shifts and gaps. */
     var density: Float = 1f
-
-    /**
-     * Back-stack entry IDs that were launched from the Account bottom sheet (e.g. Settings when
-     * not pinned in the bar, or Account & server). Entering/exiting these uses vertical sheet
-     * motion rather than a lateral camera pan.
-     */
-    private val sheetEntryIds = mutableSetOf<String>()
-
-    fun markSheetEntry(entryId: String) {
-        sheetEntryIds.add(entryId)
-    }
-
-    fun retainSheetEntries(activeEntryIds: Set<String>) {
-        sheetEntryIds.retainAll(activeEntryIds)
-    }
 
     /**
      * The in-flight motion and which entries are the moving top vs the covered page, so
@@ -189,7 +185,7 @@ internal class ShellTransitionInfo {
             coveredEntryId = null
             return
         }
-        motion = if (scope.targetState.id in sheetEntryIds) PageMotion.SheetPush else PageMotion.Push
+        motion = if (scope.targetState.isSheetOrigin()) PageMotion.SheetPush else PageMotion.Push
         topEntryId = scope.targetState.id
         coveredEntryId = scope.initialState.id
     }
@@ -207,7 +203,7 @@ internal class ShellTransitionInfo {
             coveredEntryId = null
             return
         }
-        val fromSheet = scope.initialState.id in sheetEntryIds
+        val fromSheet = scope.initialState.isSheetOrigin()
         motion = when {
             fromSheet && predictive -> PageMotion.SheetPredictive
             fromSheet -> PageMotion.SheetPop
@@ -225,6 +221,7 @@ internal class ShellTransitionInfo {
             PageMotion.Reduced -> fadeIn(tween(REDUCED_MS))
             PageMotion.Tab -> tabEnter()
             PageMotion.SheetPush ->
+                // Start mostly opaque so the handoff from the closing AccountSheet doesn't flash the screen underneath.
                 slideInVertically(tween(SHEET_PUSH_MS, easing = FastOutSlowInEasing)) { h -> (h * SHEET_TRAVEL).roundToInt() } +
                     fadeIn(tween(SHEET_PUSH_MS / 2, easing = LinearOutSlowInEasing), initialAlpha = 0.65f)
             else ->

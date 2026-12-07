@@ -143,8 +143,11 @@ internal fun rememberArtworkShareSource(
 internal fun Modifier.sharedArtworkDestination(key: String?, zIndex: Float = 1f): Modifier =
     then(sharedArtworkModifier(key, sourceId = null, zIndex = zIndex, rotation = 0f))
 
-/** The flight's spec on pop/predictive back: matches the camera pan so the cover lands with the page. */
-private fun <T> flightSpec() = tween<T>(PREDICTIVE_MS, easing = PanPredictiveEasing)
+/** Matches the active page pan's duration and curve (predictive back vs programmatic push/pop). */
+private fun <T> flightSpec(motion: PageMotion?) = when (motion) {
+    PageMotion.Predictive -> tween<T>(PREDICTIVE_MS, easing = PanPredictiveEasing)
+    else -> tween<T>(PUSH_MS, easing = PanEasing)
+}
 
 /**
  * The art landing on an opened page: a crisp, lightly underdamped spring tuned to settle alongside
@@ -183,10 +186,11 @@ private fun sharedArtworkModifier(
     // Guard with `state.isMatchFound` so a destination that also acts as a source for a deeper
     // push (e.g. an Albums Recent card opening AlbumDetailScreen) stays upright when its own
     // source (the Library fan) is not part of the active transition.
+    val transitions = LocalShellTransitions.current
     val lean = if (source) rotation else entry?.rotation ?: 0f
     val pose = if (lean == 0f) Modifier else {
         // 1 while this page is shown, 0 while it is off screen: how far into its own pose the art is.
-        val shown by visibility.transition.animateFloat(transitionSpec = { flightSpec() }, label = "artworkPose") {
+        val shown by visibility.transition.animateFloat(transitionSpec = { flightSpec(transitions?.motion) }, label = "artworkPose") {
             if (it == EnterExitState.Visible) 1f else 0f
         }
         Modifier.graphicsLayer {
@@ -194,9 +198,9 @@ private fun sharedArtworkModifier(
         }
     }
     // The arriving side's spec drives a flight. Opening a page (a destination arriving) lands the
-    // art on a soft spring, a touch past its slot and back, as the answer to the tap; going back (a
-    // source arriving, maybe scrubbed by a predictive back) stays on the page's own calm curve.
-    val bounds = if (source) { _: Rect, _: Rect -> flightSpec<Rect>() } else { _: Rect, _: Rect -> LandingSpec }
+    // art on a crisp spring, a touch past its slot and back, as the answer to the tap; going back
+    // (a source arriving, via back button or predictive back) stays on the page's own pan curve.
+    val bounds = if (source) { _: Rect, _: Rect -> flightSpec<Rect>(transitions?.motion) } else { _: Rect, _: Rect -> LandingSpec }
     return with(scope) {
         Modifier.sharedElement(
             state,

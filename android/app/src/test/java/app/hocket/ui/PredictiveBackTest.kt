@@ -5,11 +5,15 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.ui.nav.AppRoot
@@ -199,12 +203,46 @@ class PredictiveBackTest {
         back { it.dispatchOnBackCancelled() }
         compose.waitUntil(5_000) { !exists("home.screen") }
         val restored = compose.onNodeWithTag("settings.categories").fetchSemanticsNode().boundsInRoot
+        assertEquals(rest.left, restored.left, 1f)
         assertEquals(rest.top, restored.top, 1f)
+        assertEquals(rest.right, restored.right, 1f)
+        assertEquals(rest.bottom, restored.bottom, 1f)
 
         // Releasing pops Settings back to Home.
         back { it.dispatchOnBackStarted(event(0f, BackEventCompat.EDGE_RIGHT)) }
         back { it.dispatchOnBackProgressed(event(0.4f, BackEventCompat.EDGE_RIGHT)) }
         back { it.onBackPressed() }
         compose.waitUntil(5_000) { exists("home.screen") && !exists("settings.categories") }
+    }
+
+    @Test
+    fun predictiveBackFromFanAlbumDetailToAlbumsPansAndSettlesCleanly() {
+        val core = TestCore(startPlaying = false)
+        compose.setThemedContent(core) { AppRoot(core.client) }
+        core.start()
+        compose.waitUntil(5_000) { exists("home.screen") && exists("navBar.library") }
+        compose.onNodeWithTag("navBar.library").performClick()
+        compose.waitUntil(5_000) { exists("library.grid") }
+        compose.onNodeWithTag("library.grid").performScrollToNode(hasTestTag("library.browse.albums"))
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("library.browse.albums.fan.0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("library.browse.albums").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("library.album") }
+        // First Recent album comes from the tilted Library Albums fan; opening its detail page and
+        // scrubbing back must pan cleanly without resurrecting the fan tilt.
+        compose.onAllNodesWithTag("library.album").onFirst().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("detail.header") && !exists("library.album") }
+        compose.waitForIdle()
+        val full = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        back { it.dispatchOnBackStarted(event(0f, BackEventCompat.EDGE_RIGHT)) }
+        back { it.dispatchOnBackProgressed(event(0.35f, BackEventCompat.EDGE_RIGHT)) }
+        assertTrue("albums list is revealed during predictive back", exists("library.album"))
+        val detail = compose.onNodeWithTag("detail.header").fetchSemanticsNode().boundsInRoot
+        assertTrue("detail page pans right regardless of right-edge swipe: $detail in $full", detail.left > full.left + 1f)
+        back { it.dispatchOnBackCancelled() }
+        compose.waitUntil(5_000) { !exists("library.album") }
+        back { it.dispatchOnBackStarted(event(0f, BackEventCompat.EDGE_RIGHT)) }
+        back { it.dispatchOnBackProgressed(event(0.4f, BackEventCompat.EDGE_RIGHT)) }
+        back { it.onBackPressed() }
+        compose.waitUntil(5_000) { exists("library.album") && !exists("detail.header") }
     }
 }

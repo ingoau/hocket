@@ -179,6 +179,37 @@ class PageTransitionTest {
         compose.waitUntil(5_000) { exists("library.grid") || exists("library.album") }
     }
 
+    @Test
+    fun sheetLaunchedSettingsEntersFromBelowAndExitsDownwardOnBack() {
+        val core = TestCore(startPlaying = false)
+        compose.setThemedContent(core) { CompositionLocalProvider(LocalFakeCoreBanner provides false) { AppRoot(core.client) } }
+        core.start()
+        compose.waitUntil(5_000) { exists("home.screen") && exists("account.button") }
+        compose.onAllNodesWithTag("account.button").onFirst().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("account.settings") }
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithTag("account.settings").performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
+        compose.mainClock.advanceTimeBy(80)
+        assertTrue("home still composed behind rising settings", exists("home.screen"))
+        assertTrue("settings is entering", exists("settings.categories"))
+        val entering = compose.onNodeWithTag("settings.categories").fetchSemanticsNode().boundsInRoot
+        compose.mainClock.autoAdvance = true
+        compose.waitUntil(5_000) { exists("settings.categories") && !exists("home.screen") }
+        val settled = compose.onNodeWithTag("settings.categories").fetchSemanticsNode().boundsInRoot
+        assertTrue("settings entered vertically from below: entering=$entering settled=$settled", entering.top > settled.top + 8f)
+
+        compose.mainClock.autoAdvance = false
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
+        compose.mainClock.advanceTimeBy(80)
+        assertTrue("home is revealed on back-button sheet pop", exists("home.screen"))
+        val leaving = compose.onNodeWithTag("settings.categories").fetchSemanticsNode().boundsInRoot
+        assertTrue("settings drops downward on back-button pop: leaving=$leaving settled=$settled", leaving.top > settled.top + 8f)
+        compose.mainClock.autoAdvance = true
+        compose.waitUntil(5_000) { exists("home.screen") && !exists("settings.categories") }
+    }
+
     private fun shot(name: String) {
         val dir = outDir ?: return
         dir.mkdirs()
