@@ -936,7 +936,7 @@ impl Engine {
         // Reuse the preloaded next item or the handoff pre-buffer when it is the same item nearby.
         let reused = if let Some(mut pre) = reusable_next {
             pre.media = source;
-            Some(pre)
+            Ok(pre)
         } else if self.pre_buffer_key.as_ref() == Some(&source.key)
             && self.pre_buffer.is_some()
             && self.pre_buffer_position_ms.abs_diff(position_ms) <= PREBUFFER_REUSE_TOLERANCE_MS
@@ -948,25 +948,28 @@ impl Engine {
                 let frame = pre.ms_to_frames(position_ms);
                 pre.rewind(frame);
             }
-            Some(pre)
+            Ok(pre)
         } else {
-            None
+            Err(source)
         };
-        if let Some(pre) = reused {
-            let key = pre.key().clone();
-            let duration = pre.duration_ms;
-            self.begin_source(pre);
-            self.report(BackendReport::Ready {
-                key: key.clone(),
-                duration_ms: duration,
-            });
-            if play {
-                self.report(BackendReport::Playing { key, position_ms });
-            } else {
-                self.report(BackendReport::Paused { key, position_ms });
+        let source = match reused {
+            Ok(pre) => {
+                let key = pre.key().clone();
+                let duration = pre.duration_ms;
+                self.begin_source(pre);
+                self.report(BackendReport::Ready {
+                    key: key.clone(),
+                    duration_ms: duration,
+                });
+                if play {
+                    self.report(BackendReport::Playing { key, position_ms });
+                } else {
+                    self.report(BackendReport::Paused { key, position_ms });
+                }
+                return;
             }
-            return;
-        }
+            Err(source) => source,
+        };
         self.loading_current = true;
         self.spawn_load(Role::Current, self.generation, source, position_ms);
     }

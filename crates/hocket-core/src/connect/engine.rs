@@ -44,9 +44,9 @@ use crate::connect::transport::Backoff;
 use crate::connect::wire::{
     hash_saved_queues, hash_scrobbles, hash_session_doc, hash_settings, hash_stash,
     merge_saved_sets, merge_settings, AnalysisEntry, Extra, LastStamp, Msg, PlayLogMark,
-    PlayRecord, PlaylistEdit, RefuseReason, RejectReason, ReplicaState, SavedSet,
-    TransportCommand, WireMessage, HELLO_CADENCE_KEY, HELLO_HASHES_KEY, PROTOCOL, PROTOCOL_MIN,
-    UC_DOCUMENT, UC_SAVED_QUEUES, UC_SCROBBLES, UC_SETTINGS, UC_STASH, WELCOME_UNCHANGED_KEY,
+    PlayRecord, PlaylistEdit, RefuseReason, RejectReason, ReplicaState, SavedSet, TransportCommand,
+    WireMessage, HELLO_CADENCE_KEY, HELLO_HASHES_KEY, PROTOCOL, PROTOCOL_MIN, UC_DOCUMENT,
+    UC_SAVED_QUEUES, UC_SCROBBLES, UC_SETTINGS, UC_STASH, WELCOME_UNCHANGED_KEY,
 };
 use crate::connect::{
     apply_op, apply_op_with_effects, doc_is_trivial, op_context, same_session_state, PeerId,
@@ -5685,13 +5685,12 @@ impl Engine {
                         // carries `t0` and `Msg::HeartbeatAck` returns `t1` — no
                         // separate `ClockPing`/`ClockPong` round-trip is needed.
                         if self.held.is_none() {
-                            let interval = if !self.alone_in_room()
-                                && self.pings_in_burst < PING_BURST
-                            {
-                                PING_BURST_INTERVAL_MS
-                            } else {
-                                cadence
-                            };
+                            let interval =
+                                if !self.alone_in_room() && self.pings_in_burst < PING_BURST {
+                                    PING_BURST_INTERVAL_MS
+                                } else {
+                                    cadence
+                                };
                             if now - self.last_ping_at >= interval {
                                 self.send_ping();
                                 pinged = true;
@@ -11166,7 +11165,11 @@ mod tests {
         assert_eq!(e.held_window_ms(), Some(100_000.0));
         for t in (26_000..70_000).step_by(1_000) {
             assert!(heartbeats(&tick_at(&mut e, &clock, t)).is_empty(), "{t}");
-            assert_eq!(pings(&tick_at(&mut e, &clock, t)), 0, "heartbeat replaces ClockPing while owning transport");
+            assert_eq!(
+                pings(&tick_at(&mut e, &clock, t)),
+                0,
+                "heartbeat replaces ClockPing while owning transport"
+            );
         }
         assert!(!e.is_detached());
         // Combined Heartbeat fires at 25_000 + 45_000 = 70_000 (carrying clock t0 too, no separate ClockPing).

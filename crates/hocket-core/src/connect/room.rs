@@ -1596,14 +1596,7 @@ impl Room {
                         let now = self.now();
                         self.replica.set_lease(lease.clone(), now);
                         self.touched = true;
-                        self.send(
-                            peer,
-                            Msg::HeartbeatAck {
-                                lease,
-                                t0,
-                                t1: now,
-                            },
-                        );
+                        self.send(peer, Msg::HeartbeatAck { lease, t0, t1: now });
                     }
                     Err(LeaseError::Fenced { current } | LeaseError::Held { current }) => {
                         self.fenced(peer, current)

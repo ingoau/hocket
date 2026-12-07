@@ -1024,7 +1024,8 @@ pub fn reduce(
     let Reducer { q, .. } = r;
     q.put(&mut next);
     prune_offline_skipped(&mut next);
-    let current_changed = next.current.as_ref().map(|c| &c.key) != doc.current.as_ref().map(|c| &c.key);
+    let current_changed =
+        next.current.as_ref().map(|c| &c.key) != doc.current.as_ref().map(|c| &c.key);
     if current_changed {
         effects.insert(
             0,

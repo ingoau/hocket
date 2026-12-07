@@ -371,6 +371,7 @@ pub(crate) struct Actor {
 }
 
 impl Actor {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cfg: CoreConfig,
         rt: tokio::runtime::Handle,

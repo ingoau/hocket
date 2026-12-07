@@ -424,12 +424,7 @@ impl Db {
 
     /// Record that a `tracks` mutation moving `tracks_generation` from
     /// `from_gen` to `to_gen` touched only `refs`.
-    pub fn note_dirty_tracks(
-        &self,
-        from_gen: u64,
-        to_gen: u64,
-        refs: Vec<crate::api::TrackRef>,
-    ) {
+    pub fn note_dirty_tracks(&self, from_gen: u64, to_gen: u64, refs: Vec<crate::api::TrackRef>) {
         if to_gen <= from_gen || refs.is_empty() {
             return;
         }

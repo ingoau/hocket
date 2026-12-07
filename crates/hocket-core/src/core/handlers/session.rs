@@ -471,12 +471,7 @@ impl Actor {
         let after = after_ref.clone();
         let now = self.now();
         let id = self.undo.push(
-            Box::new(SessionUndo::new(
-                kind,
-                label,
-                before.clone(),
-                after,
-            )),
+            Box::new(SessionUndo::new(kind, label, before.clone(), after)),
             self.selection.clone(),
             now,
         );

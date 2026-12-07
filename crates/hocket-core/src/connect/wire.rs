@@ -132,8 +132,8 @@ impl WireMessage {
         };
         match tag {
             b'{' => {
-                let text = std::str::from_utf8(bytes)
-                    .map_err(|e| WireError::Frame(e.to_string()))?;
+                let text =
+                    std::str::from_utf8(bytes).map_err(|e| WireError::Frame(e.to_string()))?;
                 Self::decode(text)
             }
             FRAME_CBOR_RAW => Self::decode_cbor(rest),
@@ -350,7 +350,9 @@ pub fn hash_stash(entries: &[StashEntry]) -> u64 {
 }
 
 /// Deterministic order-independent fingerprint of known scrobbles `(track, started_at, device)`.
-pub fn hash_scrobbles<'a>(records: impl IntoIterator<Item = (&'a TrackRef, EpochMs, &'a str)>) -> u64 {
+pub fn hash_scrobbles<'a>(
+    records: impl IntoIterator<Item = (&'a TrackRef, EpochMs, &'a str)>,
+) -> u64 {
     let mut hashes: Vec<u64> = records
         .into_iter()
         .map(|(track, started_at, dev)| {

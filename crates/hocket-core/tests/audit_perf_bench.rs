@@ -302,7 +302,12 @@ impl CoordHarness {
         self.send_input(
             0,
             Input::LocalStamp {
-                key: self.devices[0].1.document().current.as_ref().map(|c| c.key.clone()),
+                key: self.devices[0]
+                    .1
+                    .document()
+                    .current
+                    .as_ref()
+                    .map(|c| c.key.clone()),
                 track_id: Some(TrackRef::new("srv", "t0000")),
                 position: PositionStamp {
                     position_ms: 0,
@@ -367,7 +372,12 @@ impl CoordHarness {
     fn simulate_phone_skip(&mut self) {
         let before = self.devices[0].1.document().clone();
         let before_rev = before.revision;
-        self.send_input(0, Input::LocalOp { op: SessionOp::Next });
+        self.send_input(
+            0,
+            Input::LocalOp {
+                op: SessionOp::Next,
+            },
+        );
         self.send_input(
             0,
             Input::UndoEntryCreated {
@@ -522,7 +532,12 @@ fn measure_coordinator_device_bandwidth() {
         h.send_input(
             0,
             Input::LocalStamp {
-                key: h.devices[0].1.document().current.as_ref().map(|c| c.key.clone()),
+                key: h.devices[0]
+                    .1
+                    .document()
+                    .current
+                    .as_ref()
+                    .map(|c| c.key.clone()),
                 track_id: Some(TrackRef::new("srv", "t0000")),
                 position: PositionStamp {
                     position_ms: 60_000,
