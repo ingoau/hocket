@@ -657,7 +657,11 @@ impl Actor {
                 playlists,
             } => self.on_library_edit_received(from, items, playlists),
             Output::PlaysSyncReady => self.on_plays_sync_ready(),
-            Output::PlaysPushed { batch, log_id } => self.on_plays_pushed(batch, log_id),
+            Output::PlaysPushed {
+                batch,
+                log_id,
+                last_seq,
+            } => self.on_plays_pushed(batch, log_id, last_seq),
             Output::PlaysReceived {
                 log_id,
                 after,

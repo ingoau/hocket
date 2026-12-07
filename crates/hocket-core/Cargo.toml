@@ -35,6 +35,8 @@ sim = ["dep:tempfile"]
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+ciborium.workspace = true
+flate2.workspace = true
 typeshare.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true

@@ -97,11 +97,15 @@ async fn coordinator_grants(c: &Coord, bob: bool) -> Vec<(u32, Option<ReportGran
     let mut room_seen = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while total.is_none_or(|t| out.len() < t as usize) || !room_seen {
-        let Ok(Some(Ok(Message::Text(t)))) = tokio::time::timeout_at(deadline, ws.next()).await
-        else {
+        let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, ws.next()).await else {
             break;
         };
-        match WireMessage::decode(&t).map(|m| m.msg) {
+        let decoded = match frame {
+            Message::Text(t) => WireMessage::decode(&t),
+            Message::Binary(b) => WireMessage::decode_frame(&b),
+            _ => continue,
+        };
+        match decoded.map(|m| m.msg) {
             Ok(Msg::DiagnosticsReply {
                 from,
                 part,

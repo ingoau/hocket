@@ -76,7 +76,7 @@ impl Actor {
         self.engine_input(Input::RequestPlays { marks: marks.marks });
     }
 
-    pub(crate) fn on_plays_pushed(&mut self, batch: u32, log_id: String) {
+    pub(crate) fn on_plays_pushed(&mut self, batch: u32, log_id: String, last_seq: u32) {
         let Some((b, ids)) = self.plays_sync.in_flight.take() else {
             return;
         };
@@ -90,6 +90,23 @@ impl Actor {
         {
             self.log("warn", format!("mark plays relayed: {e}"));
             return;
+        }
+        // Advance our read mark directly from PlaysPushed so the room does not
+        // have to echo every pushed play back to us in PlaysLog.
+        if last_seq > 0 {
+            let mut marks = self.load_play_marks();
+            let mark = marks.marks.iter_mut().find(|m| m.log_id == log_id);
+            let current = mark.as_ref().map(|m| m.seq).unwrap_or(0);
+            if last_seq > current {
+                match mark {
+                    Some(m) => m.seq = last_seq,
+                    None => marks.marks.push(PlayLogMark {
+                        log_id: log_id.clone(),
+                        seq: last_seq,
+                    }),
+                }
+                self.save_play_marks(&marks);
+            }
         }
         self.plays_sync.log_id = Some(log_id);
         self.pump_plays();

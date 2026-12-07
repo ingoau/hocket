@@ -69,6 +69,11 @@ pub async fn exchange(url: &str, frames: Vec<Message>) -> Vec<Msg> {
                     got.push(m.msg);
                 }
             }
+            Ok(Some(Ok(Message::Binary(b)))) => {
+                if let Ok(m) = WireMessage::decode_frame(&b) {
+                    got.push(m.msg);
+                }
+            }
             Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Ok(Some(Err(_))) | Err(_) => break,
             Ok(Some(Ok(_))) => {}
         }
@@ -81,13 +86,16 @@ pub async fn until(ws: &mut Ws, stop: impl Fn(&Msg) -> bool) -> Vec<Msg> {
     let mut got = vec![];
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, ws.next()).await {
-        if let Message::Text(t) = frame {
-            if let Ok(m) = WireMessage::decode(&t) {
-                let done = stop(&m.msg);
-                got.push(m.msg);
-                if done {
-                    break;
-                }
+        let decoded = match frame {
+            Message::Text(t) => WireMessage::decode(&t).ok(),
+            Message::Binary(b) => WireMessage::decode_frame(&b).ok(),
+            _ => None,
+        };
+        if let Some(m) = decoded {
+            let done = stop(&m.msg);
+            got.push(m.msg);
+            if done {
+                break;
             }
         }
     }

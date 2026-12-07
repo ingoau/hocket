@@ -94,6 +94,90 @@ impl WireMessage {
         serde_json::to_string(self).map_err(WireError::Json)
     }
 
+    /// Serialise to one compact binary WebSocket frame:
+    /// - `[0x00][cbor...]` for small frames (<= 192 B) or when deflate does not shrink it
+    /// - `[0x01][raw_deflate(cbor)...]` when compression saves bytes
+    pub fn encode_frame(&self) -> Result<Vec<u8>, WireError> {
+        use std::io::Write;
+        let mut cbor = Vec::with_capacity(128);
+        ciborium::into_writer(self, &mut cbor).map_err(|e| WireError::Frame(e.to_string()))?;
+        const COMPRESS_THRESHOLD: usize = 192;
+        if cbor.len() > COMPRESS_THRESHOLD {
+            let mut enc = flate2::write::DeflateEncoder::new(
+                Vec::with_capacity(cbor.len() / 2 + 1),
+                flate2::Compression::fast(),
+            );
+            enc.write_all(&cbor)
+                .map_err(|e| WireError::Frame(e.to_string()))?;
+            let compressed = enc.finish().map_err(|e| WireError::Frame(e.to_string()))?;
+            if compressed.len() < cbor.len() {
+                let mut out = Vec::with_capacity(1 + compressed.len());
+                out.push(FRAME_CBOR_DEFLATE);
+                out.extend_from_slice(&compressed);
+                return Ok(out);
+            }
+        }
+        let mut out = Vec::with_capacity(1 + cbor.len());
+        out.push(FRAME_CBOR_RAW);
+        out.extend_from_slice(&cbor);
+        Ok(out)
+    }
+
+    /// Parse one binary WebSocket frame produced by [`Self::encode_frame`] (or
+    /// fall back to JSON UTF-8 if the frame starts with `{`).
+    pub fn decode_frame(bytes: &[u8]) -> Result<Self, WireError> {
+        use std::io::Read;
+        let Some((&tag, rest)) = bytes.split_first() else {
+            return Err(WireError::Frame("empty frame".into()));
+        };
+        match tag {
+            b'{' => {
+                let text = std::str::from_utf8(bytes)
+                    .map_err(|e| WireError::Frame(e.to_string()))?;
+                Self::decode(text)
+            }
+            FRAME_CBOR_RAW => Self::decode_cbor(rest),
+            FRAME_CBOR_DEFLATE => {
+                // Guard against zip bombs: cap inflated size to 2× MAX_FRAME_BYTES.
+                let mut dec = flate2::read::DeflateDecoder::new(rest);
+                let mut buf = Vec::new();
+                dec.by_ref()
+                    .take((16 * 1024 * 1024 + 1) as u64)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| WireError::Frame(e.to_string()))?;
+                if buf.len() > 16 * 1024 * 1024 {
+                    return Err(WireError::Frame("decompressed frame too large".into()));
+                }
+                Self::decode_cbor(&buf)
+            }
+            other => Err(WireError::Frame(format!("unknown frame tag 0x{other:02x}"))),
+        }
+    }
+
+    fn decode_cbor(bytes: &[u8]) -> Result<Self, WireError> {
+        // Fast path: deserialize directly into WireMessage; only fall back to
+        // Value inspection (to map future unknown Msg tags to Msg::Unknown) on error.
+        match ciborium::from_reader::<Self, _>(bytes) {
+            Ok(m) => Ok(m),
+            Err(first_err) => {
+                let mut v: Value = ciborium::from_reader(bytes)
+                    .map_err(|_| WireError::Frame(first_err.to_string()))?;
+                let unknown = v
+                    .get("msg")
+                    .and_then(|m| m.get("type"))
+                    .and_then(|t| t.as_str())
+                    .map(|t| !Msg::is_known(t))
+                    .unwrap_or(false);
+                if unknown {
+                    v["msg"] = serde_json::json!({ "type": "unknown" });
+                    serde_json::from_value(v).map_err(WireError::Json)
+                } else {
+                    Err(WireError::Frame(first_err.to_string()))
+                }
+            }
+        }
+    }
+
     /// Parse one JSON text frame. Unknown message types become
     /// [`Msg::Unknown`] (whatever payload they carry); a malformed envelope
     /// or a malformed known message is an error.
@@ -112,10 +196,193 @@ impl WireMessage {
     }
 }
 
+const FRAME_CBOR_RAW: u8 = 0x00;
+const FRAME_CBOR_DEFLATE: u8 = 0x01;
+
+/// `Hello.extra` key: `[saved_queues_hash, settings_hash, stash_hash, scrobbles_hash]`
+/// so the room omits matching sections from `Welcome`.
+pub const HELLO_HASHES_KEY: &str = "sh";
+/// `Hello.extra` / `Welcome.extra` key: desired / accepted keepalive cadence (ms).
+pub const HELLO_CADENCE_KEY: &str = "cm";
+/// `Welcome.extra` key: bitmask of `UC_*` flags for sections omitted as unchanged.
+pub const WELCOME_UNCHANGED_KEY: &str = "uc";
+
+pub const UC_DOCUMENT: u64 = 1 << 0;
+pub const UC_SAVED_QUEUES: u64 = 1 << 1;
+pub const UC_SETTINGS: u64 = 1 << 2;
+pub const UC_STASH: u64 = 1 << 3;
+pub const UC_SCROBBLES: u64 = 1 << 4;
+
+fn fnv_write(h: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *h ^= u64::from(b);
+        *h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+}
+
+fn fnv_u64(h: &mut u64, v: u64) {
+    fnv_write(h, &v.to_le_bytes());
+}
+
+fn fnv_f64(h: &mut u64, v: f64) {
+    // Normalize -0.0 and NaN deterministically.
+    let bits = if v == 0.0 { 0u64 } else { v.to_bits() };
+    fnv_u64(h, bits);
+}
+
+fn fnv_str(h: &mut u64, s: &str) {
+    fnv_u64(h, s.len() as u64);
+    fnv_write(h, s.as_bytes());
+}
+
+/// Deterministic fingerprint of a `SessionDocument`'s session state (excluding
+/// `saved_queues`, which has its own hash, and `transport`, which is always sent).
+pub fn hash_session_doc(doc: &SessionDocument) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    fnv_str(&mut h, &doc.session_id);
+    fnv_u64(&mut h, u64::from(doc.revision));
+    fnv_u64(&mut h, u64::from(doc.shuffle));
+    fnv_u64(&mut h, doc.repeat as u64);
+    fnv_u64(&mut h, u64::from(doc.autoplay));
+    let hash_item = |h: &mut u64, i: &crate::api::QueueItem| {
+        fnv_str(h, &i.key);
+        fnv_str(h, &i.track.source);
+        fnv_str(h, &i.track.id);
+        fnv_u64(h, u64::from(i.unavailable));
+        fnv_u64(h, u64::from(i.queued));
+        fnv_u64(h, u64::from(i.ordinal));
+    };
+    if let Some(c) = &doc.current {
+        fnv_u64(&mut h, 1);
+        hash_item(&mut h, c);
+    } else {
+        fnv_u64(&mut h, 0);
+    }
+    fnv_u64(&mut h, doc.history.len() as u64);
+    for i in &doc.history {
+        hash_item(&mut h, i);
+    }
+    fnv_u64(&mut h, doc.upcoming.len() as u64);
+    for i in &doc.upcoming {
+        hash_item(&mut h, i);
+    }
+    if let Some(ctx) = &doc.context {
+        fnv_u64(&mut h, 1);
+        fnv_str(&mut h, &ctx.source);
+        fnv_str(&mut h, &ctx.label);
+        fnv_u64(&mut h, ctx.tracks.len() as u64);
+        if let Some(first) = ctx.tracks.first() {
+            fnv_str(&mut h, &first.id);
+        }
+        if let Some(last) = ctx.tracks.last() {
+            fnv_str(&mut h, &last.id);
+        }
+    } else {
+        fnv_u64(&mut h, 0);
+    }
+    h
+}
+
+/// Deterministic order-independent fingerprint of a saved-queue LWW set.
+pub fn hash_saved_queues(queues: &[SavedQueue], deletions: &SavedQueueDeletions) -> u64 {
+    let mut items: Vec<(&str, u64)> = queues
+        .iter()
+        .map(|q| {
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            fnv_str(&mut h, &q.id);
+            fnv_str(&mut h, &q.label);
+            fnv_u64(&mut h, u64::from(q.pinned));
+            fnv_f64(&mut h, q.updated_at);
+            fnv_f64(&mut h, q.last_interacted_at);
+            fnv_u64(&mut h, q.track_count as u64);
+            fnv_u64(&mut h, q.position_ms as u64);
+            if let Some(c) = &q.current {
+                fnv_str(&mut h, &c.key);
+            }
+            (q.id.as_str(), h)
+        })
+        .collect();
+    items.sort_unstable_by_key(|(id, _)| *id);
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    fnv_u64(&mut h, items.len() as u64);
+    for (_, ih) in items {
+        fnv_u64(&mut h, ih);
+    }
+    fnv_f64(&mut h, deletions.cleared_at);
+    let mut tombs: Vec<(&str, f64)> = deletions
+        .tombstones
+        .iter()
+        .map(|t| (t.identity.as_str(), t.deleted_at))
+        .collect();
+    tombs.sort_unstable_by_key(|(k, _)| *k);
+    fnv_u64(&mut h, tombs.len() as u64);
+    for (k, v) in tombs {
+        fnv_str(&mut h, k);
+        fnv_f64(&mut h, v);
+    }
+    h
+}
+
+/// Deterministic order-independent fingerprint of synced settings.
+pub fn hash_settings(settings: &[Setting]) -> u64 {
+    let mut items: Vec<&Setting> = settings.iter().collect();
+    items.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    fnv_u64(&mut h, items.len() as u64);
+    for s in items {
+        fnv_str(&mut h, &s.key);
+        fnv_str(&mut h, &s.value);
+        fnv_f64(&mut h, s.updated_at);
+    }
+    h
+}
+
+/// Deterministic order-independent fingerprint of a stash LWW set.
+pub fn hash_stash(entries: &[StashEntry]) -> u64 {
+    let mut items: Vec<&StashEntry> = entries.iter().collect();
+    items.sort_unstable_by(|a, b| a.entry_id.cmp(&b.entry_id));
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    fnv_u64(&mut h, items.len() as u64);
+    for e in items {
+        fnv_str(&mut h, &e.entry_id);
+        fnv_str(&mut h, &e.track.source);
+        fnv_str(&mut h, &e.track.id);
+        fnv_f64(&mut h, e.sort_key);
+        fnv_f64(&mut h, e.updated_at);
+        fnv_u64(&mut h, u64::from(e.removed));
+    }
+    h
+}
+
+/// Deterministic order-independent fingerprint of known scrobbles `(track, started_at, device)`.
+pub fn hash_scrobbles<'a>(records: impl IntoIterator<Item = (&'a TrackRef, EpochMs, &'a str)>) -> u64 {
+    let mut hashes: Vec<u64> = records
+        .into_iter()
+        .map(|(track, started_at, dev)| {
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            fnv_str(&mut h, &track.source);
+            fnv_str(&mut h, &track.id);
+            fnv_u64(&mut h, started_at.round() as u64);
+            fnv_str(&mut h, dev);
+            h
+        })
+        .collect();
+    hashes.sort_unstable();
+    hashes.dedup();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    fnv_u64(&mut h, hashes.len() as u64);
+    for x in hashes {
+        fnv_u64(&mut h, x);
+    }
+    h
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WireError {
     #[error("wire json: {0}")]
     Json(#[source] serde_json::Error),
+    #[error("wire frame: {0}")]
+    Frame(String),
     #[error("protocol {offered_min}..={offered_max} not compatible with {ours_min}..={ours_max}")]
     Incompatible {
         offered_min: u32,
@@ -1137,6 +1404,18 @@ pub enum Msg {
     Presence {
         devices: Vec<DeviceInfo>,
     },
+    /// → room. Combined lease renewal + clock ping (replaces sending separate
+    /// `LeaseHeartbeat` and `ClockPing` frames while owning transport).
+    Heartbeat {
+        epoch: u32,
+        t0: EpochMs,
+    },
+    /// → client. Answers [`Msg::Heartbeat`] with the renewed lease and room clock.
+    HeartbeatAck {
+        lease: TransportLease,
+        t0: EpochMs,
+        t1: EpochMs,
+    },
     /// → room.
     ClockPing {
         t0: EpochMs,
@@ -1290,6 +1569,10 @@ pub enum Msg {
     PlaysPushed {
         batch: u32,
         log_id: String,
+        /// Highest sequence number now in `log_id` after this push, so the
+        /// pusher advances its mark without echoing `PlaysLog` back to itself.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        last_seq: u32,
     },
     /// → room. Send the plays of this room's log the device has not read:
     /// those after the mark for its `logId`, or all of them.
@@ -1400,6 +1683,8 @@ impl Msg {
         "leaseGranted",
         "leaseFenced",
         "presence",
+        "heartbeat",
+        "heartbeatAck",
         "clockPing",
         "clockPong",
         "cadence",
@@ -1460,6 +1745,8 @@ impl Msg {
             Msg::LeaseGranted { .. } => "leaseGranted",
             Msg::LeaseFenced { .. } => "leaseFenced",
             Msg::Presence { .. } => "presence",
+            Msg::Heartbeat { .. } => "heartbeat",
+            Msg::HeartbeatAck { .. } => "heartbeatAck",
             Msg::ClockPing { .. } => "clockPing",
             Msg::ClockPong { .. } => "clockPong",
             Msg::Cadence { .. } => "cadence",
