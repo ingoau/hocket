@@ -160,6 +160,8 @@ class ExoBackend(
     internal companion object {
         /** The native desktop engine's cadence (`audio/native/engine.rs`): receivers extrapolate between reports. */
         private const val POSITION_INTERVAL_MS = 1_000L
+        /** Coarser heartbeat when no UI screen is visible (the core extrapolates between stamps). */
+        private const val BG_POSITION_INTERVAL_MS = 5_000L
         /**
          * A mix whose lead (`incoming_at − incoming_from`) is at least this gets ExoPlayer's clock
          * corrected once its tail has sounded ([MixClockSink]); a smaller one is left to the sink's
@@ -1054,11 +1056,13 @@ class ExoBackend(
         handoverJob?.cancel()
         handoverJob = scope.launch {
             while (isActive && running === r && !r.handedOver) {
+                val seen = wake.value
                 if (player.currentMediaItem?.mediaId == armed.to && player.currentPosition >= armed.handoverMs) {
                     handOver(reportPosition = true)
                     break
                 }
-                delay(HANDOVER_POLL_MS)
+                // Suspend with zero CPU wakeups while paused mid-transition.
+                if (player.isPlaying) delay(HANDOVER_POLL_MS) else awaitWake(seen, null)
             }
         }
     }
@@ -1373,7 +1377,7 @@ class ExoBackend(
         positionJob = scope.launch {
             while (isActive && player.isPlaying) {
                 currentKey()?.let { report(BackendReport.Position(BackendReportPositionInner(it, position()))) }
-                delay(POSITION_INTERVAL_MS)
+                delay(if (app.hocket.core.AppVisibility.visible) POSITION_INTERVAL_MS else BG_POSITION_INTERVAL_MS)
             }
         }
     }

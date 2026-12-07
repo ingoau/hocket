@@ -74,6 +74,8 @@ class NowPlayingWidget : AppWidgetProvider() {
         /** Covers are decoded down to about this size: a widget bitmap travels over binder. */
         private const val ART_PX = 256
         @Volatile private var last: WidgetState? = null
+        /** Cached presence of placed widgets; avoids Binder + disk writes when 0 widgets are placed. */
+        @Volatile private var hasWidgets: Boolean? = null
         /** What the placed widgets last received in full (or merged since); null when unknown. [worker] only. */
         @Volatile private var drawn: WidgetState? = null
         /** The last cover decoded, by path: play/pause and device changes do not read it again. */
@@ -90,7 +92,10 @@ class NowPlayingWidget : AppWidgetProvider() {
         fun update(context: Context, state: WidgetState) {
             if (state == last) return
             last = state
-            state.save(context)
+            // Skip SharedPreferences disk writes and Binder getAppWidgetIds calls when we know
+            // no home-screen widgets are placed. `onEnabled` / `onUpdate` flip `hasWidgets` back
+            // to true and immediately render `last`.
+            if (hasWidgets == false) return
             val app = context.applicationContext
             worker.execute { draw(app, state) }
         }
@@ -98,7 +103,13 @@ class NowPlayingWidget : AppWidgetProvider() {
         private fun draw(context: Context, state: WidgetState) {
             val manager = AppWidgetManager.getInstance(context) ?: return
             val ids = manager.getAppWidgetIds(ComponentName(context, NowPlayingWidget::class.java))
-            if (ids.isEmpty()) { drawn = null; return }
+            if (ids.isEmpty()) {
+                hasWidgets = false
+                drawn = null
+                return
+            }
+            hasWidgets = true
+            state.save(context)
             val next = shown(state)
             val before = drawn
             drawn = null
@@ -176,7 +187,19 @@ class NowPlayingWidget : AppWidgetProvider() {
         }.getOrNull()
     }
 
+    override fun onEnabled(context: Context) {
+        hasWidgets = true
+        super.onEnabled(context)
+    }
+
+    override fun onDisabled(context: Context) {
+        hasWidgets = false
+        drawn = null
+        super.onDisabled(context)
+    }
+
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        hasWidgets = appWidgetIds.isNotEmpty()
         val app = context.applicationContext
         // The cover is decoded on the worker, after any update already queued there.
         val pending = goAsync()
@@ -184,7 +207,8 @@ class NowPlayingWidget : AppWidgetProvider() {
             try {
                 // A newly placed widget may be all the launcher has drawn: the next change is a full update.
                 drawn = null
-                runCatching { appWidgetManager.updateAppWidget(appWidgetIds, views(app, shown(last ?: WidgetState.load(app)))) }
+                val current = last?.also { it.save(app) } ?: WidgetState.load(app)
+                runCatching { appWidgetManager.updateAppWidget(appWidgetIds, views(app, shown(current))) }
                     .onFailure { Log.w(TAG, "widget redraw failed: ${it.message}") }
             } finally {
                 pending.finish()

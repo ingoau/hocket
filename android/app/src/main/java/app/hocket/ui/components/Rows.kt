@@ -111,9 +111,13 @@ fun SelectableRow(
     content: @Composable () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
-    val container by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.secondaryContainer else color, label = "rowSelected",
-    )
+    val targetColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else color
+    // Avoid allocating an animateColorAsState animation per list row when selection mode is inactive.
+    val container = if (selectionActive || selected) {
+        animateColorAsState(targetColor, label = "rowSelected").value
+    } else {
+        targetColor
+    }
     val selectLabel = stringResource(R.string.a11y_select)
     val deselectLabel = stringResource(R.string.a11y_deselect)
     val openLabel = clickLabel ?: stringResource(R.string.a11y_open)
@@ -170,11 +174,27 @@ fun offlineStateText(state: OfflineState): String? = when (state) {
 fun playsOffline(state: OfflineState): Boolean = state != OfflineState.None
 
 /**
+ * Hoisted shell-level row environment so every [TrackRow] in a list does not register its own
+ * `network` + `settings` Flow collectors. Null outside [app.hocket.ui.nav.AppRoot] (tests fall
+ * back to direct collection).
+ */
+@androidx.compose.runtime.Immutable
+data class RowEnv(
+    val offline: Boolean,
+    val queueSectionOn: Boolean,
+    val listSwipe: Pair<String, String>,
+    val stashSwipe: Pair<String, String>,
+)
+
+val LocalRowEnv = androidx.compose.runtime.compositionLocalOf<RowEnv?> { null }
+
+/**
  * Offline as the core reports it (no network, or offline mode): rows that need the network are
  * dimmed then, and say so instead of playing.
  */
 @Composable
-fun effectivelyOffline(): Boolean = LocalCoreClient.current.network.collectAsStateWithLifecycle().value?.kind == NetworkKind.Offline
+fun effectivelyOffline(): Boolean = LocalRowEnv.current?.offline
+    ?: (LocalCoreClient.current.network.collectAsStateWithLifecycle().value?.kind == NetworkKind.Offline)
 
 /**
  * Whether a tap that plays [state] is refused here: offline, the song needs the network, and the
@@ -592,4 +612,5 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, action: (@Compos
 
 /** The Queue section setting (`queue.section`, on by default): "Add to queue" and the "Next in queue" group are offered. */
 @Composable
-fun queueSectionOn(): Boolean = app.hocket.ui.screens.settings.setting(app.hocket.core.SettingKeys.QUEUE_SECTION).bool ?: true
+fun queueSectionOn(): Boolean = LocalRowEnv.current?.queueSectionOn
+    ?: (app.hocket.ui.screens.settings.setting(app.hocket.core.SettingKeys.QUEUE_SECTION).bool ?: true)

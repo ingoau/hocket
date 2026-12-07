@@ -120,6 +120,9 @@ enum class SwipeSurface(val startToEndKey: String, val endToStartKey: String) {
 /** The configured action ids (start-to-end, end-to-start) for [surface]; the registry defaults until the core has sent them. */
 @Composable
 fun swipeActionIds(surface: SwipeSurface): Pair<String, String> {
+    LocalRowEnv.current?.let { env ->
+        return if (surface == SwipeSurface.List) env.listSwipe else env.stashSwipe
+    }
     fun id(key: String, stored: String?) = stored ?: SwipeOptions.DEFAULTS.getValue(key)
     return id(surface.startToEndKey, setting(surface.startToEndKey).string) to id(surface.endToStartKey, setting(surface.endToStartKey).string)
 }

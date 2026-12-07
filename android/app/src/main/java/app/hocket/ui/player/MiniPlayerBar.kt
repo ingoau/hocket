@@ -306,7 +306,10 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawProgress(positi
 }
 
 /** The mini player card's colours, from its artwork. */
-internal class MiniPlayerColours(val container: Color, val content: Color, val contentVariant: Color, val accent: Color, val button: Color, val onButton: Color)
+@androidx.compose.runtime.Immutable
+internal data class MiniPlayerColours(val container: Color, val content: Color, val contentVariant: Color, val accent: Color, val button: Color, val onButton: Color)
+
+private const val MINI_CROSSFADE_STEPS = 5
 
 /**
  * The colour scheme of what is playing: the scheme of [coverArt]'s seed colour, or null with no
@@ -370,15 +373,52 @@ internal fun miniPlayerContainerColorState(coverArt: String?): androidx.compose.
 @Composable
 internal fun miniPlayerColours(coverArt: String?): MiniPlayerColours {
     val dark = app.hocket.ui.theme.LocalDarkTheme.current
+    val reduced = app.hocket.ui.a11y.LocalReducedMotion.current
     val scheme = nowPlayingScheme(coverArt) ?: MaterialTheme.colorScheme
-    val spec = androidx.compose.animation.core.tween<Color>(Motion.COLOUR_MS)
-    @Composable fun a(c: Color) = androidx.compose.animation.animateColorAsState(c, spec, label = "miniColour").value
-    return MiniPlayerColours(
-        container = a(miniContainer(scheme, dark)),
-        content = a(scheme.onPrimaryContainer),
-        contentVariant = a(if (dark) scheme.primary.copy(alpha = 0.9f) else scheme.onPrimaryContainer.copy(alpha = 0.75f)),
-        accent = a(scheme.primary),
-        button = a(scheme.primary),
-        onButton = a(scheme.onPrimary),
-    )
+    val target = remember(scheme, dark) {
+        MiniPlayerColours(
+            container = miniContainer(scheme, dark),
+            content = scheme.onPrimaryContainer,
+            contentVariant = if (dark) scheme.primary.copy(alpha = 0.9f) else scheme.onPrimaryContainer.copy(alpha = 0.75f),
+            accent = scheme.primary,
+            button = scheme.primary,
+            onButton = scheme.onPrimary,
+        )
+    }
+    var from by remember { androidx.compose.runtime.mutableStateOf(target) }
+    var to by remember { androidx.compose.runtime.mutableStateOf(target) }
+    val progress = remember { androidx.compose.animation.core.Animatable(1f) }
+    androidx.compose.runtime.LaunchedEffect(target, reduced) {
+        if (target == to) return@LaunchedEffect
+        val cur = lerpMiniPlayerColours(from, to, progress.value)
+        if (reduced) {
+            from = target; to = target; progress.snapTo(1f)
+            return@LaunchedEffect
+        }
+        from = cur; to = target
+        progress.snapTo(0f)
+        progress.animateTo(1f, androidx.compose.animation.core.tween(Motion.COLOUR_MS))
+        from = target
+    }
+    val step by remember {
+        androidx.compose.runtime.derivedStateOf {
+            kotlin.math.round(progress.value * MINI_CROSSFADE_STEPS).toInt().coerceIn(0, MINI_CROSSFADE_STEPS)
+        }
+    }
+    return remember(from, to, step) {
+        when (step) {
+            0 -> from
+            MINI_CROSSFADE_STEPS -> to
+            else -> lerpMiniPlayerColours(from, to, step / MINI_CROSSFADE_STEPS.toFloat())
+        }
+    }
 }
+
+private fun lerpMiniPlayerColours(a: MiniPlayerColours, b: MiniPlayerColours, t: Float): MiniPlayerColours = MiniPlayerColours(
+    container = androidx.compose.ui.graphics.lerp(a.container, b.container, t),
+    content = androidx.compose.ui.graphics.lerp(a.content, b.content, t),
+    contentVariant = androidx.compose.ui.graphics.lerp(a.contentVariant, b.contentVariant, t),
+    accent = androidx.compose.ui.graphics.lerp(a.accent, b.accent, t),
+    button = androidx.compose.ui.graphics.lerp(a.button, b.button, t),
+    onButton = androidx.compose.ui.graphics.lerp(a.onButton, b.onButton, t),
+)

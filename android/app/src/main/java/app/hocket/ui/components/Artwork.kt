@@ -58,6 +58,15 @@ import java.io.File
  * when the network comes back or a server does. Meanwhile a smaller copy already fetched for
  * another place (the mini player's) stands in for the gradient.
  */
+/**
+ * Hoisted shell-level artwork environment so each [Artwork] thumbnail in a list does not attach
+ * three separate Flow collectors (`batterySaver`, `network`, `account`).
+ */
+@androidx.compose.runtime.Immutable
+data class ArtworkEnv(val smallArtwork: Boolean, val reach: ArtworkReach)
+
+val LocalArtworkEnv = androidx.compose.runtime.compositionLocalOf<ArtworkEnv?> { null }
+
 @Composable
 fun Artwork(
     coverArt: String?,
@@ -67,14 +76,15 @@ fun Artwork(
     shape: Shape = RoundedCornerShape(12.dp),
     client: CoreClient = LocalCoreClient.current,
 ) {
-    val batterySaver by client.batterySaver.collectAsStateWithLifecycleCompat()
-    val requested = if (batterySaver.has(app.hocket.core.api.SaverFeature.SmallArtwork)) smallerSize(size) else size
+    val env = LocalArtworkEnv.current
+    val smallArt = env?.smallArtwork ?: client.batterySaver.collectAsStateWithLifecycleCompat().value.has(app.hocket.core.api.SaverFeature.SmallArtwork)
+    val requested = if (smallArt) smallerSize(size) else size
     val cacheKey = coverArt?.let { ArtworkPathCache.key(it, requested) }
     // Unresolved (null: still asking the core) and resolved-to-nothing both show the id-seeded
     // gradient, so a shared-element remount never flashes an empty white card.
     val startedWithCachedPath = remember(cacheKey) { cacheKey?.let { ArtworkPathCache.get(it) } != null }
     val state = remember(cacheKey) { mutableStateOf(cacheKey?.let { k -> ArtworkPathCache.get(k)?.let { Resolved(it, ArtworkMisses.round(k)) } }) }
-    val reach = rememberArtworkReach(client)
+    val reach = env?.reach ?: rememberArtworkReach(client)
     // A file that failed to load asks again (bounded by the shared schedule).
     var reload by remember(cacheKey) { mutableIntStateOf(0) }
     LaunchedEffect(cacheKey, reach, reload) {
@@ -162,12 +172,23 @@ private class Resolved(val path: String?, val round: Int)
 
 /** The core's cache sizes ("<id>_<size>.img"); a request snaps up to the nearest. */
 private val CORE_ARTWORK_SIZES = intArrayOf(64, 160, 320, 640, 1280)
-private val CORE_ARTWORK_FILE = Regex("_(\\d+)\\.img$")
 /** How many times the asked size a file may be and still show for it (the core's `DISPLAY_LARGER_MAX`). */
 private const val ARTWORK_LARGER_MAX = 4
 
-/** The size of the core's file at [path], or null for a path of another shape. */
-private fun artworkFileSize(path: String): Int? = CORE_ARTWORK_FILE.find(path)?.groupValues?.get(1)?.toIntOrNull()
+/** The size of the core's file at [path] (`_<digits>.img`), parsed without Regex allocations. */
+private fun artworkFileSize(path: String): Int? {
+    if (!path.endsWith(".img")) return null
+    val end = path.length - 4
+    val under = path.lastIndexOf('_', end - 1)
+    if (under < 0 || under + 1 >= end) return null
+    var value = 0
+    for (i in (under + 1) until end) {
+        val d = path[i] - '0'
+        if (d !in 0..9) return null
+        value = value * 10 + d
+    }
+    return value
+}
 
 private fun snappedArtworkSize(size: Int): Int = CORE_ARTWORK_SIZES.firstOrNull { it >= size } ?: CORE_ARTWORK_SIZES.last()
 

@@ -101,11 +101,13 @@ internal class CastRenderer(
     private var positionJob: Job? = null
     private val wakeLock = (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hocket:cast").apply { setReferenceCounted(false) }
-    private val wifiLock = (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
-        .let {
+    private val wifiLock = if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+        (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager).let {
             @Suppress("DEPRECATION")
             it.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "hocket:cast")
         }.apply { setReferenceCounted(false) }
+    } else null
+    private var lastLockRenewAt = 0L
 
     private val callback = object : RemoteMediaClient.Callback() {
         override fun onStatusUpdated() = onStatus()
@@ -403,9 +405,11 @@ internal class CastRenderer(
         positionJob = scope.launch {
             while (isActive && active) {
                 current?.key?.let { report(BackendReport.Position(BackendReportPositionInner(it, position()))) }
-                // Renewed while it plays: a long track brings no status to renew it.
-                if (isBusy()) acquireLocks()
-                delay(POSITION_INTERVAL_MS)
+                // Renewed periodically while playing (avoid Binder lock churn every tick).
+                if (isBusy() && SystemClock.elapsedRealtime() - lastLockRenewAt >= WAKE_LOCK_RENEW_MS) {
+                    acquireLocks()
+                }
+                delay(if (app.hocket.core.AppVisibility.visible) POSITION_INTERVAL_MS else BG_POSITION_INTERVAL_MS)
             }
         }
     }
@@ -428,12 +432,14 @@ internal class CastRenderer(
 
     private fun acquireLocks() {
         wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
-        if (!wifiLock.isHeld) wifiLock.acquire()
+        lastLockRenewAt = SystemClock.elapsedRealtime()
+        if (wifiLock != null && !wifiLock.isHeld) wifiLock.acquire()
     }
 
     private fun releaseLocks() {
         if (wakeLock.isHeld) wakeLock.release()
-        if (wifiLock.isHeld) wifiLock.release()
+        if (wifiLock != null && wifiLock.isHeld) wifiLock.release()
+        lastLockRenewAt = 0L
     }
 
     private fun queueItem(source: CoreMediaSource, offsetMs: Long): MediaQueueItem {
@@ -460,6 +466,9 @@ internal class CastRenderer(
 
     companion object {
         const val POSITION_INTERVAL_MS = 1_000L
+        /** Coarser heartbeat while no UI screen is visible (the core extrapolates between stamps). */
+        const val BG_POSITION_INTERVAL_MS = 5_000L
+        const val WAKE_LOCK_RENEW_MS = 5 * 60_000L
         const val PRELOAD_S = 20.0
         /** A session ending this soon after an item started is taken as the receiver crashing on it. */
         const val CRASH_WINDOW_MS = 10_000L

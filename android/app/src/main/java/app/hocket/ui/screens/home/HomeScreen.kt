@@ -1,5 +1,7 @@
 package app.hocket.ui.screens.home
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import app.hocket.ui.components.SyncRefreshBox
 import app.hocket.ui.components.rememberSyncRefresh
 import app.hocket.ui.components.syncRefresh
@@ -164,12 +166,16 @@ fun HomeScreen(nav: NavHostController) {
     )
     val filters by client.filters.collectAsStateWithLifecycle()
     val saved by client.savedQueues.collectAsStateWithLifecycle()
-    val playing = client.nowPlaying.collectAsStateWithLifecycle().value?.track
+    // Project only the playing album id so skipping between songs on the same album never
+    // recomposes the entire Home screen.
+    val playingAlbumId by remember(client) {
+        client.nowPlaying.map { it?.track?.albumId }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = client.nowPlaying.value?.track?.albumId)
     val resumePoints = client.albumResumes.collectAsStateWithLifecycle().value
     // Spotlight's Resume slide: resume points can arrive after Home does; that's worth a reload,
     // any later change isn't (playback saves and clears them as songs change). A latch: once seen,
     // it stays seen for this visit. The playing album's own point never makes a slide.
-    val offerable = resumePoints.any { it.albumId != playing?.albumId }
+    val offerable = resumePoints.any { it.albumId != playingAlbumId }
     var resumesSeen by remember { mutableStateOf(offerable) }
     LaunchedEffect(offerable) { if (offerable) resumesSeen = true }
     // The core's shelves (Continue listening and the account's) are sections too.

@@ -148,7 +148,12 @@ fun LyricsPage(visible: Boolean, modifier: Modifier = Modifier, embedded: Boolea
     // while paused (the position is frozen until a seek, play or another track).
     // A fresh stamp from the player can land a little behind the extrapolated position; the
     // lyrics then run at half speed until it catches up (PlayheadSmoother) instead of stepping back.
-    val positionMs by rememberLyricsPlayhead(visible, reducedMotion, batterySaver, simple, trackId)
+    // Only run the playhead loop when synced lyrics are actually shown: static/unsynced lyrics
+    // need zero frames, and line-synced lyrics only change highlight on whole-line boundaries
+    // (~12 Hz via `simple`) rather than 60 fps syllable sweeps.
+    val playheadActive = visible && lyrics != null && lyrics.tier != LyricsTier.Unsynced
+    val playheadSimple = simple || lyrics?.tier != LyricsTier.Syllable
+    val positionMs by rememberLyricsPlayhead(playheadActive, reducedMotion, batterySaver, playheadSimple, trackId)
 
     // Battery saver: 60 Hz while the lyrics show (the full player's own cap covers it there too).
     app.hocket.ui.player.RefreshRateCap(active = visible)
@@ -590,7 +595,7 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
                         InterludeSlot(
                             gap = slotGap,
                             ending = ending,
-                            timeMs = cursor.effectiveMs,
+                            timeMs = if (slotGap != null) cursor.effectiveMs else 0L,
                             side = side,
                             reducedMotion = still,
                             label = instrumental,
