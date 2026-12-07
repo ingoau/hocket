@@ -655,16 +655,30 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         // last style holds around the new cover (never the last cover itself: that is another
         // song's art). A slow one gives up waiting after [SCENE_HOLD_MS] and shows as a card until
         // it is known.
-        val trackLayout by rememberArtworkLayout(trackCover, preference, dark = appDark)
+        // While collapsed, debounce the current track's cover analysis (500 ms settle) so rapid
+        // skip bursts do zero FaceDetector/layout work, while a settled song has its immersive
+        // layout warm before the user drags open (preventing a card -> immersive snap mid-drag).
+        // Neighbour and AutoMix layouts stay gated strictly on `sheetOpen`.
+        var settledLayoutCover by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(trackCover, sheetOpen) {
+            if (sheetOpen || trackCover == null) {
+                settledLayoutCover = trackCover
+            } else {
+                kotlinx.coroutines.delay(500L)
+                settledLayoutCover = trackCover
+            }
+        }
+        val layoutCover = if (sheetOpen) trackCover else settledLayoutCover
+        val trackLayout by rememberArtworkLayout(layoutCover, preference, dark = appDark)
         val trackSeed by artworkSeed(trackCover)
         val carousel = remember { SkipCarousel() }
-        val ready = trackLayout != null && (trackSeed != null || trackCover == null)
+        val ready = (!sheetOpen || trackLayout != null) && (trackSeed != null || trackCover == null)
         var held by remember { mutableStateOf<Scene?>(null) }
-        var holdOver by remember(trackCover) { mutableStateOf(false) }
-        LaunchedEffect(trackCover) { kotlinx.coroutines.delay(SCENE_HOLD_MS); holdOver = true }
+        var holdOver by remember(trackCover, sheetOpen) { mutableStateOf(false) }
+        LaunchedEffect(trackCover, sheetOpen) { kotlinx.coroutines.delay(SCENE_HOLD_MS); holdOver = true }
         // A skip swipe has already shown the new song in its own style: no holding the old one.
         val scene = sceneShown(Scene(trackCover, trackLayout?.layout.immersiveOrNull(), trackSeed), ready, held, holding = !holdOver && !carousel.committing)
-        SideEffect { if (ready) held = scene }
+        SideEffect { if (ready && (sheetOpen || trackLayout != null)) held = scene }
         val coverArt = scene.coverArt
         val seed = scene.seed ?: coverArt?.let { ArtworkColors.seedFor(it) }
         val artworkLayout = scene.layout
@@ -678,13 +692,13 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         val neighbours = carousel.shown(liveNeighbours)
         val previousCover = neighbours.previous?.track?.coverArt
         val nextCover = neighbours.next?.track?.coverArt
-        val previousLayout = rememberArtworkLayout(previousCover, preference, dark = appDark).value?.layout.immersiveOrNull()
-        val nextLayout = rememberArtworkLayout(nextCover, preference, dark = appDark).value?.layout.immersiveOrNull()
-        val previousSeed by artworkSeed(previousCover)
-        val nextSeed by artworkSeed(nextCover)
+        val previousLayout = rememberArtworkLayout(if (sheetOpen) previousCover else null, preference, dark = appDark).value?.layout.immersiveOrNull()
+        val nextLayout = rememberArtworkLayout(if (sheetOpen) nextCover else null, preference, dark = appDark).value?.layout.immersiveOrNull()
+        val previousSeed by artworkSeed(if (sheetOpen) previousCover else null)
+        val nextSeed by artworkSeed(if (sheetOpen) nextCover else null)
         val (mixTransition, mixProgress) = rememberAutomixTransition(entry?.item?.key)
-        val mixFromLayout = rememberArtworkLayout(mixTransition?.fromCoverArt, preference, dark = appDark).value?.layout.immersiveOrNull()
-        val mixToLayout = rememberArtworkLayout(mixTransition?.toCoverArt, preference, dark = appDark).value?.layout.immersiveOrNull()
+        val mixFromLayout = rememberArtworkLayout(if (sheetOpen) mixTransition?.fromCoverArt else null, preference, dark = appDark).value?.layout.immersiveOrNull()
+        val mixToLayout = rememberArtworkLayout(if (sheetOpen) mixTransition?.toCoverArt else null, preference, dark = appDark).value?.layout.immersiveOrNull()
         val swiping by remember(carousel) { derivedStateOf { carousel.offset != 0f } }
         // The swipe's fraction towards a neighbour in steps (1 = previous, -1 = next): the backdrop
         // and the colours follow it, recomposing a few times a swipe, not every frame.
@@ -769,9 +783,9 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         val thumbFallback = fallbackThumb(density)
         // Below the thumbnail in the mini player: the room the card keeps under the artwork in flight.
         val thumbPad = (miniHeightPx - with(density) { HeroGeometry.THUMB_SIZE.toPx() }) / 2f
-        // The card's own fill, opaque throughout: the mini player's container under the full
-        // player's backdrop, so the card never shows the page through it while one fades into the other.
-        val cardFill = miniPlayerColours(coverArt).container
+        // The card's own fill, opaque throughout: read inside drawBehind so its 500 ms crossfade
+        // never recomposes NowPlayingSheet and its children on every frame.
+        val cardFill = miniPlayerContainerColorState(coverArt)
         val sheetOffset: () -> Float = { state.draggable.offset.takeIf { !it.isNaN() } ?: if (state.draggable.currentValue == SheetValue.Expanded) 0f else collapsedOffset }
         // The sheet, and above it (outside its clip) the artwork in flight, so the artwork is
         // whole while it grows out of the small card at the start of a swipe up.
@@ -835,20 +849,20 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                 .testTag("nowPlaying.sheet"),
         ) {
             // (The fill only while the backdrop over it is not yet opaque.)
-            Box(Modifier.fillMaxSize().onPlaced { hero.root = it }.drawBehind { if (backgroundAlpha(state.progress) < 1f) drawRect(cardFill) }) {
-                // The full player's backdrop: blurred artwork over the artwork's colour fading to
-                // near black, fading in as the sheet opens (Metrolist's curve: nothing for the first
-                // tenth, then quickly opaque). Before Android 13 it is a full-screen RenderEffect
-                // blur, rendered offscreen every frame even at alpha 0, so it is only composed once
-                // it can show: under the collapsed card it cost a full-screen blur per frame, and on
-                // a Galaxy S10 (Android 12) the card's own content stopped drawing.
-                if (Build.VERSION.SDK_INT >= 33 || backdropShown) {
-                    PlayerBackground(coverArt, seed, moving = settledOpen, Modifier.fillMaxSize().graphicsLayer { alpha = backgroundAlpha(state.progress) })
+            Box(Modifier.fillMaxSize().onPlaced { hero.root = it }.drawBehind { if (backgroundAlpha(state.progress) < 1f) drawRect(cardFill.value) }) {
+                // Only compose the full player's blurred/shader backdrop while it can show: while
+                // collapsed, skipping songs otherwise decoded artwork and ran 4-pass CPU Kawase
+                // blur + luminance scans at alpha 0 on Android 13+ too.
+                if (backdropShown) {
+                    // Pause the 15 fps AGSL warp shader while paused or occluded by an opaque
+                    // immersive artwork layout; keep the offscreen cached still frame visible.
+                    val animateBackdrop = settledOpen && playing && !(artworkMode && artworkLayout != null && !swiping)
+                    PlayerBackground(coverArt, seed, moving = animateBackdrop, visible = true, modifier = Modifier.fillMaxSize().graphicsLayer { alpha = backgroundAlpha(state.progress) })
                 }
                 // While the artwork is swiped, the neighbour's backdrop fades in with the swipe.
                 if (swiping && neighbourShown != null) {
                     val sign = if (towards > 0f) 1f else -1f
-                    PlayerBackground(neighbourShown.third, neighbourSeed, moving = false, Modifier.fillMaxSize().graphicsLayer { alpha = backgroundAlpha(state.progress) * (carousel.fraction() * sign).coerceIn(0f, 1f) })
+                    PlayerBackground(neighbourShown.third, neighbourSeed, moving = false, visible = true, modifier = Modifier.fillMaxSize().graphicsLayer { alpha = backgroundAlpha(state.progress) * (carousel.fraction() * sign).coerceIn(0f, 1f) })
                 }
                 // An immersive artwork's continuation (reflection or colours) below it, fading out as
                 // the artwork shrinks to a thumbnail for lyrics or the queue. While the sheet moves
@@ -889,58 +903,61 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                     previousShown.second?.let { Scene(previousShown.first, it, -1f) }
                     nextLayout?.let { Scene(nextCover, it, 1f) }
                 }
-                // One theme call, always: the subtree (modes, queue, lyrics, scroll positions) is
-                // never rebuilt when the colours change.
-                MaterialExpressiveTheme(colorScheme = playerScheme) {
-                    CompositionLocalProvider(LocalContentColor provides playerScheme.onSurface, LocalDarkTheme provides !lightShown) {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    alpha = controlsAlpha(state.progress)
-                                    // Over an immersive artwork in flight the controls are wiped with its
-                                    // continuation (below), so they never sit on the bare backdrop.
-                                    compositingStrategy = if (artworkLayout != null && flying) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-                                }
-                                .drawWithContent {
-                                    drawContent()
-                                    if (artworkLayout != null && flying) wipeBelow(hero.bigSlot().bottom, HeroGeometry.continuationReveal(state.progress))
-                                }
-                                .then(if (fullPlayerAccessible) Modifier else Modifier.clearAndSetSemantics { }),
-                        ) {
-                            val asPanel = panelMode && !state.fullScreen
-                            FullPlayer(
-                                mode = mode,
-                                // As the panel, Lyrics and the Queue take over the main screen instead.
-                                onMode = { m -> if (asPanel) state.panelPage = m.takeIf { it == PlayerMode.Lyrics || it == PlayerMode.Queue } else state.mode = m },
-                                actionsMode = if (asPanel) state.panelPage ?: PlayerMode.Artwork else mode,
-                                fullScreenToggle = if (panelMode) state.fullScreen else null,
-                                onToggleFullScreen = { if (state.fullScreen) state.exitFullScreen() else state.enterFullScreen() },
-                                asPanel = asPanel,
-                                onCollapse = { scope.launch { state.collapse() } },
-                                onOpenAlbum = onOpenAlbum,
-                                onOpenArtist = onOpenArtist,
-                                position = readPosition,
-                                hero = hero,
-                                modeFraction = { modeAnim.value },
-                                artworkHidden = { flying },
-                                artworkScale = { artScale.value },
-                                lyricsVisible = expanded && settledOpen && mode == PlayerMode.Lyrics,
-                                lyricLineVisible = sheetOpen && mode == PlayerMode.Artwork,
-                                onPreviewToggle = { seed -> if (!dynamicColour) seedState.seed = if (seedState.seed == null) seed else null },
-                                coverArt = coverArt,
-                                immersive = artworkLayout,
-                                carousel = carousel,
-                                neighbours = neighbours,
-                                neighbourLayouts = previousLayout to nextLayout,
-                                mixTransition = mixTransition,
-                                mixProgress = mixProgress,
-                                mixLayouts = mixFromLayout to mixToLayout,
-                                headerAlpha = { HeroGeometry.headerAlpha(state.progress) },
-                                swipeUp = queuePull,
-                                swipeUpAction = swipeUp,
-                                shown = { controlsShown },
-                            )
+                // Only compose the full player subtree while the sheet is open (or dragging open):
+                // while collapsed, composing FullPlayer at alpha=0f queried 3x FULL artwork + ran
+                // hidden seekbar/carousel state on every track skip.
+                if (sheetOpen) {
+                    MaterialExpressiveTheme(colorScheme = playerScheme) {
+                        CompositionLocalProvider(LocalContentColor provides playerScheme.onSurface, LocalDarkTheme provides !lightShown) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        alpha = controlsAlpha(state.progress)
+                                        // Over an immersive artwork in flight the controls are wiped with its
+                                        // continuation (below), so they never sit on the bare backdrop.
+                                        compositingStrategy = if (artworkLayout != null && flying) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                                    }
+                                    .drawWithContent {
+                                        drawContent()
+                                        if (artworkLayout != null && flying) wipeBelow(hero.bigSlot().bottom, HeroGeometry.continuationReveal(state.progress))
+                                    }
+                                    .then(if (fullPlayerAccessible) Modifier else Modifier.clearAndSetSemantics { }),
+                            ) {
+                                val asPanel = panelMode && !state.fullScreen
+                                FullPlayer(
+                                    mode = mode,
+                                    // As the panel, Lyrics and the Queue take over the main screen instead.
+                                    onMode = { m -> if (asPanel) state.panelPage = m.takeIf { it == PlayerMode.Lyrics || it == PlayerMode.Queue } else state.mode = m },
+                                    actionsMode = if (asPanel) state.panelPage ?: PlayerMode.Artwork else mode,
+                                    fullScreenToggle = if (panelMode) state.fullScreen else null,
+                                    onToggleFullScreen = { if (state.fullScreen) state.exitFullScreen() else state.enterFullScreen() },
+                                    asPanel = asPanel,
+                                    onCollapse = { scope.launch { state.collapse() } },
+                                    onOpenAlbum = onOpenAlbum,
+                                    onOpenArtist = onOpenArtist,
+                                    position = readPosition,
+                                    hero = hero,
+                                    modeFraction = { modeAnim.value },
+                                    artworkHidden = { flying },
+                                    artworkScale = { artScale.value },
+                                    lyricsVisible = expanded && settledOpen && mode == PlayerMode.Lyrics,
+                                    lyricLineVisible = sheetOpen && mode == PlayerMode.Artwork,
+                                    onPreviewToggle = { seed -> if (!dynamicColour) seedState.seed = if (seedState.seed == null) seed else null },
+                                    coverArt = coverArt,
+                                    immersive = artworkLayout,
+                                    carousel = carousel,
+                                    neighbours = neighbours,
+                                    neighbourLayouts = previousLayout to nextLayout,
+                                    mixTransition = mixTransition,
+                                    mixProgress = mixProgress,
+                                    mixLayouts = mixFromLayout to mixToLayout,
+                                    headerAlpha = { HeroGeometry.headerAlpha(state.progress) },
+                                    swipeUp = queuePull,
+                                    swipeUpAction = swipeUp,
+                                    shown = { controlsShown },
+                                )
+                            }
                         }
                     }
                 }
@@ -963,8 +980,10 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         // artwork while the sheet moves in artwork mode (both of those hide meanwhile; see
         // `flying`). Decorative. Laid out over the sheet's own box (where [HeroGeometry.root] is),
         // so it lands in the same place, but not clipped by the card.
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = appear.value; translationY = (1f - appear.value) * appearShift }) {
-            FlyingArtwork(coverArt, hero, progress = { state.progress }, flying = { flying }, modeFraction = { modeAnim.value }, scale = { artScale.value }, immersiveEdge = immersiveEdge, immersiveLayout = artworkLayout, mixTransition = mixTransition, mixProgress = mixProgress, mixLayouts = mixFromLayout to mixToLayout)
+        if (flying) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = appear.value; translationY = (1f - appear.value) * appearShift }) {
+                FlyingArtwork(coverArt, hero, progress = { state.progress }, flying = { flying }, modeFraction = { modeAnim.value }, scale = { artScale.value }, immersiveEdge = immersiveEdge, immersiveLayout = artworkLayout, mixTransition = mixTransition, mixProgress = mixProgress, mixLayouts = mixFromLayout to mixToLayout)
+            }
         }
         }
     }
@@ -1342,7 +1361,7 @@ private fun FlyingArtwork(
  * track change.
  */
 @Composable
-private fun PlayerBackground(coverArt: String?, seed: Color?, moving: Boolean, modifier: Modifier) {
+private fun PlayerBackground(coverArt: String?, seed: Color?, moving: Boolean, visible: Boolean = moving, modifier: Modifier) {
     val reduced = LocalReducedMotion.current
     if (Build.VERSION.SDK_INT >= 33) {
         val client = LocalCoreClient.current
@@ -1351,7 +1370,7 @@ private fun PlayerBackground(coverArt: String?, seed: Color?, moving: Boolean, m
         val animated = settings[app.hocket.core.SettingKeys.DISPLAY_ANIMATED_BACKGROUND]?.value?.trim() != "false" && !saver.has(app.hocket.core.api.SaverFeature.StillBackground)
         Box(modifier.background(Color.Black)) {
             Crossfade(targetState = coverArt, animationSpec = tween(if (reduced) 0 else Motion.BACKGROUND_MS), label = "playerBackground") { art ->
-                app.hocket.ui.lyrics.LyricsBackground(art, animated = animated, visible = moving, modifier = Modifier.fillMaxSize())
+                app.hocket.ui.lyrics.LyricsBackground(art, animated = animated && moving, visible = visible, modifier = Modifier.fillMaxSize())
             }
         }
         return
@@ -1384,30 +1403,8 @@ private fun Color.darken(factor: Float): Color = Color(red * factor, green * fac
  * the player's colours instead of snapping; with [animate] false it follows the target at once.
  */
 @Composable
-private fun animateColorScheme(target: ColorScheme, animate: Boolean): ColorScheme {
-    val spec: AnimationSpec<Color> = if (animate) tween(Motion.COLOUR_MS) else snap()
-    @Composable fun a(c: Color) = animateColorAsState(c, spec, label = "scheme").value
-    return target.copy(
-        primary = a(target.primary),
-        onPrimary = a(target.onPrimary),
-        primaryContainer = a(target.primaryContainer),
-        onPrimaryContainer = a(target.onPrimaryContainer),
-        secondary = a(target.secondary),
-        onSecondary = a(target.onSecondary),
-        secondaryContainer = a(target.secondaryContainer),
-        onSecondaryContainer = a(target.onSecondaryContainer),
-        tertiary = a(target.tertiary),
-        onTertiary = a(target.onTertiary),
-        surface = a(target.surface),
-        onSurface = a(target.onSurface),
-        onSurfaceVariant = a(target.onSurfaceVariant),
-        surfaceContainer = a(target.surfaceContainer),
-        surfaceContainerHigh = a(target.surfaceContainerHigh),
-        surfaceContainerHighest = a(target.surfaceContainerHighest),
-        outline = a(target.outline),
-        outlineVariant = a(target.outlineVariant),
-    )
-}
+private fun animateColorScheme(target: ColorScheme, animate: Boolean): ColorScheme =
+    app.hocket.ui.theme.animatedScheme(target, reducedMotion = !animate)
 
 /** Resolves the artwork's seed colour: palette from the cached file, else the id-derived placeholder hue. */
 @Composable

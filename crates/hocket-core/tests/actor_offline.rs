@@ -338,10 +338,13 @@ async fn network_changes_are_announced_and_replayed() {
     assert_eq!(network_events(&t), [Some(offline), Some(wifi.clone())]);
     assert_eq!(t.snapshot().await.network, Some(wifi.clone()));
 
-    // A late attach (RequestSnapshot) replays it.
+    // A late attach (RequestSnapshot) replays it in the Snapshot itself.
     t.events.clear();
     t.run(Command::RequestSnapshot).await;
-    assert_eq!(network_events(&t), [Some(wifi)]);
+    assert!(t.events.all().iter().any(|e| matches!(
+        e,
+        Event::Snapshot { snapshot } if snapshot.network == Some(wifi.clone())
+    )));
     t.core.shutdown().await;
 }
 
@@ -394,6 +397,10 @@ async fn battery_saver_changes_are_announced_and_replayed() {
 
     t.events.clear();
     t.run(Command::RequestSnapshot).await;
-    assert_eq!(battery_saver_events(&t), [(SaverLevel::Off, false)]);
+    assert!(t.events.all().iter().any(|e| matches!(
+        e,
+        Event::Snapshot { snapshot }
+            if snapshot.battery_saver.level == SaverLevel::Off && !snapshot.battery_saver.automatic
+    )));
     t.core.shutdown().await;
 }

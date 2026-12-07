@@ -114,6 +114,9 @@ pub fn load_value(value: Value) -> Result<SessionDocument, DocumentError> {
 /// Serialise a document, merging `extra` back into the top level. Known keys
 /// always win over a stale `extra` entry of the same name.
 pub fn save(doc: &SessionDocument) -> Result<String, DocumentError> {
+    if doc.extra.is_empty() {
+        return serde_json::to_string(doc).map_err(|e| DocumentError::Json(e.to_string()));
+    }
     let value = save_value(doc)?;
     serde_json::to_string(&value).map_err(|e| DocumentError::Json(e.to_string()))
 }

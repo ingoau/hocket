@@ -162,6 +162,12 @@ class CoreSessionPlayer(
         val prev = queue
         val trackId = current.metadata?.trackId
         queue = view
+        // On a skip, QueueChanged (pointing at the new track) arrives just ahead of MediaSession
+        // (whose metadata still names the outgoing track). Skipping the intermediate invalidate
+        // avoids collapsing the 126-item Media3 playlist down to 1 item and expanding it back
+        // milliseconds later when MediaSession arrives.
+        val nextTrackId = view.current?.track?.id
+        if (nextTrackId != null && trackId != null && nextTrackId != trackId) return
         // Rating/love and other metadata-only queue views must not rebuild the
         // Media3 playlist; [apply] still refreshes the current item's metadata.
         if (prev != null && sameTimelineKeys(prev, view, trackId)) return

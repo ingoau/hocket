@@ -403,9 +403,9 @@ async fn two_accounts_on_one_coordinator_never_meet() {
     let ann = login(&server, "ann", "secret", "ann-phone");
     let yt = keyed(&app, "ytm|UCbob", "bob-phone");
     let mut wa = join(&url, &ann).await;
-    let _wb = join(&url, &yt).await;
+    let mut wb = join(&url, &yt).await;
     // Each account's second device sees only its own account's.
-    let welcome = |got: Vec<Msg>| -> Vec<String> {
+    let presence_ids = |got: Vec<Msg>| -> Vec<String> {
         got.into_iter()
             .find_map(|m| match m {
                 Msg::Presence { devices } => {
@@ -415,9 +415,10 @@ async fn two_accounts_on_one_coordinator_never_meet() {
             })
             .unwrap_or_default()
     };
-    let mut wb2 = join(&url, &yt.device("bob-laptop")).await;
-    let seen = welcome(common::until(&mut wb2, |m| matches!(m, Msg::Presence { .. })).await);
+    let _wb2 = join(&url, &yt.device("bob-laptop")).await;
+    let seen = presence_ids(common::until(&mut wb, |m| matches!(m, Msg::Presence { .. })).await);
     assert!(seen.contains(&"bob-phone".to_string()), "{seen:?}");
+    assert!(seen.contains(&"bob-laptop".to_string()), "{seen:?}");
     assert!(!seen.contains(&"ann-phone".to_string()), "{seen:?}");
     assert!(app.has_member(&ann.scope, "ann-phone"));
     assert!(!app.has_member(&ann.scope, "bob-phone"));

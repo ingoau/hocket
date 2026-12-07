@@ -161,9 +161,11 @@ class NativeCore private constructor(private val core: HocketCore) : CoreHandle,
             is StreamException.ShutDown -> CoreStreamException(CoreStreamException.Kind.ShutDown)
         }
 
+        private val EVENT_TYPE_REGEX = Regex("\"type\"\\s*:\\s*\"([A-Za-z0-9_]+)\"")
+
         /** The `"type"` tag of an event JSON without decoding it (for log lines only). */
         internal fun eventType(json: String): String =
-            Regex("\"type\"\\s*:\\s*\"([A-Za-z0-9_]+)\"").find(json)?.groupValues?.get(1) ?: "?"
+            EVENT_TYPE_REGEX.find(json)?.groupValues?.get(1) ?: "?"
 
         /** True when the native library can be loaded for this ABI. Cached after the first probe. */
         fun isAvailable(): Boolean = available ?: synchronized(this) {

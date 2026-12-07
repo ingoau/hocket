@@ -1085,9 +1085,9 @@ impl App {
                 match o {
                     RoomOutput::Send(peer, msg) => {
                         if let Some(tx) = state.senders.get(&peer) {
-                            match msg.encode() {
-                                Ok(text) => {
-                                    let _ = tx.send(Message::Text(text.into()));
+                            match msg.encode_frame() {
+                                Ok(bytes) => {
+                                    let _ = tx.send(Message::Binary(bytes.into()));
                                 }
                                 Err(e) => warn!(error = %e, "unencodable frame"),
                             }
@@ -1293,9 +1293,9 @@ async fn ws_upgrade(
 
 /// Send one frame on a socket's outgoing channel.
 fn send_frame(tx: &mpsc::UnboundedSender<Message>, msg: Msg) {
-    match WireMessage::new(msg).encode() {
-        Ok(t) => {
-            let _ = tx.send(Message::Text(t.into()));
+    match WireMessage::new(msg).encode_frame() {
+        Ok(bytes) => {
+            let _ = tx.send(Message::Binary(bytes.into()));
         }
         Err(e) => warn!(error = %e, "unencodable frame"),
     }
@@ -1352,21 +1352,27 @@ async fn handle_socket(socket: WebSocket, app: Arc<App>, ip: IpAddr) {
             },
             _ = &mut writer => break,
         };
-        let text = match frame {
-            Ok(Message::Text(t)) => t.to_string(),
-            Ok(Message::Binary(b)) => match String::from_utf8(b.to_vec()) {
-                Ok(t) => t,
-                Err(_) => continue,
+        let msg = match frame {
+            Ok(Message::Text(t)) => match WireMessage::decode(&t) {
+                Ok(m) => m,
+                Err(e) => {
+                    debug!(peer, error = %e, "bad text frame");
+                    continue;
+                }
             },
+            Ok(Message::Binary(b)) => {
+                // Disallow compressed frames until the socket has entered a
+                // room (`scope.is_some()`), preventing unauthenticated zip-bomb CPU/RAM use.
+                match WireMessage::decode_frame_checked(&b, scope.is_some()) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        debug!(peer, error = %e, "bad binary frame");
+                        continue;
+                    }
+                }
+            }
             Ok(Message::Close(_)) | Err(_) => break,
             Ok(_) => continue,
-        };
-        let msg = match WireMessage::decode(&text) {
-            Ok(m) => m,
-            Err(e) => {
-                debug!(peer, error = %e, "bad frame");
-                continue;
-            }
         };
         let current_scope = match (&scope, &msg.msg) {
             (None, Msg::Challenge { scope: Some(s), .. }) => {

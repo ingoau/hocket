@@ -1,9 +1,9 @@
 package app.hocket.ui.theme
 
 import android.os.Build
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialExpressiveTheme
@@ -17,11 +17,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.hocket.core.SettingKeys
@@ -31,6 +33,7 @@ import app.hocket.ui.a11y.rememberReducedMotion
 import app.hocket.ui.player.resolveNowPlayingSeed
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlin.math.roundToInt
 
 /** The accent colour the app's scheme is built from when it comes from artwork (what's playing, or a preview), else null. */
 val LocalArtworkSeed = compositionLocalOf<Color?> { null }
@@ -71,9 +74,21 @@ fun HocketTheme(client: CoreClient?, content: @Composable () -> Unit) {
         val seed = resolveNowPlayingSeed(cover, c)
         remember(cover, seed) { NowPlayingSeed(cover, seed) }
     }
+    // Debounce dynamic cover seed changes so rapid track skipping does not churn the whole app's
+    // root theme through intermediate covers; initial colour and clearing apply at once.
+    var settledPlayingSeed by remember { mutableStateOf(playing?.seed) }
+    LaunchedEffect(playing?.seed, dynamicColour) {
+        val next = playing?.seed
+        if (!dynamicColour || next == null || settledPlayingSeed == null) {
+            settledPlayingSeed = next
+        } else if (next != settledPlayingSeed) {
+            kotlinx.coroutines.delay(THEME_SETTLE_MS)
+            settledPlayingSeed = next
+        }
+    }
     // A preview only means something with colour from artwork off; turning it on drops one.
     LaunchedEffect(dynamicColour) { if (dynamicColour) seedState.seed = null }
-    val artworkSeed = if (dynamicColour) playing?.seed else seedState.seed
+    val artworkSeed = if (dynamicColour) settledPlayingSeed else seedState.seed
     val scheme: ColorScheme = remember(dark, accentSetting, artworkSeed) {
         when {
             artworkSeed != null -> ArtworkColors.scheme(artworkSeed, dark)
@@ -83,11 +98,14 @@ fun HocketTheme(client: CoreClient?, content: @Composable () -> Unit) {
         }
     }
     val reducedMotion = rememberReducedMotion()
+    val motionScheme = remember { MotionScheme.expressive() }
+    val baseTypography = MaterialTheme.typography
+    val typography = remember(baseTypography) { expressiveTypography(baseTypography) }
     CompositionLocalProvider(LocalDarkTheme provides dark, LocalArtworkSeedState provides seedState, LocalArtworkSeed provides artworkSeed, LocalNowPlayingSeed provides playing, LocalReducedMotion provides reducedMotion) {
         MaterialExpressiveTheme(
             colorScheme = animatedScheme(scheme, reducedMotion),
-            motionScheme = MotionScheme.expressive(),
-            typography = expressiveTypography(MaterialTheme.typography),
+            motionScheme = motionScheme,
+            typography = typography,
         ) {
             // Text outside any Surface (most pages sit straight on the window) in the scheme's
             // on-background, not the platform's default black.
@@ -97,69 +115,93 @@ fun HocketTheme(client: CoreClient?, content: @Composable () -> Unit) {
 }
 
 /**
- * [target] with every role eased toward it, so an accent change, a light/dark switch or the
- * artwork seed arriving crossfades over ~400 ms instead of snapping the whole app to new colours.
- * A critically damped spring (no bounce) so colours never overshoot. With reduced motion the
- * scheme switches at once.
+ * [target] crossfaded in [SCHEME_CROSSFADE_STEPS] discrete steps over [SCHEME_CROSSFADE_MS] ms.
+ *
+ * Material 3 provides `ColorScheme` via `staticCompositionLocalOf`, so changing it invalidates the
+ * entire subtree. Driving 48 per-frame `animateColorAsState` springs rebuilt the whole app 25–60
+ * times per skip; stepping a single progress animatable keeps a smooth colour transition while
+ * capping full-tree recompositions to [SCHEME_CROSSFADE_STEPS].
  */
 @Composable
 internal fun animatedScheme(target: ColorScheme, reducedMotion: Boolean): ColorScheme {
     if (reducedMotion) return target
-    @Composable fun Color.animated(): Color = animateColorAsState(this, ColorSpring, label = "scheme").value
-    return target.copy(
-        primary = target.primary.animated(),
-        onPrimary = target.onPrimary.animated(),
-        primaryContainer = target.primaryContainer.animated(),
-        onPrimaryContainer = target.onPrimaryContainer.animated(),
-        inversePrimary = target.inversePrimary.animated(),
-        secondary = target.secondary.animated(),
-        onSecondary = target.onSecondary.animated(),
-        secondaryContainer = target.secondaryContainer.animated(),
-        onSecondaryContainer = target.onSecondaryContainer.animated(),
-        tertiary = target.tertiary.animated(),
-        onTertiary = target.onTertiary.animated(),
-        tertiaryContainer = target.tertiaryContainer.animated(),
-        onTertiaryContainer = target.onTertiaryContainer.animated(),
-        background = target.background.animated(),
-        onBackground = target.onBackground.animated(),
-        surface = target.surface.animated(),
-        onSurface = target.onSurface.animated(),
-        surfaceVariant = target.surfaceVariant.animated(),
-        onSurfaceVariant = target.onSurfaceVariant.animated(),
-        surfaceTint = target.surfaceTint.animated(),
-        inverseSurface = target.inverseSurface.animated(),
-        inverseOnSurface = target.inverseOnSurface.animated(),
-        error = target.error.animated(),
-        onError = target.onError.animated(),
-        errorContainer = target.errorContainer.animated(),
-        onErrorContainer = target.onErrorContainer.animated(),
-        outline = target.outline.animated(),
-        outlineVariant = target.outlineVariant.animated(),
-        scrim = target.scrim.animated(),
-        surfaceBright = target.surfaceBright.animated(),
-        surfaceDim = target.surfaceDim.animated(),
-        surfaceContainer = target.surfaceContainer.animated(),
-        surfaceContainerHigh = target.surfaceContainerHigh.animated(),
-        surfaceContainerHighest = target.surfaceContainerHighest.animated(),
-        surfaceContainerLow = target.surfaceContainerLow.animated(),
-        surfaceContainerLowest = target.surfaceContainerLowest.animated(),
-        primaryFixed = target.primaryFixed.animated(),
-        primaryFixedDim = target.primaryFixedDim.animated(),
-        onPrimaryFixed = target.onPrimaryFixed.animated(),
-        onPrimaryFixedVariant = target.onPrimaryFixedVariant.animated(),
-        secondaryFixed = target.secondaryFixed.animated(),
-        secondaryFixedDim = target.secondaryFixedDim.animated(),
-        onSecondaryFixed = target.onSecondaryFixed.animated(),
-        onSecondaryFixedVariant = target.onSecondaryFixedVariant.animated(),
-        tertiaryFixed = target.tertiaryFixed.animated(),
-        tertiaryFixedDim = target.tertiaryFixedDim.animated(),
-        onTertiaryFixed = target.onTertiaryFixed.animated(),
-        onTertiaryFixedVariant = target.onTertiaryFixedVariant.animated(),
-    )
+    var from by remember { mutableStateOf(target) }
+    var to by remember { mutableStateOf(target) }
+    val progress = remember { Animatable(1f) }
+    LaunchedEffect(target) {
+        if (target == to) return@LaunchedEffect
+        val current = lerpColorScheme(from, to, progress.value)
+        from = current
+        to = target
+        progress.snapTo(0f)
+        progress.animateTo(1f, tween(SCHEME_CROSSFADE_MS, easing = FastOutSlowInEasing))
+    }
+    val step by remember {
+        derivedStateOf { (progress.value * SCHEME_CROSSFADE_STEPS).roundToInt() }
+    }
+    return remember(from, to, step) {
+        when {
+            step <= 0 -> from
+            step >= SCHEME_CROSSFADE_STEPS -> to
+            else -> lerpColorScheme(from, to, step / SCHEME_CROSSFADE_STEPS.toFloat())
+        }
+    }
 }
 
-/** No bounce; settles in roughly 400 ms. */
-private val ColorSpring = spring<Color>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 200f)
+internal fun lerpColorScheme(a: ColorScheme, b: ColorScheme, t: Float): ColorScheme = a.copy(
+    primary = lerp(a.primary, b.primary, t),
+    onPrimary = lerp(a.onPrimary, b.onPrimary, t),
+    primaryContainer = lerp(a.primaryContainer, b.primaryContainer, t),
+    onPrimaryContainer = lerp(a.onPrimaryContainer, b.onPrimaryContainer, t),
+    inversePrimary = lerp(a.inversePrimary, b.inversePrimary, t),
+    secondary = lerp(a.secondary, b.secondary, t),
+    onSecondary = lerp(a.onSecondary, b.onSecondary, t),
+    secondaryContainer = lerp(a.secondaryContainer, b.secondaryContainer, t),
+    onSecondaryContainer = lerp(a.onSecondaryContainer, b.onSecondaryContainer, t),
+    tertiary = lerp(a.tertiary, b.tertiary, t),
+    onTertiary = lerp(a.onTertiary, b.onTertiary, t),
+    tertiaryContainer = lerp(a.tertiaryContainer, b.tertiaryContainer, t),
+    onTertiaryContainer = lerp(a.onTertiaryContainer, b.onTertiaryContainer, t),
+    background = lerp(a.background, b.background, t),
+    onBackground = lerp(a.onBackground, b.onBackground, t),
+    surface = lerp(a.surface, b.surface, t),
+    onSurface = lerp(a.onSurface, b.onSurface, t),
+    surfaceVariant = lerp(a.surfaceVariant, b.surfaceVariant, t),
+    onSurfaceVariant = lerp(a.onSurfaceVariant, b.onSurfaceVariant, t),
+    surfaceTint = lerp(a.surfaceTint, b.surfaceTint, t),
+    inverseSurface = lerp(a.inverseSurface, b.inverseSurface, t),
+    inverseOnSurface = lerp(a.inverseOnSurface, b.inverseOnSurface, t),
+    error = lerp(a.error, b.error, t),
+    onError = lerp(a.onError, b.onError, t),
+    errorContainer = lerp(a.errorContainer, b.errorContainer, t),
+    onErrorContainer = lerp(a.onErrorContainer, b.onErrorContainer, t),
+    outline = lerp(a.outline, b.outline, t),
+    outlineVariant = lerp(a.outlineVariant, b.outlineVariant, t),
+    scrim = lerp(a.scrim, b.scrim, t),
+    surfaceBright = lerp(a.surfaceBright, b.surfaceBright, t),
+    surfaceDim = lerp(a.surfaceDim, b.surfaceDim, t),
+    surfaceContainer = lerp(a.surfaceContainer, b.surfaceContainer, t),
+    surfaceContainerHigh = lerp(a.surfaceContainerHigh, b.surfaceContainerHigh, t),
+    surfaceContainerHighest = lerp(a.surfaceContainerHighest, b.surfaceContainerHighest, t),
+    surfaceContainerLow = lerp(a.surfaceContainerLow, b.surfaceContainerLow, t),
+    surfaceContainerLowest = lerp(a.surfaceContainerLowest, b.surfaceContainerLowest, t),
+    primaryFixed = lerp(a.primaryFixed, b.primaryFixed, t),
+    primaryFixedDim = lerp(a.primaryFixedDim, b.primaryFixedDim, t),
+    onPrimaryFixed = lerp(a.onPrimaryFixed, b.onPrimaryFixed, t),
+    onPrimaryFixedVariant = lerp(a.onPrimaryFixedVariant, b.onPrimaryFixedVariant, t),
+    secondaryFixed = lerp(a.secondaryFixed, b.secondaryFixed, t),
+    secondaryFixedDim = lerp(a.secondaryFixedDim, b.secondaryFixedDim, t),
+    onSecondaryFixed = lerp(a.onSecondaryFixed, b.onSecondaryFixed, t),
+    onSecondaryFixedVariant = lerp(a.onSecondaryFixedVariant, b.onSecondaryFixedVariant, t),
+    tertiaryFixed = lerp(a.tertiaryFixed, b.tertiaryFixed, t),
+    tertiaryFixedDim = lerp(a.tertiaryFixedDim, b.tertiaryFixedDim, t),
+    onTertiaryFixed = lerp(a.onTertiaryFixed, b.onTertiaryFixed, t),
+    onTertiaryFixedVariant = lerp(a.onTertiaryFixedVariant, b.onTertiaryFixedVariant, t),
+)
+
+private const val THEME_SETTLE_MS = 280L
+private const val SCHEME_CROSSFADE_MS = 300
+private const val SCHEME_CROSSFADE_STEPS = 5
 
 /** The wallpaper's (Material You) scheme on Android 12+, otherwise the stock expressive scheme. */
 private fun baseScheme(dark: Boolean, context: android.content.Context): ColorScheme =

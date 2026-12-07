@@ -192,7 +192,17 @@ class PlaybackService : MediaLibraryService() {
                 backend.onQueueChanged(event.data.queue)
             }
             is Event.AccountChanged -> serverId = event.data.account?.id
-            is Event.LibraryChanged -> scheduleLibraryNotify()
+            is Event.LibraryChanged -> {
+                val tables = event.data.tables
+                // Single-track offline/play updates during online playback do not change the
+                // MediaLibraryService browse tree (albums/artists/playlists/genres); skip waking
+                // Android Auto controllers unless offline (where "Available offline" leads the root).
+                val structural = browser.offline ||
+                    tables.isEmpty() ||
+                    event.data.ids.isEmpty() ||
+                    tables.any { it != "tracks" && it != "play_history" }
+                if (structural) scheduleLibraryNotify()
+            }
             is Event.ConnectionChanged -> clockOffsetMs = event.data.state.clockOffsetMs
             is Event.NetworkChanged -> applyNetwork(event.data.network)
             is Event.Started -> applySnapshot(event.data.snapshot)

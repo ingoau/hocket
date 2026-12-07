@@ -1240,7 +1240,9 @@ private fun MarqueeText(text: String, style: androidx.compose.ui.text.TextStyle,
             .fillMaxWidth()
             .then(if (overflows) Modifier.testTag(marqueeTag) else Modifier)
             .clipToBounds()
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .graphicsLayer {
+                compositingStrategy = if (overflows) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+            }
             .drawWithContent {
                 drawContent()
                 if (!overflows) return@drawWithContent

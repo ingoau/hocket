@@ -160,6 +160,8 @@ class ExoBackend(
     internal companion object {
         /** The native desktop engine's cadence (`audio/native/engine.rs`): receivers extrapolate between reports. */
         private const val POSITION_INTERVAL_MS = 1_000L
+        /** Coarser heartbeat when no UI screen is visible (the core extrapolates between stamps). */
+        private const val BG_POSITION_INTERVAL_MS = 5_000L
         /**
          * A mix whose lead (`incoming_at − incoming_from`) is at least this gets ExoPlayer's clock
          * corrected once its tail has sounded ([MixClockSink]); a smaller one is left to the sink's
@@ -649,23 +651,58 @@ class ExoBackend(
                 val d = command.data
                 // First: whatever this player said before is about what it had loaded before.
                 acknowledge(d.load_id)
-                resetTransition()
-                sources.clear()
-                // Clipped only when a transition out of it is planned; a later plan finds it unclipped and plays gapless.
-                val items = listOfNotNull(
-                    mediaSource(d.source, clipAtMs = d.source.mixOutMs?.toLong()?.takeIf { d.next?.mixIn != null }),
-                    d.next?.let { mediaSource(it) },
-                )
-                lastLoadedKey = d.source.key
-                cancelRecovery()
-                mixControl.items.keys.retainAll(sources.keys)
-                player.setMediaSources(items, 0, d.position_ms.toLong())
-                arm(d.source, d.next)
-                refreshLocality()
-                applyGain(d.source.gainDb)
-                player.playWhenReady = d.play
-                player.prepare()
-                analyseWindow()
+                val needsClip = d.source.mixOutMs != null && d.next?.mixIn != null
+                val canAdvanceToNext = running == null &&
+                    d.position_ms == 0u &&
+                    !needsClip &&
+                    player.mediaItemCount >= 2 &&
+                    player.currentMediaItemIndex == 0 &&
+                    player.getMediaItemAt(1).mediaId == d.source.key &&
+                    sources[d.source.key]?.url == d.source.url
+                if (canAdvanceToNext) {
+                    // Manual Next targeting the already-preloaded gapless item at index 1: advance
+                    // directly instead of tearing down the decoder and reopening the stream.
+                    resetTransition()
+                    sources.keys.retainAll(setOf(d.source.key))
+                    sources[d.source.key] = d.source
+                    mixControl.items.keys.retainAll(sources.keys)
+                    lastLoadedKey = d.source.key
+                    cancelRecovery()
+                    player.seekTo(1, 0L)
+                    player.removeMediaItem(0)
+                    applyGain(d.source.gainDb)
+                    player.playWhenReady = d.play
+                    if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                    applySetNext(d.next)
+                    if (player.playbackState == Player.STATE_READY) {
+                        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.toUInt()
+                            ?: d.source.track.durationMs
+                        report(BackendReport.Ready(BackendReportReadyInner(d.source.key, dur)))
+                        if (d.play) {
+                            report(BackendReport.Playing(BackendReportPlayingInner(d.source.key, 0u)))
+                        } else {
+                            report(BackendReport.Paused(BackendReportPausedInner(d.source.key, 0u)))
+                        }
+                    }
+                } else {
+                    resetTransition()
+                    sources.clear()
+                    // Clipped only when a transition out of it is planned; a later plan finds it unclipped and plays gapless.
+                    val items = listOfNotNull(
+                        mediaSource(d.source, clipAtMs = d.source.mixOutMs?.toLong()?.takeIf { d.next?.mixIn != null }),
+                        d.next?.let { mediaSource(it) },
+                    )
+                    lastLoadedKey = d.source.key
+                    cancelRecovery()
+                    mixControl.items.keys.retainAll(sources.keys)
+                    player.setMediaSources(items, 0, d.position_ms.toLong())
+                    arm(d.source, d.next)
+                    refreshLocality()
+                    applyGain(d.source.gainDb)
+                    player.playWhenReady = d.play
+                    player.prepare()
+                    analyseWindow()
+                }
             }
             is BackendCommand.SetNext -> {
                 // With no current item (after Stop) a follow-up would become the current item and
@@ -1019,11 +1056,13 @@ class ExoBackend(
         handoverJob?.cancel()
         handoverJob = scope.launch {
             while (isActive && running === r && !r.handedOver) {
+                val seen = wake.value
                 if (player.currentMediaItem?.mediaId == armed.to && player.currentPosition >= armed.handoverMs) {
                     handOver(reportPosition = true)
                     break
                 }
-                delay(HANDOVER_POLL_MS)
+                // Suspend with zero CPU wakeups while paused mid-transition.
+                if (player.isPlaying) delay(HANDOVER_POLL_MS) else awaitWake(seen, null)
             }
         }
     }
@@ -1338,7 +1377,7 @@ class ExoBackend(
         positionJob = scope.launch {
             while (isActive && player.isPlaying) {
                 currentKey()?.let { report(BackendReport.Position(BackendReportPositionInner(it, position()))) }
-                delay(POSITION_INTERVAL_MS)
+                delay(if (app.hocket.core.AppVisibility.visible) POSITION_INTERVAL_MS else BG_POSITION_INTERVAL_MS)
             }
         }
     }

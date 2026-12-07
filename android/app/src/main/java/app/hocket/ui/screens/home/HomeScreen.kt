@@ -1,5 +1,7 @@
 package app.hocket.ui.screens.home
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import app.hocket.ui.components.SyncRefreshBox
 import app.hocket.ui.components.rememberSyncRefresh
 import app.hocket.ui.components.syncRefresh
@@ -156,22 +158,31 @@ fun HomeScreen(nav: NavHostController) {
     val serverId = server?.id ?: return
     val settings by client.settings.collectAsStateWithLifecycle()
     val namer = app.hocket.ui.rememberPlaylistNamer()
-    val libraryGen = rememberSettledGeneration()
+    // Home shelves and feed change on recorded plays (play_history), server home updates, or
+    // structural library changes (including tracks-only structural changes like removing a
+    // download, clearing cache, or local saves), while `ignoreTrackRowEdits = true` still drops
+    // transient per-track stream-cache events during skips.
+    val libraryGen = rememberSettledGeneration(
+        tables = setOf("tracks", "play_history", "albums", "artists", "playlists", "home"),
+        ignoreTrackRowEdits = true,
+    )
     val filters by client.filters.collectAsStateWithLifecycle()
     val saved by client.savedQueues.collectAsStateWithLifecycle()
-    // A new song starting changes what "most played" and "lately" mean: re-read on track change.
-    val playing = client.nowPlaying.collectAsStateWithLifecycle().value?.track
-    val nowPlayingId = playing?.id
+    // Project only the playing album id so skipping between songs on the same album never
+    // recomposes the entire Home screen.
+    val playingAlbumId by remember(client) {
+        client.nowPlaying.map { it?.track?.albumId }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = client.nowPlaying.value?.track?.albumId)
     val resumePoints = client.albumResumes.collectAsStateWithLifecycle().value
     // Spotlight's Resume slide: resume points can arrive after Home does; that's worth a reload,
     // any later change isn't (playback saves and clears them as songs change). A latch: once seen,
     // it stays seen for this visit. The playing album's own point never makes a slide.
-    val offerable = resumePoints.any { it.albumId != playing?.albumId }
+    val offerable = resumePoints.any { it.albumId != playingAlbumId }
     var resumesSeen by remember { mutableStateOf(offerable) }
     LaunchedEffect(offerable) { if (offerable) resumesSeen = true }
     // The core's shelves (Continue listening and the account's) are sections too.
     var shelves by rememberCachedState<List<HomeShelf>?>(listOf("home.shelves", serverId)) { null }
-    LaunchedEffect(serverId, libraryGen, nowPlayingId) {
+    LaunchedEffect(serverId, libraryGen) {
         if (libraryGen < 0) return@LaunchedEffect
         shelves = (client.query(Queries.homeShelves) as? QueryResult.HomeShelves)?.data.orEmpty()
     }
@@ -187,7 +198,7 @@ fun HomeScreen(nav: NavHostController) {
     val feedSections = shownSet - HomeSection.Spotlight
     // The sections read so far on a cold load (no feed yet), for a reveal that can't wait any longer.
     var partial by remember(serverId) { mutableStateOf<Map<HomeSection, SectionContent>>(emptyMap()) }
-    LaunchedEffect(serverId, libraryGen, feedSections, nowPlayingId) {
+    LaunchedEffect(serverId, libraryGen, feedSections) {
         if (libraryGen < 0) return@LaunchedEffect
         // Merged, not replaced: a reload mid-cold-load (a track change, a sync) keeps what's revealed.
         feed = loadHomeFeed(client, serverId, feedSections) { if (feed == null) partial = partial + it }

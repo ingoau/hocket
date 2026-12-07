@@ -29,17 +29,25 @@ class PageCacheTest {
     }
 
     @Test
-    fun invalidateDropsPagesAndBumpsGeneration() = runTest {
-        val cache = PageCache<String, Int>(this, pageSize = 10) { _, offset, limit -> PageCache.Page((offset until offset + limit).toList(), offset, 100) }
+    fun invalidateMarksPagesStaleWithoutFlashingSkeletonsAndRefetches() = runTest {
+        var version = 0
+        val cache = PageCache<String, Int>(this, pageSize = 10) { _, offset, limit ->
+            PageCache.Page((offset until offset + limit).map { it + version * 1000 }, offset, 100)
+        }
         cache.ensure("a", 0); cache.ensure("b", 0)
         advanceUntilIdle()
+        version = 1
         cache.invalidate { it == "a" }
-        assertEquals(0, cache.state("a").value.pages.size)
+        // Stale-while-revalidate: existing rows stay visible (known == true) until refetched.
+        assertEquals(1, cache.state("a").value.pages.size)
+        assertEquals(setOf(0), cache.state("a").value.stalePages)
         assertEquals(1, cache.state("a").value.generation)
-        assertEquals(1, cache.state("b").value.pages.size)
+        assertEquals(0, cache.state("a").value.item(0, 10))
+        assertEquals(emptySet<Int>(), cache.state("b").value.stalePages)
         cache.ensure("a", 3)
         advanceUntilIdle()
-        assertEquals(3, cache.state("a").value.item(3, 10))
+        assertEquals(1003, cache.state("a").value.item(3, 10))
+        assertEquals(emptySet<Int>(), cache.state("a").value.stalePages)
     }
 
     @Test

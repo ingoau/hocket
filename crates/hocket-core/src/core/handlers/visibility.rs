@@ -32,6 +32,12 @@ impl Actor {
     pub(crate) fn set_visibility(&mut self, visible: bool, focused: bool) {
         self.visible = visible;
         self.focused = focused;
+        if matches!(self.cfg.platform, crate::api::Platform::Android) {
+            self.engine_input(crate::connect::engine::Input::SetBackground(!visible));
+            if !visible {
+                self.flush_persistence(true);
+            }
+        }
         if visible {
             self.flush_held_jobs(true);
         }

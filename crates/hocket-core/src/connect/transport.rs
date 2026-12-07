@@ -213,16 +213,13 @@ where
                     }
                     Err(e) => tracing::warn!(peer = %p2, error = %e, "bad frame ignored"),
                 },
-                Ok(Message::Binary(b)) => match std::str::from_utf8(&b)
-                    .ok()
-                    .and_then(|t| WireMessage::decode(t).ok())
-                {
-                    Some(m) => {
+                Ok(Message::Binary(b)) => match WireMessage::decode_frame(&b) {
+                    Ok(m) => {
                         if in_tx.send(m).is_err() {
                             break;
                         }
                     }
-                    None => tracing::warn!(peer = %p2, "bad binary frame ignored"),
+                    Err(_) => tracing::warn!(peer = %p2, "bad binary frame ignored"),
                 },
                 Ok(Message::Close(_)) | Err(_) => break,
                 Ok(_) => {}
@@ -232,9 +229,9 @@ where
     let p1 = peer.clone();
     tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
-            match msg.encode() {
-                Ok(text) => {
-                    if sink.send(Message::text(text)).await.is_err() {
+            match msg.encode_frame() {
+                Ok(bytes) => {
+                    if sink.send(Message::Binary(bytes.into())).await.is_err() {
                         break;
                     }
                 }

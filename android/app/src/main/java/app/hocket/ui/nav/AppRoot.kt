@@ -145,8 +145,58 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalLayoutDirection
 import app.hocket.ui.a11y.LocalReducedMotion
+import app.hocket.core.has
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+/**
+ * Shell-level hoisted [app.hocket.ui.components.RowEnv] projected via `distinctUntilChanged` so
+ * individual `TrackRow`s never subscribe directly to `network` / `settings` and unrelated settings
+ * edits never recompose visible list rows.
+ */
+private fun rowSettingsOf(map: Map<String, app.hocket.core.api.Setting>): Triple<Boolean, Pair<String, String>, Pair<String, String>> {
+    fun str(key: String): String =
+        map[key]?.value?.trim()?.removeSurrounding("\"") ?: app.hocket.core.SwipeOptions.DEFAULTS.getValue(key)
+    val queueSection = map[app.hocket.core.SettingKeys.QUEUE_SECTION]?.value?.trim() != "false"
+    return Triple(
+        queueSection,
+        str(app.hocket.core.SettingKeys.SWIPE_LIST_START_TO_END) to str(app.hocket.core.SettingKeys.SWIPE_LIST_END_TO_START),
+        str(app.hocket.core.SettingKeys.SWIPE_STASH_START_TO_END) to str(app.hocket.core.SettingKeys.SWIPE_STASH_END_TO_START),
+    )
+}
+
+@Composable
+private fun rememberRowEnv(client: CoreClient): app.hocket.ui.components.RowEnv {
+    val offline by remember(client) {
+        client.network.map { it?.kind == app.hocket.core.api.NetworkKind.Offline }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = client.network.value?.kind == app.hocket.core.api.NetworkKind.Offline)
+    val rowSettings by remember(client) {
+        client.settings.map(::rowSettingsOf).distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = rowSettingsOf(client.settings.value))
+    return remember(offline, rowSettings) {
+        app.hocket.ui.components.RowEnv(
+            offline = offline,
+            queueSectionOn = rowSettings.first,
+            listSwipe = rowSettings.second,
+            stashSwipe = rowSettings.third,
+        )
+    }
+}
+
+/**
+ * Shell-level hoisted [app.hocket.ui.components.ArtworkEnv] so every [app.hocket.ui.components.Artwork]
+ * thumbnail doesn't attach its own `batterySaver`, `network`, and `account` collectors.
+ */
+@Composable
+private fun rememberArtworkEnv(client: CoreClient): app.hocket.ui.components.ArtworkEnv {
+    val small by remember(client) {
+        client.batterySaver.map { it.has(app.hocket.core.api.SaverFeature.SmallArtwork) }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = client.batterySaver.value.has(app.hocket.core.api.SaverFeature.SmallArtwork))
+    val reach = app.hocket.ui.components.rememberArtworkReach(client)
+    return remember(small, reach) { app.hocket.ui.components.ArtworkEnv(small, reach) }
+}
 
 /**
  * Root: waits for the core and for the credential replay, shows setup only when there is no stored
@@ -166,7 +216,15 @@ fun AppRoot(
     val fatal by fatalError.collectAsStateWithLifecycle()
     fatal?.let { SideEffect(onFirstScreen); FatalErrorScreen(it); return }
     if (client == null) { LoadingScreen(); return }
-    CompositionLocalProvider(LocalCoreClient provides client, LocalNavBarPrefs provides rememberShellNavBarPrefs(client), LocalPageChrome provides remember { PageChrome() }) {
+    val rowEnv = rememberRowEnv(client)
+    val artworkEnv = rememberArtworkEnv(client)
+    CompositionLocalProvider(
+        LocalCoreClient provides client,
+        LocalNavBarPrefs provides rememberShellNavBarPrefs(client),
+        LocalPageChrome provides remember { PageChrome() },
+        app.hocket.ui.components.LocalRowEnv provides rowEnv,
+        app.hocket.ui.components.LocalArtworkEnv provides artworkEnv,
+    ) {
         val started by client.started.collectAsStateWithLifecycle()
         val server by client.account.collectAsStateWithLifecycle()
         // The fake core has nothing to replay; the native core waits for the keystore replay first.

@@ -231,30 +231,23 @@ impl Actor {
     }
 
     fn local_op_with(&mut self, op: SessionOp, toast: bool) -> bool {
-        let Some(engine) = &self.engine else {
+        if self.engine.is_none() {
             if toast {
                 self.toast("Add a server first", None);
             }
             return false;
-        };
-        let before = engine.document().clone();
-        // Same reducer, same document: the effects are exactly what the
-        // engine's apply will produce (keys differ, the document tells us those).
-        let effects = crate::connect::session_adapter::to_queue_op(&op).and_then(|qop| {
-            let ctx = ReduceCtx {
-                now: engine.now_session_ms(),
-                position_ms: self.playback.position_now(self.now()),
-                entropy: self.entropy.as_ref(),
-            };
-            match reduce(&before, qop, &ctx) {
-                Ok((_, fx)) => Some(fx),
-                Err(e) => {
-                    tracing::debug!(target: "hocket_core", "op not applicable: {e}");
-                    None
-                }
+        }
+        let is_replace = matches!(op, SessionOp::Replace { .. });
+        let base_before = self.engine.as_ref().and_then(|e| e.sync_base().cloned());
+        let (outs, effects) = match &mut self.engine {
+            Some(e) => {
+                let outs = e.handle(Input::LocalOp { op });
+                let effects = e.take_local_effects();
+                (outs, effects)
             }
-        });
-        if effects.is_none() && !matches!(op, SessionOp::Replace { .. }) {
+            None => return false,
+        };
+        if effects.is_none() && !is_replace {
             if toast {
                 self.toast("That doesn't apply right now", None);
             }
@@ -265,8 +258,34 @@ impl Actor {
                 .any(|e| matches!(e, Effect::Stopped | Effect::NeedsAutoplay))
         });
         self.pending_effects = effects;
-        self.engine_input(Input::LocalOp { op });
+        for o in outs {
+            self.react(o);
+        }
         self.pending_effects = None;
+        // Drain any follow-up inputs queued while reacting to the op.
+        if !self.queued_inputs.is_empty() {
+            let mut guard = 0;
+            while let Some(input) = self.queued_inputs.pop_front() {
+                let outs = match &mut self.engine {
+                    Some(e) => e.handle(input),
+                    None => break,
+                };
+                for o in outs {
+                    self.react(o);
+                }
+                guard += 1;
+                if guard > 10_000 {
+                    self.log("error", "engine reaction loop did not converge");
+                    self.queued_inputs.clear();
+                    break;
+                }
+            }
+        }
+        if let Some(e) = &self.engine {
+            if e.sync_base() != base_before.as_ref() {
+                self.mark_doc_dirty();
+            }
+        }
         // Ending the queue often leaves the document where it was (the last track stays
         // current), so no document change says the playing album is finished.
         if ended {
@@ -372,6 +391,14 @@ impl Actor {
         saved::visible(list, cap)
     }
 
+    pub(crate) fn visible_count(&self, list: &[SavedQueue]) -> usize {
+        let cap = self
+            .settings
+            .get_i64(crate::settings::keys::QUEUE_SAVED_CAP)
+            .clamp(0, i64::from(saved::MAX_CAP)) as u32;
+        saved::visible_count(list, cap)
+    }
+
     /// A public queue command: undo snapshot around the op.
     pub(crate) fn queue_command(&mut self, cmd: Command) {
         let Some(mut op) = SessionOp::from_command(&cmd) else {
@@ -409,14 +436,15 @@ impl Actor {
     }
 
     pub(crate) fn undoable_op(&mut self, op: SessionOp, label: &str, kind: &str) {
-        let Some(before) = self.doc().cloned() else {
+        let Some(mut before) = self.doc().cloned() else {
             self.toast("Add a server first", None);
             return;
         };
-        let mut before_snapshot = before.clone();
+        let before_revision = before.revision;
         // Undo of an accidental replacement lands on the outgoing track at
-        // the position it was at.
-        before_snapshot.transport.position.position_ms = self.position_for_undo();
+        // the position it was at. `same_session_state` ignores transport, so
+        // mutating `before` in place avoids a second full document clone.
+        before.transport.position.position_ms = self.position_for_undo();
         if matches!(
             op,
             SessionOp::PlayContext { .. }
@@ -434,26 +462,24 @@ impl Actor {
         if !applied {
             return;
         }
-        let after = self.doc().cloned().unwrap_or(before.clone());
-        if crate::connect::same_session_state(&before, &after) {
+        let Some(after_ref) = self.doc() else {
+            return;
+        };
+        if crate::connect::same_session_state(&before, after_ref) {
             return;
         }
+        let after = after_ref.clone();
         let now = self.now();
         let id = self.undo.push(
-            Box::new(SessionUndo::new(
-                kind,
-                label,
-                before_snapshot.clone(),
-                after,
-            )),
+            Box::new(SessionUndo::new(kind, label, before.clone(), after)),
             self.selection.clone(),
             now,
         );
         if let Some(entry) = self.undo.entries().get(&id).cloned() {
             self.queue_input(Input::UndoEntryCreated {
                 entry,
-                before_revision: before.revision,
-                before: Some(before_snapshot),
+                before_revision,
+                before: Some(before),
             });
             self.engine_input(Input::Tick);
         }
@@ -626,7 +652,12 @@ impl Actor {
                 playlists,
             } => self.on_library_edit_received(from, items, playlists),
             Output::PlaysSyncReady => self.on_plays_sync_ready(),
-            Output::PlaysPushed { batch, log_id } => self.on_plays_pushed(batch, log_id),
+            Output::PlaysPushed {
+                batch,
+                log_id,
+                prev_seq,
+                last_seq,
+            } => self.on_plays_pushed(batch, log_id, prev_seq, last_seq),
             Output::PlaysReceived {
                 log_id,
                 after,
@@ -876,10 +907,15 @@ impl Actor {
             }
             if in_burst {
                 self.defer_load(&item, position, play);
+                self.emit_media_session();
             } else {
                 self.load_item(&item, position, play, None);
+                // `load_item` emits transport + media session on normal load;
+                // only emit here when it bailed early (e.g. unavailable offline).
+                if !self.playback.loaded {
+                    self.emit_media_session();
+                }
             }
-            self.emit_media_session();
         }
         if queues_changed || album_moved {
             self.emit_album_resumes();
@@ -1466,7 +1502,14 @@ impl Actor {
         {
             let mut cache = self.summary_cache.lock();
             if cache.generation != generation {
-                cache.map.clear();
+                match self.db.dirty_tracks_since(cache.generation, generation) {
+                    Some(dirty) => {
+                        for r in dirty {
+                            cache.map.remove(&r);
+                        }
+                    }
+                    None => cache.map.clear(),
+                }
                 cache.generation = generation;
             }
             for id in ids {
@@ -1481,7 +1524,7 @@ impl Actor {
         if missing.is_empty() {
             return map;
         }
-        if let Ok(list) = self.db.summaries_by_refs(&missing) {
+        if let Ok(list) = self.reader.summaries_by_refs(&missing) {
             let mut cache = self.summary_cache.lock();
             // A row changed while we read: keep the answer, not the copy.
             let keep = cache.generation == generation;
@@ -1511,7 +1554,7 @@ impl Actor {
     }
 
     pub(crate) fn track_or_bare(&self, track: &TrackRef) -> Option<Track> {
-        match self.db.track_ref(track) {
+        match self.reader.track_ref(track) {
             Ok(Some(t)) => Some(t),
             _ => Some(Track {
                 id: track.id.clone(),
@@ -1774,7 +1817,7 @@ impl Actor {
             has_cleared_selection: self.undo.has_cleared_selection(),
             text_field_focused: false,
             saved_queue_count: doc
-                .map(|d| self.visible_of(&d.saved_queues).len() as u32)
+                .map(|d| self.visible_count(&d.saved_queues) as u32)
                 .unwrap_or(0),
             volume: {
                 let (_, v) = self.volume_control();

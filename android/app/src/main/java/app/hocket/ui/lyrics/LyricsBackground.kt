@@ -109,7 +109,10 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
             val path = coverArt?.let { client.artworkPath(it, ArtworkSizes.LIST) }
             val src = path?.let { BitmapFactory.decodeFile(it.removePrefix("file://"), BitmapFactory.Options().apply { inSampleSize = 2 }) }
                 ?: placeholderTexture(coverArt)
-            val tex = kawaseBlur(Bitmap.createScaledBitmap(src, 48, 48, true), passes = 4)
+            val scaled = Bitmap.createScaledBitmap(src, 48, 48, true)
+            if (scaled !== src) src.recycle()
+            val tex = kawaseBlur(scaled, passes = 4)
+            if (tex !== scaled) scaled.recycle()
             tex to LyricsContrast.scrimAlpha(LyricsContrast.brightest(tex))
         }
     }
@@ -120,7 +123,8 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
     val nativePaint = remember { android.graphics.Paint() }
     LaunchedEffect(shouldAnimate) {
         if (!shouldAnimate) return@LaunchedEffect
-        val start = System.nanoTime()
+        // Resume smoothly from the frozen pose instead of snapping back to time 0 on play/pause.
+        val start = System.nanoTime() - (time.toDouble() * 1_000_000_000.0).toLong()
         var last = 0L
         // ~15 fps: the warp is slow (`time * 0.12`) so 60 Hz was wasted composition. Between
         // updates it sleeps rather than waking every vsync to check the clock: a frame (or more)
@@ -156,7 +160,7 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
         Canvas(modifier.fillMaxSize().graphicsLayer { compositingStrategy = if (still) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
             .semantics { this[LyricsBackgroundAnimated] = shouldAnimate }.testTag(tag)) {
             shader.setFloatUniform("size", size.width, size.height)
-            shader.setFloatUniform("time", if (shouldAnimate) time else 0f)
+            shader.setFloatUniform("time", time)
             nativePaint.shader = shader
             drawIntoCanvas { c ->
                 c.nativeCanvas.drawRect(0f, 0f, size.width, size.height, nativePaint)
@@ -165,8 +169,10 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
         }
     } else {
         val shader = remember(tex) { BitmapShader(tex, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR) }
+        val matrix = remember { android.graphics.Matrix() }
         Canvas(modifier.fillMaxSize().semantics { this[LyricsBackgroundAnimated] = false }.testTag(tag)) {
-            val m = android.graphics.Matrix(); m.setScale(size.width / tex.width, size.height / tex.height); shader.setLocalMatrix(m)
+            matrix.setScale(size.width / tex.width, size.height / tex.height)
+            shader.setLocalMatrix(matrix)
             nativePaint.shader = shader
             nativePaint.isFilterBitmap = true
             drawIntoCanvas { c ->
@@ -211,25 +217,37 @@ half4 main(float2 p) {
 }
 """
 
-/** A few passes of a 5-tap Kawase-style blur on a tiny bitmap; cheap and smooth enough at 48 px. */
+/** A few passes of a 5-tap Kawase-style blur on a tiny bitmap; unrolled for zero per-pixel allocations. */
 fun kawaseBlur(src: Bitmap, passes: Int): Bitmap {
-    var current = src.copy(Bitmap.Config.ARGB_8888, true)
-    val w = current.width; val h = current.height
-    val a = IntArray(w * h); val b = IntArray(w * h)
+    val current = src.copy(Bitmap.Config.ARGB_8888, true)
+    val w = current.width
+    val h = current.height
+    val wMax = w - 1
+    val hMax = h - 1
+    var a = IntArray(w * h)
+    var b = IntArray(w * h)
     current.getPixels(a, 0, w, 0, 0, w, h)
     for (pass in 0 until passes) {
         val r = pass + 1
-        for (y in 0 until h) for (x in 0 until w) {
-            var rr = 0; var gg = 0; var bb = 0
-            val taps = intArrayOf(x, y, x - r, y - r, x + r, y - r, x - r, y + r, x + r, y + r)
-            for (i in 0 until 5) {
-                val tx = taps[i * 2].coerceIn(0, w - 1); val ty = taps[i * 2 + 1].coerceIn(0, h - 1)
-                val c = a[ty * w + tx]
-                rr += (c shr 16) and 0xff; gg += (c shr 8) and 0xff; bb += c and 0xff
+        for (y in 0 until h) {
+            val row = y * w
+            val yLo = (y - r).coerceAtLeast(0) * w
+            val yHi = (y + r).coerceAtMost(hMax) * w
+            for (x in 0 until w) {
+                val xLo = (x - r).coerceAtLeast(0)
+                val xHi = (x + r).coerceAtMost(wMax)
+                val c0 = a[row + x]
+                val c1 = a[yLo + xLo]
+                val c2 = a[yLo + xHi]
+                val c3 = a[yHi + xLo]
+                val c4 = a[yHi + xHi]
+                val rr = ((c0 ushr 16) and 0xff) + ((c1 ushr 16) and 0xff) + ((c2 ushr 16) and 0xff) + ((c3 ushr 16) and 0xff) + ((c4 ushr 16) and 0xff)
+                val gg = ((c0 ushr 8) and 0xff) + ((c1 ushr 8) and 0xff) + ((c2 ushr 8) and 0xff) + ((c3 ushr 8) and 0xff) + ((c4 ushr 8) and 0xff)
+                val bb = (c0 and 0xff) + (c1 and 0xff) + (c2 and 0xff) + (c3 and 0xff) + (c4 and 0xff)
+                b[row + x] = (0xff shl 24) or ((rr / 5) shl 16) or ((gg / 5) shl 8) or (bb / 5)
             }
-            b[y * w + x] = (0xff shl 24) or ((rr / 5) shl 16) or ((gg / 5) shl 8) or (bb / 5)
         }
-        System.arraycopy(b, 0, a, 0, a.size)
+        val tmp = a; a = b; b = tmp
     }
     current.setPixels(a, 0, w, 0, 0, w, h)
     return current

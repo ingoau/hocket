@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -180,13 +181,11 @@ private val SelectedChrome = 16.dp + 24.dp + 8.dp + 16.dp
 private fun FloatingNavItem(item: NavItem, selected: Boolean, colours: NavBarColours, labelMax: Dp, onClick: () -> Unit) {
     val reduced = LocalReducedMotion.current
     val label = item.barLabel()
-    val colourSpec = if (reduced) snap() else spring<Color>(stiffness = Spring.StiffnessMediumLow)
-    val container by animateColorAsState(if (selected) colours.indicator else colours.indicator.copy(alpha = 0f), colourSpec, label = "navItemContainer")
-    val content by animateColorAsState(if (selected) colours.selected else colours.unselected, colourSpec, label = "navItemContent")
     // How open the place is (0, an icon-only cell; 1, the capsule round its label). It drives the
     // layout without overshoot, so the bar's own width never bulges past where it lands; the
     // capsule's drawn width follows [bounce], which overshoots, and so it alone springs.
     val open = remember { androidx.compose.animation.core.Animatable(if (selected) 1f else 0f) }
+    val content = lerp(colours.unselected, colours.selected, open.value.coerceIn(0f, 1f))
     val bounce = remember { androidx.compose.animation.core.Animatable(if (selected) 1f else 0f) }
     val interactions = remember { MutableInteractionSource() }
     val press = app.hocket.ui.theme.rememberPressScale(interactions, app.hocket.ui.theme.PressScale.CONTROL)
@@ -229,9 +228,17 @@ private fun FloatingNavItem(item: NavItem, selected: Boolean, colours: NavBarCol
             // (spread to both sides, at most the bar's padding each way so it never pokes past the
             // bar's ends), so it overshoots and settles while the place does not.
             .drawBehind {
-                val most = FloatingNavBarDefaults.Padding.toPx() * 2
-                val extra = ((bounce.value - open.value) * (labelRoomPx[0] + 2 * (16.dp - cellPadding).toPx())).coerceIn(-most, most)
-                drawRoundRect(container, topLeft = Offset(-extra / 2f, 0f), size = Size(size.width + extra, size.height), cornerRadius = CornerRadius(size.height / 2f))
+                val frac = open.value.coerceIn(0f, 1f)
+                if (frac > 0f) {
+                    val most = FloatingNavBarDefaults.Padding.toPx() * 2
+                    val extra = ((bounce.value - open.value) * (labelRoomPx[0] + 2 * (16.dp - cellPadding).toPx())).coerceIn(-most, most)
+                    drawRoundRect(
+                        colours.indicator.copy(alpha = colours.indicator.alpha * frac),
+                        topLeft = Offset(-extra / 2f, 0f),
+                        size = Size(size.width + extra, size.height),
+                        cornerRadius = CornerRadius(size.height / 2f),
+                    )
+                }
             }
             .clip(CircleShape)
             .selectable(selected = selected, onClick = onClick, role = Role.Tab, interactionSource = interactions, indication = ripple())
@@ -292,26 +299,62 @@ private object NavItemMotion {
 }
 
 /** The bar's colours: its pill, the selected capsule, and the selected and other places' content. */
-internal class NavBarColours(val container: Color, val indicator: Color, val selected: Color, val unselected: Color)
+@androidx.compose.runtime.Immutable
+internal data class NavBarColours(val container: Color, val indicator: Color, val selected: Color, val unselected: Color)
+
+private const val NAV_BAR_CROSSFADE_STEPS = 5
 
 /**
- * The bar in [scheme]'s colours: a pill a little tinted towards the primary container (darker than
- * the mini player in a dark theme), the selected capsule in the mini player's container colour (the
- * full primary container in a light theme), its content in the primary colour (dark) or on it (light). Crossfades ([Motion.COLOUR_MS]) when the scheme changes.
+ * The bar in [scheme]'s colours, crossfading in [NAV_BAR_CROSSFADE_STEPS] quantized steps over
+ * [Motion.COLOUR_MS] instead of recomposing every frame (60-120 fps) on every track skip.
  */
 @Composable
 private fun navBarColours(scheme: ColorScheme): NavBarColours {
     val dark = app.hocket.ui.theme.LocalDarkTheme.current
-    val spec = androidx.compose.animation.core.tween<Color>(app.hocket.ui.theme.Motion.COLOUR_MS)
-    @Composable fun a(c: Color) = animateColorAsState(c, spec, label = "navBarColour").value
-    return NavBarColours(
-        container = a(lerp(if (dark) scheme.surfaceContainer else scheme.surfaceContainerHigh, scheme.primaryContainer, if (dark) 0.3f else 0.2f)),
-        // In light themes the full primary container, so the capsule stands clear of the pale pill.
-        indicator = a(if (dark) app.hocket.ui.player.miniContainer(scheme, dark) else scheme.primaryContainer),
-        selected = a(if (dark) scheme.primary else scheme.onPrimaryContainer),
-        unselected = a(scheme.onSurfaceVariant),
-    )
+    val reduced = LocalReducedMotion.current
+    val target = remember(scheme, dark) {
+        NavBarColours(
+            container = lerp(if (dark) scheme.surfaceContainer else scheme.surfaceContainerHigh, scheme.primaryContainer, if (dark) 0.3f else 0.2f),
+            indicator = if (dark) app.hocket.ui.player.miniContainer(scheme, dark) else scheme.primaryContainer,
+            selected = if (dark) scheme.primary else scheme.onPrimaryContainer,
+            unselected = scheme.onSurfaceVariant,
+        )
+    }
+    var from by remember { androidx.compose.runtime.mutableStateOf(target) }
+    var to by remember { androidx.compose.runtime.mutableStateOf(target) }
+    val progress = remember { androidx.compose.animation.core.Animatable(1f) }
+    androidx.compose.runtime.LaunchedEffect(target, reduced) {
+        if (target == to) return@LaunchedEffect
+        val cur = lerpNavBarColours(from, to, progress.value)
+        if (reduced) {
+            from = target; to = target; progress.snapTo(1f)
+            return@LaunchedEffect
+        }
+        from = cur; to = target
+        progress.snapTo(0f)
+        progress.animateTo(1f, androidx.compose.animation.core.tween(app.hocket.ui.theme.Motion.COLOUR_MS))
+        from = target
+    }
+    val step by remember {
+        androidx.compose.runtime.derivedStateOf {
+            (progress.value * NAV_BAR_CROSSFADE_STEPS).roundToInt().coerceIn(0, NAV_BAR_CROSSFADE_STEPS)
+        }
+    }
+    return remember(from, to, step) {
+        when (step) {
+            0 -> from
+            NAV_BAR_CROSSFADE_STEPS -> to
+            else -> lerpNavBarColours(from, to, step / NAV_BAR_CROSSFADE_STEPS.toFloat())
+        }
+    }
 }
+
+private fun lerpNavBarColours(a: NavBarColours, b: NavBarColours, t: Float): NavBarColours = NavBarColours(
+    container = lerp(a.container, b.container, t),
+    indicator = lerp(a.indicator, b.indicator, t),
+    selected = lerp(a.selected, b.selected, t),
+    unselected = lerp(a.unselected, b.unselected, t),
+)
 
 internal object FloatingNavBarDefaults {
     val PillHeight: Dp = 56.dp

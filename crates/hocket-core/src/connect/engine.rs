@@ -42,13 +42,15 @@ use crate::connect::replica::ReplicaExt;
 use crate::connect::room::{Room, RoomAuth, RoomConfig, RoomInput, RoomOutput};
 use crate::connect::transport::Backoff;
 use crate::connect::wire::{
-    merge_saved_sets, merge_settings, AnalysisEntry, LastStamp, Msg, PlayLogMark, PlayRecord,
-    PlaylistEdit, RefuseReason, RejectReason, ReplicaState, SavedSet, TransportCommand,
-    WireMessage, PROTOCOL, PROTOCOL_MIN,
+    hash_saved_queues, hash_scrobbles, hash_session_doc, hash_settings, hash_stash,
+    merge_saved_sets, merge_settings, AnalysisEntry, Extra, LastStamp, Msg, PlayLogMark,
+    PlayRecord, PlaylistEdit, RefuseReason, RejectReason, ReplicaState, SavedSet, TransportCommand,
+    WireMessage, HELLO_CADENCE_KEY, HELLO_HASHES_KEY, PROTOCOL, PROTOCOL_MIN, UC_DOCUMENT,
+    UC_SAVED_QUEUES, UC_SCROBBLES, UC_SETTINGS, UC_STASH, WELCOME_UNCHANGED_KEY,
 };
 use crate::connect::{
-    apply_op, doc_is_trivial, op_context, same_session_state, PeerId, ReducerHandle, SessionOp,
-    SyncPoint, LOOPBACK,
+    apply_op, apply_op_with_effects, doc_is_trivial, op_context, same_session_state, PeerId,
+    ReducerHandle, SessionOp, SyncPoint, LOOPBACK,
 };
 use crate::util::Clock;
 
@@ -175,6 +177,9 @@ pub struct EngineConfig {
     /// false while offline or in offline mode, when the coordinator is not
     /// dialled at all (the LAN tier stays up).
     pub network_online: bool,
+    /// The physical network supports local LAN / mDNS discovery (false on
+    /// cellular or when the device radio is offline).
+    pub lan_network_available: bool,
 }
 
 impl EngineConfig {
@@ -195,6 +200,7 @@ impl EngineConfig {
             allow_insecure_coordinator: false,
             slow_sync: false,
             network_online: true,
+            lan_network_available: true,
         }
     }
 
@@ -291,6 +297,12 @@ pub enum Input {
     /// Battery saver `SlowSync`: ping and heartbeat every
     /// [`SLOW_SYNC_CADENCE_MS`] even with other devices around.
     SetSlowSync(bool),
+    /// Mobile app backgrounded: slow keepalive cadence and pause idle mDNS
+    /// discovery to avoid keeping the radio awake while no screen is visible.
+    SetBackground(bool),
+    /// Whether the device's physical network supports LAN / mDNS discovery
+    /// (false on cellular or when completely offline).
+    SetLanAvailable(bool),
     /// The device's network changed. Offline (or in offline mode) the
     /// coordinator is dropped and not redialled; on any network, an upstream
     /// waiting out its reconnect backoff tries again at once.
@@ -397,6 +409,8 @@ pub enum Input {
         deletions: SavedQueueDeletions,
     },
     SettingChanged(Setting),
+    /// Batch of synced settings (e.g. when `SYNC_ENABLED` turns on).
+    SettingsChanged(Vec<Setting>),
     /// The local stash, whole (tombstones included).
     StashChanged(Vec<StashEntry>),
     UndoEntryCreated {
@@ -602,9 +616,12 @@ pub enum Output {
     /// has not acknowledged yet.
     PlaysSyncReady,
     /// The room keeps everything in `PlaysPush { batch }`, in log `log_id`.
+    /// The room keeps everything in `PlaysPush { batch }`, in log `log_id`.
     PlaysPushed {
         batch: u32,
         log_id: String,
+        prev_seq: u32,
+        last_seq: u32,
     },
     /// Plays from the shared log: record each one not yet known. When
     /// `after` is at or below the mark kept for `log_id`, the mark moves to
@@ -798,6 +815,21 @@ pub struct Engine {
 
     doc: SessionDocument,
     confirmed: SessionDocument,
+    /// Snapshot of `self.doc` and the section hashes at the moment an in-flight
+    /// remote `Hello` was sent, so local ops or settings/stash/saved-queue edits
+    /// committed during the handshake never get masked by `UC_*` flags in `on_welcome`.
+    hello_doc: Option<SessionDocument>,
+    hello_hashes: Option<[u64; 5]>,
+    /// Recent pre-op confirmed documents by `(session_id, revision)` (populated
+    /// only when peers are present), so remote peers can apply `UndoEntryShared`
+    /// without transmitting full `SessionDocument`s per skip.
+    doc_history: VecDeque<(crate::api::SessionId, u32, Arc<SessionDocument>)>,
+    /// `(session_id, base_revision)` of the latest clean (non-pipelined,
+    /// non-fenced) `on_local_op`, consumed by the matching `UndoEntryCreated` so
+    /// it can omit `before` on the wire even if `OpAck` landed synchronously.
+    last_clean_op_base: Option<(crate::api::SessionId, u32)>,
+    /// True while the mobile app has no visible screen (`Input::SetBackground`).
+    background: bool,
     pending: VecDeque<PendingOp>,
     /// Ops rolled back locally that the room may still accept: it commits
     /// them if their base happens to match after someone else's op, and then
@@ -857,6 +889,9 @@ pub struct Engine {
     /// actor takes it when that op's document lands; the document itself does
     /// not store it.
     resume_load_ms: Option<Ms>,
+    /// Reducer effects from the last `Input::LocalOp` (`None` when the op was
+    /// rejected or not applicable). Taken by the actor right after `handle`.
+    last_local_effects: Option<Vec<crate::session::Effect>>,
     /// Switched rooms while playing here: the room only has whatever stamp
     /// it kept from before, so re-send ours once it grants the lease. Holds
     /// whether that grant comes from our own room (`true`) or a remote one.
@@ -999,6 +1034,11 @@ impl Engine {
             inbound: vec![],
             confirmed: document.clone(),
             doc: document,
+            hello_doc: None,
+            hello_hashes: None,
+            doc_history: VecDeque::with_capacity(16),
+            last_clean_op_base: None,
+            background: false,
             pending: VecDeque::new(),
             abandoned: VecDeque::new(),
             replays: HashMap::new(),
@@ -1032,6 +1072,7 @@ impl Engine {
             held_remote_epoch: None,
             stamp: None,
             resume_load_ms: None,
+            last_local_effects: None,
             restamp_on_grant: None,
             let_go_at: None,
             given_back: None,
@@ -1093,6 +1134,10 @@ impl Engine {
     /// Position from the remote play op just applied, once.
     pub fn take_resume_load_ms(&mut self) -> Option<Ms> {
         self.resume_load_ms.take()
+    }
+
+    pub fn take_local_effects(&mut self) -> Option<Vec<crate::session::Effect>> {
+        self.last_local_effects.take()
     }
 
     /// Persist this next to the document.
@@ -1509,6 +1554,22 @@ impl Engine {
                 self.cfg.slow_sync = on;
                 self.sync_cadence();
             }
+            Input::SetBackground(bg) => {
+                if self.background != bg {
+                    self.background = bg;
+                    self.sync_cadence();
+                    self.reevaluate();
+                }
+            }
+            Input::SetLanAvailable(avail) => {
+                if self.cfg.lan_network_available != avail {
+                    self.cfg.lan_network_available = avail;
+                    if !avail {
+                        self.lan_peers.clear();
+                    }
+                    self.reevaluate();
+                }
+            }
             Input::SetNetwork { online } => {
                 self.cfg.network_online = online;
                 if online {
@@ -1644,14 +1705,13 @@ impl Engine {
             Input::SavedQueuesChanged { queues, deletions } => {
                 // Local wins ties: `theirs` here is what the engine held.
                 let now = self.now_session_ms();
+                let before_queues = self.saved_queues.clone();
+                let before_del = self.saved_queue_deletions.clone();
                 let (merged, buried, _) = merge_saved_sets(
                     SavedSet::new(&queues, &deletions),
                     SavedSet::new(&self.saved_queues, &self.saved_queue_deletions),
                     now,
                 );
-                // The engine knew of deletions the local set lacks (or that bury queues it still
-                // holds, e.g. a document adopted from the room): hand them back. Queues it holds
-                // that the local set lacks don't count: the document trims what it keeps.
                 let local_behind = buried != deletions
                     || queues.iter().any(|q| !merged.iter().any(|m| m.id == q.id));
                 self.saved_queues = merged;
@@ -1660,35 +1720,91 @@ impl Engine {
                     let out = self.saved_merged_output();
                     self.out.push(out);
                 }
-                let msg = self.saved_sync_msg();
-                self.upstream_send(msg);
+                let delta_queues: Vec<SavedQueue> = self
+                    .saved_queues
+                    .iter()
+                    .filter(|q| before_queues.iter().find(|b| b.id == q.id) != Some(*q))
+                    .cloned()
+                    .collect();
+                let del_changed = self.saved_queue_deletions != before_del;
+                if !delta_queues.is_empty() || del_changed {
+                    self.upstream_send(Msg::SavedQueuesSync {
+                        queues: delta_queues,
+                        deletions: if del_changed {
+                            self.saved_queue_deletions.clone()
+                        } else {
+                            Default::default()
+                        },
+                    });
+                }
             }
             Input::SettingChanged(setting) => {
+                let before = self.settings.clone();
                 let (merged, _) = merge_settings(&[setting], &self.settings);
+                let delta: Vec<Setting> = merged
+                    .iter()
+                    .filter(|s| before.iter().find(|b| b.key == s.key) != Some(*s))
+                    .cloned()
+                    .collect();
                 self.settings = merged;
-                let settings = self.settings.clone();
-                self.upstream_send(Msg::SettingsSync { settings });
+                if !delta.is_empty() {
+                    self.upstream_send(Msg::SettingsSync { settings: delta });
+                }
+            }
+            Input::SettingsChanged(list) => {
+                let before = self.settings.clone();
+                let (merged, _) = merge_settings(&list, &self.settings);
+                let delta: Vec<Setting> = merged
+                    .iter()
+                    .filter(|s| before.iter().find(|b| b.key == s.key) != Some(*s))
+                    .cloned()
+                    .collect();
+                self.settings = merged;
+                if !delta.is_empty() {
+                    self.upstream_send(Msg::SettingsSync { settings: delta });
+                }
             }
             Input::StashChanged(list) => {
+                let before = self.stash.clone();
                 let (mut merged, _) = crate::stash::merge(&list, &self.stash);
                 crate::stash::prune(&mut merged, self.clock.now_ms());
+                let delta: Vec<StashEntry> = merged
+                    .iter()
+                    .filter(|e| before.iter().find(|b| b.entry_id == e.entry_id) != Some(*e))
+                    .cloned()
+                    .collect();
                 self.stash = merged;
-                let entries = self.stash.clone();
-                self.upstream_send(Msg::StashSync { entries });
+                if !delta.is_empty() {
+                    self.upstream_send(Msg::StashSync { entries: delta });
+                }
             }
             Input::UndoEntryCreated {
                 entry,
                 before_revision,
                 before,
             } => {
-                self.upstream_send(Msg::UndoEntryShared {
-                    entry,
-                    before_revision,
-                    before,
-                });
+                // Undo entries are purely peer-relayed (never stored by the room).
+                // Connected peers snapshot confirmed pre-op docs locally by
+                // `(session_id, revision)`; omit `before` on the common clean path
+                // and fall back to sending `before` when speculative ops are in
+                // flight so peers never restore the wrong document.
+                if !self.alone_in_room() {
+                    let clean = self.last_clean_op_base.take().is_some_and(|(sid, rev)| {
+                        sid == self.confirmed.session_id && rev == before_revision
+                    });
+                    let wire_before = if clean { None } else { before };
+                    self.upstream_send(Msg::UndoEntryShared {
+                        entry,
+                        before_revision,
+                        before: wire_before,
+                    });
+                } else {
+                    self.last_clean_op_base = None;
+                }
             }
             Input::LibraryEdited { items, playlists } => {
-                if !items.is_empty() || !playlists.is_empty() {
+                // Relayed to peers only (never stored by the room).
+                if !self.alone_in_room() && (!items.is_empty() || !playlists.is_empty()) {
                     let device_id = self.cfg.device.id.clone();
                     self.upstream_send(Msg::LibraryEdited {
                         device_id,
@@ -1854,15 +1970,19 @@ impl Engine {
     }
 
     /// Everything this device knows was scrobbled, as room announcements.
-    fn announce_known_scrobbles(&mut self) {
+    fn announce_known_scrobbles(&mut self, already_in_room: &[(TrackRef, u64)]) {
         // Our own room's log too: a LAN leader carries what its members
-        // scrobbled to the coordinator it joins.
-        // (Pending shared plays ride the persisted list too; they were not
-        // scrobbled and are never announced.)
+        // scrobbled to the coordinator it joins. Skip anything the room just
+        // confirmed it already holds in Welcome.
         let known: Vec<KnownScrobble> = self
             .known_scrobbled()
             .into_iter()
-            .filter(|k| k.awaiting_since.is_none())
+            .filter(|k| {
+                k.awaiting_since.is_none()
+                    && !already_in_room.iter().any(|(t, s)| {
+                        t == &k.track_id && s.abs_diff(k.started_at.round() as u64) <= 1
+                    })
+            })
             .rev()
             .take(64)
             .collect();
@@ -2110,7 +2230,43 @@ impl Engine {
         self.to_room.push_back(WireMessage::new(hello));
     }
 
+    fn current_hello_hashes(&self) -> [u64; 5] {
+        let doc_h = hash_session_doc(&self.doc);
+        let sq_h = hash_saved_queues(&self.saved_queues, &self.saved_queue_deletions);
+        let set_h = hash_settings(&self.settings);
+        let st_h = hash_stash(&self.stash);
+        let sc_h = hash_scrobbles(
+            self.known_scrobbled
+                .iter()
+                .map(|(t, s, d)| (t, *s, d.as_str())),
+        );
+        [doc_h, sq_h, set_h, st_h, sc_h]
+    }
+
     fn hello_msg(&self) -> Msg {
+        let [doc_h, sq_h, set_h, st_h, sc_h] = self.current_hello_hashes();
+        // Do not assume solo cadence from a previous room's device list; if
+        // the room turns out to be solo, `Welcome` + `sync_cadence()` slows down.
+        let desired_cadence = if self.background && !self.playing_here() {
+            SOLO_CADENCE_MS
+        } else if self.cfg.slow_sync || self.background {
+            SLOW_SYNC_CADENCE_MS
+        } else {
+            PING_INTERVAL_MS
+        };
+        let mut extra = Extra::new();
+        extra.insert(
+            diagnostics::HELLO_FLAG.to_string(),
+            serde_json::Value::Bool(true),
+        );
+        extra.insert(
+            HELLO_HASHES_KEY.to_string(),
+            serde_json::json!([doc_h, sq_h, set_h, st_h, sc_h]),
+        );
+        extra.insert(
+            HELLO_CADENCE_KEY.to_string(),
+            serde_json::Value::from(desired_cadence),
+        );
         Msg::Hello {
             device: self.cfg.device.clone(),
             protocol_min: PROTOCOL_MIN,
@@ -2119,12 +2275,7 @@ impl Engine {
             session_id: Some(self.doc.session_id.clone()),
             session_revision: self.doc.revision,
             held_epoch: self.held_remote_epoch,
-            extra: [(
-                diagnostics::HELLO_FLAG.to_string(),
-                serde_json::Value::Bool(true),
-            )]
-            .into_iter()
-            .collect(),
+            extra,
         }
     }
 
@@ -2235,11 +2386,25 @@ impl Engine {
                 || now >= self.coordinator_retry_at
                 || !lan_alternative);
 
-        // The listener runs whenever LAN is on; it costs nothing and lets
-        // peers find us whichever way the election goes.
-        let want_listener = self.cfg.lan_enabled;
+        // Stop mDNS + LAN listener when LAN discovery is off, the physical
+        // network has no LAN (cellular), or the mobile app is backgrounded
+        // while not playing and with no active LAN peers.
+        let lan_in_use = !self.inbound.is_empty()
+            || self
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.tier == ConnectionTier::Lan);
+        let want_listener = self.cfg.lan_enabled
+            && self.cfg.lan_network_available
+            && (!self.background || lan_in_use || self.playing_here());
         if want_listener != self.listener_wanted {
             self.listener_wanted = want_listener;
+            if !want_listener {
+                self.lan_peers.clear();
+                if self.last_advert.take().is_some() {
+                    self.out.push(Output::Advertise(None));
+                }
+            }
             self.out.push(if want_listener {
                 Output::StartListener
             } else {
@@ -2450,6 +2615,8 @@ impl Engine {
     }
 
     fn on_upstream_lost(&mut self, error: Option<String>) {
+        self.hello_doc = None;
+        self.hello_hashes = None;
         self.set_analysis_store(false);
         let now = self.now_local_ms();
         let Some(r) = &self.remote else { return };
@@ -2813,6 +2980,8 @@ impl Engine {
                     }),
                 });
                 // Everything from here on is sealed (the Hello included).
+                self.hello_doc = Some(self.doc.clone());
+                self.hello_hashes = Some(self.current_hello_hashes());
                 let hello = self.hello_msg();
                 let mut hello = WireMessage::new(hello);
                 if let Some(ch) = &mut channel {
@@ -3086,9 +3255,10 @@ impl Engine {
                 replica,
                 members,
                 analysis_store,
+                extra,
                 ..
             } => {
-                self.on_welcome(session_clock_ms, replica, members, !from_loopback);
+                self.on_welcome(session_clock_ms, replica, members, !from_loopback, &extra);
                 if !from_loopback {
                     // Only a coordinator's word counts: a LAN leader never keeps records.
                     let hosted = matches!(
@@ -3275,6 +3445,28 @@ impl Engine {
                     self.handoff_to(target);
                 }
             }
+            Msg::HeartbeatAck { lease, t0, t1 } => {
+                let now = self.now_local_ms();
+                self.last_ping_at = now;
+                self.pings_in_burst = self.pings_in_burst.saturating_add(1);
+                if !from_loopback {
+                    self.offset.record(ClockSample {
+                        t0,
+                        t1,
+                        t2: t1,
+                        t3: now,
+                    });
+                    self.provisional_offset = None;
+                }
+                if from_loopback && lease.owner.is_none() && self.held.is_some() {
+                    self.claim(None, true);
+                } else if lease.owner.is_none() && self.held.is_some() && self.playing_here() {
+                    self.reclaim(from_loopback);
+                } else {
+                    self.on_lease_granted(lease, Some(t0), from_loopback);
+                }
+            }
+            Msg::Heartbeat { .. } => {}
             Msg::LeaseGranted { lease, ack_of } => {
                 if from_loopback && lease.owner.is_none() && self.held.is_some() {
                     // Our own room lapsed us (a long suspend); it holds nothing
@@ -3483,11 +3675,21 @@ impl Engine {
                 before,
             } => {
                 if entry.device_id != self.cfg.device.id {
-                    self.out.push(Output::UndoEntryReceived {
-                        entry,
-                        before_revision,
-                        before,
+                    let sid = &self.doc.session_id;
+                    let resolved_before = before.or_else(|| {
+                        self.doc_history
+                            .iter()
+                            .rev()
+                            .find(|(s, rev, _)| s == sid && *rev == before_revision)
+                            .map(|(_, _, d)| (**d).clone())
                     });
+                    if resolved_before.is_some() {
+                        self.out.push(Output::UndoEntryReceived {
+                            entry,
+                            before_revision,
+                            before: resolved_before,
+                        });
+                    }
                 }
             }
             Msg::LibraryEdited {
@@ -3503,9 +3705,17 @@ impl Engine {
                     });
                 }
             }
-            Msg::PlaysPushed { batch, log_id } => {
-                self.out.push(Output::PlaysPushed { batch, log_id })
-            }
+            Msg::PlaysPushed {
+                batch,
+                log_id,
+                prev_seq,
+                last_seq,
+            } => self.out.push(Output::PlaysPushed {
+                batch,
+                log_id,
+                prev_seq,
+                last_seq,
+            }),
             Msg::PlaysLog {
                 log_id,
                 after,
@@ -3626,6 +3836,7 @@ impl Engine {
         replica: Option<ReplicaState>,
         members: Vec<DeviceInfo>,
         remote: bool,
+        extra: &Extra,
     ) {
         let now = self.now_local_ms();
         if remote {
@@ -3675,19 +3886,33 @@ impl Engine {
             // (that flaps between the LAN room and a dead coordinator).
             self.coordinator_failures = 0;
         }
+        let uc = extra
+            .get(WELCOME_UNCHANGED_KEY)
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let accepted_cadence = extra
+            .get(HELLO_CADENCE_KEY)
+            .and_then(|v| v.as_f64())
+            .unwrap_or(PING_INTERVAL_MS);
+        let alone_after_join = !members.iter().any(|d| d.id != self.cfg.device.id);
         if remote {
-            // Provisional offset from the welcome; real pings replace it.
+            // Provisional offset from the welcome; real pings/heartbeats replace it.
             self.offset.reset();
             self.provisional_offset = Some(session_clock_ms - now);
-            self.pings_in_burst = 0;
-            self.last_ping_at = 0.0;
-            // A fresh room holds us to the normal cadence until told otherwise.
-            self.cadence_announced = PING_INTERVAL_MS;
-            self.cadence_acked = PING_INTERVAL_MS;
+            self.pings_in_burst = if alone_after_join || self.held.is_some() {
+                PING_BURST
+            } else {
+                0
+            };
+            self.last_ping_at = now;
+            self.cadence_announced = accepted_cadence;
+            self.cadence_acked = accepted_cadence;
             if let Some(h) = &mut self.held {
                 h.reset_window();
             }
-            self.send_ping();
+            if !alone_after_join {
+                self.send_ping();
+            }
             self.rebase_stamp();
             self.restamp_on_grant = self.held.is_some().then_some(false);
             // While cut off our own room granted us its own epoch. This room
@@ -3719,11 +3944,32 @@ impl Engine {
 
         // -- reconcile --------------------------------------------------------
         let previous = self.doc.clone();
-        let room_doc = replica.as_ref().map(|r| r.document.clone());
-        let room_trivial = room_doc
-            .as_ref()
-            .map(|d| doc_is_trivial(d) && d.revision == 0)
-            .unwrap_or(true);
+        let hello_doc = if remote { self.hello_doc.take() } else { None };
+        let hello_hashes = if remote {
+            self.hello_hashes.take()
+        } else {
+            None
+        };
+        let doc_unchanged = (uc & UC_DOCUMENT) != 0;
+        let sq_unchanged = (uc & UC_SAVED_QUEUES) != 0;
+        let set_unchanged = (uc & UC_SETTINGS) != 0;
+        let st_unchanged = (uc & UC_STASH) != 0;
+        let sc_unchanged = (uc & UC_SCROBBLES) != 0;
+        let room_doc = if doc_unchanged {
+            let mut d = hello_doc.unwrap_or_else(|| self.doc.clone());
+            if let Some(rep) = &replica {
+                d.transport = rep.document.transport.clone();
+                d.revision = rep.document.revision;
+            }
+            Some(d)
+        } else {
+            replica.as_ref().map(|r| r.document.clone())
+        };
+        let room_trivial = !doc_unchanged
+            && room_doc
+                .as_ref()
+                .map(|d| doc_is_trivial(d) && d.revision == 0)
+                .unwrap_or(true);
         let room_rev = room_doc.as_ref().map(|d| d.revision).unwrap_or(0);
         self.pending.clear();
         if let Some(f) = self.fenced.take() {
@@ -3833,83 +4079,156 @@ impl Engine {
                     self.mark_shared(stamp.started_at);
                 }
             }
-            for r in &rep.scrobbles {
-                self.learn_scrobbled(&r.track_id, r.started_at, &r.device_id);
+            let mut room_scrobbles: Vec<(TrackRef, u64)> = Vec::new();
+            if !sc_unchanged {
+                room_scrobbles.reserve(rep.scrobbles.len());
+                for r in &rep.scrobbles {
+                    self.learn_scrobbled(&r.track_id, r.started_at, &r.device_id);
+                    room_scrobbles.push((r.track_id.clone(), r.started_at.round() as u64));
+                }
             }
             let last_seen = rep
                 .last_stamp
                 .as_ref()
                 .and_then(|s| rep.device_last_seen(&s.device_id));
             self.maybe_offer_resume(last_seen);
-            if self.merge_saved_in(&rep.saved_queues, &rep.saved_queue_deletions) {
+            if !sq_unchanged && self.merge_saved_in(&rep.saved_queues, &rep.saved_queue_deletions) {
                 let out = self.saved_merged_output();
                 self.out.push(out);
             }
-            let (merged, changed) = merge_settings(&self.settings, &rep.settings);
-            if changed {
-                self.settings = merged.clone();
-                self.out.push(Output::SettingsMerged(merged));
+            if !set_unchanged {
+                let (merged, changed) = merge_settings(&self.settings, &rep.settings);
+                if changed {
+                    self.settings = merged.clone();
+                    self.out.push(Output::SettingsMerged(merged));
+                }
             }
-            let (mut merged, _) = crate::stash::merge(&self.stash, &rep.stash);
-            crate::stash::prune(&mut merged, self.clock.now_ms());
-            if merged != self.stash {
-                self.stash = merged.clone();
-                self.out.push(Output::StashMerged(merged));
+            if !st_unchanged {
+                let (mut merged, _) = crate::stash::merge(&self.stash, &rep.stash);
+                crate::stash::prune(&mut merged, self.clock.now_ms());
+                if merged != self.stash {
+                    self.stash = merged.clone();
+                    self.out.push(Output::StashMerged(merged));
+                }
             }
             if remote {
                 let now = self.now_session_ms();
-                let (_, _, ours_has_more) = merge_saved_sets(
-                    SavedSet::new(&rep.saved_queues, &rep.saved_queue_deletions),
-                    SavedSet::new(&self.saved_queues, &self.saved_queue_deletions),
-                    now,
-                );
-                if ours_has_more {
-                    // Ours already holds theirs, merged in above.
+                let sq_dirty_in_flight = hello_hashes.is_some_and(|h| {
+                    hash_saved_queues(&self.saved_queues, &self.saved_queue_deletions) != h[1]
+                });
+                let set_dirty_in_flight =
+                    hello_hashes.is_some_and(|h| hash_settings(&self.settings) != h[2]);
+                let st_dirty_in_flight =
+                    hello_hashes.is_some_and(|h| hash_stash(&self.stash) != h[3]);
+                if sq_unchanged && sq_dirty_in_flight {
                     let msg = self.saved_sync_msg();
                     self.upstream_send(msg);
+                } else if !sq_unchanged {
+                    let (_, _, ours_has_more) = merge_saved_sets(
+                        SavedSet::new(&rep.saved_queues, &rep.saved_queue_deletions),
+                        SavedSet::new(&self.saved_queues, &self.saved_queue_deletions),
+                        now,
+                    );
+                    if ours_has_more {
+                        let msg = self.saved_sync_msg();
+                        self.upstream_send(msg);
+                    }
                 }
-                let (_, ours_has_more) = merge_settings(&rep.settings, &self.settings);
-                if ours_has_more {
-                    let s = self.settings.clone();
-                    self.upstream_send(Msg::SettingsSync { settings: s });
+                if set_unchanged && set_dirty_in_flight {
+                    if !self.settings.is_empty() {
+                        self.upstream_send(Msg::SettingsSync {
+                            settings: self.settings.clone(),
+                        });
+                    }
+                } else if !set_unchanged {
+                    let (_, ours_has_more) = merge_settings(&rep.settings, &self.settings);
+                    if ours_has_more {
+                        let delta: Vec<Setting> = self
+                            .settings
+                            .iter()
+                            .filter(|s| rep.settings.iter().find(|r| r.key == s.key) != Some(*s))
+                            .cloned()
+                            .collect();
+                        if !delta.is_empty() {
+                            self.upstream_send(Msg::SettingsSync { settings: delta });
+                        }
+                    }
                 }
-                let (_, ours_has_more) = crate::stash::merge(&rep.stash, &self.stash);
-                if ours_has_more {
+                if st_unchanged && st_dirty_in_flight {
+                    if !self.stash.is_empty() {
+                        self.upstream_send(Msg::StashSync {
+                            entries: self.stash.clone(),
+                        });
+                    }
+                } else if !st_unchanged {
+                    let (_, ours_has_more) = crate::stash::merge(&rep.stash, &self.stash);
+                    if ours_has_more {
+                        let delta: Vec<StashEntry> = self
+                            .stash
+                            .iter()
+                            .filter(|e| {
+                                rep.stash.iter().find(|r| r.entry_id == e.entry_id) != Some(*e)
+                            })
+                            .cloned()
+                            .collect();
+                        if !delta.is_empty() {
+                            self.upstream_send(Msg::StashSync { entries: delta });
+                        }
+                    }
+                }
+            }
+            if self.held.is_some() {
+                let expected = if remote { self.held_remote_epoch } else { None };
+                self.claim(expected, !remote);
+            }
+            if remote {
+                let unreported = std::mem::take(&mut self.unreported_scrobbles);
+                for (track_id, started_at) in unreported {
+                    let device_id = self.cfg.device.id.clone();
+                    self.upstream_send(Msg::ScrobbleSubmitted {
+                        track_id,
+                        started_at,
+                        device_id,
+                    });
+                }
+                if !sc_unchanged {
+                    self.announce_known_scrobbles(&room_scrobbles);
+                }
+                self.flush_deferred();
+            }
+        } else {
+            if remote
+                && (!self.saved_queues.is_empty()
+                    || self.saved_queue_deletions != SavedQueueDeletions::default()
+                    || !self.settings.is_empty()
+                    || !self.stash.is_empty())
+            {
+                let msg = self.saved_sync_msg();
+                self.upstream_send(msg);
+                let s = self.settings.clone();
+                self.upstream_send(Msg::SettingsSync { settings: s });
+                if !self.stash.is_empty() {
                     let entries = self.stash.clone();
                     self.upstream_send(Msg::StashSync { entries });
                 }
             }
-        } else if remote
-            && (!self.saved_queues.is_empty()
-                || self.saved_queue_deletions != SavedQueueDeletions::default()
-                || !self.settings.is_empty()
-                || !self.stash.is_empty())
-        {
-            let msg = self.saved_sync_msg();
-            self.upstream_send(msg);
-            let s = self.settings.clone();
-            self.upstream_send(Msg::SettingsSync { settings: s });
-            if !self.stash.is_empty() {
-                let entries = self.stash.clone();
-                self.upstream_send(Msg::StashSync { entries });
+            if self.held.is_some() {
+                let expected = if remote { self.held_remote_epoch } else { None };
+                self.claim(expected, !remote);
             }
-        }
-        if self.held.is_some() {
-            let expected = if remote { self.held_remote_epoch } else { None };
-            self.claim(expected, !remote);
-        }
-        if remote {
-            let unreported = std::mem::take(&mut self.unreported_scrobbles);
-            for (track_id, started_at) in unreported {
-                let device_id = self.cfg.device.id.clone();
-                self.upstream_send(Msg::ScrobbleSubmitted {
-                    track_id,
-                    started_at,
-                    device_id,
-                });
+            if remote {
+                let unreported = std::mem::take(&mut self.unreported_scrobbles);
+                for (track_id, started_at) in unreported {
+                    let device_id = self.cfg.device.id.clone();
+                    self.upstream_send(Msg::ScrobbleSubmitted {
+                        track_id,
+                        started_at,
+                        device_id,
+                    });
+                }
+                self.announce_known_scrobbles(&[]);
+                self.flush_deferred();
             }
-            self.announce_known_scrobbles();
-            self.flush_deferred();
         }
         self.emit_devices();
         self.emit_connection();
@@ -3933,14 +4252,16 @@ impl Engine {
         let at = self.now_session_ms();
         let position_ms = self.local_position();
         let ctx = op_context(&op_id, at, position_ms);
-        match apply_op(
+        self.last_local_effects = None;
+        match apply_op_with_effects(
             self.reducer.as_ref(),
             &self.doc,
             &op,
             &ctx,
             base.saturating_add(1),
         ) {
-            Ok(next) => {
+            Ok((next, effects)) => {
+                self.last_local_effects = Some(effects);
                 self.doc = next;
                 let d = self.doc.clone();
                 self.out.push(Output::DocumentChanged {
@@ -3954,6 +4275,14 @@ impl Engine {
                     }
                     self.moved.insert(key.clone(), self.op_counter);
                 }
+                self.last_clean_op_base = if self.pending.is_empty()
+                    && self.fenced.is_none()
+                    && base == self.confirmed.revision
+                {
+                    Some((self.confirmed.session_id.clone(), base))
+                } else {
+                    None
+                };
                 self.send_op(
                     PendingOp {
                         op_id,
@@ -4359,6 +4688,7 @@ impl Engine {
             // are monotonic, so this can only be a duplicate or a late frame.
             return;
         }
+        self.last_clean_op_base = None;
         if revision > self.confirmed.revision.saturating_add(1) {
             self.log(
                 "warn",
@@ -4393,6 +4723,20 @@ impl Engine {
         };
         match apply_op(self.reducer.as_ref(), &self.confirmed, &op, &ctx, revision) {
             Ok(next) => {
+                // Keep a short ring buffer of pre-op documents only when peers
+                // are present, keyed by `(session_id, revision)`, so remote
+                // `UndoEntryShared { before: None }` can reconstruct `before`
+                // locally without cloning on solo skips or colliding across sessions.
+                if !self.alone_in_room() {
+                    if self.doc_history.len() >= 16 {
+                        self.doc_history.pop_front();
+                    }
+                    self.doc_history.push_back((
+                        self.confirmed.session_id.clone(),
+                        self.confirmed.revision,
+                        Arc::new(self.confirmed.clone()),
+                    ));
+                }
                 self.confirmed = next;
                 self.doc = self.confirmed.clone();
                 self.resume_load_ms = load_at.filter(|position| *position > 0);
@@ -4433,6 +4777,10 @@ impl Engine {
     }
 
     fn adopt(&mut self, document: SessionDocument, cause: DocChange) {
+        if self.doc.session_id != document.session_id {
+            self.doc_history.clear();
+        }
+        self.last_clean_op_base = None;
         self.pending.clear();
         self.abandoned.clear();
         self.confirmed = document.clone();
@@ -5273,9 +5621,12 @@ impl Engine {
     fn wanted_cadence(&self) -> f64 {
         if !self.is_connected() {
             PING_INTERVAL_MS
-        } else if self.alone_in_room() {
+        } else if self.alone_in_room() || (self.background && !self.playing_here()) {
             SOLO_CADENCE_MS
-        } else if self.cfg.slow_sync {
+        } else if self.cfg.slow_sync
+            || self.background
+            || (self.held.is_some() && !self.playing_here())
+        {
             SLOW_SYNC_CADENCE_MS
         } else {
             PING_INTERVAL_MS
@@ -5330,10 +5681,8 @@ impl Engine {
         let Some(h) = &mut self.held else { return };
         h.sent(now, window);
         let epoch = h.epoch;
-        self.upstream_send(Msg::LeaseHeartbeat {
-            epoch,
-            sent_at: now,
-        });
+        self.last_ping_at = now;
+        self.upstream_send(Msg::Heartbeat { epoch, t0: now });
     }
 
     fn send_ping(&mut self) {
@@ -5409,24 +5758,20 @@ impl Engine {
                     } else {
                         self.sync_cadence();
                         let cadence = self.cadence();
-                        let interval = if self.pings_in_burst < PING_BURST {
-                            PING_BURST_INTERVAL_MS
-                        } else {
-                            cadence
-                        };
-                        // A ping at least half due rides along with a due
-                        // heartbeat (and the other way round below), so the
-                        // two fall into step within a period and the radio
-                        // wakes once per period, not twice. Riding along
-                        // only ever sends early: no renewal comes later.
-                        let heartbeat_due = self
-                            .held
-                            .as_ref()
-                            .is_some_and(|h| h.heartbeat_due(now, cadence));
-                        let ride_along = heartbeat_due && now - self.last_ping_at >= cadence / 2.0;
-                        if now - self.last_ping_at >= interval || ride_along {
-                            self.send_ping();
-                            pinged = true;
+                        // While holding the transport lease, `Msg::Heartbeat` already
+                        // carries `t0` and `Msg::HeartbeatAck` returns `t1` — no
+                        // separate `ClockPing`/`ClockPong` round-trip is needed.
+                        if self.held.is_none() {
+                            let interval =
+                                if !self.alone_in_room() && self.pings_in_burst < PING_BURST {
+                                    PING_BURST_INTERVAL_MS
+                                } else {
+                                    cadence
+                                };
+                            if now - self.last_ping_at >= interval {
+                                self.send_ping();
+                                pinged = true;
+                            }
                         }
                     }
                 }
@@ -6075,7 +6420,8 @@ mod tests {
             },
         );
         let w = wire_outs(&outs);
-        assert!(w.iter().any(|(_, m)| matches!(m, Msg::ClockPing { .. })));
+        // Alone in a fresh room skips the unnecessary initial ClockPing.
+        assert!(!w.iter().any(|(_, m)| matches!(m, Msg::ClockPing { .. })));
         assert!(w.iter().any(|(_, m)| matches!(
             m,
             Msg::Op {
@@ -7214,7 +7560,7 @@ mod tests {
         let beats: Vec<_> = w
             .iter()
             .filter_map(|(_, m)| match m {
-                Msg::LeaseHeartbeat { epoch, .. } => Some(*epoch),
+                Msg::Heartbeat { epoch, .. } | Msg::LeaseHeartbeat { epoch, .. } => Some(*epoch),
                 _ => None,
             })
             .collect();
@@ -8976,9 +9322,10 @@ mod tests {
         );
         clock.0.store(15_100, Ordering::SeqCst);
         let outs = e.handle(Input::Tick);
-        assert!(wire_outs(&outs)
-            .iter()
-            .any(|(_, m)| matches!(m, Msg::LeaseHeartbeat { epoch: 1, .. })));
+        assert!(wire_outs(&outs).iter().any(|(_, m)| matches!(
+            m,
+            Msg::Heartbeat { epoch: 1, .. } | Msg::LeaseHeartbeat { epoch: 1, .. }
+        )));
         // no acks: after 20 s we're detached but still playing
         clock.0.store(29_000, Ordering::SeqCst);
         let outs = e.handle(Input::Tick);
@@ -10676,7 +11023,7 @@ mod tests {
         wire_outs(outs)
             .iter()
             .filter_map(|(_, m)| match m {
-                Msg::LeaseHeartbeat { sent_at, .. } => Some(*sent_at),
+                Msg::Heartbeat { t0, .. } | Msg::LeaseHeartbeat { sent_at: t0, .. } => Some(*t0),
                 _ => None,
             })
             .collect()
@@ -10696,18 +11043,17 @@ mod tests {
         outs.iter().any(|o| matches!(o, Output::Disconnect { .. }))
     }
 
-    /// Attached alone at 10 s, through the join burst, with the room's ack
-    /// of the solo cadence in at 15.6 s.
+    /// Attached alone at 10 s (no solo join ping burst), with the room's ack
+    /// of the solo cadence in at 15.0 s.
     fn solo_and_slowed(e: &mut Engine, clock: &TestClock) {
         attach(e, None, vec![]);
         let outs = tick_at(e, clock, 10_300);
         assert_eq!(cadences(&outs), vec![SOLO_CADENCE_MS]);
-        assert_eq!(pings(&outs), 1, "the join burst still runs");
-        assert_eq!(pings(&tick_at(e, clock, 10_600)), 1);
-        // Not acknowledged yet: still the normal cadence.
+        assert_eq!(pings(&outs), 0, "alone skips the 3-ping join burst");
+        // Not acknowledged yet: still the normal 5 s cadence (first ping at 15 s).
         assert_eq!(e.keepalive_cadence_ms(), PING_INTERVAL_MS);
-        assert_eq!(pings(&tick_at(e, clock, 15_000)), 0);
-        assert_eq!(pings(&tick_at(e, clock, 15_600)), 1);
+        assert_eq!(pings(&tick_at(e, clock, 14_900)), 0);
+        assert_eq!(pings(&tick_at(e, clock, 15_000)), 1);
         from_up(
             e,
             Msg::CadenceAck {
@@ -10721,17 +11067,17 @@ mod tests {
     fn alone_in_the_room_keeps_in_touch_every_45_s_once_the_room_agrees() {
         let (mut e, clock) = engine("a");
         solo_and_slowed(&mut e, &clock);
-        for t in (16_600..60_600).step_by(1_000) {
+        for t in (16_000..60_000).step_by(1_000) {
             let outs = tick_at(&mut e, &clock, t);
             assert_eq!(pings(&outs), 0, "{t}");
             assert!(cadences(&outs).is_empty());
         }
-        assert_eq!(pings(&tick_at(&mut e, &clock, 60_600)), 1);
+        assert_eq!(pings(&tick_at(&mut e, &clock, 60_000)), 1);
         // A room that only answers our pings is quiet for longer than the
         // usual 30 s without being dead: 30 s + 2 × 40 s since its last word.
-        let outs = tick_at(&mut e, &clock, 15_600 + 110_000);
+        let outs = tick_at(&mut e, &clock, 15_000 + 110_000);
         assert!(!disconnects(&outs) && e.is_connected());
-        let outs = tick_at(&mut e, &clock, 15_600 + 110_001);
+        let outs = tick_at(&mut e, &clock, 15_000 + 110_001);
         assert!(disconnects(&outs));
         assert!(!e.is_connected());
     }
@@ -10834,7 +11180,7 @@ mod tests {
             assert!(cadences(&outs).len() <= 1);
         }
         assert_eq!(e.keepalive_cadence_ms(), PING_INTERVAL_MS);
-        assert!(n >= 7, "{n} pings in 30 s");
+        assert!(n >= 5, "{n} pings in 30 s (5 s cadence, no solo burst)");
         // A heartbeat it answers is credited the plain 20 s window.
         e.handle(Input::ClaimTransport { takeover: false });
         let lease = TransportLease {
@@ -10894,28 +11240,34 @@ mod tests {
             },
         );
         assert_eq!(e.held_window_ms(), Some(100_000.0));
-        for t in (26_000..60_600).step_by(1_000) {
+        for t in (26_000..70_000).step_by(1_000) {
             assert!(heartbeats(&tick_at(&mut e, &clock, t)).is_empty(), "{t}");
+            assert_eq!(
+                pings(&tick_at(&mut e, &clock, t)),
+                0,
+                "heartbeat replaces ClockPing while owning transport"
+            );
         }
         assert!(!e.is_detached());
-        // The ping is due first; the heartbeat rides along in the same wake.
-        let outs = tick_at(&mut e, &clock, 60_600);
-        assert_eq!(pings(&outs), 1);
-        assert_eq!(heartbeats(&outs), vec![60_600.0]);
-        assert!(heartbeats(&tick_at(&mut e, &clock, 61_000)).is_empty());
+        // Combined Heartbeat fires at 25_000 + 45_000 = 70_000 (carrying clock t0 too, no separate ClockPing).
+        let outs = tick_at(&mut e, &clock, 70_000);
+        assert_eq!(pings(&outs), 0);
+        assert_eq!(heartbeats(&outs), vec![70_000.0]);
+        assert!(heartbeats(&tick_at(&mut e, &clock, 71_000)).is_empty());
         from_up(
             &mut e,
-            Msg::LeaseGranted {
+            Msg::HeartbeatAck {
                 lease,
-                ack_of: Some(60_600.0),
+                t0: 70_000.0,
+                t1: 70_000.0,
             },
         );
         assert_eq!(e.held_window_ms(), Some(100_000.0));
         // Unanswered from here on: detached only once that window (less the
         // margin) is over, not after the usual 18 s.
-        tick_at(&mut e, &clock, 60_600 + 97_000);
+        tick_at(&mut e, &clock, 70_000 + 97_000);
         assert!(!e.is_detached());
-        tick_at(&mut e, &clock, 60_600 + 98_000);
+        tick_at(&mut e, &clock, 70_000 + 98_000);
         assert!(e.is_detached());
     }
 
@@ -10927,7 +11279,7 @@ mod tests {
         for t in [10_300, 10_600, 10_900] {
             tick_at(&mut e, &clock, t);
         }
-        // Claimed out of step with the pings (last one at 10.9 s).
+        // Active playing owner with company: combined Heartbeat handles both lease renewal and clock sync in one frame.
         clock.0.store(12_000, Ordering::SeqCst);
         let outs = e.handle(Input::ClaimTransport { takeover: false });
         let sent_at = wire_outs(&outs)
@@ -10949,6 +11301,21 @@ mod tests {
                 ack_of: Some(sent_at),
             },
         );
+        e.handle(Input::LocalStamp {
+            key: Some("k1".into()),
+            track_id: Some("t1".into()),
+            position: PositionStamp {
+                position_ms: 0,
+                taken_at: 12_000.0,
+                rate: 1.0,
+                is_playing: true,
+            },
+            played_ms: 0,
+            started_at: 12_000.0,
+            scrobbled: false,
+            volume: None,
+            renderer: None,
+        });
         let mut last_heartbeat = 12_000.0;
         let mut wakes = Vec::new();
         for t in (12_100..60_000).step_by(100) {
@@ -10963,10 +11330,10 @@ mod tests {
                 wakes.push((t, !hb.is_empty(), ping));
             }
         }
-        // In step after the first period: every wake carries both.
+        // Every wake is a single combined Heartbeat frame (no separate ClockPing).
         let late: Vec<_> = wakes.iter().filter(|(t, ..)| *t >= 20_000).collect();
         assert!(late.len() >= 8, "{wakes:?}");
-        assert!(late.iter().all(|(_, hb, ping)| *hb && *ping), "{wakes:?}");
+        assert!(late.iter().all(|(_, hb, ping)| *hb && !*ping), "{wakes:?}");
     }
 
     /// Connect `e` to the coordinator at `wss://c/` and hand it the

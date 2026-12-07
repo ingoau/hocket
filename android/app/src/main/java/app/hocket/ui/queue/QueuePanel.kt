@@ -420,15 +420,28 @@ private fun QueueTimeline(modifier: Modifier, contentPadding: PaddingValues, lis
     // anchor at the top, show it again and chain-load all of history).
     var topAnchor by remember { mutableStateOf<Pair<Any, Int>?>(null) }
     LaunchedEffect(listState, client) {
-        snapshotFlow { if (positioned) listState.layoutInfo.visibleItemsInfo.map { it.key } else emptyList() }.collect { keys ->
+        snapshotFlow {
+            if (!positioned) return@snapshotFlow null
+            var mask = 0
+            var anchorKey: Any? = null
+            val items = listState.layoutInfo.visibleItemsInfo
+            for (i in items.indices) {
+                val k = items[i].key
+                if (k == MORE_TOP_KEY) mask = mask or 1
+                else if (k == MORE_BOTTOM_KEY) mask = mask or 2
+                else if (anchorKey == null) anchorKey = k
+            }
+            if (mask == 0) null else (mask to anchorKey)
+        }.collect { hit ->
+            val mask = hit?.first ?: return@collect
             val q = latest
             val pointer = q.currentIndex?.toInt() ?: q.historyCount.toInt()
             val before = pointer - q.windowStart.toInt()
             val after = q.windowEnd - pointer - 1
-            val top = MORE_TOP_KEY in keys
-            val bottom = MORE_BOTTOM_KEY in keys
+            val top = (mask and 1) != 0
+            val bottom = (mask and 2) != 0
             if (top) topAnchor = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key != MORE_TOP_KEY }?.let { it.key to it.offset }
-            if (top || bottom) client.extendQueue(before + if (top) QueueWindows.PAGE else 0, after + if (bottom) QueueWindows.PAGE else 0)
+            client.extendQueue(before + if (top) QueueWindows.PAGE else 0, after + if (bottom) QueueWindows.PAGE else 0)
         }
     }
     LaunchedEffect(shown.windowStart) {
@@ -458,12 +471,15 @@ private fun QueueTimeline(modifier: Modifier, contentPadding: PaddingValues, lis
     var tailPx by remember { mutableIntStateOf(0) }
     LaunchedEffect(listState, hasHistory) {
         if (!hasHistory) { tailPx = 0; return@LaunchedEffect }
-        snapshotFlow { listState.layoutInfo }.collect { info ->
+        snapshotFlow {
+            val info = listState.layoutInfo
             val visible = info.visibleItemsInfo
-            val now = visible.firstOrNull { it.key == NOW_KEY } ?: return@collect
+            val now = visible.firstOrNull { it.key == NOW_KEY } ?: return@snapshotFlow -1
             val footer = visible.firstOrNull { it.key == FOOTER_KEY }
             val viewport = info.viewportSize.height - info.beforeContentPadding - info.afterContentPadding
-            tailPx = if (footer == null) 0 else (viewport - (footer.offset + footer.size - now.offset)).coerceAtLeast(0)
+            if (footer == null) 0 else (viewport - (footer.offset + footer.size - now.offset)).coerceAtLeast(0)
+        }.collect { next ->
+            if (next >= 0) tailPx = next
         }
     }
     LaunchedEffect(queue.current?.item?.key) {

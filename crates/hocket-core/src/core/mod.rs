@@ -20,11 +20,11 @@ pub mod stream_reader;
 #[cfg(any(feature = "sim", test))]
 pub mod test_support;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 
 use crate::api::*;
 use crate::audio::backend::{PlaybackBackend, ReportSink};
@@ -521,7 +521,8 @@ impl Core {
         let (tx, rx) = mpsc::unbounded_channel();
         let sinks: Arc<Mutex<Vec<Arc<dyn EventSink>>>> = Arc::new(Mutex::new(Vec::new()));
         let processed = Arc::new(AtomicU64::new(0));
-        let hot = Arc::new(AtomicBool::new(true));
+        let tick_interval_ms = Arc::new(AtomicU64::new(actor::HOT_TICK_MS));
+        let tick_wake = Arc::new(Notify::new());
         if let BackendChoice::Provided { sink, .. } = &deps.backend {
             sink.connect(tx.clone());
         }
@@ -534,7 +535,8 @@ impl Core {
                 tx.clone(),
                 sinks.clone(),
                 processed.clone(),
-                hot.clone(),
+                tick_interval_ms.clone(),
+                tick_wake.clone(),
                 deps,
             )?
         };
@@ -553,12 +555,16 @@ impl Core {
             let tick_tx = tx;
             runtime.spawn(async move {
                 loop {
-                    let ms = if hot.load(Ordering::Relaxed) {
-                        250
-                    } else {
-                        1_000
-                    };
-                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    let ms = tick_interval_ms.load(Ordering::Relaxed);
+                    tokio::select! {
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(ms)) => {}
+                        _ = tick_wake.notified() => {
+                            // Interval tightened (e.g. skip/play/buffering started):
+                            // restart the sleep at the shorter interval without
+                            // burning a spurious extra tick immediately.
+                            continue;
+                        }
+                    }
                     if tick_tx.send(ActorMsg::Internal(Internal::Tick)).is_err() {
                         break;
                     }

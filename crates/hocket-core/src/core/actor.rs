@@ -2,11 +2,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 use crate::actions::ActionRegistry;
 use crate::api::*;
@@ -33,8 +33,16 @@ use super::io::ConnectIo;
 use super::state::{AccountState, PendingCas, Playback, SavedPosition};
 use super::{ActorMsg, BackendChoice, CoreError, Deps, EventSink, Internal, PollFn};
 
-/// Session document persistence debounce.
-pub(crate) const DOC_SAVE_DEBOUNCE_MS: f64 = 250.0;
+/// Session document persistence debounce (coalesces bursts of skips into one write).
+pub(crate) const DOC_SAVE_DEBOUNCE_MS: f64 = 1_000.0;
+/// Fast actor tick interval only while sub-second timers are active (buffering,
+/// pending load, dirty persistence, AutoMix transition, adoption timeout,
+/// sleep fade, preview).
+pub(crate) const HOT_TICK_MS: u64 = 250;
+/// Steady actor tick interval during normal playback / foreground idle.
+pub(crate) const STEADY_TICK_MS: u64 = 1_000;
+/// Deep idle tick interval on Android when backgrounded and paused.
+pub(crate) const IDLE_BG_TICK_MS: u64 = 5_000;
 /// Position heartbeat while playing.
 pub(crate) const POSITION_HEARTBEAT_MS: f64 = 30_000.0;
 /// Retry cadence for a non-empty outbox.
@@ -117,10 +125,15 @@ pub(crate) struct Actor {
     pub tx: mpsc::UnboundedSender<ActorMsg>,
     sinks: Arc<Mutex<Vec<Arc<dyn EventSink>>>>,
     processed: Arc<AtomicU64>,
-    /// Ticker reads this: 250 ms while playing / starting up, 1 s when idle.
-    hot: Arc<AtomicBool>,
+    /// Ticker reads this: 250 ms while a sub-second timer is active, 1 s during
+    /// steady playback / foreground, 5 s when paused & backgrounded on Android.
+    tick_interval_ms: Arc<AtomicU64>,
+    tick_wake: Arc<Notify>,
 
     pub db: Db,
+    /// Read-only handle onto the WAL read pool so hot-path lookups (skips,
+    /// queue summaries) never contend on the single SQLite writer mutex.
+    pub reader: Db,
     pub settings: Settings,
     settings_store: DbSettingsStore,
     /// Why the stored settings document could not be used (defaults are in
@@ -358,13 +371,15 @@ pub(crate) struct Actor {
 }
 
 impl Actor {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cfg: CoreConfig,
         rt: tokio::runtime::Handle,
         tx: mpsc::UnboundedSender<ActorMsg>,
         sinks: Arc<Mutex<Vec<Arc<dyn EventSink>>>>,
         processed: Arc<AtomicU64>,
-        hot: Arc<AtomicBool>,
+        tick_interval_ms: Arc<AtomicU64>,
+        tick_wake: Arc<Notify>,
         deps: Deps,
     ) -> Result<Actor, CoreError> {
         let data_dir = PathBuf::from(&cfg.data_dir);
@@ -527,6 +542,7 @@ impl Actor {
             .flatten()
             .unwrap_or(false);
         let now = clock.now_ms();
+        let reader = db.reader();
         let mut actor = Actor {
             cfg,
             clock: clock.clone(),
@@ -534,8 +550,10 @@ impl Actor {
             tx,
             sinks,
             processed,
-            hot,
+            tick_interval_ms,
+            tick_wake,
             db,
+            reader,
             settings,
             settings_store,
             settings_corrupt,
@@ -691,6 +709,9 @@ impl Actor {
         let mut acks: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
         while let Some(msg) = rx.recv().await {
             let stop = self.handle_msg(msg, &mut acks);
+            if !stop && self.started {
+                self.update_tick_interval();
+            }
             self.processed.fetch_add(1, Ordering::SeqCst);
             if stop {
                 break;
@@ -1134,76 +1155,40 @@ impl Actor {
             r.stop();
         }
         self.downloads.save_traffic();
+        if let Err(e) = self.db.checkpoint_and_optimize() {
+            tracing::warn!(error = %e, "wal checkpoint on shutdown");
+        }
         tracing::info!("core stopped");
     }
 
-    /// Re-emit every `*Changed` event with current state, led by `Started`
-    /// (the one time `Start` completes) or `Snapshot` (every other replay).
+    /// Emit `Started` (once) or `Snapshot` (replay), followed only by state not
+    /// carried in `Snapshot` itself. Every client's `applySnapshot` reads
+    /// account, session, queue, transport, settings, devices, jobs, network,
+    /// battery saver, media session, etc. directly from the snapshot, so
+    /// re-emitting ~100 redundant `*Changed` events (including 80+ individual
+    /// `SettingChanged`) only duplicated serialization and UI churn.
     pub(crate) fn emit_everything(&mut self, first: bool) {
         let snapshot = self.snapshot();
-        if first {
-            self.emit(Event::Started {
-                snapshot: snapshot.clone(),
-            });
-        } else {
-            self.emit(Event::Snapshot {
-                snapshot: snapshot.clone(),
-            });
-        }
-        self.emit(Event::AccountChanged {
-            account: snapshot.account.clone(),
-        });
-        if let Some(doc) = &snapshot.session {
-            self.emit(Event::SessionChanged {
-                document: doc.clone(),
-            });
-        }
-        self.emit(Event::QueueChanged {
-            queue: snapshot.queue.clone(),
-        });
-        self.emit(Event::NowPlayingChanged {
-            entry: snapshot.queue.current.clone(),
-        });
         self.emitted_transport = Some(snapshot.transport.clone());
-        self.emit(Event::TransportChanged {
-            transport: snapshot.transport.clone(),
-        });
+        self.held_jobs = None;
+        self.shown_jobs = snapshot.jobs.clone();
+        self.emitted_devices = Some(snapshot.devices.clone());
+        self.emitted_media_session = Some(snapshot.media_session.clone());
+        let visible_saved_queues = snapshot
+            .session
+            .as_ref()
+            .map(|d| self.visible_of(&d.saved_queues))
+            .unwrap_or_default();
+        if first {
+            self.emit(Event::Started { snapshot });
+        } else {
+            self.emit(Event::Snapshot { snapshot });
+        }
         self.emit(Event::SavedQueuesChanged {
-            queues: snapshot
-                .session
-                .as_ref()
-                .map(|d| self.visible_of(&d.saved_queues))
-                .unwrap_or_default(),
+            queues: visible_saved_queues,
         });
         self.emit_stash();
         self.emit_album_resumes();
-        self.emit(Event::UndoChanged {
-            state: snapshot.undo.clone(),
-        });
-        self.held_jobs = None;
-        self.shown_jobs = snapshot.jobs.clone();
-        self.emit(Event::JobsChanged {
-            jobs: snapshot.jobs.clone(),
-        });
-        self.emit(Event::ProblemsChanged {
-            problems: snapshot.problems.clone(),
-        });
-        self.emit(Event::ConnectionChanged {
-            state: snapshot.connection.clone(),
-        });
-        self.emit(Event::NetworkChanged {
-            network: snapshot.network.clone(),
-        });
-        self.emit(Event::BatterySaverChanged {
-            saver: snapshot.battery_saver.clone(),
-        });
-        self.emitted_devices = Some(snapshot.devices.clone());
-        self.emit(Event::DevicesChanged {
-            devices: snapshot.devices.clone(),
-        });
-        self.emit(Event::ResumeOfferChanged {
-            offer: snapshot.resume_offer.clone(),
-        });
         self.emit(Event::HandoffPickerChanged {
             open: self.picker_open,
             targets: self.picker_targets.clone(),
@@ -1214,20 +1199,11 @@ impl Actor {
         self.emit(Event::StorageChanged { storage });
         let filters = self.filters();
         self.emit(Event::FiltersChanged { filters });
-        for setting in snapshot.settings.clone() {
-            self.emit(Event::SettingChanged { setting });
-        }
-        self.emit(Event::AudioSettingsChanged {
-            settings: snapshot.audio.clone(),
-        });
         self.emit(Event::OutputDevicesChanged {
             devices: self.output_devices.clone(),
         });
         self.emit(Event::ReportUploadChanged {
             status: self.reports.status.clone(),
-        });
-        self.emit(Event::SleepTimerChanged {
-            timer: snapshot.sleep_timer.clone(),
         });
         let shortcuts = self.registry.shortcuts();
         self.emit(Event::ShortcutsChanged { shortcuts });
@@ -1236,19 +1212,45 @@ impl Actor {
                 surface: surface.as_str().into(),
             });
         }
-        if let Some(p) = &snapshot.sync_progress {
-            self.emit(Event::SyncProgress {
-                progress: p.clone(),
-            });
-        }
-        self.emitted_media_session = Some(snapshot.media_session.clone());
-        self.emit(Event::MediaSession {
-            state: snapshot.media_session,
-        });
         self.emit_preview();
     }
 
     // -- tick -----------------------------------------------------------------
+
+    /// Pick the coarsest tick interval that still serves every active timer.
+    /// Steady-state playback only needs 1 s (4× fewer CPU wakeups than 250 ms),
+    /// and a backgrounded paused Android app drops to 5 s.
+    fn update_tick_interval(&self) {
+        let need_hot = self.playback.buffering
+            || self.pending_load_timer.is_some()
+            || self.doc_dirty_since.is_some()
+            || self.playback.adopted_at.is_some()
+            || self.playback.transition.is_some()
+            || self.playback.remote_volume_hold.is_some()
+            || self.preview.as_ref().is_some_and(|p| p.playing)
+            || self.sleep.remaining_ms().is_some_and(|r| r <= 12_000.0);
+        let next = if need_hot {
+            HOT_TICK_MS
+        } else if matches!(self.cfg.platform, Platform::Android)
+            && !self.visible
+            && !self.playback.playing
+            && self.preview.is_none()
+            && !self.sleep.is_active()
+            && self.held_jobs.is_none()
+            && self
+                .shown_jobs
+                .iter()
+                .all(|j| !matches!(j.state, JobState::Running | JobState::Queued))
+        {
+            IDLE_BG_TICK_MS
+        } else {
+            STEADY_TICK_MS
+        };
+        let prev = self.tick_interval_ms.swap(next, Ordering::Relaxed);
+        if next < prev {
+            self.tick_wake.notify_one();
+        }
+    }
 
     fn on_tick(&mut self) {
         let now = self.now();
@@ -1265,13 +1267,6 @@ impl Actor {
             return;
         }
         self.check_preview_handoff();
-        self.hot.store(
-            self.playback.playing
-                || self.playback.buffering
-                || self.pending_load_timer.is_some()
-                || self.preview.as_ref().is_some_and(|p| p.playing),
-            Ordering::Relaxed,
-        );
         if now - self.last_engine_tick >= ENGINE_TICK_MS - 1.0 {
             self.last_engine_tick = now;
             self.engine_input(Input::Tick);
@@ -1310,6 +1305,7 @@ impl Actor {
             self.last_meta_prune = now;
             self.housekeeping();
         }
+        self.update_tick_interval();
     }
 
     /// Hourly: prune cache metadata, finished outbox entries and terminal
@@ -1333,6 +1329,9 @@ impl Actor {
         // ...and downloaded files too: they go back to wanted and are fetched again.
         self.reconcile_downloads();
         self.downloads.save_traffic();
+        if let Err(e) = self.db.checkpoint_and_optimize() {
+            self.log("warn", format!("wal checkpoint: {e}"));
+        }
     }
 
     /// Pinned files missing from disk: mark them wanted again, queue their

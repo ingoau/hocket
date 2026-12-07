@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.hocket.core.AppVisibility
 import app.hocket.core.Commands
 import app.hocket.diagnostics.DeveloperTriggers
 import app.hocket.ui.nav.AppRoot
@@ -76,11 +77,19 @@ class MainActivity : ComponentActivity() {
         val app = application as HocketApp
         // Visibility for renderer throttling and prefetch pausing (design: performance budget).
         lifecycle.addObserver(LifecycleEventObserver { _, event ->
-            val client = app.client.value ?: return@LifecycleEventObserver
             when (event) {
-                Lifecycle.Event.ON_RESUME -> client.dispatch(Commands.setVisibility(visible = true, focused = true))
-                Lifecycle.Event.ON_PAUSE -> client.dispatch(Commands.setVisibility(visible = true, focused = false))
-                Lifecycle.Event.ON_STOP -> client.dispatch(Commands.setVisibility(visible = false, focused = false))
+                Lifecycle.Event.ON_RESUME -> {
+                    AppVisibility.visible = true
+                    app.client.value?.dispatch(Commands.setVisibility(visible = true, focused = true))
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    AppVisibility.visible = true
+                    app.client.value?.dispatch(Commands.setVisibility(visible = true, focused = false))
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    AppVisibility.visible = false
+                    app.client.value?.dispatch(Commands.setVisibility(visible = false, focused = false))
+                }
                 else -> Unit
             }
         })

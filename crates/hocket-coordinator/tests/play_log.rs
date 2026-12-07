@@ -62,18 +62,20 @@ async fn the_play_log_is_persisted_and_read_back_from_a_mark() {
     }))
     .await
     .unwrap();
-    let got = until(&mut ws, |m| matches!(m, Msg::PlaysLog { .. })).await;
-    let log_id = got
+    let got = until(&mut ws, |m| matches!(m, Msg::PlaysPushed { .. })).await;
+    let (log_id, last_seq) = got
         .iter()
         .find_map(|m| match m {
-            Msg::PlaysPushed { batch: 1, log_id } => Some(log_id.clone()),
+            Msg::PlaysPushed {
+                batch: 1,
+                log_id,
+                last_seq,
+                ..
+            } => Some((log_id.clone(), *last_seq)),
             _ => None,
         })
         .unwrap_or_else(|| panic!("acknowledged: {got:?}"));
-    assert_eq!(
-        read(&got),
-        vec![(log_id.clone(), 0, vec!["t1".into(), "t2".into()])]
-    );
+    assert_eq!(last_seq, 2);
     close(ws).await;
     assert_eq!(app.room_count(), 0, "the room was unloaded");
 

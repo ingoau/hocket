@@ -902,6 +902,19 @@ impl Engine {
     ) {
         self.ensure_output();
         self.generation += 1;
+        // On a manual Next, the backend has often already opened and decoded the
+        // upcoming track in `self.next`: promote it instead of tearing down and
+        // reopening the stream from scratch.
+        let reusable_next = if position_ms == 0
+            && self
+                .next
+                .as_ref()
+                .is_some_and(|n| n.key() == &source.key && n.media.url == source.url)
+        {
+            self.next.take()
+        } else {
+            None
+        };
         self.current = None;
         self.next = None;
         self.awaiting_next = false;
@@ -920,11 +933,19 @@ impl Engine {
         if let Some(n) = next {
             self.spawn_load(Role::Next, self.next_generation, n, 0);
         }
-        // Reuse the handoff pre-buffer when it is the same item nearby.
-        let reuse = self.pre_buffer_key.as_ref() == Some(&source.key)
+        // Reuse the preloaded next item or the handoff pre-buffer when it is the same item nearby.
+        let reused = if let Some(mut pre) = reusable_next {
+            // AutoMix tail preparation or gapless pre-push may have moved `pre`
+            // off frame 0; rewind so manual Next always starts from the beginning.
+            if pre.start_frame != 0 || pre.pushed_frames != 0 {
+                pre.rewind(0);
+            }
+            pre.media = source;
+            Ok(pre)
+        } else if self.pre_buffer_key.as_ref() == Some(&source.key)
             && self.pre_buffer.is_some()
-            && self.pre_buffer_position_ms.abs_diff(position_ms) <= PREBUFFER_REUSE_TOLERANCE_MS;
-        if reuse {
+            && self.pre_buffer_position_ms.abs_diff(position_ms) <= PREBUFFER_REUSE_TOLERANCE_MS
+        {
             let mut pre = self.pre_buffer.take().expect("checked");
             self.pre_buffer_key = None;
             pre.media = source;
@@ -932,20 +953,28 @@ impl Engine {
                 let frame = pre.ms_to_frames(position_ms);
                 pre.rewind(frame);
             }
-            let key = pre.key().clone();
-            let duration = pre.duration_ms;
-            self.begin_source(pre);
-            self.report(BackendReport::Ready {
-                key: key.clone(),
-                duration_ms: duration,
-            });
-            if play {
-                self.report(BackendReport::Playing { key, position_ms });
-            } else {
-                self.report(BackendReport::Paused { key, position_ms });
+            Ok(pre)
+        } else {
+            Err(source)
+        };
+        let source = match reused {
+            Ok(pre) => {
+                let key = pre.key().clone();
+                let duration = pre.duration_ms;
+                self.begin_source(pre);
+                self.report(BackendReport::Ready {
+                    key: key.clone(),
+                    duration_ms: duration,
+                });
+                if play {
+                    self.report(BackendReport::Playing { key, position_ms });
+                } else {
+                    self.report(BackendReport::Paused { key, position_ms });
+                }
+                return;
             }
-            return;
-        }
+            Err(source) => source,
+        };
         self.loading_current = true;
         self.spawn_load(Role::Current, self.generation, source, position_ms);
     }

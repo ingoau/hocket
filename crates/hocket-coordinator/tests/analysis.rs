@@ -387,10 +387,13 @@ async fn an_unadmitted_socket_cannot_read_or_write_records() {
         }
         let mut got = vec![];
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while let Ok(Some(Ok(Message::Text(t)))) =
-            tokio::time::timeout_at(deadline, ws.next()).await
-        {
-            got.push(WireMessage::decode(&t).unwrap().msg);
+        while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, ws.next()).await {
+            let m = match frame {
+                Message::Text(t) => WireMessage::decode(&t).unwrap().msg,
+                Message::Binary(b) => WireMessage::decode_frame(&b).unwrap().msg,
+                _ => continue,
+            };
+            got.push(m);
         }
         assert!(
             !got.iter().any(|m| matches!(m, Msg::AnalysisRecords { .. })),

@@ -855,12 +855,158 @@ fn prune_offline_skipped(doc: &mut SessionDocument) {
     set_offline_skipped(doc, &keys);
 }
 
+/// True when every queue item across `history`, `current`, and `upcoming` has a
+/// distinct key. Uses borrowed `&str` slices with pre-sized capacity so the
+/// common case allocates zero `String`s.
+fn has_duplicate_keys(doc: &SessionDocument) -> bool {
+    let total = doc.history.len() + usize::from(doc.current.is_some()) + doc.upcoming.len();
+    let mut seen: HashSet<&str> = HashSet::with_capacity(total);
+    if let Some(c) = &doc.current {
+        seen.insert(c.key.as_str());
+    }
+    for item in doc.history.iter().chain(doc.upcoming.iter()) {
+        if !seen.insert(item.key.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when the unshuffled list's ordinals are already `0..total`.
+fn ordinals_contiguous(doc: &SessionDocument) -> bool {
+    doc.history
+        .iter()
+        .chain(doc.current.iter())
+        .chain(doc.upcoming.iter())
+        .enumerate()
+        .all(|(i, item)| item.ordinal == i as u32)
+}
+
+/// Fast-path for the most frequent navigation/flag ops when the document is
+/// already canonical (unique keys, within caps, contiguous ordinals when
+/// unshuffled, no offline-skip metadata to prune). Avoids flattening/splitting
+/// the whole queue (`Flat::take` / `Flat::put`), renumbering, and `same_state`
+/// full-list comparison.
+fn try_reduce_fast(
+    doc: &SessionDocument,
+    op: &QueueOp,
+    ctx: &ReduceCtx<'_>,
+) -> Option<(SessionDocument, Vec<Effect>)> {
+    if doc.extra.contains_key(OFFLINE_SKIPPED_FIELD) {
+        return None;
+    }
+    // Preserve Flat::take's normalization of odd docs with `current: None` and non-empty `upcoming`.
+    if doc.current.is_none() && !doc.upcoming.is_empty() {
+        return None;
+    }
+    let total = doc.history.len() + usize::from(doc.current.is_some()) + doc.upcoming.len();
+    if doc.history.len() > HISTORY_CAP || total > MAX_QUEUE_LEN {
+        return None;
+    }
+    if (!doc.shuffle && !ordinals_contiguous(doc)) || has_duplicate_keys(doc) {
+        return None;
+    }
+    match op {
+        QueueOp::SetRepeat { mode } => {
+            let mut next = doc.clone();
+            if next.repeat != *mode {
+                next.repeat = *mode;
+                bump_revision(&mut next, ctx.now);
+            }
+            Some((next, Vec::new()))
+        }
+        QueueOp::SetAutoplay { enabled } => {
+            let mut next = doc.clone();
+            if next.autoplay != *enabled {
+                next.autoplay = *enabled;
+                bump_revision(&mut next, ctx.now);
+            }
+            Some((next, Vec::new()))
+        }
+        QueueOp::TrackEnded if doc.repeat == RepeatMode::One && doc.current.is_some() => {
+            Some((doc.clone(), vec![Effect::RestartCurrent]))
+        }
+        QueueOp::Next | QueueOp::TrackEnded => {
+            let cur = doc.current.as_ref()?;
+            let next_cur = doc.upcoming.first()?;
+            if next_cur.unavailable || doc.history.len() >= HISTORY_CAP {
+                return None;
+            }
+            let mut history = Vec::with_capacity(doc.history.len() + 1);
+            history.extend_from_slice(&doc.history);
+            history.push(cur.clone());
+            let mut next = SessionDocument {
+                schema_version: doc.schema_version,
+                session_id: doc.session_id.clone(),
+                scope: doc.scope.clone(),
+                revision: doc.revision,
+                updated_at: doc.updated_at,
+                context: doc.context.clone(),
+                history,
+                current: Some(next_cur.clone()),
+                upcoming: doc.upcoming[1..].to_vec(),
+                shuffle: doc.shuffle,
+                repeat: doc.repeat,
+                autoplay: doc.autoplay,
+                transport: doc.transport.clone(),
+                saved_queues: doc.saved_queues.clone(),
+                saved_queue_deletions: doc.saved_queue_deletions.clone(),
+                extra: doc.extra.clone(),
+            };
+            bump_revision(&mut next, ctx.now);
+            let effects = vec![Effect::CurrentChanged {
+                key: Some(next_cur.key.clone()),
+                position_ms: 0,
+            }];
+            Some((next, effects))
+        }
+        QueueOp::Previous => {
+            let cur = doc.current.as_ref()?;
+            let prev_cur = doc.history.last()?;
+            if prev_cur.unavailable {
+                return None;
+            }
+            let mut upcoming = Vec::with_capacity(doc.upcoming.len() + 1);
+            upcoming.push(cur.clone());
+            upcoming.extend_from_slice(&doc.upcoming);
+            let mut next = SessionDocument {
+                schema_version: doc.schema_version,
+                session_id: doc.session_id.clone(),
+                scope: doc.scope.clone(),
+                revision: doc.revision,
+                updated_at: doc.updated_at,
+                context: doc.context.clone(),
+                history: doc.history[..doc.history.len() - 1].to_vec(),
+                current: Some(prev_cur.clone()),
+                upcoming,
+                shuffle: doc.shuffle,
+                repeat: doc.repeat,
+                autoplay: doc.autoplay,
+                transport: doc.transport.clone(),
+                saved_queues: doc.saved_queues.clone(),
+                saved_queue_deletions: doc.saved_queue_deletions.clone(),
+                extra: doc.extra.clone(),
+            };
+            bump_revision(&mut next, ctx.now);
+            let effects = vec![Effect::CurrentChanged {
+                key: Some(prev_cur.key.clone()),
+                position_ms: 0,
+            }];
+            Some((next, effects))
+        }
+        _ => None,
+    }
+}
+
 /// Reduce one op. Never panics, whatever the document or op.
 pub fn reduce(
     doc: &SessionDocument,
     op: QueueOp,
     ctx: &ReduceCtx<'_>,
 ) -> Result<(SessionDocument, Vec<Effect>), ReduceError> {
+    if let Some(fast) = try_reduce_fast(doc, &op, ctx) {
+        return Ok(fast);
+    }
     let mut next = doc.clone();
     let mut effects = Vec::new();
     let mut start_position: Ms = 0;
@@ -882,7 +1028,9 @@ pub fn reduce(
     let Reducer { q, .. } = r;
     q.put(&mut next);
     prune_offline_skipped(&mut next);
-    if next.current.as_ref().map(|c| &c.key) != doc.current.as_ref().map(|c| &c.key) {
+    let current_changed =
+        next.current.as_ref().map(|c| &c.key) != doc.current.as_ref().map(|c| &c.key);
+    if current_changed {
         effects.insert(
             0,
             Effect::CurrentChanged {
@@ -891,12 +1039,12 @@ pub fn reduce(
             },
         );
     }
-    if next.saved_queues != doc.saved_queues
-        || next.saved_queue_deletions != doc.saved_queue_deletions
-    {
+    let saved_changed = next.saved_queues != doc.saved_queues
+        || next.saved_queue_deletions != doc.saved_queue_deletions;
+    if saved_changed {
         effects.push(Effect::SavedQueuesChanged);
     }
-    if !same_state(doc, &next) {
+    if current_changed || saved_changed || !same_state(doc, &next) {
         bump_revision(&mut next, ctx.now);
     }
     Ok((next, effects))
@@ -1233,7 +1381,24 @@ impl Reducer<'_, '_> {
     /// playback isn't disturbed. Draws entropy only when a duplicate exists,
     /// and the entropy is per op, so every replica repairs the same way.
     fn repair_duplicate_keys(&mut self) {
-        let mut seen: HashSet<QueueKey> = HashSet::new();
+        // Fast zero-allocation read-only check: duplicates are vanishingly rare
+        // in live documents, so avoid cloning every key string unless needed.
+        let has_dup = {
+            let mut seen: HashSet<&str> = HashSet::with_capacity(self.q.list.len());
+            if let Some(c) = self.q.current() {
+                seen.insert(c.key.as_str());
+            }
+            let ptr = self.q.ptr;
+            self.q
+                .list
+                .iter()
+                .enumerate()
+                .any(|(i, item)| i != ptr && !seen.insert(item.key.as_str()))
+        };
+        if !has_dup {
+            return;
+        }
+        let mut seen: HashSet<QueueKey> = HashSet::with_capacity(self.q.list.len());
         if let Some(c) = self.q.current() {
             seen.insert(c.key.clone());
         }

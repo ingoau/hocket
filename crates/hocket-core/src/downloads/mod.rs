@@ -1927,11 +1927,25 @@ impl Downloads {
                 none = code(OfflineState::None),
             );
             let args = std::iter::once(server_id).chain(chunk.iter().map(|id| id.as_ref()));
-            self.db.with_conn(|c| {
+            let refs = if chunk.len() <= 32 {
+                Some(
+                    chunk
+                        .iter()
+                        .map(|id| crate::api::TrackRef::new(server_id, id.as_ref()))
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                None
+            };
+            let (before_gen, after_gen) = self.db.with_conn(|c| {
+                let before = self.db.tracks_generation();
                 c.prepare_cached(&sql)?
                     .execute(rusqlite::params_from_iter(args))?;
-                Ok(())
+                Ok((before, self.db.tracks_generation()))
             })?;
+            if let Some(refs) = refs {
+                self.db.note_dirty_tracks(before_gen, after_gen, refs);
+            }
         }
         Ok(())
     }
@@ -1991,6 +2005,7 @@ impl Downloads {
         // stay `done` (the old file plays meanwhile) and only a copy of the
         // new file may be kept from the cache. A first fetch can carry one
         // too, for the track's finished rows in another pin.
+        let mut wait_ms = 50u64;
         let (fetch, refresh) = loop {
             match self.claim(server_id, track_id)? {
                 Claim::Fetch { refresh } => break (true, refresh),
@@ -2003,10 +2018,13 @@ impl Downloads {
                 Some((state, _)) if state == "downloading" => {
                     tokio::select! {
                         _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(wait_ms)) => {}
                     }
+                    wait_ms = (wait_ms * 2).min(250);
                 }
-                Some(_) => {} // wanted/failed again: retry the claim
+                Some(_) => {
+                    wait_ms = 50;
+                } // wanted/failed again: retry the claim
             }
         };
         // From here on this call owns the fetch. The transport only ever

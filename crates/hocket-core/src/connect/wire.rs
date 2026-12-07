@@ -57,9 +57,19 @@ use crate::api::{
 /// and the handshake is a mutual HMAC over the nonces keyed by the room's
 /// pre-shared key ([`crate::connect::auth`]); a Navidrome device may answer
 /// the hosted coordinator with a [`Credential`] instead.
-pub const PROTOCOL: u32 = 7;
+/// 8 = CBOR + raw-deflate binary frames, conditional hash-checked Welcome,
+/// delta sync for settings/stash/saved queues, and merged Heartbeat/HeartbeatAck.
+pub const PROTOCOL: u32 = 8;
 /// Hard floor. The handshake refuses anything older.
-pub const PROTOCOL_MIN: u32 = 7;
+pub const PROTOCOL_MIN: u32 = 8;
+
+/// Maximum encoded / inflated binary frame size accepted on the wire (matches
+/// `MAX_FRAME_BYTES` in the transport and coordinator).
+pub const MAX_DECODED_FRAME_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum raw-deflate expansion ratio accepted from a peer (guards against
+/// zip bombs inflating a tiny frame into megabytes of serde buffering).
+const MAX_DEFLATE_RATIO: usize = 64;
+const MIN_DEFLATE_CAP: usize = 4096;
 
 /// Extra fields preserved verbatim. Typeshare never sees it.
 pub type Extra = HashMap<String, Value>;
@@ -94,6 +104,134 @@ impl WireMessage {
         serde_json::to_string(self).map_err(WireError::Json)
     }
 
+    /// Serialise to one compact binary WebSocket frame:
+    /// - `[0x00][cbor...]` for small frames (<= 192 B) or when deflate does not shrink it
+    /// - `[0x01][raw_deflate(cbor)...]` when compression saves bytes
+    pub fn encode_frame(&self) -> Result<Vec<u8>, WireError> {
+        use std::io::Write;
+        let mut cbor = Vec::with_capacity(128);
+        ciborium::into_writer(self, &mut cbor).map_err(|e| WireError::Frame(e.to_string()))?;
+        if cbor.len() > MAX_DECODED_FRAME_BYTES {
+            return Err(WireError::Frame(format!(
+                "encoded CBOR frame too large ({} bytes)",
+                cbor.len()
+            )));
+        }
+        const COMPRESS_THRESHOLD: usize = 192;
+        if cbor.len() > COMPRESS_THRESHOLD {
+            let mut enc = flate2::write::DeflateEncoder::new(
+                Vec::with_capacity(cbor.len() / 2 + 1),
+                flate2::Compression::fast(),
+            );
+            enc.write_all(&cbor)
+                .map_err(|e| WireError::Frame(e.to_string()))?;
+            let compressed = enc.finish().map_err(|e| WireError::Frame(e.to_string()))?;
+            if compressed.len() < cbor.len() {
+                let mut out = Vec::with_capacity(1 + compressed.len());
+                out.push(FRAME_CBOR_DEFLATE);
+                out.extend_from_slice(&compressed);
+                return Ok(out);
+            }
+        }
+        let mut out = Vec::with_capacity(1 + cbor.len());
+        out.push(FRAME_CBOR_RAW);
+        out.extend_from_slice(&cbor);
+        Ok(out)
+    }
+
+    /// Parse one binary WebSocket frame produced by [`Self::encode_frame`] (or
+    /// fall back to JSON UTF-8 if the frame starts with `{`).
+    pub fn decode_frame(bytes: &[u8]) -> Result<Self, WireError> {
+        Self::decode_frame_checked(bytes, true)
+    }
+
+    /// Same as [`Self::decode_frame`], with `allow_deflate = false` for
+    /// unadmitted sockets so unauthenticated peers cannot trigger decompression
+    /// work before completing the handshake.
+    pub fn decode_frame_checked(bytes: &[u8], allow_deflate: bool) -> Result<Self, WireError> {
+        use std::io::Read;
+        let Some((&tag, rest)) = bytes.split_first() else {
+            return Err(WireError::Frame("empty frame".into()));
+        };
+        match tag {
+            b'{' => {
+                if bytes.len() > MAX_DECODED_FRAME_BYTES {
+                    return Err(WireError::Frame("frame too large".into()));
+                }
+                let text =
+                    std::str::from_utf8(bytes).map_err(|e| WireError::Frame(e.to_string()))?;
+                Self::decode(text)
+            }
+            FRAME_CBOR_RAW => {
+                if rest.len() > MAX_DECODED_FRAME_BYTES {
+                    return Err(WireError::Frame("frame too large".into()));
+                }
+                Self::decode_cbor(rest)
+            }
+            FRAME_CBOR_DEFLATE => {
+                if !allow_deflate {
+                    return Err(WireError::Frame(
+                        "compressed frames require admission".into(),
+                    ));
+                }
+                // Guard against zip bombs: cap both absolute inflated size and
+                // expansion ratio relative to the compressed payload.
+                let cap = rest
+                    .len()
+                    .saturating_mul(MAX_DEFLATE_RATIO)
+                    .clamp(MIN_DEFLATE_CAP, MAX_DECODED_FRAME_BYTES);
+                let mut dec = flate2::read::DeflateDecoder::new(rest);
+                let mut buf = Vec::new();
+                dec.by_ref()
+                    .take((cap + 1) as u64)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| WireError::Frame(e.to_string()))?;
+                if buf.len() > cap {
+                    return Err(WireError::Frame("decompressed frame too large".into()));
+                }
+                Self::decode_cbor(&buf)
+            }
+            other => Err(WireError::Frame(format!("unknown frame tag 0x{other:02x}"))),
+        }
+    }
+
+    fn decode_cbor(bytes: &[u8]) -> Result<Self, WireError> {
+        // Parse once into ciborium::Value to (a) reject non-finite floats
+        // (NaN / ±Inf cannot exist in JSON and would corrupt LWW merges and
+        // JSON replica persistence) and (b) fall back to Msg::Unknown without
+        // parsing the payload a second time.
+        let mut val: ciborium::Value =
+            ciborium::from_reader(bytes).map_err(|e| WireError::Frame(e.to_string()))?;
+        check_cbor_finite(&val)?;
+        match val.deserialized::<Self>() {
+            Ok(m) => Ok(m),
+            Err(first_err) => {
+                let unknown = cbor_map_get(&val, "msg")
+                    .and_then(|m| cbor_map_get(m, "type"))
+                    .and_then(|t| t.as_text())
+                    .map(|t| !Msg::is_known(t))
+                    .unwrap_or(false);
+                if unknown {
+                    if let ciborium::Value::Map(entries) = &mut val {
+                        for (k, v) in entries.iter_mut() {
+                            if k.as_text() == Some("msg") {
+                                *v = ciborium::Value::Map(vec![(
+                                    ciborium::Value::Text("type".into()),
+                                    ciborium::Value::Text("unknown".into()),
+                                )]);
+                                break;
+                            }
+                        }
+                    }
+                    val.deserialized::<Self>()
+                        .map_err(|e| WireError::Frame(e.to_string()))
+                } else {
+                    Err(WireError::Frame(first_err.to_string()))
+                }
+            }
+        }
+    }
+
     /// Parse one JSON text frame. Unknown message types become
     /// [`Msg::Unknown`] (whatever payload they carry); a malformed envelope
     /// or a malformed known message is an error.
@@ -112,10 +250,223 @@ impl WireMessage {
     }
 }
 
+const FRAME_CBOR_RAW: u8 = 0x00;
+const FRAME_CBOR_DEFLATE: u8 = 0x01;
+
+fn check_cbor_finite(v: &ciborium::Value) -> Result<(), WireError> {
+    match v {
+        ciborium::Value::Float(f) if !f.is_finite() => {
+            Err(WireError::Frame("non-finite float in CBOR frame".into()))
+        }
+        ciborium::Value::Array(items) => {
+            for item in items {
+                check_cbor_finite(item)?;
+            }
+            Ok(())
+        }
+        ciborium::Value::Map(entries) => {
+            for (k, val) in entries {
+                check_cbor_finite(k)?;
+                check_cbor_finite(val)?;
+            }
+            Ok(())
+        }
+        ciborium::Value::Tag(_, inner) => check_cbor_finite(inner),
+        _ => Ok(()),
+    }
+}
+
+fn cbor_map_get<'a>(v: &'a ciborium::Value, key: &str) -> Option<&'a ciborium::Value> {
+    let ciborium::Value::Map(entries) = v else {
+        return None;
+    };
+    entries
+        .iter()
+        .find(|(k, _)| k.as_text() == Some(key))
+        .map(|(_, v)| v)
+}
+
+/// `Hello.extra` key: `[saved_queues_hash, settings_hash, stash_hash, scrobbles_hash]`
+/// so the room omits matching sections from `Welcome`.
+pub const HELLO_HASHES_KEY: &str = "sh";
+/// `Hello.extra` / `Welcome.extra` key: desired / accepted keepalive cadence (ms).
+pub const HELLO_CADENCE_KEY: &str = "cm";
+/// `Welcome.extra` key: bitmask of `UC_*` flags for sections omitted as unchanged.
+pub const WELCOME_UNCHANGED_KEY: &str = "uc";
+
+pub const UC_DOCUMENT: u64 = 1 << 0;
+pub const UC_SAVED_QUEUES: u64 = 1 << 1;
+pub const UC_SETTINGS: u64 = 1 << 2;
+pub const UC_STASH: u64 = 1 << 3;
+pub const UC_SCROBBLES: u64 = 1 << 4;
+
+fn fnv_write(h: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *h ^= u64::from(b);
+        *h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+}
+
+fn fnv_u64(h: &mut u64, v: u64) {
+    fnv_write(h, &v.to_le_bytes());
+}
+
+fn fnv_f64(h: &mut u64, v: f64) {
+    // Normalize -0.0 and NaN deterministically.
+    let bits = if v == 0.0 { 0u64 } else { v.to_bits() };
+    fnv_u64(h, bits);
+}
+
+fn fnv_str(h: &mut u64, s: &str) {
+    fnv_u64(h, s.len() as u64);
+    fnv_write(h, s.as_bytes());
+}
+
+struct FnvWriter(u64);
+
+impl FnvWriter {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl std::io::Write for FnvWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        fnv_write(&mut self.0, buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Deterministic fingerprint of a `SessionDocument`'s synced state (every
+/// field except `transport`, which `Welcome` always carries).
+pub fn hash_session_doc(doc: &SessionDocument) -> u64 {
+    let mut w = FnvWriter::new();
+    let _ = ciborium::into_writer(
+        &(
+            doc.schema_version,
+            &doc.session_id,
+            &doc.scope,
+            doc.revision,
+            &doc.context,
+            &doc.history,
+            &doc.current,
+            &doc.upcoming,
+            doc.shuffle,
+            doc.repeat,
+            doc.autoplay,
+            &doc.saved_queues,
+            &doc.saved_queue_deletions,
+        ),
+        &mut w,
+    );
+    fnv_u64(&mut w.0, doc.extra.len() as u64);
+    if !doc.extra.is_empty() {
+        let mut keys: Vec<&str> = doc.extra.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        for k in keys {
+            fnv_str(&mut w.0, k);
+            fnv_str(&mut w.0, &doc.extra[k]);
+        }
+    }
+    w.0
+}
+
+/// Deterministic order-independent fingerprint of a saved-queue LWW set.
+pub fn hash_saved_queues(queues: &[SavedQueue], deletions: &SavedQueueDeletions) -> u64 {
+    let mut items: Vec<(&str, u64)> = queues
+        .iter()
+        .map(|q| {
+            let mut w = FnvWriter::new();
+            let _ = ciborium::into_writer(q, &mut w);
+            (q.id.as_str(), w.0)
+        })
+        .collect();
+    items.sort_unstable_by_key(|(id, _)| *id);
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    fnv_u64(&mut h, items.len() as u64);
+    for (_, ih) in items {
+        fnv_u64(&mut h, ih);
+    }
+    fnv_f64(&mut h, deletions.cleared_at);
+    let mut tombs: Vec<(&str, f64)> = deletions
+        .tombstones
+        .iter()
+        .map(|t| (t.identity.as_str(), t.deleted_at))
+        .collect();
+    tombs.sort_unstable_by_key(|(k, _)| *k);
+    fnv_u64(&mut h, tombs.len() as u64);
+    for (k, v) in tombs {
+        fnv_str(&mut h, k);
+        fnv_f64(&mut h, v);
+    }
+    h
+}
+
+/// Deterministic order-independent fingerprint of synced settings.
+pub fn hash_settings(settings: &[Setting]) -> u64 {
+    let mut items: Vec<&Setting> = settings.iter().collect();
+    items.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    fnv_u64(&mut h, items.len() as u64);
+    for s in items {
+        fnv_str(&mut h, &s.key);
+        fnv_str(&mut h, &s.value);
+        fnv_f64(&mut h, s.updated_at);
+    }
+    h
+}
+
+/// Deterministic order-independent fingerprint of a stash LWW set.
+pub fn hash_stash(entries: &[StashEntry]) -> u64 {
+    let mut items: Vec<&StashEntry> = entries.iter().collect();
+    items.sort_unstable_by(|a, b| a.entry_id.cmp(&b.entry_id));
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    fnv_u64(&mut h, items.len() as u64);
+    for e in items {
+        fnv_str(&mut h, &e.entry_id);
+        fnv_str(&mut h, &e.track.source);
+        fnv_str(&mut h, &e.track.id);
+        fnv_f64(&mut h, e.sort_key);
+        fnv_f64(&mut h, e.updated_at);
+        fnv_u64(&mut h, u64::from(e.removed));
+    }
+    h
+}
+
+/// Deterministic order-independent fingerprint of known scrobbles `(track, started_at, device)`.
+pub fn hash_scrobbles<'a>(
+    records: impl IntoIterator<Item = (&'a TrackRef, EpochMs, &'a str)>,
+) -> u64 {
+    let mut hashes: Vec<u64> = records
+        .into_iter()
+        .map(|(track, started_at, dev)| {
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            fnv_str(&mut h, &track.source);
+            fnv_str(&mut h, &track.id);
+            fnv_u64(&mut h, started_at.round() as u64);
+            fnv_str(&mut h, dev);
+            h
+        })
+        .collect();
+    hashes.sort_unstable();
+    hashes.dedup();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    fnv_u64(&mut h, hashes.len() as u64);
+    for x in hashes {
+        fnv_u64(&mut h, x);
+    }
+    h
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WireError {
     #[error("wire json: {0}")]
     Json(#[source] serde_json::Error),
+    #[error("wire frame: {0}")]
+    Frame(String),
     #[error("protocol {offered_min}..={offered_max} not compatible with {ours_min}..={ours_max}")]
     Incompatible {
         offered_min: u32,
@@ -1137,6 +1488,18 @@ pub enum Msg {
     Presence {
         devices: Vec<DeviceInfo>,
     },
+    /// → room. Combined lease renewal + clock ping (replaces sending separate
+    /// `LeaseHeartbeat` and `ClockPing` frames while owning transport).
+    Heartbeat {
+        epoch: u32,
+        t0: EpochMs,
+    },
+    /// → client. Answers [`Msg::Heartbeat`] with the renewed lease and room clock.
+    HeartbeatAck {
+        lease: TransportLease,
+        t0: EpochMs,
+        t1: EpochMs,
+    },
     /// → room.
     ClockPing {
         t0: EpochMs,
@@ -1290,6 +1653,15 @@ pub enum Msg {
     PlaysPushed {
         batch: u32,
         log_id: String,
+        /// Sequence number immediately before the plays added by this batch;
+        /// the pusher only advances its mark to `last_seq` when its current
+        /// mark already reaches `prev_seq` (no un-imported gap).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        prev_seq: u32,
+        /// Highest sequence number now in `log_id` after this push, so the
+        /// pusher advances its mark without echoing `PlaysLog` back to itself.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        last_seq: u32,
     },
     /// → room. Send the plays of this room's log the device has not read:
     /// those after the mark for its `logId`, or all of them.
@@ -1400,6 +1772,8 @@ impl Msg {
         "leaseGranted",
         "leaseFenced",
         "presence",
+        "heartbeat",
+        "heartbeatAck",
         "clockPing",
         "clockPong",
         "cadence",
@@ -1460,6 +1834,8 @@ impl Msg {
             Msg::LeaseGranted { .. } => "leaseGranted",
             Msg::LeaseFenced { .. } => "leaseFenced",
             Msg::Presence { .. } => "presence",
+            Msg::Heartbeat { .. } => "heartbeat",
+            Msg::HeartbeatAck { .. } => "heartbeatAck",
             Msg::ClockPing { .. } => "clockPing",
             Msg::ClockPong { .. } => "clockPong",
             Msg::Cadence { .. } => "cadence",
@@ -2486,5 +2862,74 @@ mod float_roundtrip_tests {
             let back: f64 = serde_json::from_str(&json).unwrap();
             assert_eq!(back.to_bits(), x.to_bits(), "{x} → {json} → {back}");
         }
+    }
+
+    #[test]
+    fn cbor_frame_rejects_non_finite_floats_and_zip_bombs() {
+        use super::*;
+        use std::io::Write;
+
+        // 1. Round-trip both raw CBOR and deflated CBOR frames.
+        let small = WireMessage::new(Msg::Heartbeat {
+            epoch: 3,
+            t0: 1_700_000_000_123.5,
+        });
+        let raw = small.encode_frame().unwrap();
+        assert_eq!(raw[0], FRAME_CBOR_RAW);
+        assert_eq!(WireMessage::decode_frame(&raw).unwrap(), small);
+
+        let large = WireMessage::new(Msg::Bye {
+            reason: "repeated reason text ".repeat(40),
+        });
+        let compressed = large.encode_frame().unwrap();
+        assert_eq!(compressed[0], FRAME_CBOR_DEFLATE);
+        assert_eq!(WireMessage::decode_frame(&compressed).unwrap(), large);
+        // Unadmitted sockets reject compressed frames.
+        assert!(WireMessage::decode_frame_checked(&compressed, false).is_err());
+
+        // 2. Non-finite floats (NaN, +Inf, -Inf) are rejected in CBOR.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let m = WireMessage::new(Msg::Heartbeat { epoch: 1, t0: bad });
+            let mut cbor = vec![FRAME_CBOR_RAW];
+            ciborium::into_writer(&m, &mut cbor).unwrap();
+            assert!(
+                WireMessage::decode_frame(&cbor).is_err(),
+                "non-finite {bad} must be rejected"
+            );
+        }
+
+        // 3. Zip bomb (high expansion ratio) is rejected before decoding.
+        let bomb_payload = vec![0xf6u8; 512 * 1024];
+        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(&bomb_payload).unwrap();
+        let mut bomb = vec![FRAME_CBOR_DEFLATE];
+        bomb.extend_from_slice(&enc.finish().unwrap());
+        assert!(bomb.len() < 4096);
+        assert!(WireMessage::decode_frame(&bomb).is_err());
+
+        // 4. Unknown msg.type inside CBOR maps cleanly to Msg::Unknown.
+        let val = ciborium::Value::Map(vec![
+            (
+                ciborium::Value::Text("protocolVersion".into()),
+                ciborium::Value::Integer(PROTOCOL.into()),
+            ),
+            (
+                ciborium::Value::Text("msg".into()),
+                ciborium::Value::Map(vec![
+                    (
+                        ciborium::Value::Text("type".into()),
+                        ciborium::Value::Text("futureMessageType".into()),
+                    ),
+                    (
+                        ciborium::Value::Text("payload".into()),
+                        ciborium::Value::Integer(42.into()),
+                    ),
+                ]),
+            ),
+        ]);
+        let mut unknown_frame = vec![FRAME_CBOR_RAW];
+        ciborium::into_writer(&val, &mut unknown_frame).unwrap();
+        let decoded = WireMessage::decode_frame(&unknown_frame).unwrap();
+        assert_eq!(decoded.msg, Msg::Unknown);
     }
 }

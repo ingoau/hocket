@@ -202,10 +202,10 @@ impl Actor {
             }
             keys::SYNC_ENABLED => {
                 if self.settings.sync_enabled() && self.settings_corrupt.is_none() {
-                    for s in self.settings.synced_settings() {
-                        self.queue_input(Input::SettingChanged(s));
+                    let all = self.settings.synced_settings();
+                    if !all.is_empty() {
+                        self.engine_input(Input::SettingsChanged(all));
                     }
-                    self.engine_input(Input::Tick);
                 }
             }
             keys::BATTERY_LEVEL

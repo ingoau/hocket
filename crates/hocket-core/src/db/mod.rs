@@ -204,6 +204,11 @@ struct Inner {
     open_report: OpenReport,
     /// Bumped on every row change to `tracks` (see [`Db::tracks_generation`]).
     tracks_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// Recent surgical `tracks` updates: `(from_gen, to_gen, refs)`. Lets
+    /// caches evict only the affected tracks when `tracks_generation` moved
+    /// exclusively through known small updates (e.g. stream-cache offline
+    /// state or scrobble play count), falling back to full clear on any gap.
+    dirty_tracks: Mutex<std::collections::VecDeque<(u64, u64, Vec<crate::api::TrackRef>)>>,
     /// Bumped on every row change to `cache_entries` (see
     /// [`Db::cache_generation`]).
     cache_generation: Arc<std::sync::atomic::AtomicU64>,
@@ -322,6 +327,7 @@ impl Db {
                 random_seed,
                 open_report,
                 tracks_generation,
+                dirty_tracks: Mutex::new(std::collections::VecDeque::with_capacity(64)),
                 cache_generation,
                 account_epoch: std::sync::atomic::AtomicU64::new(0),
                 backup_dir: None,
@@ -414,6 +420,52 @@ impl Db {
         self.inner
             .tracks_generation
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Record that a `tracks` mutation moving `tracks_generation` from
+    /// `from_gen` to `to_gen` touched only `refs`. When `to_gen - from_gen`
+    /// exceeds `refs.len()` (meaning a concurrent writer bumped the generation
+    /// in between), skip recording so `dirty_tracks_since` safely falls back
+    /// to a full cache clear instead of attributing another writer's change.
+    pub fn note_dirty_tracks(&self, from_gen: u64, to_gen: u64, refs: Vec<crate::api::TrackRef>) {
+        if to_gen <= from_gen || refs.is_empty() || (to_gen - from_gen) > refs.len() as u64 {
+            return;
+        }
+        let mut q = self.inner.dirty_tracks.lock();
+        if q.len() >= 64 {
+            q.pop_front();
+        }
+        q.push_back((from_gen, to_gen, refs));
+    }
+
+    /// If `tracks_generation` moved from `from_gen` to `to_gen` solely via
+    /// recorded surgical updates, return the affected [`TrackRef`]s; otherwise
+    /// `None` (caller must clear its cache).
+    pub fn dirty_tracks_since(
+        &self,
+        from_gen: u64,
+        to_gen: u64,
+    ) -> Option<Vec<crate::api::TrackRef>> {
+        if to_gen <= from_gen {
+            return Some(Vec::new());
+        }
+        let q = self.inner.dirty_tracks.lock();
+        let mut cur = from_gen;
+        let mut out = Vec::new();
+        for (start, end, refs) in q.iter() {
+            if *end <= cur {
+                continue;
+            }
+            if *start != cur {
+                return None;
+            }
+            out.extend(refs.iter().cloned());
+            cur = *end;
+            if cur >= to_gen {
+                break;
+            }
+        }
+        (cur == to_gen).then_some(out)
     }
 
     /// [`tracks_generation`](Self::tracks_generation) for `cache_entries`:
@@ -663,6 +715,16 @@ impl Db {
                     [server_id],
                 )?;
             }
+            Ok(())
+        })
+    }
+
+    /// Checkpoint WAL pages passively and run SQLite's query planner optimiser
+    /// so the WAL stays bounded and query plans stay fresh without blocking
+    /// concurrent readers.
+    pub fn checkpoint_and_optimize(&self) -> DbResult<()> {
+        self.with_conn(|c| {
+            c.execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;")?;
             Ok(())
         })
     }

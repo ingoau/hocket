@@ -16,7 +16,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use crate::api::{DeviceId, DeviceInfo, EpochMs, QueueKey, TrackRef, TransportLease};
+use crate::api::{
+    DeviceId, DeviceInfo, EpochMs, QueueKey, SavedQueue, SessionId, Setting, StashEntry, TrackRef,
+    TransportLease,
+};
 use crate::connect::auth::{self, Psk, Role};
 use crate::connect::channel::{self, Channel, End, Ephemeral};
 use crate::connect::diagnostics;
@@ -30,8 +33,10 @@ use crate::connect::replica::{
 };
 use crate::connect::wire::Credential;
 use crate::connect::wire::{
-    merge_saved_sets, negotiate, LastStamp, Msg, PlayRecord, RefuseReason, RejectReason,
-    ReplicaState, SavedSet, WireMessage,
+    hash_saved_queues, hash_scrobbles, hash_session_doc, hash_settings, hash_stash, negotiate,
+    Extra, LastStamp, Msg, PlayRecord, RefuseReason, RejectReason, ReplicaState, WireMessage,
+    HELLO_CADENCE_KEY, HELLO_HASHES_KEY, UC_DOCUMENT, UC_SAVED_QUEUES, UC_SCROBBLES, UC_SETTINGS,
+    UC_STASH, WELCOME_UNCHANGED_KEY,
 };
 use crate::connect::{apply_op, op_context, PeerId, ReducerHandle, LOOPBACK};
 use crate::util::Clock;
@@ -142,6 +147,14 @@ pub enum RoomOutput {
     /// Only a lease heartbeat moved `expiresAt`: worth persisting eventually
     /// (every ~30 s is plenty), never on its own.
     ReplicaTouched,
+}
+
+#[derive(Debug, Default)]
+struct HelloHint {
+    session_id: Option<SessionId>,
+    session_revision: u32,
+    hashes: Option<[u64; 5]>,
+    cadence_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -782,6 +795,10 @@ impl Room {
     }
 
     fn broadcast_lease(&mut self) {
+        self.broadcast_lease_except(None);
+    }
+
+    fn broadcast_lease_except(&mut self, except: Option<&str>) {
         let lease = self.lease.lease().clone();
         self.note(format!(
             "lease: owner {:?} epoch {}",
@@ -795,7 +812,7 @@ impl Room {
                 lease,
                 ack_of: None,
             },
-            None,
+            except,
         );
         self.broadcast_presence();
     }
@@ -836,6 +853,8 @@ impl Room {
                 protocol_min,
                 protocol_max,
                 scope,
+                session_id,
+                session_revision,
                 extra,
                 ..
             } => {
@@ -843,6 +862,20 @@ impl Room {
                     .get(diagnostics::HELLO_FLAG)
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                let hashes = extra
+                    .get(HELLO_HASHES_KEY)
+                    .and_then(|v| v.as_array())
+                    .filter(|a| a.len() == 5)
+                    .and_then(|a| {
+                        Some([
+                            a[0].as_u64()?,
+                            a[1].as_u64()?,
+                            a[2].as_u64()?,
+                            a[3].as_u64()?,
+                            a[4].as_u64()?,
+                        ])
+                    });
+                let desired_cadence = extra.get(HELLO_CADENCE_KEY).and_then(|v| v.as_f64());
                 self.on_hello(
                     &peer,
                     device,
@@ -850,6 +883,12 @@ impl Room {
                     protocol_max,
                     scope,
                     answers_diagnostics,
+                    HelloHint {
+                        session_id,
+                        session_revision,
+                        hashes,
+                        cadence_ms: desired_cadence,
+                    },
                 )
             }
             Msg::Challenge { nonce, scope, eph } if self.member_by_peer(&peer).is_none() => {
@@ -1087,6 +1126,7 @@ impl Room {
         protocol_max: u32,
         scope: String,
         answers_diagnostics: bool,
+        hint: HelloHint,
     ) {
         let protocol = match negotiate(protocol_min, protocol_max) {
             Ok(p) => p,
@@ -1137,7 +1177,7 @@ impl Room {
                 }
             }
         }
-        self.admit(peer, device, protocol, answers_diagnostics);
+        self.admit(peer, device, protocol, answers_diagnostics, hint);
     }
 
     fn admit(
@@ -1146,6 +1186,7 @@ impl Room {
         mut device: DeviceInfo,
         protocol: u32,
         answers_diagnostics: bool,
+        hint: HelloHint,
     ) {
         let now = self.now();
         self.unknown.retain(|u| u.peer != peer);
@@ -1186,34 +1227,88 @@ impl Room {
         // A second Hello on the same socket re-admits rather than duplicates.
         self.members.retain(|m| m.peer != peer);
         let members_before = self.presence_list();
+        let initial_cadence = hint
+            .cadence_ms
+            .map(clamp_cadence)
+            .unwrap_or(HEARTBEAT_INTERVAL_MS);
         self.members.push(Member {
             peer: peer.to_string(),
             device,
             protocol,
             last_seen: now,
-            cadence_ms: HEARTBEAT_INTERVAL_MS,
+            cadence_ms: initial_cadence,
             ready_key: None,
             picker_open: false,
             answers_diagnostics,
         });
-        // Always sent, even when empty: the joiner adopts the room's session
-        // identity from it (or pushes its own document into a trivial one).
-        // The play log stays out: it can be large, and the joiner asks for
-        // just what it lacks (`PlaysRequest`).
-        let replica = Some(self.replica_without_plays());
+        // Build a conditional Welcome when the joiner sent state hashes: any
+        // section already matching the joiner's local state is omitted.
+        let mut rep = self.replica_without_plays();
+        let mut welcome_extra = Extra::new();
+        if hint.cadence_ms.is_some() {
+            welcome_extra.insert(
+                HELLO_CADENCE_KEY.into(),
+                serde_json::Value::from(initial_cadence),
+            );
+        }
+        if let Some([doc_h, sq_h, set_h, st_h, sc_h]) = hint.hashes {
+            let mut uc: u64 = 0;
+            if hint.session_id.as_deref() == Some(rep.document.session_id.as_str())
+                && hint.session_revision == rep.document.revision
+                && hash_session_doc(&rep.document) == doc_h
+            {
+                uc |= UC_DOCUMENT;
+                rep.document.history.clear();
+                rep.document.upcoming.clear();
+                rep.document.context = None;
+                rep.document.current = None;
+                rep.document.saved_queues.clear();
+                rep.document.saved_queue_deletions = Default::default();
+            }
+            if hash_saved_queues(&rep.saved_queues, &rep.saved_queue_deletions) == sq_h {
+                uc |= UC_SAVED_QUEUES;
+                rep.saved_queues.clear();
+                rep.saved_queue_deletions = Default::default();
+            }
+            if hash_settings(&rep.settings) == set_h {
+                uc |= UC_SETTINGS;
+                rep.settings.clear();
+            }
+            if hash_stash(&rep.stash) == st_h {
+                uc |= UC_STASH;
+                rep.stash.clear();
+            }
+            let room_sc_h = hash_scrobbles(
+                rep.scrobbles
+                    .iter()
+                    .map(|r| (&r.track_id, r.started_at, r.device_id.as_str())),
+            );
+            if room_sc_h == sc_h {
+                uc |= UC_SCROBBLES;
+                rep.scrobbles.clear();
+            }
+            if uc != 0 {
+                welcome_extra.insert(WELCOME_UNCHANGED_KEY.into(), serde_json::Value::from(uc));
+            }
+        }
         self.send(
             peer,
             Msg::Welcome {
                 session_clock_ms: now,
                 accepted_protocol: protocol,
-                replica,
+                replica: Some(rep),
                 members: members_before,
                 analysis_store: self.cfg.analysis_store,
-                extra: Default::default(),
+                extra: welcome_extra,
             },
         );
         self.dirty = true;
-        self.broadcast_presence();
+        // Welcome.members already gave the joiner the member list; only notify
+        // existing peers of the new joiner.
+        if self.members.len() > 1 {
+            let devices = self.presence_list();
+            self.broadcast(Msg::Presence { devices }, Some(peer));
+        }
         tracing::info!(scope = %self.cfg.scope, peer, protocol, members = self.members.len(), "member joined");
         let joined = self.members.last().map(|m| m.device.clone());
         if let Some(d) = joined {
@@ -1493,6 +1588,21 @@ impl Room {
                     }
                 }
             }
+            Msg::Heartbeat { epoch, t0 } => {
+                let window = lease_window_ms(me.cadence_ms);
+                match self.lease.heartbeat(&device_id, epoch, now, window) {
+                    Ok(LeaseEvent::Renewed { lease }) | Ok(LeaseEvent::Changed { lease, .. }) => {
+                        let now = self.now();
+                        self.replica.set_lease(lease.clone(), now);
+                        self.touched = true;
+                        self.send(peer, Msg::HeartbeatAck { lease, t0, t1: now });
+                    }
+                    Err(LeaseError::Fenced { current } | LeaseError::Held { current }) => {
+                        self.fenced(peer, current)
+                    }
+                }
+            }
+            Msg::HeartbeatAck { .. } => {}
             Msg::LeaseHeartbeat { epoch, sent_at } => {
                 let window = lease_window_ms(me.cadence_ms);
                 match self.lease.heartbeat(&device_id, epoch, now, window) {
@@ -1525,7 +1635,7 @@ impl Room {
                     .claim(&device_id, epoch_expected, takeover, now, window)
                 {
                     Ok(LeaseEvent::Changed { .. }) => {
-                        // The claimant gets its echo first, then everyone the change.
+                        // The claimant gets its ack; other peers hear the lease change.
                         let lease = self.lease.lease().clone();
                         self.send(
                             peer,
@@ -1534,7 +1644,7 @@ impl Room {
                                 ack_of: Some(sent_at),
                             },
                         );
-                        self.broadcast_lease();
+                        self.broadcast_lease_except(Some(peer));
                     }
                     Ok(LeaseEvent::Renewed { lease }) => {
                         let now = self.now();
@@ -1715,8 +1825,12 @@ impl Room {
                 // devices scrobbled (a LAN leader carrying its room's log to
                 // the coordinator), so the announced device stands. A lie
                 // here only lets the named device scrobble its own play.
-                self.replica.claim_scrobble(&track_id, started_at, &d, now);
-                self.dirty = true;
+                if matches!(
+                    self.replica.claim_scrobble(&track_id, started_at, &d, now),
+                    ScrobbleClaim::New
+                ) {
+                    self.dirty = true;
+                }
             }
             Msg::ScrobbleDedupeQuery {
                 query_id,
@@ -1729,47 +1843,88 @@ impl Room {
             Msg::ScrobbleDedupeAnswer { .. } => {}
 
             Msg::SavedQueuesSync { queues, deletions } => {
+                let is_pull = queues.is_empty() && deletions == Default::default();
+                let before_queues = self.replica.saved_queues.clone();
+                let before_del = self.replica.saved_queue_deletions.clone();
                 let changed = self.replica.merge_saved_queues(&queues, &deletions, now);
-                let merged = self.replica.saved_queues.clone();
-                let merged_deletions = self.replica.saved_queue_deletions.clone();
-                let msg = Msg::SavedQueuesSync {
-                    queues: merged.clone(),
-                    deletions: merged_deletions.clone(),
-                };
                 if changed {
                     self.dirty = true;
-                    self.broadcast(msg, None);
-                } else {
-                    // The sender lacks something the room has: send it the whole set.
-                    let (_, _, peer_behind) = merge_saved_sets(
-                        SavedSet::new(&queues, &deletions),
-                        SavedSet::new(&merged, &merged_deletions),
-                        now,
+                    let delta_queues: Vec<SavedQueue> = self
+                        .replica
+                        .saved_queues
+                        .iter()
+                        .filter(|q| before_queues.iter().find(|b| b.id == q.id) != Some(*q))
+                        .cloned()
+                        .collect();
+                    let delta_del = if self.replica.saved_queue_deletions != before_del {
+                        self.replica.saved_queue_deletions.clone()
+                    } else {
+                        Default::default()
+                    };
+                    self.broadcast(
+                        Msg::SavedQueuesSync {
+                            queues: delta_queues,
+                            deletions: delta_del,
+                        },
+                        Some(peer),
                     );
-                    if peer_behind {
-                        self.send(peer, msg);
-                    }
+                } else if is_pull
+                    && (!self.replica.saved_queues.is_empty()
+                        || self.replica.saved_queue_deletions != Default::default())
+                {
+                    self.send(
+                        peer,
+                        Msg::SavedQueuesSync {
+                            queues: self.replica.saved_queues.clone(),
+                            deletions: self.replica.saved_queue_deletions.clone(),
+                        },
+                    );
                 }
             }
             Msg::SettingsSync { settings } => {
+                let is_pull = settings.is_empty();
+                let before = self.replica.settings.clone();
                 let changed = self.replica.merge_settings(&settings, now);
-                let merged = self.replica.settings.clone();
                 if changed {
                     self.dirty = true;
-                    self.broadcast(Msg::SettingsSync { settings: merged }, None);
-                } else if merged.len() != settings.len() {
-                    self.send(peer, Msg::SettingsSync { settings: merged });
+                    let delta: Vec<Setting> = self
+                        .replica
+                        .settings
+                        .iter()
+                        .filter(|s| before.iter().find(|b| b.key == s.key) != Some(*s))
+                        .cloned()
+                        .collect();
+                    self.broadcast(Msg::SettingsSync { settings: delta }, Some(peer));
+                } else if is_pull && !self.replica.settings.is_empty() {
+                    self.send(
+                        peer,
+                        Msg::SettingsSync {
+                            settings: self.replica.settings.clone(),
+                        },
+                    );
                 }
             }
             Msg::StashSync { entries } => {
+                let is_pull = entries.is_empty();
+                let before = self.replica.stash.clone();
                 let changed = self.replica.merge_stash(&entries, now);
-                let merged = self.replica.stash.clone();
                 if changed {
                     self.dirty = true;
-                    self.broadcast(Msg::StashSync { entries: merged }, None);
-                } else if crate::stash::merge(&entries, &merged).1 {
-                    // The sender is behind: catch it up.
-                    self.send(peer, Msg::StashSync { entries: merged });
+                    let delta: Vec<StashEntry> = self
+                        .replica
+                        .stash
+                        .iter()
+                        .filter(|e| before.iter().find(|b| b.entry_id == e.entry_id) != Some(*e))
+                        .cloned()
+                        .collect();
+                    self.broadcast(Msg::StashSync { entries: delta }, Some(peer));
+                } else if is_pull && !self.replica.stash.is_empty() {
+                    self.send(
+                        peer,
+                        Msg::StashSync {
+                            entries: self.replica.stash.clone(),
+                        },
+                    );
                 }
             }
             Msg::UndoEntryShared {
@@ -1788,25 +1943,25 @@ impl Room {
             }
             Msg::PlaysPush { batch, plays } => {
                 let mut plays = plays;
-                // One push is at most a log's worth (a well-behaved device
-                // sends pages of PLAY_PAGE); the excess is never acknowledged
-                // as kept, so it is not acknowledged at all.
                 if plays.len() > PLAY_LOG_CAP {
                     return;
                 }
                 plays.retain(|p| p.played_at <= now + PLAY_FUTURE_SLACK_MS);
                 let added = self.replica.add_plays(&plays, now);
                 let log_id = self.mint_play_log_id();
+                let last_seq = self.replica.play_seq;
+                let prev_seq = added.first().map(|p| p.seq - 1).unwrap_or(last_seq);
                 self.send(
                     peer,
                     Msg::PlaysPushed {
                         batch,
                         log_id: log_id.clone(),
+                        prev_seq,
+                        last_seq,
                     },
                 );
                 if !added.is_empty() {
                     self.dirty = true;
-                    // To everyone, the sender too: its mark moves past them.
                     let mut after = added[0].seq - 1;
                     for page in added.chunks(PLAY_PAGE) {
                         self.broadcast(
@@ -1815,7 +1970,7 @@ impl Room {
                                 after,
                                 plays: page.to_vec(),
                             },
-                            None,
+                            Some(peer),
                         );
                         after = page[page.len() - 1].seq;
                     }
@@ -2132,9 +2287,8 @@ mod tests {
         assert!(
             matches!(msgs[0], Msg::Welcome { replica: Some(r), members, .. } if members.is_empty() && r.document.revision == 0)
         );
-        assert!(msgs
-            .iter()
-            .any(|m| matches!(m, Msg::Presence { devices } if devices.len() == 1)));
+        // Solo joiner already knows the room is empty from Welcome.members; no redundant Presence echo.
+        assert!(!msgs.iter().any(|m| matches!(m, Msg::Presence { .. })));
         assert!(outs.contains(&RoomOutput::ReplicaChanged));
         let outs = join(&mut r, "p2", "b");
         let msgs = sent(&outs, "p2");
@@ -3449,17 +3603,22 @@ mod tests {
         );
         let to_a = sent(&outs, "p1");
         let log_id = match to_a[0] {
-            Msg::PlaysPushed { batch: 7, log_id } => log_id.clone(),
+            Msg::PlaysPushed {
+                batch: 7,
+                log_id,
+                prev_seq: 0,
+                last_seq: 1,
+            } => log_id.clone(),
             other => panic!("{other:?}"),
         };
         assert!(!log_id.is_empty());
-        for peer in ["p1", "p2"] {
-            assert!(
-                sent(&outs, peer).iter().any(|m| matches!(m,
-                    Msg::PlaysLog { log_id: l, after: 0, plays } if *l == log_id && plays.len() == 1 && plays[0].seq == 1)),
-                "{peer} gets the new play once"
-            );
-        }
+        // Pusher advances its mark from PlaysPushed.last_seq; only other peers receive PlaysLog.
+        assert!(!to_a.iter().any(|m| matches!(m, Msg::PlaysLog { .. })));
+        assert!(
+            sent(&outs, "p2").iter().any(|m| matches!(m,
+                Msg::PlaysLog { log_id: l, after: 0, plays } if *l == log_id && plays.len() == 1 && plays[0].seq == 1)),
+            "p2 gets the new play once"
+        );
         assert!(outs.contains(&RoomOutput::ReplicaChanged) || r.replica().play_log.len() == 1);
 
         // b pushes the same play (it learnt it here) and one of its own.
@@ -3585,12 +3744,13 @@ mod tests {
     fn a_long_play_log_is_paged() {
         let (mut r, _) = room();
         join(&mut r, "p1", "a");
+        join(&mut r, "p2", "b");
         let n = PLAY_PAGE + 10;
         let mut plays: Vec<_> = (0..n).map(|i| play(&format!("t{i}"), 100.0, "a")).collect();
         // Dated a week ahead (a wrong clock): never kept, it would not expire.
         plays.push(play("future", 1_000.0 + 7.0 * 86_400_000.0, "a"));
         let outs = push(&mut r, "p1", 1, plays);
-        let relayed: Vec<_> = sent(&outs, "p1")
+        let relayed: Vec<_> = sent(&outs, "p2")
             .into_iter()
             .filter_map(|m| match m {
                 Msg::PlaysLog { after, plays, .. } => Some((*after, plays.len())),
@@ -3600,7 +3760,7 @@ mod tests {
         assert_eq!(
             relayed,
             vec![(0, PLAY_PAGE), (PLAY_PAGE as u32, 10)],
-            "relayed in pages too"
+            "relayed in pages to peers"
         );
         assert!(r.replica().play_log.iter().all(|p| p.track_id != "future"));
         let outs = r.handle(RoomInput::Message(

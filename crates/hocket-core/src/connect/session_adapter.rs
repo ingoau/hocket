@@ -179,6 +179,15 @@ impl SessionReducer for RealReducer {
         op: &SessionOp,
         ctx: &OpContext,
     ) -> Result<SessionDocument, ReduceFailure> {
+        self.apply_with_effects(doc, op, ctx).map(|(next, _)| next)
+    }
+
+    fn apply_with_effects(
+        &self,
+        doc: &SessionDocument,
+        op: &SessionOp,
+        ctx: &OpContext,
+    ) -> Result<(SessionDocument, Vec<crate::session::Effect>), ReduceFailure> {
         let Some(qop) = to_queue_op(op) else {
             return Err(ReduceFailure("replace is handled by the engine".into()));
         };
@@ -188,8 +197,7 @@ impl SessionReducer for RealReducer {
             position_ms: ctx.position_ms,
             entropy: &entropy,
         };
-        let (next, _effects) = reduce(doc, qop, &rctx).map_err(|e| ReduceFailure(e.to_string()))?;
-        Ok(next)
+        reduce(doc, qop, &rctx).map_err(|e| ReduceFailure(e.to_string()))
     }
 }
 
