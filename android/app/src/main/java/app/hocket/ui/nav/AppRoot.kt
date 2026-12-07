@@ -929,10 +929,16 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     .offset { IntOffset(0, (sheet.coverProgress * (collapsedBottomPx - expandedBottomPx)).roundToInt()) },
             ) { data -> Snackbar(data) }
             if (accountOpen) {
+                fun navigateFromSheet(route: Route) {
+                    val before = nav.currentBackStackEntry?.id
+                    nav.navigate(route) { launchSingleTop = true }
+                    val after = nav.currentBackStackEntry?.id
+                    if (after != null && after != before) transitions.markSheetEntry(after)
+                }
                 AccountSheet(
-                    onAccount = { accountOpen = false; nav.navigate(Route.SettingsAccount) { launchSingleTop = true } },
+                    onAccount = { accountOpen = false; navigateFromSheet(Route.SettingsAccount) },
                     // Settings in the bar: the account sheet's row switches to it, as the bar would.
-                    onSettings = { accountOpen = false; if (NavItem.Settings in items) go(NavItem.Settings) else nav.navigate(Route.Settings) { launchSingleTop = true } },
+                    onSettings = { accountOpen = false; if (NavItem.Settings in items) go(NavItem.Settings) else navigateFromSheet(Route.Settings) },
                     onStats = { accountOpen = false; go(NavItem.Stats) },
                     onDevices = { accountOpen = false; devicesOpen = true },
                     onDismiss = { accountOpen = false },
@@ -996,7 +1002,7 @@ private const val TOP_SCRIM_PEAK = 0.85f
 
 /**
  * A NavHost destination drawn inside [PageTransitionLayer], so every screen (places, details,
- * settings pages) takes part in the Miuix push/pop and predictive back animation the same way.
+ * settings pages) takes part in the push/pop and predictive back animation the same way.
  * [LocalNavAnimatedVisibilityScope] and [LocalNavPageId] let artwork on the page join a shared-element flight.
  */
 private inline fun <reified T : Any> NavGraphBuilder.screen(transitions: ShellTransitionInfo, noinline content: @Composable (NavBackStackEntry) -> Unit) {
@@ -1084,7 +1090,10 @@ private fun NavigationSettleBackGuard(nav: NavHostController, transitions: Shell
     val visible by nav.visibleEntries.collectAsState()
     LaunchedEffect(transitions.navigating, visible) {
         // Read the flow's live value: the collected one can lag a navigate() by a frame.
-        if (transitions.navigating && nav.visibleEntries.value.size <= 1) transitions.navigating = false
+        if (transitions.navigating && nav.visibleEntries.value.size <= 1) {
+            transitions.navigating = false
+            transitions.retainSheetEntries(nav.currentBackStack.value.mapTo(mutableSetOf()) { it.id })
+        }
     }
     BackHandler(enabled = transitions.navigating && nav.previousBackStackEntry != null) {
         // `enabled` lags a pop by a frame; never pop the start destination on a second quick back.

@@ -317,16 +317,17 @@ Symbols name in the script, list it under its group, and re-run; the output is c
 - Now-playing sheet: `AnchoredDraggable` with a velocity-aware fling, scrim, corners morphing from
   pill to square, the artwork scaling from the 48 dp thumbnail to the hero; predictive back drags
   it down with the gesture.
-- Page navigation (`ui/nav/Transitions.kt`): pushes use MiuixDefault (InstallerX Revived) — the new
-  page slides in the full width from the trailing edge while the page underneath parallaxes a
-  quarter width the other way, dims, and loses a little opacity; the travelling page's leading
-  corners round while it moves. Pops reverse it. Predictive back scrubs that same pop, always
-  toward the trailing edge, whatever edge the swipe started at. Bar switches stay a short
-  fade-through. Album, artist and playlist covers fly from the list into the detail header
-  (landing on a soft spring) and back again on pop on the page's own curve
-  (`ui/nav/SharedArtwork.kt`, after Navic). The Library's Albums tile
-  fans the same Recent covers as the albums page and those three fly into that row. Reduced
-  motion makes it a crossfade. Holding the
+- Page navigation (`ui/nav/Transitions.kt`): page pushes and pops use a side-by-side camera pan
+  separated by a narrow gap with a gentle fade (~260 ms). Predictive back scrubs that reverse pan
+  in the same fixed spatial direction (left-to-right in LTR, mirrored in RTL) regardless of which
+  edge the swipe started from, using a responsive ease-out curve (~230 ms). Destinations launched
+  from the Account sheet (Settings, Account & server) expand upward from the sheet footprint with
+  rounded top corners and collapse back downward on pop or predictive back (~210 ms), while
+  sub-pages inside Settings pan horizontally. Bar switches stay a short fade-through. Album,
+  artist and playlist covers fly from the list into the detail header (landing on a crisp spring)
+  and back again on pop on the pan's own curve (`ui/nav/SharedArtwork.kt`, after Navic). The
+  Library's Albums tile fans the same Recent covers as the albums page and those three fly into
+  that row. Reduced motion makes it a crossfade. Holding the
   bottom bar does nothing special: it is edited from Settings > Customise.
 - Mini player: tap to expand, swipe left/right to skip with resistance past the threshold, a thin
   wavy progress line.
