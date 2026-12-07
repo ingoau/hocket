@@ -235,52 +235,56 @@ fn fnv_str(h: &mut u64, s: &str) {
     fnv_write(h, s.as_bytes());
 }
 
-/// Deterministic fingerprint of a `SessionDocument`'s session state (excluding
-/// `saved_queues`, which has its own hash, and `transport`, which is always sent).
+struct FnvWriter(u64);
+
+impl FnvWriter {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl std::io::Write for FnvWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        fnv_write(&mut self.0, buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Deterministic fingerprint of a `SessionDocument`'s synced state (every
+/// field except `transport`, which `Welcome` always carries).
 pub fn hash_session_doc(doc: &SessionDocument) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    fnv_str(&mut h, &doc.session_id);
-    fnv_u64(&mut h, u64::from(doc.revision));
-    fnv_u64(&mut h, u64::from(doc.shuffle));
-    fnv_u64(&mut h, doc.repeat as u64);
-    fnv_u64(&mut h, u64::from(doc.autoplay));
-    let hash_item = |h: &mut u64, i: &crate::api::QueueItem| {
-        fnv_str(h, &i.key);
-        fnv_str(h, &i.track.source);
-        fnv_str(h, &i.track.id);
-        fnv_u64(h, u64::from(i.unavailable));
-        fnv_u64(h, u64::from(i.queued));
-        fnv_u64(h, u64::from(i.ordinal));
-    };
-    if let Some(c) = &doc.current {
-        fnv_u64(&mut h, 1);
-        hash_item(&mut h, c);
-    } else {
-        fnv_u64(&mut h, 0);
-    }
-    fnv_u64(&mut h, doc.history.len() as u64);
-    for i in &doc.history {
-        hash_item(&mut h, i);
-    }
-    fnv_u64(&mut h, doc.upcoming.len() as u64);
-    for i in &doc.upcoming {
-        hash_item(&mut h, i);
-    }
-    if let Some(ctx) = &doc.context {
-        fnv_u64(&mut h, 1);
-        fnv_str(&mut h, &ctx.source);
-        fnv_str(&mut h, &ctx.label);
-        fnv_u64(&mut h, ctx.tracks.len() as u64);
-        if let Some(first) = ctx.tracks.first() {
-            fnv_str(&mut h, &first.id);
+    let mut w = FnvWriter::new();
+    let _ = ciborium::into_writer(
+        &(
+            doc.schema_version,
+            &doc.session_id,
+            &doc.scope,
+            doc.revision,
+            &doc.context,
+            &doc.history,
+            &doc.current,
+            &doc.upcoming,
+            doc.shuffle,
+            doc.repeat,
+            doc.autoplay,
+            &doc.saved_queues,
+            &doc.saved_queue_deletions,
+        ),
+        &mut w,
+    );
+    fnv_u64(&mut w.0, doc.extra.len() as u64);
+    if !doc.extra.is_empty() {
+        let mut keys: Vec<&str> = doc.extra.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        for k in keys {
+            fnv_str(&mut w.0, k);
+            fnv_str(&mut w.0, &doc.extra[k]);
         }
-        if let Some(last) = ctx.tracks.last() {
-            fnv_str(&mut h, &last.id);
-        }
-    } else {
-        fnv_u64(&mut h, 0);
     }
-    h
+    w.0
 }
 
 /// Deterministic order-independent fingerprint of a saved-queue LWW set.
@@ -288,18 +292,9 @@ pub fn hash_saved_queues(queues: &[SavedQueue], deletions: &SavedQueueDeletions)
     let mut items: Vec<(&str, u64)> = queues
         .iter()
         .map(|q| {
-            let mut h = 0xcbf2_9ce4_8422_2325u64;
-            fnv_str(&mut h, &q.id);
-            fnv_str(&mut h, &q.label);
-            fnv_u64(&mut h, u64::from(q.pinned));
-            fnv_f64(&mut h, q.updated_at);
-            fnv_f64(&mut h, q.last_interacted_at);
-            fnv_u64(&mut h, q.track_count as u64);
-            fnv_u64(&mut h, q.position_ms as u64);
-            if let Some(c) = &q.current {
-                fnv_str(&mut h, &c.key);
-            }
-            (q.id.as_str(), h)
+            let mut w = FnvWriter::new();
+            let _ = ciborium::into_writer(q, &mut w);
+            (q.id.as_str(), w.0)
         })
         .collect();
     items.sort_unstable_by_key(|(id, _)| *id);

@@ -480,6 +480,7 @@ impl Actor {
             self.open_session();
         }
         self.emit_everything(false);
+        self.emit(Event::AccountChanged { account: None });
         let storage = self.storage_summary();
         self.emit(Event::StorageChanged { storage });
     }
@@ -1324,6 +1325,7 @@ impl Actor {
             self.network = None;
             self.downloads.set_network(None);
             self.emit(Event::NetworkChanged { network: None });
+            self.engine_input(Input::SetLanAvailable(true));
             self.engine_input(Input::SetNetwork { online: true });
             self.apply_job_holds();
             self.on_network_usable();
@@ -1361,6 +1363,13 @@ impl Actor {
             network: self.network.clone(),
         });
         let online = state.kind != NetworkKind::Offline;
+        // Cellular has no local LAN/mDNS; keep LAN enabled on Wi-Fi/Ethernet
+        // and Offline (local LAN without internet / offline mode still peers).
+        let lan_available = !matches!(
+            self.device_network.as_ref().map(|n| n.kind),
+            Some(NetworkKind::Cellular)
+        );
+        self.engine_input(Input::SetLanAvailable(lan_available));
         self.engine_input(Input::SetNetwork { online });
         self.apply_job_holds();
         if online {

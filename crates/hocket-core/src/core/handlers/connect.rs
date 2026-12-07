@@ -197,8 +197,9 @@ impl Actor {
             let _ = stop.send(());
         }
         self.listener_port = None;
-        if let Some(d) = &mut self.discovery {
+        if let Some(mut d) = self.discovery.take() {
             let _ = d.advertise(None);
+            d.stop();
         }
         self.queue_input(crate::connect::engine::Input::ListenerStopped);
     }

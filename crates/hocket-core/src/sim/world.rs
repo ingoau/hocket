@@ -524,7 +524,7 @@ impl World {
     }
 
     fn record_grant(&mut self, msg: &Msg, room_now: EpochMs) {
-        if let Msg::LeaseGranted { lease, .. } = msg {
+        if let Msg::LeaseGranted { lease, .. } | Msg::HeartbeatAck { lease, .. } = msg {
             if let Some(owner) = &lease.owner {
                 self.granted
                     .insert((owner.clone(), lease.epoch), lease.expires_at - room_now);
@@ -1498,11 +1498,18 @@ pub fn doc_diff(a: &crate::api::SessionDocument, b: &crate::api::SessionDocument
             if va != vb {
                 let sa = va.to_string();
                 let sb = vb.to_string();
-                out.push(format!(
-                    "{k}: {} vs {}",
-                    &sa[..sa.len().min(160)],
-                    &sb[..sb.len().min(160)]
-                ));
+                let diff_at = sa
+                    .bytes()
+                    .zip(sb.bytes())
+                    .position(|(x, y)| x != y)
+                    .unwrap_or(sa.len().min(sb.len()));
+                let start = diff_at.saturating_sub(24);
+                let slice = |s: &str| -> String {
+                    let s0 = s.floor_char_boundary(start.min(s.len()));
+                    let s1 = s.ceil_char_boundary((s0 + 160).min(s.len()));
+                    s[s0..s1].to_string()
+                };
+                out.push(format!("{k}@{diff_at}: {} vs {}", slice(&sa), slice(&sb)));
             }
         }
     }

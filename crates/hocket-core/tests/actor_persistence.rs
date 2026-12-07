@@ -161,17 +161,13 @@ async fn started_is_emitted_once_and_snapshot_requests_emit_snapshot() {
     t.run(Command::RequestSnapshot).await;
     assert_eq!(started(&t), 1, "RequestSnapshot never repeats Started");
     assert_eq!(snapshots(&t), 1);
-    // The replay still carries the state.
+    // The Snapshot itself carries the replayed account state (no redundant AccountChanged).
     let events = t.events.all();
-    let snap_idx = events
-        .iter()
-        .rposition(|e| matches!(e, Event::Snapshot { .. }))
-        .unwrap();
     assert!(
-        events[snap_idx..]
+        events
             .iter()
-            .any(|e| matches!(e, Event::AccountChanged { account: Some(_) })),
-        "AccountChanged follows the Snapshot"
+            .any(|e| matches!(e, Event::Snapshot { snapshot } if snapshot.account.is_some())),
+        "Snapshot carries the account"
     );
 
     // A repeated Start and a logout are replays too.
@@ -191,7 +187,7 @@ async fn restored_position_past_the_end_is_clamped_before_the_backend_sees_it() 
         args: album_args(&sid, "al0"),
     })
     .await;
-    t.run_for(500.0).await;
+    t.run_for(1_200.0).await;
     t.run(Command::Pause).await;
     t.core.shutdown().await;
     // Tamper with the persisted resume point (a peer's saved queue or an
@@ -207,7 +203,7 @@ async fn restored_position_past_the_end_is_clamped_before_the_backend_sees_it() 
     } = t;
     let t = TestCore::start_in("clamp", server, None, 1, clock, dir).await;
     t.run(Command::Play).await;
-    t.run_for(500.0).await;
+    t.run_for(1_200.0).await;
     let loads: Vec<u32> = t
         .backend
         .log()
@@ -295,7 +291,7 @@ async fn session_document_and_sync_base_are_persisted_together() {
         args: album_args(&sid, "al0"),
     })
     .await;
-    t.run_for(500.0).await;
+    t.run_for(1_200.0).await;
     let db = t.open_db();
     let sessions = db.saved_state_keys("session:").unwrap();
     let connects = db.saved_state_keys("connect:").unwrap();

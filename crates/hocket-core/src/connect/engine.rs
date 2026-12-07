@@ -177,6 +177,9 @@ pub struct EngineConfig {
     /// false while offline or in offline mode, when the coordinator is not
     /// dialled at all (the LAN tier stays up).
     pub network_online: bool,
+    /// The physical network supports local LAN / mDNS discovery (false on
+    /// cellular or when the device radio is offline).
+    pub lan_network_available: bool,
 }
 
 impl EngineConfig {
@@ -197,6 +200,7 @@ impl EngineConfig {
             allow_insecure_coordinator: false,
             slow_sync: false,
             network_online: true,
+            lan_network_available: true,
         }
     }
 
@@ -293,9 +297,12 @@ pub enum Input {
     /// Battery saver `SlowSync`: ping and heartbeat every
     /// [`SLOW_SYNC_CADENCE_MS`] even with other devices around.
     SetSlowSync(bool),
-    /// Mobile app backgrounded: slow keepalive cadence to avoid keeping the
-    /// cellular radio awake while no screen is visible.
+    /// Mobile app backgrounded: slow keepalive cadence and pause idle mDNS
+    /// discovery to avoid keeping the radio awake while no screen is visible.
     SetBackground(bool),
+    /// Whether the device's physical network supports LAN / mDNS discovery
+    /// (false on cellular or when completely offline).
+    SetLanAvailable(bool),
     /// The device's network changed. Offline (or in offline mode) the
     /// coordinator is dropped and not redialled; on any network, an upstream
     /// waiting out its reconnect backoff tries again at once.
@@ -807,6 +814,10 @@ pub struct Engine {
 
     doc: SessionDocument,
     confirmed: SessionDocument,
+    /// Snapshot of `self.doc` at the moment an in-flight remote `Hello` was
+    /// hashed, so a local op committed while the handshake is in flight never
+    /// corrupts `UC_DOCUMENT` reconstruction in `on_welcome`.
+    hello_doc: Option<SessionDocument>,
     /// Recent pre-op confirmed documents by revision, so remote peers can apply
     /// `UndoEntryShared` without transmitting full `SessionDocument`s per skip.
     doc_history: VecDeque<(u32, SessionDocument)>,
@@ -1016,6 +1027,7 @@ impl Engine {
             inbound: vec![],
             confirmed: document.clone(),
             doc: document,
+            hello_doc: None,
             doc_history: VecDeque::with_capacity(16),
             background: false,
             pending: VecDeque::new(),
@@ -1537,6 +1549,16 @@ impl Engine {
                 if self.background != bg {
                     self.background = bg;
                     self.sync_cadence();
+                    self.reevaluate();
+                }
+            }
+            Input::SetLanAvailable(avail) => {
+                if self.cfg.lan_network_available != avail {
+                    self.cfg.lan_network_available = avail;
+                    if !avail {
+                        self.lan_peers.clear();
+                    }
+                    self.reevaluate();
                 }
             }
             Input::SetNetwork { online } => {
@@ -2341,11 +2363,22 @@ impl Engine {
                 || now >= self.coordinator_retry_at
                 || !lan_alternative);
 
-        // The listener runs whenever LAN is on; it costs nothing and lets
-        // peers find us whichever way the election goes.
-        let want_listener = self.cfg.lan_enabled;
+        // Stop mDNS + LAN listener when LAN discovery is off, the physical
+        // network has no LAN (cellular / offline), or the mobile app is
+        // backgrounded with no active LAN peers.
+        let lan_in_use = !self.inbound.is_empty()
+            || self
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.tier == ConnectionTier::Lan);
+        let want_listener = self.cfg.lan_enabled
+            && self.cfg.lan_network_available
+            && (!self.background || lan_in_use);
         if want_listener != self.listener_wanted {
             self.listener_wanted = want_listener;
+            if !want_listener && self.last_advert.take().is_some() {
+                self.out.push(Output::Advertise(None));
+            }
             self.out.push(if want_listener {
                 Output::StartListener
             } else {
@@ -2556,6 +2589,7 @@ impl Engine {
     }
 
     fn on_upstream_lost(&mut self, error: Option<String>) {
+        self.hello_doc = None;
         self.set_analysis_store(false);
         let now = self.now_local_ms();
         let Some(r) = &self.remote else { return };
@@ -2919,6 +2953,7 @@ impl Engine {
                     }),
                 });
                 // Everything from here on is sealed (the Hello included).
+                self.hello_doc = Some(self.doc.clone());
                 let hello = self.hello_msg();
                 let mut hello = WireMessage::new(hello);
                 if let Some(ch) = &mut channel {
@@ -3878,36 +3913,21 @@ impl Engine {
 
         // -- reconcile --------------------------------------------------------
         let previous = self.doc.clone();
+        let hello_doc = if remote { self.hello_doc.take() } else { None };
         let doc_unchanged = (uc & UC_DOCUMENT) != 0;
         let sq_unchanged = (uc & UC_SAVED_QUEUES) != 0;
         let set_unchanged = (uc & UC_SETTINGS) != 0;
         let st_unchanged = (uc & UC_STASH) != 0;
         let sc_unchanged = (uc & UC_SCROBBLES) != 0;
         let room_doc = if doc_unchanged {
-            let mut d = self.doc.clone();
+            let mut d = hello_doc.unwrap_or_else(|| self.doc.clone());
             if let Some(rep) = &replica {
                 d.transport = rep.document.transport.clone();
                 d.revision = rep.document.revision;
             }
             Some(d)
         } else {
-            replica.as_ref().map(|r| {
-                let mut d = r.document.clone();
-                // Aware rooms omit duplicate saved_queues from replica.document; restore from
-                // replica.saved_queues (or local saved_queues when unchanged).
-                if d.saved_queues.is_empty() && d.saved_queue_deletions == Default::default() {
-                    if sq_unchanged {
-                        d.saved_queues = self.saved_queues.clone();
-                        d.saved_queue_deletions = self.saved_queue_deletions.clone();
-                    } else if !r.saved_queues.is_empty()
-                        || r.saved_queue_deletions != Default::default()
-                    {
-                        d.saved_queues = r.saved_queues.clone();
-                        d.saved_queue_deletions = r.saved_queue_deletions.clone();
-                    }
-                }
-                d
-            })
+            replica.as_ref().map(|r| r.document.clone())
         };
         let room_trivial = !doc_unchanged
             && room_doc

@@ -721,6 +721,16 @@ impl Db {
         })
     }
 
+    /// Checkpoint WAL pages passively and run SQLite's query planner optimiser
+    /// so the WAL stays bounded and query plans stay fresh without blocking
+    /// concurrent readers.
+    pub fn checkpoint_and_optimize(&self) -> DbResult<()> {
+        self.with_conn(|c| {
+            c.execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;")?;
+            Ok(())
+        })
+    }
+
     /// `VACUUM INTO` a copy of the whole database (used for backups and diagnostics).
     pub fn backup_to(&self, dest: &Path) -> DbResult<()> {
         if let Some(parent) = dest.parent() {

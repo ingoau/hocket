@@ -1254,10 +1254,6 @@ impl Room {
         }
         if let Some([doc_h, sq_h, set_h, st_h, sc_h]) = hint.hashes {
             let mut uc: u64 = 0;
-            // Always strip duplicate saved_queues from replica.document for aware clients;
-            // they restore them from replica.saved_queues (or their kept copy).
-            rep.document.saved_queues.clear();
-            rep.document.saved_queue_deletions = Default::default();
             if hint.session_id.as_deref() == Some(rep.document.session_id.as_str())
                 && hint.session_revision == rep.document.revision
                 && hash_session_doc(&rep.document) == doc_h
@@ -1267,6 +1263,8 @@ impl Room {
                 rep.document.upcoming.clear();
                 rep.document.context = None;
                 rep.document.current = None;
+                rep.document.saved_queues.clear();
+                rep.document.saved_queue_deletions = Default::default();
             }
             if hash_saved_queues(&rep.saved_queues, &rep.saved_queue_deletions) == sq_h {
                 uc |= UC_SAVED_QUEUES;

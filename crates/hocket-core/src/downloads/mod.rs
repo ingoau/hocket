@@ -2005,6 +2005,7 @@ impl Downloads {
         // stay `done` (the old file plays meanwhile) and only a copy of the
         // new file may be kept from the cache. A first fetch can carry one
         // too, for the track's finished rows in another pin.
+        let mut wait_ms = 50u64;
         let (fetch, refresh) = loop {
             match self.claim(server_id, track_id)? {
                 Claim::Fetch { refresh } => break (true, refresh),
@@ -2017,10 +2018,13 @@ impl Downloads {
                 Some((state, _)) if state == "downloading" => {
                     tokio::select! {
                         _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(wait_ms)) => {}
                     }
+                    wait_ms = (wait_ms * 2).min(250);
                 }
-                Some(_) => {} // wanted/failed again: retry the claim
+                Some(_) => {
+                    wait_ms = 50;
+                } // wanted/failed again: retry the claim
             }
         };
         // From here on this call owns the fetch. The transport only ever
