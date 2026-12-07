@@ -143,16 +143,19 @@ internal fun rememberArtworkShareSource(
 internal fun Modifier.sharedArtworkDestination(key: String?, zIndex: Float = 1f): Modifier =
     then(sharedArtworkModifier(key, sourceId = null, zIndex = zIndex, rotation = 0f))
 
-/** The flight's spec: the page push's own duration and curve, so the art lands as the page settles. */
-private fun <T> flightSpec() = tween<T>(PUSH_MS, easing = MiuixEasing)
+/** Matches the active page pan's duration and curve (predictive back vs programmatic push/pop). */
+private fun <T> flightSpec(motion: PageMotion?) = when (motion) {
+    PageMotion.Predictive -> tween<T>(PREDICTIVE_MS, easing = PanPredictiveEasing)
+    else -> tween<T>(PUSH_MS, easing = PanEasing)
+}
 
 /**
- * The art landing on an opened page: a little underdamped (about 1.5% past its slot) and stiff
- * enough to settle with the 500 ms push, so it lands as the page does.
+ * The art landing on an opened page: a crisp, lightly underdamped spring tuned to settle alongside
+ * the 260 ms camera pan instead of trailing behind it.
  */
 private val LandingSpec = androidx.compose.animation.core.spring(
-    dampingRatio = 0.8f,
-    stiffness = 300f,
+    dampingRatio = 0.85f,
+    stiffness = 550f,
     visibilityThreshold = Rect.VisibilityThreshold,
 )
 
@@ -180,18 +183,24 @@ private fun sharedArtworkModifier(
     // Only the target side draws during a flight, so each side eases the tilt itself: a tilted
     // source leans in from upright as its page returns; a destination straightens out of the
     // source's tilt as it arrives. Upright art (nearly all of it) skips the extra animation.
+    // Guard with `state.isMatchFound` so a destination that also acts as a source for a deeper
+    // push (e.g. an Albums Recent card opening AlbumDetailScreen) stays upright when its own
+    // source (the Library fan) is not part of the active transition.
+    val transitions = LocalShellTransitions.current
     val lean = if (source) rotation else entry?.rotation ?: 0f
     val pose = if (lean == 0f) Modifier else {
         // 1 while this page is shown, 0 while it is off screen: how far into its own pose the art is.
-        val shown by visibility.transition.animateFloat(transitionSpec = { flightSpec() }, label = "artworkPose") {
+        val shown by visibility.transition.animateFloat(transitionSpec = { flightSpec(transitions?.motion) }, label = "artworkPose") {
             if (it == EnterExitState.Visible) 1f else 0f
         }
-        Modifier.graphicsLayer { rotationZ = lean * if (source) shown else 1f - shown }
+        Modifier.graphicsLayer {
+            rotationZ = artworkPoseRotation(lean, source = source, isMatchFound = state.isMatchFound, shown = shown)
+        }
     }
     // The arriving side's spec drives a flight. Opening a page (a destination arriving) lands the
-    // art on a soft spring, a touch past its slot and back, as the answer to the tap; going back (a
-    // source arriving, maybe scrubbed by a predictive back) stays on the page's own calm curve.
-    val bounds = if (source) { _: Rect, _: Rect -> flightSpec<Rect>() } else { _: Rect, _: Rect -> LandingSpec }
+    // art on a crisp spring, a touch past its slot and back, as the answer to the tap; going back
+    // (a source arriving, via back button or predictive back) stays on the page's own pan curve.
+    val bounds = if (source) { _: Rect, _: Rect -> flightSpec<Rect>(transitions?.motion) } else { _: Rect, _: Rect -> LandingSpec }
     return with(scope) {
         Modifier.sharedElement(
             state,
@@ -201,6 +210,18 @@ private fun sharedArtworkModifier(
             zIndexInOverlay = entry?.zIndex ?: zIndex,
         )
     }.then(pose)
+}
+
+/**
+ * Resting and in-flight tilt for a shared artwork element. A source (e.g. a cover in the Library
+ * Albums fan) holds its resting [lean] whenever it isn't matched in the active flight; a
+ * destination (e.g. an Albums Recent card) holds 0° unless its own source is matched, so pushing
+ * deeper from Albums to an Album detail page never resurrects the fan's tilt.
+ */
+internal fun artworkPoseRotation(lean: Float, source: Boolean, isMatchFound: Boolean, shown: Float): Float = when {
+    isMatchFound -> lean * if (source) shown else 1f - shown
+    source -> lean
+    else -> 0f
 }
 
 /** The cover the source showed, for a destination page to draw while its own data loads. */

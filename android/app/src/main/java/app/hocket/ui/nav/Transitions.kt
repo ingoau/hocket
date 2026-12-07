@@ -15,8 +15,12 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,75 +37,92 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavBackStackEntry
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.exp
 import kotlin.math.roundToInt
-import kotlin.math.sin
-import kotlin.math.sqrt
 
 /*
- * Screen transitions for the shell's NavHost, matching MiuixDefault from InstallerX Revived
- * (full-width slide + quarter-width covered parallax + light alpha falloff + a dim scrim).
+ * Screen transitions for the shell's NavHost:
  *
- * - Pushes: the new page slides in the full width from the trailing edge (right in LTR); the page
- *   underneath parallaxes a quarter width toward the leading edge, loses 10% opacity, and a dark
- *   scrim settles over it. The incoming page's leading corners round while it travels.
- * - Pops reverse the same motion. Predictive back scrubs that pop 1:1 with the finger, always in
- *   that trailing-edge direction — never away from whichever edge the swipe started at.
+ * - Page pushes/pops (camera pan + fade): both screens move together side-by-side along the spatial
+ *   hierarchy axis separated by a narrow gap, with a light fade as each arrives or leaves. Predictive
+ *   back scrubs the reverse pan in the same fixed direction (left-to-right in LTR, mirrored in RTL)
+ *   regardless of which edge the swipe started from, using a responsive ease-out curve so a quick
+ *   release finishes briskly instead of crawling linearly.
+ * - Drawer-launched destinations (e.g. Settings or Account opened from AccountSheet): expand upward
+ *   from the bottom-sheet footprint with rounded top corners over a softly recessed/dimmed page,
+ *   and collapse back downward on pop or predictive back. Sub-pages pushed from inside Settings use
+ *   the normal horizontal camera pan.
  * - Switching places from the bottom bar or rail is Material's shared axis (X): the new place
  *   slides a short way in from its tab's side as it fades in, the old one fades out in place.
  * - With reduced motion everything is a plain short crossfade (predictive back scrubs a crossfade).
  */
 
+/** Programmatic camera-pan push/pop curve. */
+internal val PanEasing: Easing = FastOutSlowInEasing
+
 /**
- * Miuix's programmatic settle curve: the step response of an underdamped spring (`response = 0.8`,
- * `damping = 0.95`) baked into a 500 ms tween. Brisk middle (~48% at a fifth of the duration) and
- * a long, gentle tail; monotone in 0..1, never a bounce. See `NavProgrammaticEasing` in miuix-nav.
+ * Predictive-back curve: quadratic ease-out (`1 - (1 - t)^2`). Starts briskly under the finger
+ * during the initial 15–30% scrub range and decelerates smoothly on release without a linear crawl.
  */
-internal val MiuixEasing: Easing = MiuixSettleEasing(response = 0.8f, damping = 0.95f)
-
-internal class MiuixSettleEasing(response: Float, damping: Float) : Easing {
-    private val r: Float
-    private val w: Float
-    private val c2: Float
-
-    init {
-        val omega = 2.0 * PI / response
-        val k = omega * omega
-        val c = damping * 4.0 * PI / response
-        w = (sqrt(4.0 * k - c * c) / 2.0).toFloat()
-        r = (-c / 2.0).toFloat()
-        c2 = r / w
-    }
-
-    override fun transform(fraction: Float): Float {
-        val t = fraction.toDouble()
-        val decay = exp(r * t)
-        return (decay * (-cos(w * t) + c2 * sin(w * t)) + 1.0).toFloat()
-    }
+internal val PanPredictiveEasing: Easing = Easing { t ->
+    val inv = 1f - t.coerceIn(0f, 1f)
+    1f - inv * inv
 }
 
-/** Programmatic push/pop: Miuix's 500 ms settle. */
-internal const val PUSH_MS = 500
-/** Gesture-driven pop: linear so the finger maps 1:1 onto the same geometry. */
-internal const val PREDICTIVE_MS = 400
-private const val TAB_MS = 280
-private const val TAB_EXIT_MS = 100
+/**
+ * Holds full opacity through the first ~40% of a predictive sheet exit (so dragging feels solid)
+ * then fades cleanly to transparent as the sheet drops away.
+ */
+private val SheetExitFadeEasing: Easing = Easing { t ->
+    ((t - 0.4f) / 0.55f).coerceIn(0f, 1f)
+}
+
+/** Programmatic camera-pan duration. */
+internal const val PUSH_MS = 260
+/** Predictive-back camera-pan duration (full 0..1 span; releasing at ~20% finishes in ~185 ms). */
+internal const val PREDICTIVE_MS = 230
+/** Sheet-launched enter duration (AccountSheet -> Settings). */
+internal const val SHEET_PUSH_MS = 250
+/** Sheet-launched programmatic exit duration. */
+internal const val SHEET_POP_MS = 220
+/** Sheet-launched predictive-back exit duration. */
+internal const val SHEET_PREDICTIVE_MS = 210
+private const val TAB_MS = 240
+private const val TAB_EXIT_MS = 90
 /** How far the incoming place slides in from the side of its tab. */
 private val TAB_SHIFT = 30.dp
 private const val REDUCED_MS = 150
-/** Covered page travels a quarter of the width toward the leading edge. */
-private const val COVER_PARALLAX = 0.25f
-/** Covered page keeps 90% opacity (Miuix's light alpha falloff). */
-private const val COVER_ALPHA = 0.9f
-/** Cap of the dark scrim drawn over the covered page. */
-private const val DIM_AMOUNT = 0.5f
-/** Leading-edge corners of the travelling top page (InstallerX / system-ish). */
-private val LeadingCorner = 28.dp
+
+/** Narrow gap separating the two side-by-side pages during a camera pan. */
+internal val PanGap = 16.dp
+/** Gentle minimum alpha during a camera pan so incoming/outgoing pages soften cleanly. */
+private const val PAN_FADE_MIN = 0.28f
+/** Vertical travel fraction for sheet-launched pages (matches bottom-sheet height). */
+private const val SHEET_TRAVEL = 0.28f
+/** Recessed scale of the page behind a sheet-launched destination. */
+private const val SHEET_COVERED_SCALE = 0.96f
+/** Slight shrink applied to a sheet-launched page during predictive back collapse. */
+private const val SHEET_EXIT_SCALE = 0.94f
+/** Soft backdrop dim over the page covered by a sheet-launched destination. */
+private const val SHEET_DIM = 0.32f
+/** Rounded top corners of a sheet-launched page while expanding or collapsing. */
+private val SheetCorner = 28.dp
 
 /** Which part this destination plays in the in-flight page transition. */
-internal enum class PageMotion { Push, Pop, Predictive, Tab, Reduced }
+internal enum class PageMotion { Push, Pop, Predictive, SheetPush, SheetPop, SheetPredictive, Tab, Reduced }
+
+internal val PageMotion.isSheet: Boolean
+    get() = this == PageMotion.SheetPush || this == PageMotion.SheetPop || this == PageMotion.SheetPredictive
+
+private const val SHEET_ORIGIN_KEY = "hocket.fromSheet"
+
+/** Marks a back-stack entry as opened from the Account sheet; stored in SavedStateHandle so it survives save/restore and process death. */
+internal fun NavBackStackEntry.markSheetOrigin() {
+    savedStateHandle[SHEET_ORIGIN_KEY] = true
+}
+
+internal fun NavBackStackEntry.isSheetOrigin(): Boolean = savedStateHandle.get<Boolean>(SHEET_ORIGIN_KEY) == true
+
+internal val LocalShellTransitions = androidx.compose.runtime.compositionLocalOf<ShellTransitionInfo?> { null }
 
 /**
  * What the shell tells the transitions about the navigation it just made. Not snapshot state: it is
@@ -118,12 +139,13 @@ internal class ShellTransitionInfo {
     var tabForward: Boolean = true
     var reducedMotion: Boolean = false
     var layoutDirection: LayoutDirection = LayoutDirection.Ltr
-    /** Pixels per dp, for the tab switch's fixed slide. */
+    /** Pixels per dp, for fixed-dp shifts and gaps. */
     var density: Float = 1f
 
     /**
-     * The in-flight motion and which entries are the sliding top vs the covered page, so
-     * [PageTransitionLayer] can round the top's leading corners and dim the page underneath.
+     * The in-flight motion and which entries are the moving top vs the covered page, so
+     * [PageTransitionLayer] can round corners on sheet transitions, dim the covered page, and
+     * crossfade chrome colours.
      */
     var motion: PageMotion = PageMotion.Push
         private set
@@ -132,9 +154,9 @@ internal class ShellTransitionInfo {
      * True from a destination change until the NavHost has settled on the new entry, i.e. while a
      * push or pop animation (or the tail of a released back gesture) is still playing. A predictive
      * back gesture must not start then: NavHost would seek its transition toward the previous entry
-     * while the interrupted animation keeps running underneath, leaving both pages blended under the
-     * scrim and not tracking the finger (report R-20261102-yyrs). Snapshot state, so the shell's
-     * back interceptor follows it.
+     * while the interrupted animation keeps running underneath, leaving both pages blended and not
+     * tracking the finger (report R-20261102-yyrs). Snapshot state, so the shell's back interceptor
+     * follows it.
      */
     var navigating: Boolean by mutableStateOf(false)
     var topEntryId: String? = null
@@ -147,6 +169,8 @@ internal class ShellTransitionInfo {
 
     /** +1 when "forward" (trailing-edge enter) moves content toward the start (right to left in LTR). */
     private val sign: Int get() = if (layoutDirection == LayoutDirection.Ltr) 1 else -1
+
+    private val gapPx: Int get() = (PanGap.value * density).roundToInt()
 
     private fun markPush(scope: AnimatedContentTransitionScope<NavBackStackEntry>) {
         if (reducedMotion) {
@@ -161,7 +185,7 @@ internal class ShellTransitionInfo {
             coveredEntryId = null
             return
         }
-        motion = PageMotion.Push
+        motion = if (scope.targetState.isSheetOrigin()) PageMotion.SheetPush else PageMotion.Push
         topEntryId = scope.targetState.id
         coveredEntryId = scope.initialState.id
     }
@@ -179,7 +203,13 @@ internal class ShellTransitionInfo {
             coveredEntryId = null
             return
         }
-        motion = if (predictive) PageMotion.Predictive else PageMotion.Pop
+        val fromSheet = scope.initialState.isSheetOrigin()
+        motion = when {
+            fromSheet && predictive -> PageMotion.SheetPredictive
+            fromSheet -> PageMotion.SheetPop
+            predictive -> PageMotion.Predictive
+            else -> PageMotion.Pop
+        }
         // The page being left is the top; the one revealed underneath is covered.
         topEntryId = scope.initialState.id
         coveredEntryId = scope.targetState.id
@@ -190,7 +220,13 @@ internal class ShellTransitionInfo {
         return when (motion) {
             PageMotion.Reduced -> fadeIn(tween(REDUCED_MS))
             PageMotion.Tab -> tabEnter()
-            else -> slideInHorizontally(tween(PUSH_MS, easing = MiuixEasing)) { w -> sign * w }
+            PageMotion.SheetPush ->
+                // Start mostly opaque so the handoff from the closing AccountSheet doesn't flash the screen underneath.
+                slideInVertically(tween(SHEET_PUSH_MS, easing = FastOutSlowInEasing)) { h -> (h * SHEET_TRAVEL).roundToInt() } +
+                    fadeIn(tween(SHEET_PUSH_MS / 2, easing = LinearOutSlowInEasing), initialAlpha = 0.65f)
+            else ->
+                slideInHorizontally(tween(PUSH_MS, easing = PanEasing)) { w -> sign * (w + gapPx) } +
+                    fadeIn(tween(PUSH_MS, easing = PanEasing), initialAlpha = PAN_FADE_MIN)
         }
     }
 
@@ -199,8 +235,11 @@ internal class ShellTransitionInfo {
         return when (motion) {
             PageMotion.Reduced -> fadeOut(tween(REDUCED_MS))
             PageMotion.Tab -> tabExit()
-            else -> fadeOut(tween(PUSH_MS, easing = MiuixEasing), targetAlpha = COVER_ALPHA) +
-                slideOutHorizontally(tween(PUSH_MS, easing = MiuixEasing)) { w -> -sign * (w * COVER_PARALLAX).roundToInt() }
+            PageMotion.SheetPush ->
+                scaleOut(tween(SHEET_PUSH_MS, easing = FastOutSlowInEasing), targetScale = SHEET_COVERED_SCALE)
+            else ->
+                slideOutHorizontally(tween(PUSH_MS, easing = PanEasing)) { w -> -sign * (w + gapPx) } +
+                    fadeOut(tween(PUSH_MS, easing = PanEasing), targetAlpha = PAN_FADE_MIN)
         }
     }
 
@@ -209,8 +248,11 @@ internal class ShellTransitionInfo {
         return when (motion) {
             PageMotion.Reduced -> fadeIn(tween(REDUCED_MS))
             PageMotion.Tab -> tabEnter()
-            else -> fadeIn(tween(PUSH_MS, easing = MiuixEasing), initialAlpha = COVER_ALPHA) +
-                slideInHorizontally(tween(PUSH_MS, easing = MiuixEasing)) { w -> -sign * (w * COVER_PARALLAX).roundToInt() }
+            PageMotion.SheetPop ->
+                scaleIn(tween(SHEET_POP_MS, easing = FastOutSlowInEasing), initialScale = SHEET_COVERED_SCALE)
+            else ->
+                slideInHorizontally(tween(PUSH_MS, easing = PanEasing)) { w -> -sign * (w + gapPx) } +
+                    fadeIn(tween(PUSH_MS, easing = PanEasing), initialAlpha = PAN_FADE_MIN)
         }
     }
 
@@ -219,28 +261,44 @@ internal class ShellTransitionInfo {
         return when (motion) {
             PageMotion.Reduced -> fadeOut(tween(REDUCED_MS))
             PageMotion.Tab -> tabExit()
-            else -> slideOutHorizontally(tween(PUSH_MS, easing = MiuixEasing)) { w -> sign * w }
+            PageMotion.SheetPop ->
+                slideOutVertically(tween(SHEET_POP_MS, easing = FastOutSlowInEasing)) { h -> (h * SHEET_TRAVEL).roundToInt() } +
+                    scaleOut(tween(SHEET_POP_MS, easing = FastOutSlowInEasing), targetScale = SHEET_EXIT_SCALE) +
+                    fadeOut(tween(SHEET_POP_MS, easing = SheetExitFadeEasing))
+            else ->
+                slideOutHorizontally(tween(PUSH_MS, easing = PanEasing)) { w -> sign * (w + gapPx) } +
+                    fadeOut(tween(PUSH_MS, easing = PanEasing), targetAlpha = PAN_FADE_MIN)
         }
     }
 
     /**
-     * Predictive back uses the same pop geometry regardless of the swipe's edge: the leaving page
-     * always travels toward the trailing edge, the page behind parallaxes in from the leading edge.
+     * Predictive back always follows the spatial direction regardless of the swipe edge:
+     * - Normal pages pan left-to-right (in LTR) side-by-side with a gentle fade.
+     * - Sheet-launched destinations collapse downward with rounded top corners.
      */
     fun predictivePopEnter(scope: AnimatedContentTransitionScope<NavBackStackEntry>, @Suppress("UNUSED_PARAMETER") swipeEdge: Int): EnterTransition {
         markPop(scope, predictive = true)
-        return when {
-            reducedMotion -> fadeIn(tween(PREDICTIVE_MS, easing = LinearEasing))
-            else -> fadeIn(tween(PREDICTIVE_MS, easing = LinearEasing), initialAlpha = COVER_ALPHA) +
-                slideInHorizontally(tween(PREDICTIVE_MS, easing = LinearEasing)) { w -> -sign * (w * COVER_PARALLAX).roundToInt() }
+        return when (motion) {
+            PageMotion.Reduced -> fadeIn(tween(PREDICTIVE_MS, easing = LinearEasing))
+            PageMotion.SheetPredictive ->
+                scaleIn(tween(SHEET_PREDICTIVE_MS, easing = PanPredictiveEasing), initialScale = SHEET_COVERED_SCALE)
+            else ->
+                slideInHorizontally(tween(PREDICTIVE_MS, easing = PanPredictiveEasing)) { w -> -sign * (w + gapPx) } +
+                    fadeIn(tween(PREDICTIVE_MS, easing = PanPredictiveEasing), initialAlpha = PAN_FADE_MIN)
         }
     }
 
     fun predictivePopExit(scope: AnimatedContentTransitionScope<NavBackStackEntry>, @Suppress("UNUSED_PARAMETER") swipeEdge: Int): ExitTransition {
         markPop(scope, predictive = true)
-        return when {
-            reducedMotion -> fadeOut(tween(PREDICTIVE_MS, easing = LinearEasing))
-            else -> slideOutHorizontally(tween(PREDICTIVE_MS, easing = LinearEasing)) { w -> sign * w }
+        return when (motion) {
+            PageMotion.Reduced -> fadeOut(tween(PREDICTIVE_MS, easing = LinearEasing))
+            PageMotion.SheetPredictive ->
+                slideOutVertically(tween(SHEET_PREDICTIVE_MS, easing = PanPredictiveEasing)) { h -> (h * SHEET_TRAVEL).roundToInt() } +
+                    scaleOut(tween(SHEET_PREDICTIVE_MS, easing = PanPredictiveEasing), targetScale = SHEET_EXIT_SCALE) +
+                    fadeOut(tween(SHEET_PREDICTIVE_MS, easing = SheetExitFadeEasing))
+            else ->
+                slideOutHorizontally(tween(PREDICTIVE_MS, easing = PanPredictiveEasing)) { w -> sign * (w + gapPx) } +
+                    fadeOut(tween(PREDICTIVE_MS, easing = PanPredictiveEasing), targetAlpha = PAN_FADE_MIN)
         }
     }
 
@@ -251,24 +309,27 @@ internal class ShellTransitionInfo {
     private fun tabEnter(): EnterTransition {
         val dir = if (tabForward) sign else -sign
         return fadeIn(tween(TAB_MS, delayMillis = TAB_EXIT_MS / 2, easing = LinearOutSlowInEasing)) +
-            slideInHorizontally(tween(TAB_MS + 60, easing = FastOutSlowInEasing)) { dir * (TAB_SHIFT.value * density).roundToInt() }
+            slideInHorizontally(tween(TAB_MS + 40, easing = FastOutSlowInEasing)) { dir * (TAB_SHIFT.value * density).roundToInt() }
     }
 
     private fun tabExit(): ExitTransition = fadeOut(tween(TAB_EXIT_MS, easing = FastOutLinearInEasing))
 }
 
 /**
- * Wraps every screen in the NavHost. During a Miuix push/pop the travelling top page clips to
- * rounded leading-edge corners, and the covered page draws a dark scrim. Both follow the entry's
- * own enter/exit transition (so a predictive back gesture scrubs them); at rest this adds nothing.
+ * Wraps every screen in the NavHost. Tracks transition progress for [LocalPageChrome] color
+ * crossfading, keeps every page opaque over the theme background, and applies rounded top corners
+ * and a soft backdrop scrim during vertical sheet-launched transitions.
  */
 @Composable
 internal fun AnimatedVisibilityScope.PageTransitionLayer(transitions: ShellTransitionInfo, entryId: String, content: @Composable () -> Unit) {
     val progress by transition.animateFloat(
         transitionSpec = {
             when (transitions.motion) {
-                PageMotion.Predictive -> tween(PREDICTIVE_MS, easing = LinearEasing)
-                PageMotion.Push, PageMotion.Pop -> tween(PUSH_MS, easing = MiuixEasing)
+                PageMotion.Predictive -> tween(PREDICTIVE_MS, easing = PanPredictiveEasing)
+                PageMotion.Push, PageMotion.Pop -> tween(PUSH_MS, easing = PanEasing)
+                PageMotion.SheetPush -> tween(SHEET_PUSH_MS, easing = FastOutSlowInEasing)
+                PageMotion.SheetPop -> tween(SHEET_POP_MS, easing = FastOutSlowInEasing)
+                PageMotion.SheetPredictive -> tween(SHEET_PREDICTIVE_MS, easing = PanPredictiveEasing)
                 else -> snap()
             }
         },
@@ -289,18 +350,18 @@ internal fun AnimatedVisibilityScope.PageTransitionLayer(transitions: ShellTrans
             .fillMaxSize()
             .graphicsLayer {
                 val f = progress
-                if (f > 0f && entryId == transitions.topEntryId) {
-                    val r = LeadingCorner * f
-                    // The layer resolves start/end from its own layout direction, so start is the leading edge in RTL too.
-                    shape = RoundedCornerShape(topStart = r, bottomStart = r)
+                if (f > 0f && transitions.motion.isSheet && entryId == transitions.topEntryId) {
+                    val r = SheetCorner * f
+                    shape = RoundedCornerShape(topStart = r, topEnd = r)
                     clip = true
+                    shadowElevation = 12.dp.toPx() * f
                 }
             }
             .drawWithContent {
                 drawContent()
                 val f = progress
-                if (f > 0f && entryId == transitions.coveredEntryId) {
-                    drawRect(Color.Black.copy(alpha = DIM_AMOUNT * f))
+                if (f > 0f && transitions.motion.isSheet && entryId == transitions.coveredEntryId) {
+                    drawRect(Color.Black.copy(alpha = SHEET_DIM * f))
                 }
             }
             // Every page is opaque, whether or not it has its own Scaffold: during a push, pop or

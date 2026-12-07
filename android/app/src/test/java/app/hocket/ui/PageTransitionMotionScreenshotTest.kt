@@ -30,7 +30,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Frame sequences of the Miuix page motion (push, pop, predictive back from both edges, tab
+ * Frame sequences of the camera-pan page motion (push, pop, predictive back from both edges, tab
  * switch, album-art shared element) for review by eye. Only runs with an output directory:
  *
  *     HOCKET_SCREENSHOT_DIR=/tmp/shots ./gradlew :app:testDebugUnitTest --tests '*PageTransitionMotionScreenshotTest*' --rerun

@@ -5,11 +5,15 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.ui.nav.AppRoot
@@ -22,9 +26,12 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Predictive back between screens: the gesture reveals the previous screen while the current one
- * slides toward the trailing edge (right in LTR), the same direction from either swipe edge;
- * cancelling restores it, releasing finishes the pop.
+ * Predictive back between screens:
+ * - Page-to-page: camera pan reveals the previous screen sliding in from the leading edge while the
+ *   current screen slides toward the trailing edge (right in LTR), the same direction from either
+ *   swipe edge; cancelling restores it, releasing finishes the pop.
+ * - Drawer-launched destinations (e.g. Settings opened from AccountSheet): collapses vertically
+ *   downward instead of panning sideways.
  */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], application = android.app.Application::class, qualifiers = "w411dp-h891dp")
@@ -59,10 +66,14 @@ class PredictiveBackTest {
         val full = compose.onRoot().fetchSemanticsNode().boundsInRoot
         back { it.dispatchOnBackStarted(event(0f)) }
         back { it.dispatchOnBackProgressed(event(0.3f)) }
-        // Both screens are composed: the settings list is revealed behind the sub-page.
+        // Both screens are composed: the settings list pans in from the leading edge while the sub-page moves right.
         assertTrue(exists("settings.categories"))
         val page = compose.onNodeWithTag("settings.screen").fetchSemanticsNode().boundsInRoot
+        val prev = compose.onNodeWithTag("settings.categories").fetchSemanticsNode().boundsInRoot
         assertTrue("the page slides toward the trailing edge (right in LTR): $page in $full", page.left > full.left + 1f)
+        // NavHost clips boundsInRoot to the viewport, so a screen entering from the left shows a smaller right edge.
+        assertTrue("the previous page pans in from the leading edge: $prev in $full", prev.right < full.right - 1f)
+        assertTrue("the two pages stay side-by-side with a gap: prev=$prev page=$page", page.left > prev.right + 1f)
         back { it.dispatchOnBackCancelled() }
         compose.waitUntil(5_000) { !exists("settings.categories") }
         val restored = compose.onNodeWithTag("settings.screen").fetchSemanticsNode().boundsInRoot
@@ -89,7 +100,7 @@ class PredictiveBackTest {
         compose.openSettingsFromAccount()
         compose.mainClock.autoAdvance = false
         compose.onNodeWithTag("settings.category.appearance").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
-        compose.mainClock.advanceTimeBy(100)
+        compose.mainClock.advanceTimeBy(60)
     }
 
     private fun pageLeft() = compose.onNodeWithTag("settings.screen").fetchSemanticsNode().boundsInRoot.left
@@ -131,7 +142,7 @@ class PredictiveBackTest {
         startPushToSubPage()
         val lefts = swipeDuringPush()
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        compose.mainClock.advanceTimeBy(100)
+        compose.mainClock.advanceTimeBy(60)
         assertTrue("the page slides back out toward the trailing edge: ${pageLeft()} after $lefts", pageLeft() > lefts.last())
         compose.mainClock.autoAdvance = true
         compose.waitUntil(5_000) { exists("settings.categories") && !exists("settings.screen") }
@@ -165,5 +176,73 @@ class PredictiveBackTest {
         val mid = compose.onRoot().captureToImage().asAndroidBitmap().getPixel((page.left + dx).toInt(), y)
         assertEquals("the same spot on the search page, mid-gesture (rest #%08x, mid #%08x)".format(rest, mid), rest, mid)
         back { it.dispatchOnBackCancelled() }
+    }
+
+    @Test
+    fun exitingDrawerLaunchedSettingsCollapsesVerticallyInsteadOfPanningSideways() {
+        val core = TestCore(startPlaying = false)
+        compose.setThemedContent(core) { AppRoot(core.client) }
+        core.start()
+        compose.waitUntil(5_000) { exists("home.screen") }
+        compose.openSettingsFromAccount()
+        compose.waitUntil(5_000) { exists("settings.categories") && !exists("home.screen") }
+        compose.waitForIdle()
+        val full = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val rest = compose.onNodeWithTag("settings.categories").fetchSemanticsNode().boundsInRoot
+
+        back { it.dispatchOnBackStarted(event(0f)) }
+        back { it.dispatchOnBackProgressed(event(0.35f)) }
+        assertTrue("home is revealed behind collapsing settings", exists("home.screen"))
+        val mid = compose.onNodeWithTag("settings.categories").fetchSemanticsNode().boundsInRoot
+        assertTrue("settings moves downward as it collapses: mid=$mid rest=$rest", mid.top > rest.top + 10f)
+        // Horizontally stays roughly centred (scaled slightly around centre, not panned off the trailing edge).
+        val midCenter = (mid.left + mid.right) / 2f
+        val fullCenter = (full.left + full.right) / 2f
+        assertEquals("settings stays horizontally centred instead of panning sideways", fullCenter, midCenter, 8f)
+
+        back { it.dispatchOnBackCancelled() }
+        compose.waitUntil(5_000) { !exists("home.screen") }
+        val restored = compose.onNodeWithTag("settings.categories").fetchSemanticsNode().boundsInRoot
+        assertEquals(rest.left, restored.left, 1f)
+        assertEquals(rest.top, restored.top, 1f)
+        assertEquals(rest.right, restored.right, 1f)
+        assertEquals(rest.bottom, restored.bottom, 1f)
+
+        // Releasing pops Settings back to Home.
+        back { it.dispatchOnBackStarted(event(0f, BackEventCompat.EDGE_RIGHT)) }
+        back { it.dispatchOnBackProgressed(event(0.4f, BackEventCompat.EDGE_RIGHT)) }
+        back { it.onBackPressed() }
+        compose.waitUntil(5_000) { exists("home.screen") && !exists("settings.categories") }
+    }
+
+    @Test
+    fun predictiveBackFromFanAlbumDetailToAlbumsPansAndSettlesCleanly() {
+        val core = TestCore(startPlaying = false)
+        compose.setThemedContent(core) { AppRoot(core.client) }
+        core.start()
+        compose.waitUntil(5_000) { exists("home.screen") && exists("navBar.library") }
+        compose.onNodeWithTag("navBar.library").performClick()
+        compose.waitUntil(5_000) { exists("library.grid") }
+        compose.onNodeWithTag("library.grid").performScrollToNode(hasTestTag("library.browse.albums"))
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("library.browse.albums.fan.0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("library.browse.albums").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("library.album") }
+        // First Recent album comes from the tilted Library Albums fan; opening its detail page and
+        // scrubbing back must pan cleanly without resurrecting the fan tilt.
+        compose.onAllNodesWithTag("library.album").onFirst().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("detail.header") && !exists("library.album") }
+        compose.waitForIdle()
+        val full = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        back { it.dispatchOnBackStarted(event(0f, BackEventCompat.EDGE_RIGHT)) }
+        back { it.dispatchOnBackProgressed(event(0.35f, BackEventCompat.EDGE_RIGHT)) }
+        assertTrue("albums list is revealed during predictive back", exists("library.album"))
+        val detail = compose.onNodeWithTag("detail.header").fetchSemanticsNode().boundsInRoot
+        assertTrue("detail page pans right regardless of right-edge swipe: $detail in $full", detail.left > full.left + 1f)
+        back { it.dispatchOnBackCancelled() }
+        compose.waitUntil(5_000) { !exists("library.album") }
+        back { it.dispatchOnBackStarted(event(0f, BackEventCompat.EDGE_RIGHT)) }
+        back { it.dispatchOnBackProgressed(event(0.4f, BackEventCompat.EDGE_RIGHT)) }
+        back { it.onBackPressed() }
+        compose.waitUntil(5_000) { exists("library.album") && !exists("detail.header") }
     }
 }

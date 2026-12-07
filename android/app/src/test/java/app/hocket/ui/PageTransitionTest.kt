@@ -29,9 +29,9 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Miuix-style page pushes: the new screen enters from the trailing edge while the old one stays
- * visible underneath. Also captures mid-transition frames (and a playlist push) when
- * `HOCKET_SCREENSHOT_DIR` is set, so the PR can show what the motion looks like.
+ * Camera-pan page pushes: the new screen pans in from the trailing edge while the previous screen
+ * pans out toward the leading edge. Also captures mid-transition frames when `HOCKET_SCREENSHOT_DIR`
+ * is set, so the PR can show what the motion looks like.
  */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], application = android.app.Application::class, qualifiers = "w411dp-h891dp-xxhdpi")
@@ -58,7 +58,7 @@ class PageTransitionTest {
         compose.onNodeWithTag("settings.category.appearance").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
         // Mid-push: both pages are composed, the new one offset toward the trailing edge.
-        compose.mainClock.advanceTimeBy(160)
+        compose.mainClock.advanceTimeBy(120)
         assertTrue("previous page still composed", exists("settings.categories"))
         assertTrue("new page is entering", exists("settings.screen"))
         val full = compose.onRoot().fetchSemanticsNode().boundsInRoot
@@ -82,7 +82,7 @@ class PageTransitionTest {
         compose.mainClock.autoAdvance = false
         compose.onAllNodesWithTag("library.album").onFirst().performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
-        compose.mainClock.advanceTimeBy(200)
+        compose.mainClock.advanceTimeBy(120)
         assertTrue("library still composed under the album page", exists("library.album") || exists("library.grid"))
         assertTrue("album page is entering", exists("detail.header") || exists("detail.artwork"))
         shot("page-push-album-mid")
@@ -109,7 +109,7 @@ class PageTransitionTest {
         compose.mainClock.autoAdvance = false
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         compose.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
-        compose.mainClock.advanceTimeBy(200)
+        compose.mainClock.advanceTimeBy(120)
         assertTrue("library is entering underneath", exists("library.album") || exists("library.grid"))
         assertTrue("album page is still leaving", exists("detail.header") || exists("detail.artwork"))
         shot("page-pop-album-mid")
@@ -130,7 +130,7 @@ class PageTransitionTest {
         compose.mainClock.autoAdvance = false
         compose.onNodeWithTag("library.browse.albums").performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
-        compose.mainClock.advanceTimeBy(200)
+        compose.mainClock.advanceTimeBy(120)
         assertTrue("fan still composed on the library", exists("library.browse.albums.fan", unmerged = true) || exists("library.browse.albums.fan.0", unmerged = true))
         assertTrue("albums page is entering", exists("libraryList.albums") || exists("library.group.recent"))
         shot("page-push-albums-tile-mid")
@@ -155,7 +155,7 @@ class PageTransitionTest {
         compose.mainClock.autoAdvance = false
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         compose.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
-        compose.mainClock.advanceTimeBy(200)
+        compose.mainClock.advanceTimeBy(120)
         assertTrue("fan still composed on the library", exists("library.browse.albums.fan", unmerged = true) || exists("library.browse.albums.fan.0", unmerged = true))
         assertTrue("albums page is still leaving", exists("libraryList.albums") || exists("library.group.recent"))
         shot("page-pop-albums-tile-mid")
@@ -177,6 +177,37 @@ class PageTransitionTest {
         shot("page-tab-library-mid")
         compose.mainClock.autoAdvance = true
         compose.waitUntil(5_000) { exists("library.grid") || exists("library.album") }
+    }
+
+    @Test
+    fun sheetLaunchedSettingsEntersFromBelowAndExitsDownwardOnBack() {
+        val core = TestCore(startPlaying = false)
+        compose.setThemedContent(core) { CompositionLocalProvider(LocalFakeCoreBanner provides false) { AppRoot(core.client) } }
+        core.start()
+        compose.waitUntil(5_000) { exists("home.screen") && exists("account.button") }
+        compose.onAllNodesWithTag("account.button").onFirst().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("account.settings") }
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithTag("account.settings").performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
+        compose.mainClock.advanceTimeBy(80)
+        assertTrue("home still composed behind rising settings", exists("home.screen"))
+        assertTrue("settings is entering", exists("settings.categories"))
+        val entering = compose.onNodeWithTag("settings.categories").fetchSemanticsNode().boundsInRoot
+        compose.mainClock.autoAdvance = true
+        compose.waitUntil(5_000) { exists("settings.categories") && !exists("home.screen") }
+        val settled = compose.onNodeWithTag("settings.categories").fetchSemanticsNode().boundsInRoot
+        assertTrue("settings entered vertically from below: entering=$entering settled=$settled", entering.top > settled.top + 8f)
+
+        compose.mainClock.autoAdvance = false
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
+        compose.mainClock.advanceTimeBy(80)
+        assertTrue("home is revealed on back-button sheet pop", exists("home.screen"))
+        val leaving = compose.onNodeWithTag("settings.categories").fetchSemanticsNode().boundsInRoot
+        assertTrue("settings drops downward on back-button pop: leaving=$leaving settled=$settled", leaving.top > settled.top + 8f)
+        compose.mainClock.autoAdvance = true
+        compose.waitUntil(5_000) { exists("home.screen") && !exists("settings.categories") }
     }
 
     private fun shot(name: String) {
