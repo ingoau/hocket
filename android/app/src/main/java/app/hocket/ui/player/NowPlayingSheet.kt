@@ -1413,9 +1413,11 @@ fun artworkSeed(coverArt: String?, client: app.hocket.core.client.CoreClient = L
     val state = remember(coverArt) { mutableStateOf(coverArt?.let { seeds.get(it) }) }
     LaunchedEffect(state) {
         if (state.value != null || coverArt == null) return@LaunchedEffect
-        val seed = ArtworkColors.seedFrom(client.artworkPath(coverArt, ArtworkSizes.LIST)) ?: ArtworkColors.seedFor(coverArt)
-        seeds.put(coverArt, seed)
-        state.value = seed
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            val seed = ArtworkColors.seedFrom(client.artworkPath(coverArt, ArtworkSizes.LIST)) ?: ArtworkColors.seedFor(coverArt)
+            seeds.put(coverArt, seed)
+            state.value = seed
+        }
     }
     return state
 }

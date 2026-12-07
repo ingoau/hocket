@@ -23,18 +23,20 @@ import kotlin.math.abs
  */
 object ArtworkColors {
     /** Reads a downsampled bitmap from a local path and returns a vibrant seed, or null. */
-    suspend fun seedFrom(path: String?): Color? = withContext(Dispatchers.IO) {
-        if (path.isNullOrEmpty()) return@withContext null
-        val file = java.io.File(path.removePrefix("file://"))
-        if (!file.exists()) return@withContext null
-        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-        val bitmap = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@withContext null
-        try {
-            val palette = Palette.from(bitmap).maximumColorCount(16).generate()
-            val swatch = palette.vibrantSwatch ?: palette.dominantSwatch ?: palette.mutedSwatch ?: return@withContext null
-            Color(swatch.rgb)
-        } finally {
-            bitmap.recycle()
+    suspend fun seedFrom(path: String?): Color? {
+        if (path.isNullOrEmpty()) return null
+        return withContext(Dispatchers.IO) {
+            val file = java.io.File(path.removePrefix("file://"))
+            if (!file.exists()) return@withContext null
+            val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+            val bitmap = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@withContext null
+            try {
+                val palette = Palette.from(bitmap).maximumColorCount(16).generate()
+                val swatch = palette.vibrantSwatch ?: palette.dominantSwatch ?: palette.mutedSwatch ?: return@withContext null
+                Color(swatch.rgb)
+            } finally {
+                bitmap.recycle()
+            }
         }
     }
 

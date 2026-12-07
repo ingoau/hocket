@@ -200,14 +200,16 @@ fun rememberArtworkLayout(coverArt: String?, preference: Preference, dark: Boole
     var fetched by remember(state) { mutableStateOf(state.value != null) }
     LaunchedEffect(state, reach) {
         if (fetched || coverArt == null || never) return@LaunchedEffect
-        val asked = askForArtwork(client, coverArt, ArtworkSizes.GRID, reach) { path, _ ->
-            val key = ArtworkPathCache.key(coverArt, ArtworkSizes.GRID)
-            if (path != null) { ArtworkPathCache.put(key, path); ArtworkMisses.forget(key) }
-            state.value = ImmersiveArtwork.Resolved(path?.let { ImmersiveArtwork.analyse(it, preference, dark) })
-            if (path != null) fetched = true
+        withContext(Dispatchers.Main.immediate) {
+            val asked = askForArtwork(client, coverArt, ArtworkSizes.GRID, reach) { path, _ ->
+                val key = ArtworkPathCache.key(coverArt, ArtworkSizes.GRID)
+                if (path != null) { ArtworkPathCache.put(key, path); ArtworkMisses.forget(key) }
+                state.value = ImmersiveArtwork.Resolved(path?.let { ImmersiveArtwork.analyse(it, preference, dark) })
+                if (path != null) fetched = true
+            }
+            // Nothing asked (offline with a miss known, or out of retries): a card.
+            if (!asked && state.value == null) state.value = ImmersiveArtwork.Resolved(null)
         }
-        // Nothing asked (offline with a miss known, or out of retries): a card.
-        if (!asked && state.value == null) state.value = ImmersiveArtwork.Resolved(null)
     }
     return state
 }

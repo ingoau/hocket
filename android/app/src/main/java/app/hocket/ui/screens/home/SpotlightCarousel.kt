@@ -188,10 +188,12 @@ fun artworkTopLight(coverArt: String?): androidx.compose.runtime.State<Boolean?>
     val state = androidx.compose.runtime.remember(coverArt) { androidx.compose.runtime.mutableStateOf(coverArt?.let { topLights.get(it) }) }
     androidx.compose.runtime.LaunchedEffect(state) {
         if (state.value != null || coverArt == null) return@LaunchedEffect
-        val path = client.artworkPath(coverArt, ArtworkSizes.LIST) ?: return@LaunchedEffect
-        val light = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { topLuminance(path) }?.let { it > 0.45f } ?: return@LaunchedEffect
-        topLights.put(coverArt, light)
-        state.value = light
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            val path = client.artworkPath(coverArt, ArtworkSizes.LIST) ?: return@withContext
+            val light = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { topLuminance(path) }?.let { it > 0.45f } ?: return@withContext
+            topLights.put(coverArt, light)
+            state.value = light
+        }
     }
     return state
 }

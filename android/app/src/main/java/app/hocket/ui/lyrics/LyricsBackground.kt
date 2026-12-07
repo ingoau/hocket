@@ -104,16 +104,21 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
     // Started afresh for each cover (produceState keeps one state across keys: the last cover's
     // texture would stay until the new one is ready, another song's art behind this one's, #147).
     val preparedState = remember(coverArt) { mutableStateOf<Pair<Bitmap, Float>?>(null) }
+    // Pin resumption to Main.immediate so returning from Dispatchers.Default never mutates
+    // Compose state or sends snapshot apply notifications from a worker thread (which races
+    // UnconfinedTestDispatcher / TestMonotonicFrameClock under Robolectric).
     LaunchedEffect(preparedState) {
-        preparedState.value = withContext(Dispatchers.Default) {
-            val path = coverArt?.let { client.artworkPath(it, ArtworkSizes.LIST) }
-            val src = path?.let { BitmapFactory.decodeFile(it.removePrefix("file://"), BitmapFactory.Options().apply { inSampleSize = 2 }) }
-                ?: placeholderTexture(coverArt)
-            val scaled = Bitmap.createScaledBitmap(src, 48, 48, true)
-            if (scaled !== src) src.recycle()
-            val tex = kawaseBlur(scaled, passes = 4)
-            if (tex !== scaled) scaled.recycle()
-            tex to LyricsContrast.scrimAlpha(LyricsContrast.brightest(tex))
+        withContext(Dispatchers.Main.immediate) {
+            preparedState.value = withContext(Dispatchers.Default) {
+                val path = coverArt?.let { client.artworkPath(it, ArtworkSizes.LIST) }
+                val src = path?.let { BitmapFactory.decodeFile(it.removePrefix("file://"), BitmapFactory.Options().apply { inSampleSize = 2 }) }
+                    ?: placeholderTexture(coverArt)
+                val scaled = Bitmap.createScaledBitmap(src, 48, 48, true)
+                if (scaled !== src) src.recycle()
+                val tex = kawaseBlur(scaled, passes = 4)
+                if (tex !== scaled) scaled.recycle()
+                tex to LyricsContrast.scrimAlpha(LyricsContrast.brightest(tex))
+            }
         }
     }
     val prepared by preparedState
@@ -123,14 +128,16 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
     val nativePaint = remember { android.graphics.Paint() }
     LaunchedEffect(shouldAnimate) {
         if (!shouldAnimate) return@LaunchedEffect
-        // Resume smoothly from the frozen pose instead of snapping back to time 0 on play/pause.
-        val start = System.nanoTime() - (time.toDouble() * 1_000_000_000.0).toLong()
+        // Resume smoothly from the frozen pose in the frame clock's own timebase instead of
+        // snapping back to time 0 on play/pause.
+        var start = Long.MIN_VALUE
         var last = 0L
         // ~15 fps: the warp is slow (`time * 0.12`) so 60 Hz was wasted composition. Between
         // updates it sleeps rather than waking every vsync to check the clock: a frame (or more)
         // short of the gap, so it is still the first frame past the gap that updates.
         while (true) {
             val updated = withInfiniteAnimationFrameNanos { now ->
+                if (start == Long.MIN_VALUE) start = now - (time.toDouble() * 1_000_000_000.0).toLong()
                 (now - last >= 66_000_000L).also {
                     if (it) {
                         time = (now - start) / 1_000_000_000f
