@@ -54,6 +54,8 @@ export interface MenuItem {
   enabled: boolean;
   /** A choice among siblings (radio): shown with a check, announced as checked. */
   checked?: boolean;
+  /** With `checked`: an on/off item (a check), not a choice among siblings. */
+  checkbox?: boolean;
   destructive?: boolean;
   /** A heading over a group of items; not selectable. */
   heading?: boolean;
@@ -134,8 +136,11 @@ export interface UiState {
   selectionScope: string;
   /** What the selected ids are (track ids, album ids, queue keys…), for shortcuts that act on it. */
   selectionKind: SelectionKind | undefined;
-  /** A song selection's references (the list knows each row's account), when it is one. */
-  selectionRefs: TrackRef[] | undefined;
+  /**
+   * The selection as an action target (songs by reference, or list rows by query for a select-all
+   * or a shift-range in a paged list), when the list can name it: what shortcuts act on.
+   */
+  selectionTarget: ActionTarget | undefined;
   searchQuery: string;
   searchFocusNonce: number;
   accent: string | undefined;
@@ -184,7 +189,7 @@ export interface AppStore extends CoreState, UiState {
   openDialog(dialog: DialogState): void;
   closeDialog(): void;
   setPendingCoordinatorJoin(link: CoordinatorJoinLink | undefined): void;
-  setSelection(selection: Selection, scope: string, kind?: SelectionKind, refs?: TrackRef[]): void;
+  setSelection(selection: Selection, scope: string, kind?: SelectionKind, target?: ActionTarget): void;
   clearSelection(): void;
   setSearchQuery(q: string): void;
   focusSearch(): void;
@@ -243,7 +248,7 @@ export const useApp = create<AppStore>((set, get) => ({
   selection: EMPTY_SELECTION,
   selectionScope: "",
   selectionKind: undefined,
-  selectionRefs: undefined,
+  selectionTarget: undefined,
   searchQuery: "",
   searchFocusNonce: 0,
   accent: undefined,
@@ -276,7 +281,7 @@ export const useApp = create<AppStore>((set, get) => ({
       if (get().paletteOpen) set({ paletteOpen: false, contextMenu: undefined, playlistPicker: undefined });
       return;
     }
-    set((s) => ({ route, history: replace ? s.history : [...s.history, s.route].slice(-50), future: [], selection: EMPTY_SELECTION, selectionScope: "", selectionKind: undefined, selectionRefs: undefined, contextMenu: undefined, playlistPicker: undefined, paletteOpen: false }));
+    set((s) => ({ route, history: replace ? s.history : [...s.history, s.route].slice(-50), future: [], selection: EMPTY_SELECTION, selectionScope: "", selectionKind: undefined, selectionTarget: undefined, contextMenu: undefined, playlistPicker: undefined, paletteOpen: false }));
   },
   back() {
     const { history, route } = get();
@@ -330,8 +335,8 @@ export const useApp = create<AppStore>((set, get) => ({
   setPendingCoordinatorJoin(pendingCoordinatorJoin) {
     set({ pendingCoordinatorJoin });
   },
-  setSelection(selection, scope, kind, refs) {
-    set({ selection, selectionScope: scope, selectionKind: kind, selectionRefs: refs });
+  setSelection(selection, scope, kind, target) {
+    set({ selection, selectionScope: scope, selectionKind: kind, selectionTarget: target });
   },
   clearSelection() {
     set({ selection: EMPTY_SELECTION });

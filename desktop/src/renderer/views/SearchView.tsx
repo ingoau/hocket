@@ -81,7 +81,7 @@ export function SearchView({ query }: { query: string }) {
               <h2 className="section-heading" id="search-tracks">{t("search.tracks")}</h2>
               {kind === "all" && songs.length > PREVIEW ? <button type="button" className="btn text sm" onClick={() => setKind("songs")} data-testid="search-see-all-songs">{t("search.seeAllSongs", { count: songs.length })}</button> : null}
             </div>
-            <TrackTable tracks={shownSongs} total={shownSongs.length} columns={["art", "title", "artist", "album", "love", "offline", "duration"]} scope={`search:${query}`} label={t("search.tracks")} onPlay={(i) => play(i)} emptyMessage={t("search.noResults", { query })} />
+            <TrackTable tracks={shownSongs} total={shownSongs.length} columns={["art", "title", "artist", "album", "love", "offline", "duration"]} available={["art", "title", "artist", "album", "year", "genre", "rating", "love", "plays", "added", "bpm", "offline", "duration"]} columnsKey="search" scope={`search:${query}`} label={t("search.tracks")} onPlay={(i) => play(i)} emptyMessage={t("search.noResults", { query })} />
           </section>
         ) : null}
         {show("lyrics") ? (

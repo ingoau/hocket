@@ -1,7 +1,7 @@
 // Virtualised album/artist/playlist grid with keyboard navigation and selection.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
-import type { ActionTarget, ListSource } from "@core/api";
+import type { ActionTarget, ListSource, RowSelection } from "@core/api";
 import { t } from "@shared/strings";
 import { useApp } from "../store/app";
 import { EMPTY_SELECTION, clearSelection, hasRanges, isSelected, rowSelection, selectAll, selectOnly, selectRangeAt, selectionCount, toggle, typeAhead, type Selection } from "../store/selection";
@@ -48,6 +48,11 @@ export interface AlbumGridProps {
    * loaded items (a grid that is all loaded: playlists).
    */
   list?: ListSource;
+  /**
+   * How many items at the start aren't rows of `list` (the pinned ones, shown first): a selection
+   * names them by id, and the rest by their row in `list` (their index less `lead`).
+   */
+  lead?: number;
   onOpen: (item: GridItem) => void;
   onPlay?: (item: GridItem) => void;
   /** A folder tile's context menu (playlist folders); none without it. */
@@ -64,7 +69,19 @@ export interface AlbumGridProps {
   header?: ReactNode;
 }
 
-export function AlbumGrid({ items, total, scope, targetKind, list, onOpen, onPlay, onFolderMenu, onNeedRange, tileWidth = 160, emptyMessage, loading = false, testId, label, header }: AlbumGridProps) {
+/**
+ * The rows of a grid's `list` a selection holds when its first `lead` items aren't rows of it (pins
+ * shown first): those by id, the ranges moved back by `lead`.
+ */
+export function leadRows(sel: Selection, lead: number, items: readonly (GridItem | undefined)[]): RowSelection {
+  const rows = rowSelection(sel);
+  if (!lead || rows.all) return rows;
+  const ranges = (rows.ranges ?? []).map((r) => ({ start: Math.max(0, r.start - lead), end: r.end - lead })).filter((r) => r.end > r.start);
+  const leadIds = items.slice(0, lead).flatMap((x, i) => (x && !x.folder && isSelected(sel, x.id, i) ? [x.id] : []));
+  return { ...rows, ranges, include: [...new Set([...(rows.include ?? []), ...leadIds])] };
+}
+
+export function AlbumGrid({ items, total, scope, targetKind, list, lead = 0, onOpen, onPlay, onFolderMenu, onNeedRange, tileWidth = 160, emptyMessage, loading = false, testId, label, header }: AlbumGridProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
@@ -155,7 +172,17 @@ export function AlbumGrid({ items, total, scope, targetKind, list, onOpen, onPla
   const folderIds = useMemo(() => new Set(items.filter((x) => x?.folder).map((x) => x?.id ?? "")), [items]);
 
   // Folders are never part of the selection (they aren't playlists to act on).
-  const publish = useCallback((sel: typeof selection) => setSelection(folderIds.size && !sel.all ? { ...sel, ids: new Set([...sel.ids].filter((id) => !folderIds.has(id))) } : sel, scope, targetKind), [setSelection, scope, targetKind, folderIds]);
+  /** The whole selection: by query where the grid has one, else the loaded items it holds (never a folder). */
+  const selectionTarget = useCallback((sel: Selection): ActionTarget => {
+    if ((sel.all || hasRanges(sel)) && list) return { type: "rows", data: { list, rows: leadRows(sel, lead, items) } };
+    const ids = sel.all || hasRanges(sel) ? items.flatMap((x, i) => (x && !x.folder && isSelected(sel, x.id, i) ? [x.id] : [])) : [...sel.ids];
+    return { type: targetKind, data: { ids } } as ActionTarget;
+  }, [list, lead, items, targetKind]);
+  // The selection goes up with its target, so shortcuts (stash, rate) act on all of it.
+  const publish = useCallback((sel: typeof selection) => {
+    const next = folderIds.size && !sel.all ? { ...sel, ids: new Set([...sel.ids].filter((id) => !folderIds.has(id))) } : sel;
+    setSelection(next, scope, targetKind, selectionCount(next) ? selectionTarget(next) : undefined);
+  }, [setSelection, scope, targetKind, folderIds, selectionTarget]);
   const click = (e: React.MouseEvent, i: number, it: GridItem) => {
     setFocusIdx(i);
     if (it.folder) { publish(clearSelection()); return; }
@@ -164,19 +191,13 @@ export function AlbumGrid({ items, total, scope, targetKind, list, onOpen, onPla
     else if (e.ctrlKey || e.metaKey) publish(toggle(selection, it.id, i));
     else publish(selectOnly(it.id, i));
   };
-  /** The whole selection: by query where the grid has one, else the loaded items it holds (never a folder). */
-  const selectionTarget = (sel: Selection): ActionTarget => {
-    if ((sel.all || hasRanges(sel)) && list) return { type: "rows", data: { list, rows: rowSelection(sel) } };
-    const ids = sel.all || hasRanges(sel) ? items.flatMap((x, i) => (x && !x.folder && isSelected(sel, x.id, i) ? [x.id] : [])) : [...sel.ids];
-    return { type: targetKind, data: { ids } } as ActionTarget;
-  };
   const targetFor = (it: GridItem, i: number): ActionTarget => {
     if (isSelected(selection, it.id, i) && selectionCount(selection) > 1) return selectionTarget(selection);
     return { type: targetKind, data: { ids: [it.id] } } as ActionTarget;
   };
   const onKey = (e: React.KeyboardEvent) => {
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); e.stopPropagation(); publish(selectAll(total)); return; }
+    if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); e.stopPropagation(); publish(selectAll(total - lead)); return; }
     if (e.key === "Escape" && selectionCount(selection)) { e.stopPropagation(); publish(clearSelection()); return; }
     let next: number | undefined;
     if (e.key === "ArrowRight") next = Math.min(total - 1, focusIdx + 1);
@@ -259,7 +280,7 @@ export function AlbumGrid({ items, total, scope, targetKind, list, onOpen, onPla
                     <Artwork id={it.coverArt} size={300} round={it.round} alt="" dwell />
                     <div className="t1" title={it.title}>{it.title}</div>
                     {it.subtitle ? <div className="t2" title={it.subtitle}>{it.subtitle}</div> : null}
-                    {it.badge ? <span className="badge tile-badge" style={{ position: "absolute", top: 10, left: 10 }}><Icon name={it.badge} size={11} title={t("a11y.downloaded")} /></span> : null}
+                    {it.badge ? <span className="badge tile-badge" style={{ position: "absolute", top: 10, left: 10 }}><Icon name={it.badge} size={11} title={it.badge === "pin" ? t("lists.pinned") : t("a11y.downloaded")} /></span> : null}
                     {/* Not a Tab stop: Enter opens, Shift+F10 has Play; the pointer gets the shortcut button. */}
                     {onPlay ? <button type="button" className="play" tabIndex={-1} aria-label={t("a11y.playItem", { title: it.title })} onClick={(e) => { e.stopPropagation(); onPlay(it); }} {...intent(it.id)}><Icon name="play" size={22} filled /></button> : null}
                   </div>

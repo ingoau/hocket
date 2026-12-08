@@ -626,12 +626,13 @@ export function ContextMenu() {
     }
   };
   const itemRow = (item: MenuItem, i: number) => {
-    const radio = item.checked !== undefined;
+    const radio = item.checked !== undefined && !item.checkbox;
+    const box = item.checked !== undefined && !!item.checkbox;
     return (
-      <div key={`i-${item.id}`} {...cellProps(i)} role={radio ? "menuitemradio" : "menuitem"} aria-checked={radio ? !!item.checked : undefined} className={`mi ${item.enabled ? "" : "disabled"} ${item.destructive ? "destructive" : ""} ${active === i ? "active" : ""}`} data-action={item.id}>
-        {/* A choice is drawn as a radio, so it can't be mistaken for an action with the same name. */}
+      <div key={`i-${item.id}`} {...cellProps(i)} role={radio ? "menuitemradio" : box ? "menuitemcheckbox" : "menuitem"} aria-checked={radio || box ? !!item.checked : undefined} className={`mi ${box ? "cm-check" : ""} ${item.enabled ? "" : "disabled"} ${item.destructive ? "destructive" : ""} ${active === i ? "active" : ""}`} data-action={item.id}>
+        {/* A choice is drawn as a radio, so it can't be mistaken for an action with the same name; an on/off item as a check. */}
         {/* The app's own menus (a pin's, a filter's, a Home section's) keep their icons; the item rows below a pin's follow the item menu design. */}
-        {radio ? <span className={`mi-radio ${item.checked ? "on" : ""}`} aria-hidden="true" /> : <span className="cm-lead cm-icon" aria-hidden="true">{item.icon ? <Icon name={item.icon} size={15} /> : null}</span>}
+        {radio ? <span className={`mi-radio ${item.checked ? "on" : ""}`} aria-hidden="true" /> : box ? <span className="cm-lead cm-icon" aria-hidden="true">{item.checked ? <Icon name="check" size={15} /> : null}</span> : <span className="cm-lead cm-icon" aria-hidden="true">{item.icon ? <Icon name={item.icon} size={15} /> : null}</span>}
         <span className="grow truncate">{item.label}</span>
       </div>
     );

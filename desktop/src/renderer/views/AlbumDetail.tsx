@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { t } from "@shared/strings";
 import { useApp, useSetting } from "../store/app";
 import { SK } from "@shared/settings-keys";
@@ -16,8 +16,9 @@ import { executeAction, type ActionContext } from "../store/actions";
 import { releaseKind } from "../lib/release-kind";
 import { offlineLabel } from "../components/OfflineBadge";
 import { useAlbumDwellPrime, usePlayIntent } from "../lib/use-prime";
-import type { AlbumResumePoint, Track } from "@core/api";
-import { primeKey } from "../lib/track-ref";
+import type { AlbumResumePoint, SortOrder, Track } from "@core/api";
+import { primeKey, refOf } from "../lib/track-ref";
+import { isDefaultSort, loadViewSort, saveViewSort, sortedPositions } from "../lib/track-sort";
 import { useScrollMemory } from "../lib/scroll-memory";
 
 function resumeFraction(list: Track[], resume: AlbumResumePoint): number {
@@ -27,6 +28,9 @@ function resumeFraction(list: Track[], resume: AlbumResumePoint): number {
 
 /** The album page's song menus: no Go to album (it is this page). */
 const ALBUM_PAGE: ActionContext = { screen: "albumPage" };
+
+/** The columns an album's table offers (the column menu), in their natural order. */
+const ALBUM_COLUMNS: ColumnId[] = ["index", "art", "title", "artist", "album", "year", "genre", "rating", "love", "plays", "added", "bpm", "duration", "offline"];
 
 export function AlbumDetail({ id }: { id: string }) {
   const serverId = useApp((s) => s.account?.id ?? "");
@@ -40,7 +44,7 @@ export function AlbumDetail({ id }: { id: string }) {
   const album = useQuery(() => ({ type: "album", data: { id } }), "albumDetail", [id]);
   const tracks = useQuery(() => ({ type: "albumTracks", data: { id } }), "trackList", [id]);
   const a = album.data;
-  const list = tracks.data ?? [];
+  const list = useMemo(() => tracks.data ?? [], [tracks.data]);
   // The album primer: 2 s on the page primes the album's start; resting on a
   // play button primes that track. Once per visit (a remount is a new visit).
   useAlbumDwellPrime(a?.id);
@@ -63,6 +67,17 @@ export function AlbumDetail({ id }: { id: string }) {
   const anyOther = !!a && list.some((x) => !sameArtist(x.artist, a.artist));
   const showArtist = allArtists || anyOther;
   const columns = useMemo<ColumnId[]>(() => ["index", "title", ...(showArtist ? ["artist" as const] : []), "rating", "love", "plays", "duration", "offline"], [showArtist]);
+  // A header click sorts the table (a view sort, remembered for every album); "#" is the album's own
+  // order again. Sorted, a row plays the album in the order shown.
+  const [viewSort, setViewSort] = useState(() => loadViewSort("album"));
+  const chooseSort = (sort: SortOrder, descending: boolean) => { const v = { sort, descending }; setViewSort(v); saveViewSort("album", v); };
+  const ownOrder = isDefaultSort(viewSort);
+  const order = useMemo(() => (ownOrder ? undefined : sortedPositions(list, viewSort.sort, viewSort.descending)), [ownOrder, list, viewSort]);
+  const shown = useMemo(() => (order ? order.map((i) => list[i]!) : list), [order, list]);
+  const playRow = (i: number) => {
+    if (!order) { play(i); return; }
+    bridge().dispatch({ type: "playContext", data: { args: { context: { source: serverId, kind: { type: "album", data: { id } }, label: a?.name ?? "", sort: "default", tracks: shown.map(refOf) }, startIndex: i, shuffle: false, saveOutgoing: true } } });
+  };
   const kept = a?.offline === "downloaded" || a?.offline === "downloading";
   const playOrResume = () => (resume ? bridge().dispatch({ type: "resumeAlbum", data: { album_id: id } }) : play());
   // Until the songs are in, the album's own count holds their place (no "No songs", no jump).
@@ -101,7 +116,7 @@ export function AlbumDetail({ id }: { id: string }) {
             <h2 id="album-tracks-title">{t("album.tracksTitle")}</h2>
             <span className="muted">{t("album.tracks", { count: list.length, duration: fmtTime(list.reduce((n, x) => n + (x.durationMs ?? 0), 0)) })}</span>
           </div>
-          <TrackTable context={ALBUM_PAGE} pageScroll discs loading={loadingTracks} tracks={list} total={loadingTracks ? (a?.songCount ?? 0) : list.length} columns={columns} omitArtist={allArtists ? undefined : (a?.artist ?? "")} scope={`album:${id}`} label={a?.name} onPlay={(i) => play(i)} playingTrackId={playing} resumeTrackId={resume && playing !== resume.trackId ? resume.trackId : undefined} resumeFraction={resume ? resumeFraction(list, resume) : undefined} emptyMessage={t("songs.empty")} testId="album-tracks" primer={primer} />
+          <TrackTable context={ALBUM_PAGE} pageScroll discs={ownOrder} loading={loadingTracks} tracks={shown} total={loadingTracks ? (a?.songCount ?? 0) : list.length} columns={columns} available={ALBUM_COLUMNS} columnsKey="album" positions={order} sort={viewSort.sort as SortOrder} descending={viewSort.descending} onSort={chooseSort} omitArtist={allArtists ? undefined : (a?.artist ?? "")} scope={`album:${id}`} label={a?.name} onPlay={playRow} playingTrackId={playing} resumeTrackId={resume && playing !== resume.trackId ? resume.trackId : undefined} resumeFraction={resume ? resumeFraction(list, resume) : undefined} emptyMessage={t("songs.empty")} testId="album-tracks" primer={primer} />
           {footnote ? <div className="detail-footnote">{footnote}</div> : null}
         </section>
         {others.length && a ? (

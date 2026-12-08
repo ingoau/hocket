@@ -1,6 +1,6 @@
 // The library lists: the sort popover (choose an order, flip the direction, by pointer and by keys),
 // each list remembering its sort (leaving and coming back, and across a restart), the Artists grid in
-// the chosen order, the Pinned and Recent groups over Playlists, and the Library without "Newest first".
+// the chosen order, pins first in Playlists and Albums (no Pinned or Recent sections), and Recently added without "Newest first".
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -218,15 +218,19 @@ test.describe("library lists", () => {
     // A pinned tile opens its playlist.
     await tiles.first().dblclick();
     await expect(page.getByTestId("view-playlist")).toBeVisible();
-    // Albums: Recent holds the albums of the recently played songs; nothing pinned there but al-1.
+    // Albums: the pinned album first in the grid (marked as pinned), no Pinned or Recent sections.
     await openPlace(page, "albums");
-    await expect(page.getByTestId("albums-pinned").getByTestId("group-pinned-item")).toHaveCount(1);
-    // Recent loads after the history and each album's details: wait for it rather than count at once.
-    const recentAlbums = page.getByTestId("albums-recent").getByTestId("group-recent-item");
-    await expect(recentAlbums.first()).toBeVisible();
+    await expect(page.getByTestId("albums-pinned")).toHaveCount(0);
+    await expect(page.getByTestId("albums-recent")).toHaveCount(0);
     const pinnedAlbum = (await page.evaluate(() => window.hocket.query({ type: "album", data: { id: "al-1" } }))) as { data: { name: string } };
-    expect(await recentAlbums.locator(".t1").allTextContents()).not.toContain(pinnedAlbum.data.name);
-    expect(await recentAlbums.count()).toBeLessThanOrEqual(6);
+    const first = page.getByTestId("albums-grid").getByTestId("grid-tile").first();
+    await expect(first.locator(".t1")).toHaveText(pinnedAlbum.data.name);
+    await expect(first.locator(".tile-badge")).toBeVisible();
+    // Songs has no groups either: the toolbar, then the table.
+    await openPlace(page, "songs");
+    await expect(page.getByTestId("songs-toolbar")).toBeVisible();
+    await expect(page.getByTestId("songs-pinned")).toHaveCount(0);
+    await expect(page.getByTestId("songs-recent")).toHaveCount(0);
   });
 
   test("Recently added has no Newest first note, and the list titles use the wordmark", async ({ hocket }) => {

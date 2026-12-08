@@ -47,7 +47,7 @@ test.describe("axe: no violations anywhere", () => {
     const { page } = hocket;
     await completeSetup(page);
     await populate(page);
-    // Pins of every list's kind, so the lists show their Pinned groups (Recent comes from the history).
+    // Pins of every list's kind, so the lists show them first (Genres' Recent comes from the history).
     await page.evaluate(() => window.hocket.dispatch({ type: "setSetting", data: { key: "library.pins", value: JSON.stringify([
       { kind: "playlist", id: "pl-2", tap: "open" }, { kind: "album", id: "al-3", tap: "open" }, { kind: "artist", id: "ar-2", tap: "open" }, { kind: "track", id: "tr-4", tap: "play" },
     ]) } }));
@@ -57,8 +57,9 @@ test.describe("axe: no violations anywhere", () => {
         if (view === "home") await page.getByTestId(`nav-${view}`).click();
         else await openPlace(page, view);
         await expect(page.getByTestId(`view-${view}`)).toBeVisible();
-        if (view === "albums" || view === "artists" || view === "songs") await expect(page.getByTestId(`${view}-pinned`)).toBeVisible();
-        if (view === "albums" || view === "genres") await expect(page.getByTestId(`${view}-recent`)).toBeVisible();
+        // Albums and Artists put their pins first in the grid (no Pinned or Recent sections); Genres keeps its groups.
+        if (view === "albums" || view === "artists") await expect(page.getByTestId(`${view}-grid`).getByTestId("grid-tile").first().locator(".tile-badge")).toBeVisible();
+        if (view === "genres") await expect(page.getByTestId(`${view}-recent`)).toBeVisible();
         await page.waitForTimeout(250);
         await expectNoViolations(page, `${theme} ${view}`);
       }
