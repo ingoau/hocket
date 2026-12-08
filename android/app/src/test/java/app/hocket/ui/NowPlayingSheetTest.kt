@@ -510,6 +510,8 @@ class NowPlayingSheetTest {
         // has gone, the shrinking artwork has no faded edge.
         assertEquals(1f, app.hocket.ui.player.HeroGeometry.continuationFade(0.8f), 1e-4f)
         assertEquals(0f, app.hocket.ui.player.HeroGeometry.continuationFade(shrinkFrom), 1e-4f)
+        // The seam stays fully faded while the continuation is half there (no step at the seam).
+        assertEquals(1f, app.hocket.ui.player.HeroGeometry.seamFraction(0.7f), 1e-4f)
         assertEquals(0f, app.hocket.ui.player.HeroGeometry.seamFraction(shrinkFrom), 1e-4f)
         assertEquals(0f, app.hocket.ui.player.HeroGeometry.seamFraction(0.45f), 1e-4f)
         assertEquals(0f, app.hocket.ui.player.HeroGeometry.headerAlpha(0.85f), 1e-4f)

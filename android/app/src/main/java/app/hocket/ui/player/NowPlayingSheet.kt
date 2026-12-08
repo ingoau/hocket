@@ -425,11 +425,13 @@ internal class HeroGeometry {
         private const val FADE_FULL = 0.8f
 
         /**
-         * The immersive artwork's seam fade in flight: following the continuation, so the artwork's
-         * bottom softens into it as it fades in, and the artwork shrinking into the thumbnail is a
-         * crisp card, not one with a faded bottom.
+         * The immersive artwork's seam fade in flight: the landed one while any of the continuation
+         * shows (so the backdrop never shows through a step at the seam), easing off over the
+         * fade's last [SEAM_OFF], so the artwork shrinking into the thumbnail is a crisp card, not
+         * one with a faded bottom.
          */
-        fun seamFraction(p: Float): Float = continuationFade(p)
+        fun seamFraction(p: Float): Float = (continuationFade(p) / SEAM_OFF).coerceIn(0f, 1f)
+        private const val SEAM_OFF = 0.15f
 
         /** The handle (and the immersive header scrim) fade out first, so nothing hangs over the art. */
         fun headerAlpha(p: Float): Float = ((p - 0.85f) / 0.1f).coerceIn(0f, 1f)
@@ -911,7 +913,11 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                             Box(
                                 Modifier
                                     .fillMaxSize()
-                                    .graphicsLayer { alpha = controlsAlpha(state.progress) }
+                                    .graphicsLayer {
+                                        // Dark controls over a light continuation would sit on the dark
+                                        // backdrop until it fades in: they fade in with it instead.
+                                        alpha = controlsAlpha(state.progress) * (if (lightPlayer && flying) HeroGeometry.continuationFade(state.progress) else 1f)
+                                    }
                                     .then(if (fullPlayerAccessible) Modifier else Modifier.clearAndSetSemantics { }),
                             ) {
                                 val asPanel = panelMode && !state.fullScreen
@@ -1285,7 +1291,7 @@ private fun FlyingArtwork(
                 evenFlat = flat,
                 fraction = {
                     val p = progress()
-                    if (flat) 0f else HeroGeometry.seamFraction(p)
+                    if (flat) (1f - HeroGeometry.continuationFade(p)) * HeroGeometry.seamFraction(p) else HeroGeometry.seamFraction(p)
                 },
                 top = layout?.top,
                 topFraction = { HeroGeometry.seamFraction(progress()) },
