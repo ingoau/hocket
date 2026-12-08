@@ -3,7 +3,9 @@
 <resources>
     <string name="player_playing_from_autoplay">Autoplay</string>
     <string name="player_switch_queue">Switch queue</string>
-    <string name="player_switch_last_queue">Switch to the last queue</string>
+    <string name="player_playback_options">Shuffle and repeat</string>
+    <string name="player_recent_queues">Recent queues</string>
+    <string name="player_dismiss_menu">Close menu</string>
     <string name="player_mode_lyrics">Lyrics</string>
     <string name="player_mode_queue">Queue</string>
     <string name="player_show_artwork">Show artwork</string>
