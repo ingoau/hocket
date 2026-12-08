@@ -57,6 +57,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
@@ -229,21 +233,40 @@ private fun <T> LazyListScope.listGroups(groups: ListGroups<T>, allTitle: Int, c
     }
 }
 
+/**
+ * [fresh], or while it isn't [known] yet the last value that was: a list whose query changes keeps
+ * showing the previous rows until the new ones arrive.
+ */
+@Composable
+private fun <S : Any> carryOver(fresh: S, known: (S) -> Boolean): S {
+    val last = remember { arrayOfNulls<Any>(1) }
+    val isKnown = known(fresh)
+    SideEffect { if (isKnown) last[0] = fresh }
+    @Suppress("UNCHECKED_CAST")
+    return if (isKnown) fresh else (last[0] as S?) ?: fresh
+}
+
 @Composable
 internal fun AlbumsTab(serverId: String, control: SortControl, open: (DetailTarget) -> Unit, topPadding: Dp = 0.dp) {
     val client = LocalCoreClient.current
     val sort = control.sort
     // The pins lead and the paged list leaves them out, so none shows twice.
     val pinnedIds = rememberPinnedIds(PinKind.Album)
-    val key = remember(serverId, sort, pinnedIds) { AlbumListKey(serverId, sort.order, sort.coreDescending, exclude = pinnedIds) }
-    val state by client.albumPages.state(key).collectAsStateWithLifecycle()
+    val pinned = rememberPinnedItems(PinKind.Album) { id -> (client.query(Queries.album(id)) as? QueryResult.AlbumDetail)?.data }
+    // The query leaves out the pins shown (not the ids alone, which change before their items
+    // arrive: a just-pinned item would drop out of the list before it shows at the top).
+    val shownPins = remember(pinned) { pinned.map { it.id } }
+    val key = remember(serverId, sort, shownPins) { AlbumListKey(serverId, sort.order, sort.coreDescending, exclude = shownPins) }
+    val fresh by client.albumPages.state(key).collectAsStateWithLifecycle()
+    // A pin added or removed is a new query: the grid keeps the last one until it has its rows,
+    // rather than going back to skeletons (and losing its place).
+    val state = carryOver(fresh) { it.known }
     val selection by client.selection.collectAsStateWithLifecycle()
     val kind by client.selectionKind.collectAsStateWithLifecycle()
     val selecting = selection.active && kind == SelectionKind.Albums
-    val pinned = rememberPinnedItems(PinKind.Album) { id -> (client.query(Queries.album(id)) as? QueryResult.AlbumDetail)?.data }
-    LaunchedEffect(key, state.generation) { client.albumPages.ensure(key, 0) }
-    val listed = remember(serverId, sort, pinned) { Commands.albumsList(sort.order, sort.coreDescending, pinned.map { it.id }, serverId) }
-    SelectableList(SelectionKind.Albums, listed, if (state.known) state.total + pinned.size else -1)
+    LaunchedEffect(key, fresh.generation) { client.albumPages.ensure(key, 0) }
+    val listed = remember(serverId, sort, shownPins) { Commands.albumsList(sort.order, sort.coreDescending, shownPins, serverId) }
+    SelectableList(SelectionKind.Albums, listed, if (fresh.known) fresh.total + shownPins.size else -1)
     if (state.known && state.total == 0 && pinnedIds.isEmpty()) { EmptyLibrary(R.string.empty_albums_title, R.string.empty_albums_body, Modifier.padding(top = topPadding)); return }
     val grid = rememberLazyGridState()
     ScrollToTopOnReselect(grid)
@@ -276,22 +299,28 @@ internal fun ArtistsTab(serverId: String, control: SortControl, open: (DetailTar
     val sort = control.sort
     // The pins lead and the paged list leaves them out, so none shows twice.
     val pinnedIds = rememberPinnedIds(PinKind.Artist)
-    val key = remember(serverId, sort, pinnedIds) { ArtistListKey(serverId, sort.order, sort.coreDescending, exclude = pinnedIds) }
-    val state by client.artistPages.state(key).collectAsStateWithLifecycle()
+    val pinned = rememberPinnedItems(PinKind.Artist) { id -> (client.query(Queries.artist(id)) as? QueryResult.ArtistDetail)?.data }
+    // The query leaves out the pins shown (not the ids alone, which change before their items
+    // arrive: a just-pinned item would drop out of the list before it shows at the top).
+    val shownPins = remember(pinned) { pinned.map { it.id } }
+    val key = remember(serverId, sort, shownPins) { ArtistListKey(serverId, sort.order, sort.coreDescending, exclude = shownPins) }
+    val fresh by client.artistPages.state(key).collectAsStateWithLifecycle()
+    // A pin added or removed is a new query: the grid keeps the last one until it has its rows,
+    // rather than going back to skeletons (and losing its place).
+    val state = carryOver(fresh) { it.known }
     val selection by client.selection.collectAsStateWithLifecycle()
     val kind by client.selectionKind.collectAsStateWithLifecycle()
     val selecting = selection.active && kind == SelectionKind.Artists
-    val pinned = rememberPinnedItems(PinKind.Artist) { id -> (client.query(Queries.artist(id)) as? QueryResult.ArtistDetail)?.data }
-    LaunchedEffect(key, state.generation) { client.artistPages.ensure(key, 0) }
-    val listed = remember(serverId, sort, pinned) { Commands.artistsList(sort.order, sort.coreDescending, pinned.map { it.id }, serverId) }
-    SelectableList(SelectionKind.Artists, listed, if (state.known) state.total + pinned.size else -1)
+    LaunchedEffect(key, fresh.generation) { client.artistPages.ensure(key, 0) }
+    val listed = remember(serverId, sort, shownPins) { Commands.artistsList(sort.order, sort.coreDescending, shownPins, serverId) }
+    SelectableList(SelectionKind.Artists, listed, if (fresh.known) fresh.total + shownPins.size else -1)
     if (state.known && state.total == 0 && pinnedIds.isEmpty()) { EmptyLibrary(R.string.empty_artists_title, R.string.empty_artists_body, Modifier.padding(top = topPadding)); return }
     val grid = rememberLazyGridState()
     ScrollToTopOnReselect(grid)
     KeepTopAsItemsArrive(pinned.size, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }) { grid.requestScrollToItem(0) }
     @Composable fun Card(artist: Artist, pin: Boolean = false) = ArtistCard(artist, onClick = { open(DetailTarget.Artist(artist.id)) }, modifier = Modifier.testTag("library.artist"),
         selected = selecting && selection.contains(artist.id), selectionActive = selecting, onToggleSelect = { client.toggleSelected(SelectionKind.Artists, artist.id) }, pinned = pin)
-    val count = if (state.known) stringResource(R.string.library_count_artists, state.total + pinned.size) else null
+    val count = if (state.known) (state.total + pinned.size).let { pluralStringResource(R.plurals.library_count_artists, it, it) } else null
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(columns = AlbumGridCells, state = grid, contentPadding = albumGridPadding(topPadding, BottomContentInset), modifier = Modifier.fillMaxSize().testTag("library.artists")) {
             gridTop(count, control, pinned, { it.id }) { Card(it, pin = true) }
@@ -427,6 +456,10 @@ internal fun SongsTab(
     toolbar.KeepShownAtTop(listState)
     val density = androidx.compose.ui.platform.LocalDensity.current
     val toolbarHeight = if (control != null) with(density) { toolbar.height.toDp() } else 0.dp
+    // The part of the toolbar still on screen (it scrolls away): what covers the list's top edge.
+    val toolbarShown by remember(toolbar, density, control != null) {
+        derivedStateOf { if (control == null) 0.dp else with(density) { (toolbar.height + toolbar.offset).coerceAtLeast(0f).toDp() } }
+    }
     // The list's own rows come after the empty state (the only row before them).
     val lead = if (empty) 1 else 0
     fun pageIndexOf(lazyIndex: Int): Int = lazyIndex - lead
@@ -484,7 +517,7 @@ internal fun SongsTab(
                     listState = listState,
                     host = dragHost,
                     callbacks = dragSelect,
-                    topEdgeInset = topPadding + toolbarHeight,
+                    topEdgeInset = topPadding + toolbarShown,
                     bottomEdgeInset = effectiveBottomInset,
                 ).testTag("library.songs"),
             ) {
@@ -520,7 +553,11 @@ internal fun SongsTab(
                 modifier = Modifier
                     .padding(maxWidthListPadding(maxWidth, 0.dp, 0.dp))
                     .onSizeChanged { toolbar.height = it.height }
-                    .offset { androidx.compose.ui.unit.IntOffset(0, topPadding.roundToPx() + toolbar.offset.roundToInt()) },
+                    .offset { androidx.compose.ui.unit.IntOffset(0, topPadding.roundToPx() + toolbar.offset.roundToInt()) }
+                    // Taps and long-presses on the bar's empty parts are the bar's, not the row's under it;
+                    // a vertical drag on it still scrolls the list (through the bar's nested scroll, so it hides).
+                    .pointerInput(Unit) { detectTapGestures(onTap = {}, onLongPress = {}) }
+                    .scrollable(listState, Orientation.Vertical, reverseDirection = true),
             )
         }
         FastScrollbar(listState, Modifier.align(Alignment.TopEnd), top = topPadding, bottom = BottomContentInset)

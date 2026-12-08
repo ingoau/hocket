@@ -1,11 +1,11 @@
-// The view sort of a track list the core hands over whole (an album's songs, a playlist's): a
+// The view sort of a track list the core hands over whole (an album's songs, a playlist's, search results): a
 // column header click orders the rows here, without changing the list itself. "default" is the
 // list's own order (track numbers, playlist positions). Remembered per list kind, device-local.
 import type { SortOrder, Track } from "@core/api";
 import { loadLocal, saveLocal } from "./local-settings";
 import type { ListSort } from "./list-sort";
 
-export type ViewSortKind = "album" | "playlist";
+export type ViewSortKind = "album" | "playlist" | "search";
 
 export const DEFAULT_VIEW_SORT: ListSort = { sort: "default", descending: false };
 

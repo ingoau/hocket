@@ -1,7 +1,8 @@
 // Downloads: pinned albums/playlists/songs, and "Available offline" — every
 // song that plays with no network (downloads plus complete stream-cache
 // entries; the core's AvailableOffline filter field).
-import { useCallback } from "react";
+import { useCallback, useMemo, useState } from "react";
+import type { SortOrder } from "@core/api";
 import { t } from "@shared/strings";
 import { useApp, useSetting } from "../store/app";
 import { TRACKS_DEPS } from "../store/library-changes";
@@ -163,14 +164,19 @@ function AvailableOffline() {
   // Where the account's track ids are valid (`ytm` for YouTube Music): what a context's `source` names.
   const source = useApp((s) => s.account?.source ?? "");
   const playing = useApp((s) => s.nowPlaying?.track.id);
-  const filter = useApp((s) => s.filters.find((f) => f.id === AVAILABLE_OFFLINE_FILTER_ID)) ?? AVAILABLE_OFFLINE_FILTER;
+  const saved = useApp((s) => s.filters.find((f) => f.id === AVAILABLE_OFFLINE_FILTER_ID)) ?? AVAILABLE_OFFLINE_FILTER;
+  // A header click sorts the list through the core (as on Songs), starting from the filter's own sort.
+  const [chosen, setChosen] = useState<{ sort: SortOrder; descending: boolean } | undefined>(undefined);
+  const sort = chosen?.sort ?? saved.sort;
+  const descending = chosen ? chosen.descending : saved.descending;
+  const filter = useMemo(() => ({ ...saved, sort, descending }), [saved, sort, descending]);
   const fetchPage = useCallback(async (offset: number, limit: number) => {
-    const r = await bridge().query({ type: "tracks", data: { server_id: "", filter: AVAILABLE_OFFLINE_NODE, sort: filter.sort, descending: filter.descending, page: { offset, limit } } });
+    const r = await bridge().query({ type: "tracks", data: { server_id: "", filter: AVAILABLE_OFFLINE_NODE, sort, descending, page: { offset, limit } } });
     if (r.type !== "tracks") throw new Error("bad result");
     return { items: r.data.items, total: r.data.total };
-  }, [filter.sort, filter.descending]);
-  const { rows, total, onNeedRange } = usePagedTracks(fetchPage, [source, "offline", filter.sort, filter.descending], TRACKS_DEPS);
-  const play = (startIndex: number) => bridge().dispatch({ type: "playContext", data: { args: { context: { source, kind: { type: "filter", data: { filter } }, label: t("downloads.tab.offline"), sort: filter.sort, tracks: [] }, startIndex, shuffle: false, saveOutgoing: true } } });
+  }, [sort, descending]);
+  const { rows, total, onNeedRange } = usePagedTracks(fetchPage, [source, "offline", sort, descending], TRACKS_DEPS);
+  const play = (startIndex: number) => bridge().dispatch({ type: "playContext", data: { args: { context: { source, kind: { type: "filter", data: { filter } }, label: t("downloads.tab.offline"), sort, tracks: [] }, startIndex, shuffle: false, saveOutgoing: true } } });
   return (
     <div className="view-body no-pad" style={{ display: "flex", flexDirection: "column", overflow: "hidden" }} data-testid="available-offline">
       <div className="row offline-head">
@@ -178,7 +184,7 @@ function AvailableOffline() {
         <button type="button" className="btn sm text" onClick={() => bridge().dispatch({ type: "clearStreamCache" })}>{t("downloads.clearCache")}</button>
         <button type="button" className="btn sm tonal" disabled={!total} onClick={() => play(0)}><Icon name="play" size={12} filled /> {t("downloads.playOffline")}</button>
       </div>
-      <TrackTable tracks={rows} total={total} columns={["art", "title", "artist", "album", "duration", "offline"]} available={["art", "title", "artist", "album", "year", "genre", "rating", "love", "plays", "added", "bpm", "duration", "offline"]} columnsKey="downloads" scope="available-offline" label={t("downloads.tab.offline")} onNeedRange={onNeedRange} onPlay={(i) => play(i)} playingTrackId={playing} emptyMessage={t("downloads.offlineEmpty")} testId="available-offline-table" />
+      <TrackTable tracks={rows} total={total} columns={["art", "title", "artist", "album", "duration", "offline"]} available={["art", "title", "artist", "album", "year", "genre", "rating", "love", "plays", "added", "bpm", "duration", "offline"]} columnsKey="downloads" scope="available-offline" sort={sort} descending={descending} onSort={(s, d) => setChosen({ sort: s, descending: d })} label={t("downloads.tab.offline")} onNeedRange={onNeedRange} onPlay={(i) => play(i)} playingTrackId={playing} emptyMessage={t("downloads.offlineEmpty")} testId="available-offline-table" />
     </div>
   );
 }

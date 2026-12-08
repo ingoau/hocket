@@ -272,8 +272,8 @@ export function TrackTable(props: TrackTableProps) {
   const offline = useOfflineDimming();
   const [focusIdx, setFocusIdx] = useState(0);
   const typeBuf = useRef({ text: "", at: 0 });
-  /** A reorder drag in this list: the row dragged by, and every row that moves with it. */
-  const dragFrom = useRef<{ index: number; indices: number[] } | undefined>(undefined);
+  /** A reorder drag in this list: the row dragged by, and every row that moves with it (resolved by the core for a range or select-all). */
+  const dragFrom = useRef<{ index: number; indices: Promise<number[]> } | undefined>(undefined);
   // The insertion line while something is dragged over the rows: the gap before this index.
   const [dropGap, setDropGap] = useState<number | undefined>(undefined);
   useEffect(() => onDragEnded(() => { dragFrom.current = undefined; setDropGap(undefined); }), []);
@@ -305,7 +305,13 @@ export function TrackTable(props: TrackTableProps) {
     if (onReorder && from !== undefined && at !== "end") {
       e.preventDefault();
       // The gap the line shows: before the row dropped on, or after it below where the drag began.
-      if (!from.indices.includes(i)) onReorder(from.indices, i > from.index ? i + 1 : i);
+      const before = i > from.index ? i + 1 : i;
+      void from.indices.then((indices) => {
+        if (indices.includes(i)) return;
+        onReorder(indices, before);
+        // The rows moved: a selection by row index would now name others.
+        if (hasRanges(selection) || selection.all) publish(clearSelection());
+      });
       finishDrag();
       return;
     }
@@ -404,6 +410,25 @@ export function TrackTable(props: TrackTableProps) {
     return { type: "tracks", data: { tracks: refsFor(sel.ids) } };
   }, [list, loadedSelected, refsFor]);
 
+  // A range or select-all names rows by index (and select-all counts the list): when the list changes
+  // under it (its query, sort or length) the same row numbers would hold other songs, so it is dropped.
+  // Picks are by id and stay.
+  const listKey = `${JSON.stringify(list ?? null)}|${total}|${sort ?? ""}|${descending ? 1 : 0}`;
+  const shownKey = useRef(listKey);
+  const publishRef = useRef<(sel: Selection) => void>(() => {});
+  useEffect(() => {
+    if (shownKey.current === listKey) return;
+    shownKey.current = listKey;
+    if (selection.all || hasRanges(selection)) publishRef.current(clearSelection());
+  }, [listKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // And when the list kept its length but its rows moved (a library change): the anchor's row no longer holds the anchor.
+  useEffect(() => {
+    const i = selection.anchorIndex;
+    if (!hasRanges(selection) || i === undefined || !selection.anchor) return;
+    const at = tracks[i];
+    if (at && at.id !== selection.anchor) publishRef.current(clearSelection());
+  }, [tracks]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const publish = useCallback((sel: Selection) => {
     // The selection goes up with its target, so shortcuts (stash, rate) act on all of it: rows by
     // query for a select-all or a range, which the core resolves.
@@ -412,6 +437,7 @@ export function TrackTable(props: TrackTableProps) {
     const target: ActionTarget = sel.all && !list ? { type: "none" } : selectionTarget(sel);
     bridge().dispatch({ type: "setSelection", data: { target } });
   }, [setSelection, scope, list, selectionTarget]);
+  publishRef.current = publish;
 
   // A table shown in full on its page (album, playlist) doesn't scroll itself: the page does. Keeping
   // the focused row in view and sizing Page Up/Down then go by the page's scroller instead.
@@ -457,6 +483,14 @@ export function TrackTable(props: TrackTableProps) {
   };
   /** The selected rows, by their position in the list's own order. */
   const selectedIndices = (): number[] => tracks.map((x, i) => (x && isSelected(selection, x.id, i) ? posAt(i) : -1)).filter((i) => i >= 0).sort((a, b) => a - b);
+  /** Every selected row by position, loaded or not: a range or select-all over a list is resolved by the core from the list's query. */
+  const allSelectedIndices = async (sel: Selection): Promise<number[]> => {
+    if ((sel.all || hasRanges(sel)) && list) {
+      const r = await bridge().query({ type: "rowIndices", data: { list, rows: rowSelection(sel) } });
+      if (r.type === "indices") return r.data;
+    }
+    return selectedIndices();
+  };
 
   const onContext = (e: React.MouseEvent, i: number) => {
     const id = idAt(i);
@@ -503,9 +537,14 @@ export function TrackTable(props: TrackTableProps) {
     if (e.key === "Delete" || e.key === "Backspace") {
       if (onDelete && selectionCount(selection)) {
         e.stopPropagation();
-        const idx = selectedIndices();
+        const sel = selection;
         const byPos = new Map(tracks.map((x, i) => [posAt(i), x?.id ?? ""]));
-        onDelete(idx, idx.map((i) => byPos.get(i) ?? "").filter(Boolean));
+        void allSelectedIndices(sel).then((idx) => {
+          if (!idx.length) return;
+          onDelete(idx, idx.map((i) => byPos.get(i) ?? "").filter(Boolean));
+          // The rows after them move up: a selection by row index would now name others.
+          if (sel.all || hasRanges(sel)) publish(clearSelection());
+        });
       }
       return;
     }
@@ -693,8 +732,8 @@ export function TrackTable(props: TrackTableProps) {
                   const n = target.type === "tracks" ? target.data.tracks.length : target.type === "rows" ? selectionCount(selection) : 0;
                   if ((target.type !== "tracks" && target.type !== "rows") || !n) { e.preventDefault(); return; }
                   beginDrag(e, { target, label: n === 1 ? tr.title : undefined, count: n, origin: scope });
-                  // Reordering moves the dragged row, or every loaded row of the selection it is in.
-                  const moving = n > 1 && isSelected(selection, tr.id, vi.index) ? selectedIndices() : [posAt(vi.index)];
+                  // Reordering moves the dragged row, or every row of the selection it is in (loaded or not).
+                  const moving = n > 1 && isSelected(selection, tr.id, vi.index) ? allSelectedIndices(selection) : Promise.resolve([posAt(vi.index)]);
                   dragFrom.current = onReorder ? { index: vi.index, indices: moving } : undefined;
                 } : undefined}
                 onDragEnd={finishDrag}

@@ -6,7 +6,7 @@
 import type { RowSelection } from "@core/api";
 
 export interface Selection {
-  /** Explicit ids when `all` is false (added to `ranges`); exclusions when `all` is true. */
+  /** Explicit ids when `all` is false (rows outside `ranges`); exclusions when `all` is true. */
   ids: ReadonlySet<string>;
   all: boolean;
   /** Count of the filtered list, for `all` mode. */
@@ -17,8 +17,10 @@ export interface Selection {
   anchorIndex?: number;
   /** Row ranges (inclusive) selected by index, when `all` is false. */
   ranges?: readonly (readonly [number, number])[];
-  /** Ids taken back out of `ranges` (a Ctrl+click inside a range). */
+  /** Ids taken back out of `ranges` (a Ctrl+click inside a range). They win over everything else, as the core resolves rows. */
   excluded?: ReadonlySet<string>;
+  /** The row index of each id in `ids` and `excluded`, where it is known: a new range takes picks it covers into itself. */
+  at?: ReadonlyMap<string, number>;
 }
 
 export const EMPTY_SELECTION: Selection = { ids: new Set(), all: false, total: 0, anchor: undefined, focus: undefined };
@@ -27,10 +29,14 @@ function inRanges(sel: Selection, index: number | undefined): boolean {
   return index !== undefined && !!sel.ranges?.some(([lo, hi]) => lo <= index && index <= hi);
 }
 
-/** Whether a row is selected; `index` is its row, for a selection that holds ranges. */
+/**
+ * Whether a row is selected; `index` is its row, for a selection that holds ranges. The same rule
+ * the core resolves rows by (`RowSelection`): an excluded id is out, else a pick or a row in a range is in.
+ */
 export function isSelected(sel: Selection, id: string, index?: number): boolean {
   if (sel.all) return !sel.ids.has(id);
-  return sel.ids.has(id) || (inRanges(sel, index) && !sel.excluded?.has(id));
+  if (sel.excluded?.has(id)) return false;
+  return sel.ids.has(id) || inRanges(sel, index);
 }
 
 /** Whether the selection names rows by index (it can only be resolved from its list). */
@@ -51,6 +57,7 @@ function rangeRows(ranges: readonly (readonly [number, number])[]): number {
   return n;
 }
 
+/** Picks are the rows outside the ranges and exclusions rows inside them (see `toggle`, `selectRangeAt`), so they add and take away exactly. */
 export function selectionCount(sel: Selection): number {
   if (sel.all) return Math.max(0, sel.total - sel.ids.size);
   if (!sel.ranges?.length) return sel.ids.size;
@@ -58,21 +65,34 @@ export function selectionCount(sel: Selection): number {
 }
 
 export function selectOnly(id: string, index?: number): Selection {
-  return { ids: new Set([id]), all: false, total: 0, anchor: id, focus: id, anchorIndex: index };
+  return { ids: new Set([id]), all: false, total: 0, anchor: id, focus: id, anchorIndex: index, at: index === undefined ? undefined : new Map([[id, index]]) };
 }
 
-/** Ctrl+click: in or out of the selection (out of a range when `index` is in one). */
+/** Ctrl+click: in or out of the selection (out of a range by excluding it when its row is in one). */
 export function toggle(sel: Selection, id: string, index?: number): Selection {
-  if (!sel.all && inRanges(sel, index)) {
-    const excluded = new Set(sel.excluded);
+  if (sel.all) {
+    const ids = new Set(sel.ids);
+    if (ids.has(id)) ids.delete(id);
+    else ids.add(id);
+    return { ...sel, ids, anchor: id, focus: id, anchorIndex: index };
+  }
+  const row = index ?? sel.at?.get(id);
+  const at = new Map(sel.at);
+  if (row !== undefined) at.set(id, row);
+  const ids = new Set(sel.ids);
+  const excluded = new Set(sel.excluded);
+  if (inRanges(sel, row)) {
+    // A row a range covers: in or out by its exclusion (a pick of it would count twice).
+    ids.delete(id);
     if (excluded.has(id)) excluded.delete(id);
     else excluded.add(id);
-    return { ...sel, excluded, anchor: id, focus: id, anchorIndex: index };
+  } else if (ids.has(id)) {
+    ids.delete(id);
+  } else {
+    excluded.delete(id);
+    ids.add(id);
   }
-  const ids = new Set(sel.ids);
-  if (ids.has(id)) ids.delete(id);
-  else ids.add(id);
-  return { ...sel, ids, anchor: id, focus: id, anchorIndex: index };
+  return { ...sel, ids, excluded, at, anchor: id, focus: id, anchorIndex: index };
 }
 
 /** Shift-click: select the contiguous range between anchor and `id` in `order`. */
@@ -90,21 +110,26 @@ export function selectRange(sel: Selection, id: string, order: readonly string[]
 /**
  * Shift-click in a paged list: the rows between the anchor's row and `index`, by index, so rows
  * scrolled out of memory (or never loaded) are in it too. `additive` (Ctrl+Shift) keeps what was
- * selected.
+ * selected: picks and exclusions the new range covers become part of it (selected).
  */
 export function selectRangeAt(sel: Selection, id: string, index: number, additive: boolean): Selection {
   const from = sel.anchorIndex ?? index;
   const range = [Math.min(from, index), Math.max(from, index)] as const;
   const keep = additive && !sel.all;
+  const covered = (x: string) => {
+    const i = sel.at?.get(x);
+    return i !== undefined && range[0] <= i && i <= range[1];
+  };
   return {
-    ids: keep ? new Set(sel.ids) : new Set(),
+    ids: keep ? new Set([...sel.ids].filter((x) => !covered(x))) : new Set(),
     all: false,
     total: sel.total,
     anchor: sel.anchor ?? id,
     anchorIndex: from,
     focus: id,
     ranges: keep ? [...(sel.ranges ?? []), range] : [range],
-    excluded: keep ? new Set(sel.excluded) : new Set(),
+    excluded: keep ? new Set([...(sel.excluded ?? [])].filter((x) => !covered(x))) : new Set(),
+    at: keep ? sel.at : undefined,
   };
 }
 

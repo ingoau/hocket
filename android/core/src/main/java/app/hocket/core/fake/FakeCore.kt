@@ -678,17 +678,22 @@ class FakeCore(
     }
 
     /** Playing something new replaces the whole list (group and history included). */
-    private fun setContext(ctx: QueueContext, tracks: List<TrackId>, startIndex: Int, shuffled: Boolean) {
+    /** [startIndex] null: no song chosen, so a shuffle starts anywhere (as the core does). */
+    private fun setContext(ctx: QueueContext, tracks: List<TrackId>, startIndex: Int?, shuffled: Boolean) {
         context = ctx.copy(tracks = tracks.map(::ref))
         contextTracks = tracks
         list.clear()
         tracks.forEachIndexed { i, id -> list += QueueItem(newKey(), ref(id), QueueSource.Context(QueueSourceContextInner(i.toUInt())), false, ordinal = i.toUInt()) }
-        val start = startIndex.coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
+        val start = (startIndex ?: 0).coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
         shuffle = shuffled
         ptr = if (shuffled && list.isNotEmpty()) {
-            val first = list.removeAt(start)
-            list.shuffle(rng)
-            list.add(0, first)
+            if (startIndex == null) {
+                list.shuffle(rng)
+            } else {
+                val first = list.removeAt(start)
+                list.shuffle(rng)
+                list.add(0, first)
+            }
             0
         } else start
         playedMs = 0
@@ -989,7 +994,7 @@ class FakeCore(
                 val before = captureSession()
                 if (a.saveOutgoing != false) saveOutgoingQueue()
                 val resolved = resolveContext(a.context)
-                setContext(a.context, resolved, a.startIndex?.toInt() ?: 0, a.shuffle)
+                setContext(a.context, resolved, a.startIndex?.toInt(), a.shuffle)
                 startPlayback(handedOverAt(a.startPositionMs?.toLong() ?: 0), true)
                 pushUndo("Play ${a.context.label}") { restoreSession(before) }
                 emitQueue(); emitTransport()
@@ -1163,7 +1168,16 @@ class FakeCore(
                 }
                 val tracks = trackRefsOf(resolveRows(ActionTarget.Rows(ActionTargetRowsInner(list, RowSelection(all = true)))))
                 if (tracks.isEmpty()) return
-                handle(Commands.playTracks(tracks, (c.data.start_index?.toInt() ?: 0).coerceIn(0, tracks.size - 1), "Songs", c.data.shuffle ?: false))
+                val label = when (list) { is ListSource.Albums -> "Albums"; is ListSource.Artists -> "Artists"; else -> "Songs" }
+                // A row of an album or artist list starts at its first song, after the rows ahead's songs.
+                val row = c.data.start_index?.toInt()
+                val start = when {
+                    row == null -> null
+                    list is ListSource.Tracks || row == 0 -> row
+                    else -> trackRefsOf(resolveRows(ActionTarget.Rows(ActionTargetRowsInner(list, RowSelection(ranges = listOf(RowRange(0u, row.toUInt()))))))).size
+                }
+                // No row chosen: a shuffle starts anywhere in the list, as the core does.
+                handle(Commands.playContext(QueueContext(serverId, ContextKind.AdHoc(ContextKindAdHocInner(label)), label, SortOrder.Default, tracks), start?.coerceIn(0, tracks.size - 1), c.data.shuffle ?: false))
             }
             is Command.ReorderPlaylist -> {
                 val list = library.playlistTracks[c.data.playlist_id] ?: return
@@ -2335,6 +2349,28 @@ class FakeCore(
         Query.UndoState -> QueryResult.Undo(undoState())
         is Query.Actions -> QueryResult.Actions(actionsFor(q.data.surface, resolveRows(q.data.target)))
         is Query.ResolveTarget -> QueryResult.Target(resolveRows(q.data.target))
+        is Query.TargetCount -> QueryResult.Count(when (val t = resolveRows(q.data.target)) {
+            is ActionTarget.Tracks -> t.data.tracks.size
+            is ActionTarget.QueueItems -> t.data.keys.size
+            is ActionTarget.Albums -> t.data.ids.size
+            is ActionTarget.Artists -> t.data.ids.size
+            is ActionTarget.Playlists -> t.data.ids.size
+            is ActionTarget.SavedQueue -> 1
+            else -> 0
+        }.toUInt())
+        is Query.RowIndices -> {
+            // The list's rows in order, then the picked ones' positions (as resolveRows picks them).
+            val ids = when (val every = resolveRows(ActionTarget.Rows(ActionTargetRowsInner(q.data.list, RowSelection(all = true))))) {
+                is ActionTarget.Tracks -> every.data.tracks.map { it.id }
+                is ActionTarget.Albums -> every.data.ids
+                is ActionTarget.Artists -> every.data.ids
+                else -> emptyList()
+            }
+            val rows = q.data.rows
+            fun keep(i: Int, id: String) = rows.exclude.orEmpty().none { it == id } &&
+                (rows.all == true || rows.ranges.orEmpty().any { i.toUInt() >= it.start && i.toUInt() < it.end } || rows.include.orEmpty().any { it == id })
+            QueryResult.Indices(ids.indices.filter { keep(it, ids[it]) }.map { it.toUInt() })
+        }
         is Query.Menu -> QueryResult.Menu(FakeMenu.layout(actionsFor("contextMenu", resolveRows(q.data.target)), resolveRows(q.data.target), q.data.screen ?: MenuScreen.List,
             q.data.app_items.orEmpty(), q.data.extras?.toInt() ?: 0, FakeMenu.parseOverrides(FakeMenu.parse(settings[SettingKeys.MENU_OVERRIDES]?.value))))
         Query.MenuItems -> QueryResult.MenuItems(FakeMenu.itemsInfo(FakeMenu.parseOverrides(FakeMenu.parse(settings[SettingKeys.MENU_OVERRIDES]?.value))))

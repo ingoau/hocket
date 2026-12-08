@@ -400,17 +400,28 @@ class CoreClient(
      */
     private data class Listed(val kind: SelectionKind, val list: ListSource, val total: Int)
     private var listed: Listed? = null
+    /**
+     * The list [clearSelectionList] last let go of: a screen whose list changes (a filter, sort or
+     * pin) clears the old one before it names the new one, and a select-all over the old one must
+     * still not carry over to it.
+     */
+    private var letGo: Listed? = null
 
     fun setSelectionList(kind: SelectionKind, list: ListSource, total: Int) {
-        val was = listed
+        val was = listed ?: letGo
         listed = Listed(kind, list, total)
+        letGo = null
         // A select-all over the old list doesn't carry to a new one.
         if (was != null && was.list != list && _selectionKind.value == kind && _selection.value.inverted) clearSelection()
         else if (_selectionKind.value == kind && _selection.value.inverted) publishSelection()
     }
 
     fun clearSelectionList(list: ListSource) {
-        if (listed?.list == list) listed = null
+        val l = listed
+        if (l?.list == list) {
+            letGo = l
+            listed = null
+        }
     }
 
     /** Selects every row of the list a screen named with [setSelectionList]; false when none is named. */
@@ -474,13 +485,17 @@ class CoreClient(
     /**
      * The selection as an action target (`Query.Actions`, commands). A select-all (inverted) over
      * the list named by [setSelectionList] is that list's rows less the ones unticked, resolved by
-     * the core; anything else names its ids.
+     * the core ([ActionTarget.None] with no list named: its ids are the unticked rows); anything
+     * else names its ids.
      */
     fun selectionTarget(): ActionTarget {
         val sel = _selection.value
         val ids = sel.ids.toList()
         val l = listed
-        if (sel.inverted && l != null && l.kind == _selectionKind.value) return Commands.rows(l.list, exclude = ids)
+        if (sel.inverted) {
+            // Its ids are the rows left out: without the list they belong to there is nothing to name.
+            return if (l != null && l.kind == _selectionKind.value) Commands.rows(l.list, exclude = ids) else ActionTarget.None
+        }
         return when (_selectionKind.value) {
             SelectionKind.Tracks -> Commands.tracks(trackRefs(ids))
             SelectionKind.Albums -> Commands.albums(ids)

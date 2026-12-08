@@ -2,7 +2,7 @@
 // library's matches — the first songs (all of them under Songs), albums,
 // artists and playlists — and below them what only the server found.
 import { useEffect, useMemo, useState } from "react";
-import type { ActionTarget, LyricHit, SearchResults } from "@core/api";
+import type { ActionTarget, LyricHit, SearchResults, SortOrder } from "@core/api";
 import { t } from "@shared/strings";
 import { useApp } from "../store/app";
 import { bridge } from "../core/bridge";
@@ -16,6 +16,7 @@ import { playContext } from "./Home";
 import { refOf, refKey } from "../lib/track-ref";
 import { usePlaylistNamer } from "../lib/playlist-names";
 import { boxBatchComplete, boxSearchFor } from "../lib/search-handoff";
+import { isDefaultSort, loadViewSort, saveViewSort, sortedPositions } from "../lib/track-sort";
 
 type Kind = "all" | "songs" | "lyrics" | "albums" | "artists" | "playlists";
 const KINDS: Kind[] = ["all", "songs", "lyrics", "albums", "artists", "playlists"];
@@ -46,7 +47,16 @@ export function SearchView({ query }: { query: string }) {
   const found = local.data;
   const refs = [...(found?.tracks ?? []), ...(server?.tracks ?? [])].map(refOf);
   const tracks = useQuery(() => (refs.length ? { type: "tracksByIds", data: { tracks: refs } } : null), "trackList", [refs.map(refKey).join(",")], { static: true });
-  const songs = tracks.data ?? [];
+  const foundSongs = tracks.data;
+  // A header click sorts the songs here (they are all loaded); "default" is the order they were found in.
+  const [viewSort, setViewSort] = useState(() => loadViewSort("search"));
+  const chooseSort = (sort: SortOrder, descending: boolean) => { const v = { sort, descending }; setViewSort(v); saveViewSort("search", v); };
+  const order = useMemo(() => (isDefaultSort(viewSort) ? undefined : sortedPositions(foundSongs ?? [], viewSort.sort, viewSort.descending)), [foundSongs, viewSort]);
+  /** The songs in the order shown; the "#" column (`positions`) keeps each one's place in the found order. */
+  const songs = useMemo(() => {
+    const all = foundSongs ?? [];
+    return order ? order.map((i) => all[i]!) : all;
+  }, [foundSongs, order]);
   const albums = [...(found?.albums ?? []), ...(server?.albums ?? [])];
   const artists = [...(found?.artists ?? []), ...(server?.artists ?? [])];
   const playlists = [...(found?.playlists ?? []), ...(server?.playlists ?? [])];
@@ -54,6 +64,7 @@ export function SearchView({ query }: { query: string }) {
   const counts: Record<Kind, number> = { all: songs.length + albums.length + artists.length + playlists.length + lyricHits.length, songs: songs.length, lyrics: lyricHits.length, albums: albums.length, artists: artists.length, playlists: playlists.length };
   const show = (k: Kind) => (kind === "all" || kind === k) && counts[k] > 0;
   const shownSongs = kind === "songs" ? songs : songs.slice(0, PREVIEW);
+  const shownOrder = kind === "songs" ? order : order?.slice(0, PREVIEW);
   const shownLyrics = kind === "lyrics" ? lyricHits : lyricHits.slice(0, PREVIEW);
   const play = (i: number) => bridge().dispatch({ type: "playTracks", data: { tracks: songs.map(refOf), start_index: i, label: query, shuffle: false } });
   const playLyric = (hit: LyricHit) => {
@@ -81,7 +92,7 @@ export function SearchView({ query }: { query: string }) {
               <h2 className="section-heading" id="search-tracks">{t("search.tracks")}</h2>
               {kind === "all" && songs.length > PREVIEW ? <button type="button" className="btn text sm" onClick={() => setKind("songs")} data-testid="search-see-all-songs">{t("search.seeAllSongs", { count: songs.length })}</button> : null}
             </div>
-            <TrackTable tracks={shownSongs} total={shownSongs.length} columns={["art", "title", "artist", "album", "love", "offline", "duration"]} available={["art", "title", "artist", "album", "year", "genre", "rating", "love", "plays", "added", "bpm", "offline", "duration"]} columnsKey="search" scope={`search:${query}`} label={t("search.tracks")} onPlay={(i) => play(i)} emptyMessage={t("search.noResults", { query })} />
+            <TrackTable tracks={shownSongs} total={shownSongs.length} columns={["art", "title", "artist", "album", "love", "offline", "duration"]} available={["position", "art", "title", "artist", "album", "year", "genre", "rating", "love", "plays", "added", "bpm", "offline", "duration"]} columnsKey="search" scope={`search:${query}`} positions={shownOrder} sort={viewSort.sort as SortOrder} descending={viewSort.descending} onSort={chooseSort} label={t("search.tracks")} onPlay={(i) => play(i)} emptyMessage={t("search.noResults", { query })} />
           </section>
         ) : null}
         {show("lyrics") ? (

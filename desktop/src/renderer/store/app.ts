@@ -163,6 +163,11 @@ export interface UiState {
    */
   queueDropReveal: boolean;
   /**
+   * The side panel was opened by hand (its button, the lyrics or queue button) since it last
+   * closed: it shows even with nothing playing. Not remembered across restarts.
+   */
+  sidePanelAsked: boolean;
+  /**
    * Offline mode was just turned off and the core's NetworkChanged hasn't come yet (or the grace
    * ran out): an offline network is offline mode's, not "no connection" (`lib/offline`).
    */
@@ -260,6 +265,7 @@ export const useApp = create<AppStore>((set, get) => ({
   editingPins: false,
   editPinsFrom: undefined,
   queueDropReveal: false,
+  sidePanelAsked: false,
   leavingOfflineMode: false,
 
   dispatch(command) {
@@ -414,20 +420,23 @@ export function sidePanelOpen(): boolean {
 
 function setSidePanelOpen(open: boolean): void {
   const app = useApp.getState();
+  // Asked for (or closed) by hand: an explicit open shows the panel even with nothing playing.
+  if (app.sidePanelAsked !== open) useApp.setState({ sidePanelAsked: open });
   if (isNarrow()) app.setDrawerOpen(open);
   else if (app.panels.rightOpen !== open) app.setPanels({ rightOpen: open });
 }
 
 /**
  * Whether the side panel shows: open (the docked panel, or the drawer when narrow) and with
- * something to show. With nothing playing it stays out of the way, unless it was asked for on the
- * queue or the recent queues (where something can be started), or a drag is revealing the queue.
- * Closing it is remembered (panels.rightOpen, device-local), across restarts too.
+ * something to show. With nothing playing it stays out of the way by default, unless it was opened
+ * by hand (sidePanelAsked: then it shows its empty state), is on the queue or the recent queues
+ * (where something can be started), or a drag is revealing the queue. Closing it is remembered
+ * (panels.rightOpen, device-local), across restarts too.
  */
-export function sidePanelShown(s: Pick<AppStore, "panels" | "drawerOpen" | "queueDropReveal" | "nowPlaying">, narrow: boolean): boolean {
+export function sidePanelShown(s: Pick<AppStore, "panels" | "drawerOpen" | "queueDropReveal" | "nowPlaying" | "sidePanelAsked">, narrow: boolean): boolean {
   if (s.queueDropReveal) return true;
   if (!(narrow ? s.drawerOpen : s.panels.rightOpen)) return false;
-  return !!s.nowPlaying || s.panels.rightView === "queue" || s.panels.rightView === "recent";
+  return !!s.nowPlaying || s.sidePanelAsked || s.panels.rightView === "queue" || s.panels.rightView === "recent";
 }
 
 /** Show or hide the side panel; showing it starts on the overview. */

@@ -436,6 +436,10 @@ impl Actor {
                 serde_json::Value::Object(self.settings.setup_settings()).to_string(),
             ),
             Query::ResolveTarget { target } => QueryResult::Target(self.resolve_target(target)),
+            Query::TargetCount { target } => QueryResult::Count(self.target_count(target)),
+            Query::RowIndices { list, rows } => {
+                QueryResult::Indices(self.row_indices(&list, &rows))
+            }
             Query::ShareLinks {
                 target,
                 whole_albums,

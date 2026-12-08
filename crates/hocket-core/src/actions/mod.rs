@@ -964,6 +964,26 @@ fn play_commands(
             if tracks.is_empty() {
                 return vec![];
             }
+            if shuffle {
+                // No start: a shuffle starts anywhere in the selection, not at its first song.
+                return vec![Command::PlayContext {
+                    args: PlayContextArgs {
+                        context: QueueContext {
+                            source: tracks[0].source.clone(),
+                            kind: ContextKind::AdHoc {
+                                label: "Selection".into(),
+                            },
+                            label: "Selection".into(),
+                            sort: SortOrder::Default,
+                            tracks,
+                        },
+                        start_index: None,
+                        shuffle,
+                        save_outgoing: true,
+                        start_position_ms: None,
+                    },
+                }];
+            }
             vec![Command::PlayTracks {
                 tracks,
                 start_index: 0,

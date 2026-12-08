@@ -329,6 +329,37 @@ async fn play_list_starts_at_a_row_of_the_whole_list() {
     let mut ids = queue_ids(&q);
     ids.sort();
     assert_eq!(ids, ["t0", "t1", "t2", "t3", "t4", "t5"]);
+    // With no row chosen, a shuffle starts anywhere, not always at the list's first song (t5).
+    let mut firsts = std::collections::BTreeSet::new();
+    for _ in 0..8 {
+        t.run(Command::PlayList {
+            list: by_title_desc(),
+            start_index: None,
+            shuffle: true,
+        })
+        .await;
+        let q = t.queue().await;
+        firsts.insert(q.current.as_ref().unwrap().track.id.clone());
+    }
+    assert!(firsts.len() > 1, "always starts at {firsts:?}");
+    // A row of an album list is that album: row 1 (al1) starts at its first song, t4, after
+    // al0's four.
+    t.run(Command::PlayList {
+        list: ListSource::Albums {
+            server_id: String::new(),
+            artist_id: None,
+            genre: None,
+            sort: SortOrder::Title,
+            descending: false,
+            pinned: vec![],
+        },
+        start_index: Some(1),
+        shuffle: false,
+    })
+    .await;
+    let q = t.queue().await;
+    assert_eq!(q.current.as_ref().map(|e| e.track.id.as_str()), Some("t4"));
+    assert_eq!(q.total, 6);
     // A playlist plays as itself.
     t.run(Command::PlayList {
         list: ListSource::PlaylistTracks { id: "pl".into() },
@@ -377,4 +408,67 @@ async fn several_playlist_rows_move_together_in_one_undo_step() {
         mirror_playlist(&t, "pl").await,
         ["t4", "t0", "t1", "t2", "t3"]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shuffling_a_list_over_the_queue_cap_samples_all_of_it() {
+    let t = synced(
+        "rows-huge-shuffle",
+        hocket_core::session::MAX_QUEUE_LEN + 2_000,
+    )
+    .await;
+    t.run(Command::PlayList {
+        list: ListSource::Tracks {
+            server_id: String::new(),
+            filter: None,
+            sort: SortOrder::Title,
+            descending: false,
+        },
+        start_index: None,
+        shuffle: true,
+    })
+    .await;
+    let q = t.queue().await;
+    assert_eq!(q.total as usize, hocket_core::session::MAX_QUEUE_LEN);
+    // Not just the window at the top: songs from past the first cap's worth play too.
+    let ids = queue_ids(&q);
+    let past_top = ids
+        .iter()
+        .filter(|id| id[1..].parse::<usize>().unwrap() >= hocket_core::session::MAX_QUEUE_LEN)
+        .count();
+    assert!(past_top > 0, "only the top window plays");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn row_indices_and_counts_name_the_whole_selection() {
+    let t = synced("rows-indices", 6).await;
+    let rows = RowSelection {
+        all: false,
+        ranges: vec![RowRange { start: 1, end: 4 }],
+        include: vec!["t0".into()],
+        // By title Z to A, rows 1..4 are t4, t3, t2; t3 is taken out.
+        exclude: vec!["t3".into()],
+    };
+    match t
+        .query(Query::RowIndices {
+            list: by_title_desc(),
+            rows: rows.clone(),
+        })
+        .await
+    {
+        QueryResult::Indices(i) => assert_eq!(i, [1, 3, 5]),
+        other => panic!("{other:?}"),
+    }
+    match t
+        .query(Query::TargetCount {
+            target: ActionTarget::Rows {
+                list: by_title_desc(),
+                rows,
+            },
+        })
+        .await
+    {
+        QueryResult::Count(n) => assert_eq!(n, 3),
+        other => panic!("{other:?}"),
+    }
 }

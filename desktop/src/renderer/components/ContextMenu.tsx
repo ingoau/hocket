@@ -15,14 +15,14 @@
 // Pointer: like a native menu, the right button can be held, dragged onto an item and released to
 // run it; released where it was pressed, the menu stays open for a click.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ActionTarget, PreviewState } from "@core/api";
+import type { ActionTarget, PreviewState, TrackRef } from "@core/api";
 import { chordFromEvent, formatChord, parseChord } from "../store/shortcuts";
 import { useKeymap } from "../store/keyboard";
 import { DEFAULT_KEYMAP, canonicalActionId } from "@shared/keymap";
 import { t } from "@shared/strings";
 import { fetchMenu } from "../store/queries";
 import { useApp, type MenuItem } from "../store/app";
-import { executeAction, resolveTarget, type ActionContext } from "../store/actions";
+import { executeAction, resolveTarget, resolveTrackRefs, type ActionContext } from "../store/actions";
 import { Icon } from "./Icon";
 import { Artwork } from "./Artwork";
 import { PlaylistSubmenu } from "./PlaylistSubmenu";
@@ -33,7 +33,7 @@ import { usePresence } from "../lib/presence";
 import { fetchMenuFacts } from "../lib/menu-facts";
 import { toastUndoable } from "../lib/ui-toast";
 import { ratingText } from "../lib/a11y";
-import { appItemsFor, buildMenu, layoutActions, loveToast, nextRating, rateToast, removeToast, starLabel, type MenuHeader, type MenuRow } from "../lib/menu-model";
+import { appItemsFor, appItemsForShape, buildMenu, layoutActions, loveToast, nextRating, rateToast, removeToast, starLabel, type MenuFacts, type MenuHeader, type MenuRow } from "../lib/menu-model";
 import { openGenius } from "../lib/share";
 import { bridge } from "../core/bridge";
 import { previewProgress } from "../lib/preview-seek";
@@ -58,6 +58,9 @@ const SUB_SWITCH_MS = 220;
 /** Shortcuts the menu's rows share with a keymap action: Delete removes from the list being shown. */
 const CHORD_OF: Record<string, string> = { removeFromPlaylist: "remove", removeFromQueue: "remove" };
 
+/** Past this many rows a menu over list rows is only counted, not resolved (see menu-facts' MAX_DETAIL). */
+const MENU_RESOLVE_MAX = 2000;
+
 /** Open the menu for a target at the pointer. Call from an onContextMenu handler. */
 export async function openContextMenu(e: MenuOpening, target: ActionTarget, context?: ActionContext, items?: MenuItem[]): Promise<void> {
   e.preventDefault();
@@ -70,10 +73,22 @@ export async function openContextMenu(e: MenuOpening, target: ActionTarget, cont
   // The screen's own rows (Start over, a pin's choices) count towards the phone's short list.
   const extras = items?.filter((i) => !i.heading).length ?? 0;
   const screen = context?.screen ?? "list";
-  // List rows by query (select all over a paged list): the header and app rows need the items; the
-  // actions still name the rows (the core resolves them).
-  const concrete = target.type === "rows" ? await resolveTarget(target) : target;
-  const [layout, facts] = await Promise.all([none ? [] : fetchMenu(target, screen, appItemsFor(concrete), extras), none ? undefined : fetchMenuFacts(concrete, context)]);
+  // List rows by query (select all over a paged list): the actions name the rows (the core resolves
+  // them). A few rows are resolved for the header and app rows; a whole library is only counted, so
+  // opening the menu never materialises every song.
+  let concrete: ActionTarget | undefined = target;
+  let bulk: MenuFacts | undefined;
+  if (target.type === "rows") {
+    const counted = await bridge().query({ type: "targetCount", data: { target } });
+    const count = counted.type === "count" ? counted.data : 0;
+    if (count > MENU_RESOLVE_MAX) {
+      const list = target.data.list.type;
+      bulk = { kind: list === "albums" ? "album" : list === "artists" ? "artist" : "song", count };
+      concrete = undefined;
+    } else concrete = await resolveTarget(target);
+  }
+  const appItems = concrete ? appItemsFor(concrete) : appItemsForShape(bulk);
+  const [layout, facts] = await Promise.all([none ? [] : fetchMenu(target, screen, appItems, extras), none ? undefined : concrete ? fetchMenuFacts(concrete, context) : bulk]);
   if (!layout.length && !items?.length) return;
   // Still held once the rows are in (Linux and macOS open on the press; Windows on the release).
   pressedAt = keyboard ? null : rightHeld;
@@ -668,6 +683,11 @@ export function ContextMenu() {
       <div style={{ display: "contents" }} onMouseMove={cancelPendingSub}>
         {shownSub?.id === "addToPlaylist" && facts?.trackRefs?.length ? (
           <PlaylistSubmenu key={`addToPlaylist-${shownSub.n}`} tracks={facts.trackRefs} anchor={shownSub} closing={subMotion === "closing"} motion={subMotion} exitProps={subPresence.exitProps} onBack={closeSub} onClose={finish} />
+        ) : shownSub?.id === "addToPlaylist" && menu.target.type === "rows" ? (
+          // Rows only counted when the menu opened: their songs are resolved once this submenu is asked for.
+          <RowsPlaylistSubmenu key={`addToPlaylist-${shownSub.n}`} target={menu.target}>
+            {(tracks) => <PlaylistSubmenu tracks={tracks} anchor={shownSub} closing={subMotion === "closing"} motion={subMotion} exitProps={subPresence.exitProps} onBack={closeSub} onClose={finish} />}
+          </RowsPlaylistSubmenu>
         ) : null}
         {shownSub?.id === "goToArtist" && facts?.artists?.length ? (
           <MenuFlyout
@@ -773,4 +793,15 @@ function firstEnabled(menu: HTMLElement): number {
   // Not the cover: like a native menu, the keyboard starts on the first command.
   const el = menu.querySelector<HTMLElement>("[id^='cm-item-']:not([aria-disabled='true']):not(.cm-cover-btn)");
   return el ? Number(el.id.slice("cm-item-".length)) : -1;
+}
+
+/** The songs of list rows, resolved when mounted, for the add to playlist submenu of a menu that only counted them. */
+function RowsPlaylistSubmenu({ target, children }: { target: ActionTarget; children: (tracks: TrackRef[]) => React.ReactNode }) {
+  const [tracks, setTracks] = useState<TrackRef[] | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    void resolveTrackRefs(target).then((r) => { if (live) setTracks(r); });
+    return () => { live = false; };
+  }, [target]);
+  return tracks?.length ? <>{children(tracks)}</> : null;
 }

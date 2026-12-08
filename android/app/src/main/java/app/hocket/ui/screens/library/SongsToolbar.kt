@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -228,7 +229,8 @@ internal fun SongsToolbar(
     scrolled: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    var sheet by remember { mutableStateOf(false) }
+    // Kept across rotation (and process death), as the sheet it opens is.
+    var sheet by rememberSaveable { mutableStateOf(false) }
     // As the top app bar above it: its scrolled colour once rows pass under the two.
     val color by animateColorAsState(if (scrolled) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface, label = "songsToolbar")
     val chips = remember(filters) { filters.chips() }
@@ -380,7 +382,11 @@ private fun RatingPicker(min: Int?, onChange: (Int?) -> Unit) {
     }
 }
 
-/** From and To years; a field applies once it holds a whole year (or is cleared). */
+/**
+ * From and To years; a field applies once it holds a whole year. Anything less (cleared, or a year
+ * being edited: "1990" to "199") applies no bound, so the list never filters by a year the field
+ * no longer shows.
+ */
 @Composable
 private fun YearRange(filters: SongFilters, onFilters: (SongFilters) -> Unit) {
     var from by remember { mutableStateOf(filters.yearFrom?.toString().orEmpty()) }
@@ -399,8 +405,8 @@ private fun YearRange(filters: SongFilters, onFilters: (SongFilters) -> Unit) {
                 onValueChange = { raw ->
                     val digits = raw.filter(Char::isDigit).take(4)
                     if (isFrom) from = digits else to = digits
-                    if (digits.isEmpty() || year(digits) != null) {
-                        val y = year(digits)
+                    val y = year(digits)
+                    if (y != (if (isFrom) filters.yearFrom else filters.yearTo)) {
                         onFilters(if (isFrom) filters.copy(yearFrom = y) else filters.copy(yearTo = y))
                     }
                 },

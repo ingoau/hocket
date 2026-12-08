@@ -79,6 +79,26 @@ impl Actor {
         self.list_rows(&list).select(&rows)
     }
 
+    /// How many items a target names (a [`ActionTarget::Rows`] by its picked rows).
+    pub(crate) fn target_count(&self, target: ActionTarget) -> u32 {
+        let n = match &target {
+            ActionTarget::Rows { list, rows } => self.list_rows(list).picked(rows).len(),
+            ActionTarget::Tracks { tracks } => tracks.len(),
+            ActionTarget::QueueItems { keys } => keys.len(),
+            ActionTarget::Albums { ids } => ids.len(),
+            ActionTarget::Artists { ids } => ids.len(),
+            ActionTarget::Playlists { ids } => ids.len(),
+            ActionTarget::SavedQueue { .. } => 1,
+            ActionTarget::None => 0,
+        };
+        n as u32
+    }
+
+    /// The indices of a list's rows that `rows` picks, in list order.
+    pub(crate) fn row_indices(&self, list: &ListSource, rows: &RowSelection) -> Vec<u32> {
+        self.list_rows(list).picked(rows)
+    }
+
     /// [`Command::PlaylistMoveRows`]: one row moves as [`Command::PlaylistMove`] does; several
     /// reorder the playlist (one undo step).
     pub(crate) fn playlist_move_rows(
@@ -146,20 +166,50 @@ impl Actor {
             ListSource::Artists { .. } => "Artists",
             _ => "Songs",
         };
-        let target = self.list_rows(&list).select(&RowSelection::every());
+        let rows = self.list_rows(&list);
         let state = self.state_view();
         let resolver = crate::core::handlers::session::DbResolver { actor: self };
+        // `start_index` names a row; an album or artist row starts at its first song, after
+        // every song of the rows ahead of it.
+        let start = start_index.map(|row| match &rows {
+            ListRows::Tracks(_) => row,
+            ListRows::Albums(ids) => {
+                let ahead = ActionTarget::Albums {
+                    ids: ids[..(row as usize).min(ids.len())].to_vec(),
+                };
+                crate::actions::track_refs_of(&ahead, &state, &resolver).len() as u32
+            }
+            ListRows::Artists(ids) => {
+                let ahead = ActionTarget::Artists {
+                    ids: ids[..(row as usize).min(ids.len())].to_vec(),
+                };
+                crate::actions::track_refs_of(&ahead, &state, &resolver).len() as u32
+            }
+        });
+        let target = rows.select(&RowSelection::every());
         let tracks = crate::actions::track_refs_of(&target, &state, &resolver);
         if tracks.is_empty() {
             return;
         }
-        let start = start_index.unwrap_or(0).min(tracks.len() as u32 - 1);
-        self.handle_command(Command::PlayTracks {
-            tracks,
-            start_index: start,
-            label: label.into(),
-            shuffle,
-            start_position_ms: 0,
+        let start = start.map(|s| s.min(tracks.len() as u32 - 1));
+        // The whole list as an ad-hoc context; with no row chosen a shuffle starts anywhere in
+        // it (and a list over the queue's cap plays a sample of all of it, see `play_context`).
+        self.handle_command(Command::PlayContext {
+            args: PlayContextArgs {
+                context: QueueContext {
+                    source: tracks[0].source.clone(),
+                    kind: ContextKind::AdHoc {
+                        label: label.into(),
+                    },
+                    label: label.into(),
+                    sort: SortOrder::Default,
+                    tracks,
+                },
+                start_index: start,
+                shuffle,
+                save_outgoing: true,
+                start_position_ms: None,
+            },
         });
     }
 }
@@ -204,24 +254,45 @@ enum ListRows {
     Artists(Vec<ArtistId>),
 }
 
+/// Which of `ids` (a list's rows, in order) `rows` picks, as indices. As
+/// `RowSelection::contains`, with the id lists as sets (select all over a big library with many
+/// rows deselected).
+fn picked_indices<'a>(ids: impl Iterator<Item = &'a str>, rows: &RowSelection) -> Vec<u32> {
+    let include: HashSet<&str> = rows.include.iter().map(String::as_str).collect();
+    let exclude: HashSet<&str> = rows.exclude.iter().map(String::as_str).collect();
+    let keep = |i: u32, id: &str| {
+        !exclude.contains(id)
+            && (rows.all
+                || rows.ranges.iter().any(|r| r.start <= i && i < r.end)
+                || include.contains(id))
+    };
+    ids.enumerate()
+        .filter(|(i, id)| keep(*i as u32, id))
+        .map(|(i, _)| i as u32)
+        .collect()
+}
+
 impl ListRows {
+    /// The indices of the rows `rows` picks.
+    fn picked(&self, rows: &RowSelection) -> Vec<u32> {
+        match self {
+            ListRows::Tracks(t) => picked_indices(t.iter().map(|r| r.id.as_str()), rows),
+            ListRows::Albums(ids) | ListRows::Artists(ids) => {
+                picked_indices(ids.iter().map(String::as_str), rows)
+            }
+        }
+    }
+
     /// The rows `rows` picks, as a concrete target.
     fn select(self, rows: &RowSelection) -> ActionTarget {
         fn pick<T>(items: Vec<T>, rows: &RowSelection, id: impl Fn(&T) -> &str) -> Vec<T> {
-            // As `RowSelection::contains`, with the id lists as sets (select all over a big
-            // library with many rows deselected).
-            let include: HashSet<&str> = rows.include.iter().map(String::as_str).collect();
-            let exclude: HashSet<&str> = rows.exclude.iter().map(String::as_str).collect();
-            let keep = |i: u32, id: &str| {
-                !exclude.contains(id)
-                    && (rows.all
-                        || rows.ranges.iter().any(|r| r.start <= i && i < r.end)
-                        || include.contains(id))
-            };
+            let keep: HashSet<u32> = picked_indices(items.iter().map(&id), rows)
+                .into_iter()
+                .collect();
             items
                 .into_iter()
                 .enumerate()
-                .filter(|(i, x)| keep(*i as u32, id(x)))
+                .filter(|(i, _)| keep.contains(&(*i as u32)))
                 .map(|(_, x)| x)
                 .collect()
         }

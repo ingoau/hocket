@@ -3919,17 +3919,28 @@ pub enum Query {
     /// to a new device when there is no coordinator to sync them
     /// (`Command::ApplySetupSettings`). Taken whether or not sync is on.
     SetupSettings,
+    /// The concrete target a [`ActionTarget::Rows`] stands for (`Tracks`, `Albums` or
+    /// `Artists`, in list order): `QueryResult::Target`. Any other target comes back as it is.
+    ResolveTarget {
+        target: ActionTarget,
+    },
+    /// How many items `target` names, a [`ActionTarget::Rows`] counted as `ResolveTarget`
+    /// resolves it but without sending them all: `QueryResult::Count`.
+    TargetCount {
+        target: ActionTarget,
+    },
+    /// The rows of `list` that `rows` picks, as indices in the list's order (`QueryResult::Indices`):
+    /// for edits that name rows by position (`Command::PlaylistRemove`, `PlaylistMoveRows`).
+    RowIndices {
+        list: ListSource,
+        rows: RowSelection,
+    },
     /// One link per song, album, artist or playlist of `target`, in order and without
     /// repeats, each named by a label: a public Navidrome link (`createShare`), or a
     /// Squigly link (songs and albums only: see `ShareService::Squigly`). Queue items count as
     /// their songs. With `whole_albums`, the songs that make up a whole album (two or more)
     /// share as that album's one link, where its first song was. The answer is
     /// `QueryResult::ShareLinks`.
-    /// The concrete target a [`ActionTarget::Rows`] stands for (`Tracks`, `Albums` or
-    /// `Artists`, in list order): `QueryResult::Target`. Any other target comes back as it is.
-    ResolveTarget {
-        target: ActionTarget,
-    },
     ShareLinks {
         target: ActionTarget,
         whole_albums: bool,
@@ -4161,6 +4172,7 @@ pub enum QueryResult {
     Undo(UndoState),
     Actions(Vec<ActionDescriptor>),
     Target(ActionTarget),
+    Indices(Vec<u32>),
     Menu(MenuLayout),
     MenuItems(Vec<MenuItemInfo>),
     Shortcuts(Vec<Shortcut>),

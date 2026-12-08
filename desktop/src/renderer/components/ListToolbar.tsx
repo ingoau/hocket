@@ -148,8 +148,8 @@ function FilterPopover({ anchor, filter, onFilter, genres, onClose, testId }: { 
       </label>
       <fieldset className="filter-row years">
         <legend>{t("songfilter.year")}</legend>
-        <label><span className="sr-only">{t("songfilter.year")} </span>{t("songfilter.yearFrom")}<input type="number" inputMode="numeric" min={0} max={9999} value={filter.yearFrom ?? ""} onChange={(e) => set({ yearFrom: yearOf(e.target.value) })} data-testid="filter-year-from" /></label>
-        <label><span className="sr-only">{t("songfilter.year")} </span>{t("songfilter.yearTo")}<input type="number" inputMode="numeric" min={0} max={9999} value={filter.yearTo ?? ""} onChange={(e) => set({ yearTo: yearOf(e.target.value) })} data-testid="filter-year-to" /></label>
+        <label><span className="sr-only">{t("songfilter.year")} </span>{t("songfilter.yearFrom")}<YearInput value={filter.yearFrom} onApply={(v) => set({ yearFrom: v })} parse={yearOf} testId="filter-year-from" /></label>
+        <label><span className="sr-only">{t("songfilter.year")} </span>{t("songfilter.yearTo")}<YearInput value={filter.yearTo} onApply={(v) => set({ yearTo: v })} parse={yearOf} testId="filter-year-to" /></label>
       </fieldset>
       <label className="filter-row"><span>{t("songfilter.rating")}</span>
         <select value={filter.rating ?? 0} onChange={(e) => set({ rating: Number(e.target.value) || undefined })} data-testid="filter-rating">
@@ -160,5 +160,24 @@ function FilterPopover({ anchor, filter, onFilter, genres, onClose, testId }: { 
       <div className="filter-actions"><button type="button" className="btn tonal" onClick={() => onClose(true)} data-testid="filter-done">{t("songfilter.done")}</button></div>
     </div>,
     document.body,
+  );
+}
+
+/**
+ * A year bound: typed freely, applied on Enter or when the field is left, not on every keystroke
+ * (each partial year, "1", "19", "199", would otherwise filter the list on its way to "1990").
+ */
+function YearInput({ value, onApply, parse, testId }: { value: number | undefined; onApply: (v: number | undefined) => void; parse: (v: string) => number | undefined; testId: string }) {
+  const [draft, setDraft] = useState(value === undefined ? "" : String(value));
+  // The filter changed elsewhere (a chip removed): show it.
+  useEffect(() => setDraft(value === undefined ? "" : String(value)), [value]);
+  const apply = () => {
+    const next = parse(draft);
+    if (next !== value) onApply(next);
+    else setDraft(value === undefined ? "" : String(value));
+  };
+  return (
+    <input type="number" inputMode="numeric" min={0} max={9999} value={draft} onChange={(e) => setDraft(e.target.value)}
+      onBlur={apply} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); apply(); } }} data-testid={testId} />
   );
 }

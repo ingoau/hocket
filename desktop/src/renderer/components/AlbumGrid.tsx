@@ -167,6 +167,15 @@ export function AlbumGrid({ items, total, scope, targetKind, list, onOpen, onPla
     const next = folderIds.size && !sel.all ? { ...sel, ids: new Set([...sel.ids].filter((id) => !folderIds.has(id))) } : sel;
     setSelection(next, scope, targetKind, selectionCount(next) ? selectionTarget(next) : undefined);
   }, [setSelection, scope, targetKind, folderIds, selectionTarget]);
+  // A range or select-all names items by index: when the grid's list changes under it (its query, pins
+  // or length) the same positions would hold other items, so it is dropped. Picks are by id and stay.
+  const listKey = `${JSON.stringify(list ?? null)}|${total}`;
+  const shownKey = useRef(listKey);
+  useEffect(() => {
+    if (shownKey.current === listKey) return;
+    shownKey.current = listKey;
+    if (selection.all || hasRanges(selection)) publish(clearSelection());
+  }, [listKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const click = (e: React.MouseEvent, i: number, it: GridItem) => {
     setFocusIdx(i);
     if (it.folder) { publish(clearSelection()); return; }

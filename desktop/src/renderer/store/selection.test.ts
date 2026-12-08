@@ -77,6 +77,33 @@ describe("selection model", () => {
     expect(selectionCount(s)).toBe(24);
   });
 
+  it("counts picks and ranges once, as the core resolves them", () => {
+    // Click row 1, Ctrl-click row 2, Ctrl+Shift-click row 6: rows 1 to 6.
+    let s = toggle(selectOnly("r1", 1), "r2", 2);
+    s = selectRangeAt(s, "r6", 6, true);
+    const shown = (sel: typeof s) => [1, 2, 3, 4, 5, 6, 7].filter((i) => isSelected(sel, `r${i}`, i));
+    expect(shown(s)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(selectionCount(s)).toBe(6);
+    // The pick the range covers is part of it now, not a second count.
+    expect(rowSelection(s)).toEqual({ all: false, ranges: [{ start: 2, end: 7 }], include: ["r1"], exclude: [] });
+    // Ctrl-click row 2 again takes it out, here and for the core (exclude wins over include).
+    s = toggle(s, "r2", 2);
+    expect(shown(s)).toEqual([1, 3, 4, 5, 6]);
+    expect(selectionCount(s)).toBe(5);
+    expect(rowSelection(s)).toEqual({ all: false, ranges: [{ start: 2, end: 7 }], include: ["r1"], exclude: ["r2"] });
+    // And back in.
+    s = toggle(s, "r2", 2);
+    expect(shown(s)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(selectionCount(s)).toBe(6);
+    // A row taken out of one range is back in when a new additive range covers it.
+    s = toggle(s, "r4", 4);
+    expect(selectionCount(s)).toBe(5);
+    s = selectRangeAt({ ...s, anchorIndex: 3 }, "r5", 5, true);
+    expect(shown(s)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(selectionCount(s)).toBe(6);
+    expect(rowSelection(s).exclude).toEqual([]);
+  });
+
   it("sends select all as every row but the ones taken out", () => {
     const all = toggle(selectAll(100), "b");
     expect(rowSelection(all)).toEqual({ all: true, exclude: ["b"] });

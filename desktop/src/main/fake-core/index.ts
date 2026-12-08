@@ -471,7 +471,15 @@ export class FakeCore implements CoreHandle {
         const tracks = this.targetTrackIds(this.resolveRows({ type: "rows", data: { list, rows: { all: true } } })).map((id) => ({ source: this.lib?.serverId ?? "", id }));
         if (!tracks.length) return;
         const label = list.type === "albums" ? "Albums" : list.type === "artists" ? "Artists" : "Songs";
-        this.handle({ type: "playTracks", data: { tracks, start_index: Math.min(cmd.data.start_index ?? 0, tracks.length - 1), label, shuffle: cmd.data.shuffle ?? false } });
+        // A row of an album or artist list starts at its first song, after the songs of the rows ahead.
+        const row = cmd.data.start_index ?? undefined;
+        const start =
+          row === undefined ? undefined
+          : list.type === "tracks" ? row
+          : row === 0 ? 0
+          : this.targetTrackIds(this.resolveRows({ type: "rows", data: { list, rows: { ranges: [{ start: 0, end: row }] } } })).length;
+        // No row chosen: a shuffle starts anywhere in the list, as the core does.
+        this.playContext({ source: tracks[0]?.source ?? "", kind: { type: "adHoc", data: { label } }, label, sort: "default", tracks }, start === undefined ? undefined : Math.min(start, tracks.length - 1), cmd.data.shuffle ?? false, true);
         return;
       }
       case "playTracks":
@@ -3625,6 +3633,21 @@ export class FakeCore implements CoreHandle {
         return { type: "actions", data: this.actions(q.data.surface, this.resolveRows(q.data.target)) };
       case "resolveTarget":
         return { type: "target", data: this.resolveRows(q.data.target) };
+      case "targetCount": {
+        const t = this.resolveRows(q.data.target);
+        const n = t.type === "tracks" ? t.data.tracks.length : t.type === "queueItems" ? t.data.keys.length : t.type === "albums" || t.type === "artists" || t.type === "playlists" ? t.data.ids.length : t.type === "savedQueue" ? 1 : 0;
+        return { type: "count", data: n };
+      }
+      case "rowIndices": {
+        // The list's rows in order, then the picked ones' positions (as `resolveRows` picks them).
+        const every = this.resolveRows({ type: "rows", data: { list: q.data.list, rows: { all: true } } });
+        const ids = every.type === "tracks" ? every.data.tracks.map((x) => x.id) : every.type === "albums" || every.type === "artists" ? every.data.ids : [];
+        const rows = q.data.rows;
+        const exclude = new Set(rows.exclude ?? []);
+        const include = new Set(rows.include ?? []);
+        const keep = (i: number, id: string) => !exclude.has(id) && (!!rows.all || (rows.ranges ?? []).some((r) => r.start <= i && i < r.end) || include.has(id));
+        return { type: "indices", data: ids.flatMap((id, i) => (keep(i, id) ? [i] : [])) };
+      }
       case "menu": {
         const target = this.resolveRows(q.data.target);
         return {
