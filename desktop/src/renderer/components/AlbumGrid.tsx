@@ -1,7 +1,7 @@
 // Virtualised album/artist/playlist grid with keyboard navigation and selection.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
-import type { ActionTarget, ListSource, RowSelection } from "@core/api";
+import type { ActionTarget, ListSource } from "@core/api";
 import { t } from "@shared/strings";
 import { useApp } from "../store/app";
 import { EMPTY_SELECTION, clearSelection, hasRanges, isSelected, rowSelection, selectAll, selectOnly, selectRangeAt, selectionCount, toggle, typeAhead, type Selection } from "../store/selection";
@@ -44,15 +44,11 @@ export interface AlbumGridProps {
   targetKind: "albums" | "artists" | "playlists";
   /**
    * The grid's own query, for a grid that pages (albums, artists): select all and shift-click
-   * ranges then name its items by query, so they cover items not loaded. Without it they are the
+   * ranges then name its items by query, so they cover items not loaded. Its rows are the
+   * grid's items in order, pins included (album and artist lists name their pins first). Without it they are the
    * loaded items (a grid that is all loaded: playlists).
    */
   list?: ListSource;
-  /**
-   * How many items at the start aren't rows of `list` (the pinned ones, shown first): a selection
-   * names them by id, and the rest by their row in `list` (their index less `lead`).
-   */
-  lead?: number;
   onOpen: (item: GridItem) => void;
   onPlay?: (item: GridItem) => void;
   /** A folder tile's context menu (playlist folders); none without it. */
@@ -69,19 +65,7 @@ export interface AlbumGridProps {
   header?: ReactNode;
 }
 
-/**
- * The rows of a grid's `list` a selection holds when its first `lead` items aren't rows of it (pins
- * shown first): those by id, the ranges moved back by `lead`.
- */
-export function leadRows(sel: Selection, lead: number, items: readonly (GridItem | undefined)[]): RowSelection {
-  const rows = rowSelection(sel);
-  if (!lead || rows.all) return rows;
-  const ranges = (rows.ranges ?? []).map((r) => ({ start: Math.max(0, r.start - lead), end: r.end - lead })).filter((r) => r.end > r.start);
-  const leadIds = items.slice(0, lead).flatMap((x, i) => (x && !x.folder && isSelected(sel, x.id, i) ? [x.id] : []));
-  return { ...rows, ranges, include: [...new Set([...(rows.include ?? []), ...leadIds])] };
-}
-
-export function AlbumGrid({ items, total, scope, targetKind, list, lead = 0, onOpen, onPlay, onFolderMenu, onNeedRange, tileWidth = 160, emptyMessage, loading = false, testId, label, header }: AlbumGridProps) {
+export function AlbumGrid({ items, total, scope, targetKind, list, onOpen, onPlay, onFolderMenu, onNeedRange, tileWidth = 160, emptyMessage, loading = false, testId, label, header }: AlbumGridProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
@@ -174,10 +158,10 @@ export function AlbumGrid({ items, total, scope, targetKind, list, lead = 0, onO
   // Folders are never part of the selection (they aren't playlists to act on).
   /** The whole selection: by query where the grid has one, else the loaded items it holds (never a folder). */
   const selectionTarget = useCallback((sel: Selection): ActionTarget => {
-    if ((sel.all || hasRanges(sel)) && list) return { type: "rows", data: { list, rows: leadRows(sel, lead, items) } };
+    if ((sel.all || hasRanges(sel)) && list) return { type: "rows", data: { list, rows: rowSelection(sel) } };
     const ids = sel.all || hasRanges(sel) ? items.flatMap((x, i) => (x && !x.folder && isSelected(sel, x.id, i) ? [x.id] : [])) : [...sel.ids];
     return { type: targetKind, data: { ids } } as ActionTarget;
-  }, [list, lead, items, targetKind]);
+  }, [list, items, targetKind]);
   // The selection goes up with its target, so shortcuts (stash, rate) act on all of it.
   const publish = useCallback((sel: typeof selection) => {
     const next = folderIds.size && !sel.all ? { ...sel, ids: new Set([...sel.ids].filter((id) => !folderIds.has(id))) } : sel;
@@ -197,7 +181,7 @@ export function AlbumGrid({ items, total, scope, targetKind, list, lead = 0, onO
   };
   const onKey = (e: React.KeyboardEvent) => {
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); e.stopPropagation(); publish(selectAll(total - lead)); return; }
+    if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); e.stopPropagation(); publish(selectAll(total)); return; }
     if (e.key === "Escape" && selectionCount(selection)) { e.stopPropagation(); publish(clearSelection()); return; }
     let next: number | undefined;
     if (e.key === "ArrowRight") next = Math.min(total - 1, focusIdx + 1);

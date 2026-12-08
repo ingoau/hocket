@@ -87,6 +87,11 @@ interface FakeOptions {
   trackCount?: number;
 }
 
+/** A list's rows as the core gives them: its pins first, in order, then the rest without them. */
+function pinsThen(pinned: string[] | undefined, rest: string[]): string[] {
+  return [...new Set([...(pinned ?? []), ...rest])];
+}
+
 /** The track credits the artist: as its artist or one of its artists. */
 function creditsArtist(tr: Track, id: string): boolean {
   return tr.artistId === id || (tr.artists ?? []).some((x) => x.id === id);
@@ -3265,10 +3270,10 @@ export class FakeCore implements CoreHandle {
         let items = lib?.albums ?? [];
         if (list.data.artist_id) items = items.filter((a) => a.artistId === list.data.artist_id);
         if (list.data.genre) items = items.filter((a) => a.genre === list.data.genre);
-        return { type: "albums", data: { ids: pick(this.sortAlbums(items, list.data.sort, list.data.descending), (a) => a.id).map((a) => a.id) } };
+        return { type: "albums", data: { ids: pick(pinsThen(list.data.pinned, this.sortAlbums(items, list.data.sort, list.data.descending).map((a) => a.id)), (id) => id) } };
       }
       case "artists":
-        return { type: "artists", data: { ids: pick(this.sortArtists(lib?.artists ?? [], list.data.sort, list.data.descending), (a) => a.id).map((a) => a.id) } };
+        return { type: "artists", data: { ids: pick(pinsThen(list.data.pinned, this.sortArtists(lib?.artists ?? [], list.data.sort, list.data.descending).map((a) => a.id)), (id) => id) } };
     }
   }
 
@@ -3476,7 +3481,8 @@ export class FakeCore implements CoreHandle {
         let items = lib?.albums ?? [];
         if (q.data.artist_id) items = items.filter((a) => a.artistId === q.data.artist_id);
         if (q.data.genre) items = items.filter((a) => a.genre === q.data.genre);
-        items = this.sortAlbums(items, q.data.sort, q.data.descending);
+        const exclude = new Set(q.data.exclude ?? []);
+        items = this.sortAlbums(items.filter((a) => !exclude.has(a.id)), q.data.sort, q.data.descending);
         return { type: "albums", data: { items: items.slice(q.data.page.offset, q.data.page.offset + q.data.page.limit), offset: q.data.page.offset, total: items.length } };
       }
       case "albumCount": {
@@ -3495,7 +3501,8 @@ export class FakeCore implements CoreHandle {
       case "albumTracks":
         return { type: "trackList", data: (lib?.albumTracks.get(q.data.id) ?? []).map((id) => lib?.tracksById.get(id)).filter((t): t is Track => !!t) };
       case "artists": {
-        const items = this.sortArtists(lib?.artists ?? [], q.data.sort ?? "default", q.data.descending ?? false);
+        const exclude = new Set(q.data.exclude ?? []);
+        const items = this.sortArtists((lib?.artists ?? []).filter((a) => !exclude.has(a.id)), q.data.sort ?? "default", q.data.descending ?? false);
         return { type: "artists", data: { items: items.slice(q.data.page.offset, q.data.page.offset + q.data.page.limit), offset: q.data.page.offset, total: items.length } };
       }
       case "artist": {

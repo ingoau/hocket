@@ -47,8 +47,12 @@
 .window-controls .btn { border-radius: var(--shape-sm); }
 
 /* ---- Sidebar ---------------------------------------------------------------- */
-/* The bottom padding clears the fade into the foot, so the last row sits fully above it at the end. */
-.sidebar-scroll { padding: 8px 6px 28px 8px; scrollbar-gutter: stable; }
+/* The places sit fixed at the top; Your library scrolls below them (its header sticks at the top of
+   that). The bottom padding clears the fade into the foot, so the last row sits fully above it at
+   the end. Both keep the scrollbar's gutter so their rows line up. In a very short window the
+   places give way (scroll on their own) before Your library shrinks to nothing. */
+.sidebar-places { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding: 8px 6px 0 8px; scrollbar-gutter: stable; scrollbar-width: none; }
+.sidebar-scroll { flex: 1 1 0; min-height: min(160px, 40%); padding: 0 6px 28px 8px; scrollbar-gutter: stable; }
 /* The list scrolls under a soft fade into the foot (Settings), not a hard cut. */
 .sidebar-foot { position: relative; padding: 4px 8px 8px; background: var(--bg-elev); border-radius: 0 0 var(--pane-radius) var(--pane-radius); }
 .sidebar-foot::before {
@@ -63,6 +67,7 @@
 .sidebar .nav-item.active::before { animation: none; border-radius: var(--shape-md); background: var(--bg-active); }
 .sidebar .nav-item.active .icon { transform: none; color: var(--fg); }
 .sidebar-places { display: flex; flex-direction: column; }
+.sidebar-places::-webkit-scrollbar { display: none; }
 
 /* Pins and Your library share a row: cover, title, a kind line. */
 .sidebar .nav-item.lib-item { height: 56px; padding: 0 8px 0 calc(8px + var(--level, 0) * 16px); gap: 12px; font-weight: 500; color: var(--fg); }
@@ -142,7 +147,8 @@
 /* One gutter (--rail-pad) on every side of the pane, every item the full width inside it, so the
    pills, icons and covers share one centre line. */
 .sidebar.rail { --rail-pad: 8px; --rail-thumb: 40px; }
-.sidebar.rail .sidebar-scroll { padding: var(--rail-pad) var(--rail-pad) 28px; scrollbar-width: none; scrollbar-gutter: auto; }
+.sidebar.rail .sidebar-places { padding: var(--rail-pad) var(--rail-pad) 0; scrollbar-gutter: auto; }
+.sidebar.rail .sidebar-scroll { padding: 0 var(--rail-pad) 28px; scrollbar-width: none; scrollbar-gutter: auto; }
 .sidebar.rail .sidebar-scroll::-webkit-scrollbar { display: none; }
 .sidebar.rail .sidebar-foot { padding: 0 var(--rail-pad) var(--rail-pad); }
 .sidebar.rail .nav-item { justify-content: center; padding: 0; width: 100%; height: 44px; gap: 0; }

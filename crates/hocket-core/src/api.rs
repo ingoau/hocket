@@ -2413,19 +2413,25 @@ pub enum ListSource {
     },
     /// A playlist's songs, in playlist order (`Query::PlaylistTracks`).
     PlaylistTracks { id: PlaylistId },
-    /// Albums, as `Query::Albums` pages through them.
+    /// Albums as a list shows them: the `pinned` ones first, in that order, then what
+    /// `Query::Albums` pages through with those left out (`exclude: pinned`).
     Albums {
         server_id: ServerId,
         artist_id: Option<ArtistId>,
         genre: Option<String>,
         sort: SortOrder,
         descending: bool,
+        #[serde(default)]
+        pinned: Vec<AlbumId>,
     },
-    /// Artists, as `Query::Artists` pages through them.
+    /// Artists as a list shows them: the `pinned` ones first, in that order, then what
+    /// `Query::Artists` pages through with those left out (`exclude: pinned`).
     Artists {
         server_id: ServerId,
         sort: SortOrder,
         descending: bool,
+        #[serde(default)]
+        pinned: Vec<ArtistId>,
     },
 }
 
@@ -3713,6 +3719,9 @@ pub enum Query {
         sort: SortOrder,
         descending: bool,
         page: Page,
+        /// Albums left out of the page and `total` (the pins a list shows ahead of the rest).
+        #[serde(default)]
+        exclude: Vec<AlbumId>,
     },
     AlbumCount {
         server_id: ServerId,
@@ -3743,6 +3752,9 @@ pub enum Query {
         sort: SortOrder,
         #[serde(default)]
         descending: bool,
+        /// Artists left out of the page and `total` (the pins a list shows ahead of the rest).
+        #[serde(default)]
+        exclude: Vec<ArtistId>,
     },
     /// `ArtistDetail`. An artist with no albums of their own (a guest on others' tracks) has no
     /// row from the server; they are answered from the tracks that credit them.

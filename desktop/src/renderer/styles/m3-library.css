@@ -52,7 +52,10 @@
 .view.page-songs > .view-body { flex: 0 0 auto; min-height: 0; overflow: visible; padding-bottom: 24px; }
 .view.page-songs .table-head { top: var(--list-bar-h); }
 .view.page-songs .tr { scroll-margin-top: calc(var(--list-bar-h) + 44px); }
-.view-header.list-head { padding-bottom: 8px; }
+/* The compact header: a page-size title with its count beside it, the toolbar below. */
+.view-header.list-head { align-items: center; padding-top: 20px; padding-bottom: 8px; }
+.view-header.list-head h1 { font-size: var(--title-page); line-height: 1.15; letter-spacing: -0.02em; }
+.view-header.list-head .count-chip { top: 0; }
 /* The bar overlays the header's top (no space of its own) and stays out of the way until stuck. */
 .list-bar {
   position: sticky; top: 0; z-index: 3; flex: 0 0 auto; box-sizing: border-box;
@@ -324,10 +327,10 @@
 /* Where the page scrolls rather than the table, a row brought into view by the
    keyboard stops below the stuck header (its 40px plus 4px gap), not under it. */
 :is(.view.detail-page, .page-search, .page-songs) .tr { scroll-margin-top: 44px; }
-.table-head .th.sortable:hover { background: var(--bg-hover); }
-.table-head .th.sorted { color: var(--fg); }
-.table-head .th.sorted .th-btn { background: var(--state-selected); color: var(--fg); }
-.table-head .th.sortable .th-btn { transition: background-color var(--dur-short) var(--ease-emphasized), border-radius var(--dur-spring) var(--spring-fast); }
+/* Sorting stays quiet: the sorted column's label is just stronger, with its arrow; hover is a faint layer. */
+.table-head .th.sortable:hover { background: var(--bg-hover); border-radius: var(--shape-sm); }
+.table-head .th.sorted, .table-head .th.sorted .th-btn { color: var(--fg); }
+.table-head .th.sortable .th-btn { border-radius: var(--shape-sm); transition: background-color var(--dur-short) var(--ease-emphasized); }
 /* A configurable header (TrackTable `columnsKey`): each edge drags to resize, a header drags to move
    (an insertion line shows where it lands), right-click or Shift+F10 opens the column menu. */
 .table-head.configurable .th { position: relative; overflow: visible; }

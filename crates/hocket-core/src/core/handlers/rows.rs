@@ -41,6 +41,7 @@ impl Actor {
                 genre,
                 sort,
                 descending,
+                pinned,
             } => {
                 let q = AlbumQuery {
                     server_id: self.library_scope(server_id.clone()),
@@ -49,21 +50,23 @@ impl Actor {
                     sort: *sort,
                     descending: *descending,
                     page: None,
+                    exclude: pinned.clone(),
                 };
-                let ids = self.db.albums(&q).unwrap_or_default();
-                ListRows::Albums(ids.into_iter().map(|a| a.id).collect())
+                let rest = self.db.albums(&q).unwrap_or_default();
+                ListRows::Albums(pins_then(pinned, rest.into_iter().map(|a| a.id)))
             }
             ListSource::Artists {
                 server_id,
                 sort,
                 descending,
+                pinned,
             } => {
                 let scope = self.library_scope(server_id.clone());
-                let ids = self
+                let rest = self
                     .db
-                    .artists_sorted(&scope, None, *sort, *descending)
+                    .artists_sorted(&scope, None, *sort, *descending, pinned)
                     .unwrap_or_default();
-                ListRows::Artists(ids.into_iter().map(|a| a.id).collect())
+                ListRows::Artists(pins_then(pinned, rest.into_iter().map(|a| a.id)))
             }
         }
     }
@@ -184,6 +187,17 @@ pub(crate) fn move_rows<T: Clone>(order: &[T], indices: &[u32], before: u32) -> 
 }
 
 /// A list's rows, in order.
+/// A list's rows: its pins first, in their order, then the query's rows (which leave them out).
+fn pins_then(pinned: &[String], rest: impl Iterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    pinned
+        .iter()
+        .cloned()
+        .chain(rest)
+        .filter(|id| seen.insert(id.clone()))
+        .collect()
+}
+
 enum ListRows {
     Tracks(Vec<TrackRef>),
     Albums(Vec<AlbumId>),

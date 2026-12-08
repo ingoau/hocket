@@ -106,6 +106,7 @@ impl Actor {
                 sort,
                 descending,
                 page,
+                exclude,
             } => {
                 let artist = artist_id.clone();
                 let q = AlbumQuery {
@@ -115,6 +116,7 @@ impl Actor {
                     sort,
                     descending,
                     page: Some(page.clone()),
+                    exclude,
                 };
                 return self.answer_read(reply, move |db| {
                     let found = db.album_page(&q).unwrap_or(AlbumPage {
@@ -197,11 +199,12 @@ impl Actor {
                 page,
                 sort,
                 descending,
+                exclude,
             } => {
                 let server_id = self.library_scope(server_id);
                 return self.answer_read(reply, move |db| {
                     QueryResult::Artists(
-                        db.artist_page_sorted(&server_id, page.clone(), sort, descending)
+                        db.artist_page_sorted(&server_id, page.clone(), sort, descending, &exclude)
                             .unwrap_or(ArtistPage {
                                 items: vec![],
                                 offset: page.offset,

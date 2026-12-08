@@ -88,15 +88,16 @@ export function Sidebar() {
 
   return (
     <nav className={`sidebar ${rail ? "rail" : ""}`} aria-label={t("a11y.sidebar")} data-testid="sidebar" data-rail={rail || undefined}>
+      {/* The places stay put at the top; only Your library scrolls below them. */}
+      <div className="sidebar-places">
+        {items.map((it) => (
+          <a key={it.id} href="#" className={`nav-item ${isActive(it.view) ? "active" : ""}`} aria-current={isActive(it.view) ? "page" : undefined} title={it.label} onClick={(e) => { e.preventDefault(); if (it.view) navigate({ view: it.view }); else void executeAction(it.id); }} data-testid={`nav-${it.view ?? it.id}`}>
+            <Icon name={it.icon} size={20} filled={isActive(it.view)} />
+            <span>{it.label}</span>
+          </a>
+        ))}
+      </div>
       <div ref={setScroller} className="sidebar-scroll">
-        <div className="sidebar-places">
-          {items.map((it) => (
-            <a key={it.id} href="#" className={`nav-item ${isActive(it.view) ? "active" : ""}`} aria-current={isActive(it.view) ? "page" : undefined} title={it.label} onClick={(e) => { e.preventDefault(); if (it.view) navigate({ view: it.view }); else void executeAction(it.id); }} data-testid={`nav-${it.view ?? it.id}`}>
-              <Icon name={it.icon} size={20} filled={isActive(it.view)} />
-              <span>{it.label}</span>
-            </a>
-          ))}
-        </div>
         <SidebarLibrary rail={rail} rows={rows} pins={pins ?? []} folders={folders} lib={libView} scroller={scroller} toggleFolder={toggleFolder} isPinActive={isPinActive} />
       </div>
       {/* Pinned below the scrolling list, like a native source list's footer. */}

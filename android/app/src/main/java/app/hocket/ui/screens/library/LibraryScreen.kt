@@ -41,6 +41,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -201,9 +202,8 @@ private fun ListSortBar(count: String?, control: SortControl, start: Dp = 16.dp)
 }
 
 /**
- * A grid list's top: its count and sort chip, then its pins as the first cards (each marked; they
- * show again in their place in the full list, which follows). The bar sits 6 dp in, to line up
- * with the cards' art.
+ * A grid list's top: its count and sort chip, then its pins as the first cards (each marked; the
+ * full list, which follows, leaves them out). The bar sits 6 dp in, to line up with the cards' art.
  */
 private fun <T> LazyGridScope.gridTop(count: String?, control: SortControl, pinned: List<T>, key: (T) -> String, card: @Composable (T) -> Unit) {
     item(key = "sort", span = fullSpan, contentType = "header") { ListSortBar(count, control, start = 6.dp) }
@@ -233,15 +233,18 @@ private fun <T> LazyListScope.listGroups(groups: ListGroups<T>, allTitle: Int, c
 internal fun AlbumsTab(serverId: String, control: SortControl, open: (DetailTarget) -> Unit, topPadding: Dp = 0.dp) {
     val client = LocalCoreClient.current
     val sort = control.sort
-    val key = remember(serverId, sort) { AlbumListKey(serverId, sort.order, sort.coreDescending) }
+    // The pins lead and the paged list leaves them out, so none shows twice.
+    val pinnedIds = rememberPinnedIds(PinKind.Album)
+    val key = remember(serverId, sort, pinnedIds) { AlbumListKey(serverId, sort.order, sort.coreDescending, exclude = pinnedIds) }
     val state by client.albumPages.state(key).collectAsStateWithLifecycle()
     val selection by client.selection.collectAsStateWithLifecycle()
     val kind by client.selectionKind.collectAsStateWithLifecycle()
     val selecting = selection.active && kind == SelectionKind.Albums
     val pinned = rememberPinnedItems(PinKind.Album) { id -> (client.query(Queries.album(id)) as? QueryResult.AlbumDetail)?.data }
     LaunchedEffect(key, state.generation) { client.albumPages.ensure(key, 0) }
-    LaunchedEffect(state.total) { if (state.total >= 0 && kind == SelectionKind.Albums) client.setSelectionTotal(state.total) }
-    if (state.known && state.total == 0) { EmptyLibrary(R.string.empty_albums_title, R.string.empty_albums_body, Modifier.padding(top = topPadding)); return }
+    val listed = remember(serverId, sort, pinned) { Commands.albumsList(sort.order, sort.coreDescending, pinned.map { it.id }, serverId) }
+    SelectableList(SelectionKind.Albums, listed, if (state.known) state.total + pinned.size else -1)
+    if (state.known && state.total == 0 && pinnedIds.isEmpty()) { EmptyLibrary(R.string.empty_albums_title, R.string.empty_albums_body, Modifier.padding(top = topPadding)); return }
     val grid = rememberLazyGridState()
     ScrollToTopOnReselect(grid)
     KeepTopAsItemsArrive(pinned.size, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }) { grid.requestScrollToItem(0) }
@@ -249,7 +252,7 @@ internal fun AlbumsTab(serverId: String, control: SortControl, open: (DetailTarg
         album, onClick = { open(DetailTarget.Album(album.id)) }, modifier = Modifier.testTag("library.album"),
         selected = selecting && selection.contains(album.id), selectionActive = selecting, onToggleSelect = { client.toggleSelected(SelectionKind.Albums, album.id) }, pinned = pin,
     )
-    val count = if (state.known) pluralStringResource(R.plurals.library_count_albums, state.total, state.total) else null
+    val count = if (state.known) (state.total + pinned.size).let { pluralStringResource(R.plurals.library_count_albums, it, it) } else null
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(columns = AlbumGridCells, state = grid, contentPadding = albumGridPadding(topPadding, BottomContentInset), modifier = Modifier.fillMaxSize()) {
             gridTop(count, control, pinned, { it.id }) { Card(it, pin = true) }
@@ -271,20 +274,24 @@ internal fun AlbumsTab(serverId: String, control: SortControl, open: (DetailTarg
 internal fun ArtistsTab(serverId: String, control: SortControl, open: (DetailTarget) -> Unit, topPadding: Dp = 0.dp) {
     val client = LocalCoreClient.current
     val sort = control.sort
-    val key = remember(serverId, sort) { ArtistListKey(serverId, sort.order, sort.coreDescending) }
+    // The pins lead and the paged list leaves them out, so none shows twice.
+    val pinnedIds = rememberPinnedIds(PinKind.Artist)
+    val key = remember(serverId, sort, pinnedIds) { ArtistListKey(serverId, sort.order, sort.coreDescending, exclude = pinnedIds) }
     val state by client.artistPages.state(key).collectAsStateWithLifecycle()
     val selection by client.selection.collectAsStateWithLifecycle()
     val kind by client.selectionKind.collectAsStateWithLifecycle()
     val selecting = selection.active && kind == SelectionKind.Artists
     val pinned = rememberPinnedItems(PinKind.Artist) { id -> (client.query(Queries.artist(id)) as? QueryResult.ArtistDetail)?.data }
     LaunchedEffect(key, state.generation) { client.artistPages.ensure(key, 0) }
-    if (state.known && state.total == 0) { EmptyLibrary(R.string.empty_artists_title, R.string.empty_artists_body, Modifier.padding(top = topPadding)); return }
+    val listed = remember(serverId, sort, pinned) { Commands.artistsList(sort.order, sort.coreDescending, pinned.map { it.id }, serverId) }
+    SelectableList(SelectionKind.Artists, listed, if (state.known) state.total + pinned.size else -1)
+    if (state.known && state.total == 0 && pinnedIds.isEmpty()) { EmptyLibrary(R.string.empty_artists_title, R.string.empty_artists_body, Modifier.padding(top = topPadding)); return }
     val grid = rememberLazyGridState()
     ScrollToTopOnReselect(grid)
     KeepTopAsItemsArrive(pinned.size, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }) { grid.requestScrollToItem(0) }
     @Composable fun Card(artist: Artist, pin: Boolean = false) = ArtistCard(artist, onClick = { open(DetailTarget.Artist(artist.id)) }, modifier = Modifier.testTag("library.artist"),
         selected = selecting && selection.contains(artist.id), selectionActive = selecting, onToggleSelect = { client.toggleSelected(SelectionKind.Artists, artist.id) }, pinned = pin)
-    val count = if (state.known) stringResource(R.string.library_count_artists, state.total) else null
+    val count = if (state.known) stringResource(R.string.library_count_artists, state.total + pinned.size) else null
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(columns = AlbumGridCells, state = grid, contentPadding = albumGridPadding(topPadding, BottomContentInset), modifier = Modifier.fillMaxSize().testTag("library.artists")) {
             gridTop(count, control, pinned, { it.id }) { Card(it, pin = true) }
@@ -403,9 +410,10 @@ internal fun SongsTab(
     val nowPlaying by client.nowPlaying.collectAsStateWithLifecycle()
     val selecting = selection.active && kind == SelectionKind.Tracks
     val songMenu = app.hocket.ui.components.rememberSongMenu()
-    val listLabel = stringResource(if (offlineOnly) R.string.available_offline else R.string.library_songs)
     LaunchedEffect(key, state.generation) { client.trackPages.ensure(key, 0) }
-    LaunchedEffect(state.total) { if (state.total >= 0 && kind == SelectionKind.Tracks) client.setSelectionTotal(state.total) }
+    // The list as shown (filter and sort): rows play and select-all act on by query, loaded or not.
+    val listed = remember(serverId, effectiveSort, descending, filterRoot) { Commands.songsList(effectiveSort, descending, filterRoot, serverId) }
+    SelectableList(SelectionKind.Tracks, listed, if (state.known) state.total else -1)
     val empty = state.known && state.total == 0
     if (empty && control == null) {
         if (offlineOnly) EmptyState(stringResource(R.string.available_offline_empty_title), stringResource(R.string.available_offline_empty_body), Modifier.padding(top = topPadding))
@@ -491,10 +499,8 @@ internal fun SongsTab(
                 if (state.known) SideEffect { client.trackPages.ensure(key, i) }
                 if (track != null) {
                     TrackRow(track.toSummary(), onClick = {
-                        // Play the sorted list as an ad-hoc context starting here: the visible page's ids are known, the rest resolve in the core.
-                        val loaded = state.pages.toSortedMap().values.flatten()
-                        val ctx = Commands.adHocContext(serverId, listLabel, loaded.map { it.ref }, effectiveSort)
-                        client.dispatch(Commands.playContext(ctx, startIndex = loaded.indexOfFirst { it.id == track.id }.coerceAtLeast(0)))
+                        // The whole list (filter and sort) from this row, resolved by the core: not just the loaded pages.
+                        client.dispatch(Commands.playList(listed, startIndex = i))
                     }, onMore = { songMenu.open(track.toSummary()) }, selected = selecting && selection.contains(track.id), selectionActive = selecting,
                         onToggleSelect = { client.toggleSelected(track.ref) }, nowPlaying = nowPlaying?.track?.id == track.id)
                 } else TrackRowSkeleton()
@@ -504,8 +510,7 @@ internal fun SongsTab(
         if (control != null) {
             val scrolled by remember { derivedStateOf { listState.canScrollBackward } }
             fun play(shuffle: Boolean) {
-                val list = Commands.songsList(effectiveSort, descending, filterRoot, serverId)
-                val command = songsToolbarPlay(list, client.selection.value, client.selectionKind.value, client::selectionTarget, shuffle)
+                val command = songsToolbarPlay(listed, client.selection.value, client.selectionKind.value, client::selectionTarget, shuffle)
                 client.dispatch(command)
                 if (command !is app.hocket.core.api.Command.PlayList) client.clearSelection()
             }
@@ -520,6 +525,19 @@ internal fun SongsTab(
         }
         FastScrollbar(listState, Modifier.align(Alignment.TopEnd), top = topPadding, bottom = BottomContentInset)
     }
+}
+
+/**
+ * Names [list] (what the screen shows, by query) to the client for [kind]'s selection, with its
+ * [total] rows (-1 until known): select all then covers every row of it, loaded or not.
+ */
+@Composable
+private fun SelectableList(kind: SelectionKind, list: app.hocket.core.api.ListSource, total: Int) {
+    val client = LocalCoreClient.current
+    val selectionKind by client.selectionKind.collectAsStateWithLifecycle()
+    DisposableEffect(client, list) { onDispose { client.clearSelectionList(list) } }
+    LaunchedEffect(client, list, total) { if (total >= 0) client.setSelectionList(kind, list, total) }
+    LaunchedEffect(total, selectionKind) { if (total >= 0 && selectionKind == kind) client.setSelectionTotal(total) }
 }
 
 /** Genres (one whole list, sorted here), the pinned ones first, then those of the songs played last. */
@@ -675,6 +693,8 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList, folder: List<St
                     // Beside the pane this toolbar is for the list's own picks; the pane's page has its own for songs.
                     SelectionDrawer(Modifier.matchParentSize(),
                         kinds = if (twoPane) setOf(SelectionKind.Albums, SelectionKind.Artists, SelectionKind.Playlists) else null,
+                        // Songs, Albums and Artists select all by query (the core resolves the rows).
+                        onSelectAll = if (list == LibraryList.Songs || list == LibraryList.Albums || list == LibraryList.Artists) ({ client.selectAllListed(); Unit }) else null,
                         onPeekHeight = { drawerPeekPx = it })
                 }
             }

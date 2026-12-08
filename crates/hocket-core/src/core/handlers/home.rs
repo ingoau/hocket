@@ -47,6 +47,7 @@ impl Actor {
                             offset: 0,
                             limit: SHELF_SIZE,
                         }),
+                        exclude: vec![],
                     })
                     .unwrap_or_default();
                 out.push(HomeShelf {

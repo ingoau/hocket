@@ -20,16 +20,17 @@ export function Albums({ artistId, genre, title }: { artistId?: string; genre?: 
   const [order, setOrder] = useState<ListSort>(() => loadListSort("albums"));
   const sort = order.sort as SortOrder;
   const desc = order.descending;
-  const fetchPage = useCallback(async (offset: number, limit: number) => {
-    const r = await bridge().query({ type: "albums", data: { server_id: "", artist_id: artistId, genre, sort, descending: desc, page: { offset, limit } } });
-    if (r.type !== "albums") throw new Error("bad result");
-    return { items: r.data.items, total: r.data.total };
-  }, [artistId, genre, sort, desc]);
-  const { rows, total, loaded, onNeedRange } = usePagedGrid<Album>(fetchPage, [artistId, genre, sort, desc], ALBUM_DEPS, 120);
-  // A genre's or an artist's albums are a plain list; the library's has its pins first and the wordmark title.
+  // A genre's or an artist's albums are a plain list; the library's has its pins first (left out of the query) and the wordmark title.
   const library = !artistId && !genre;
   const pins = usePinsOf("album");
   const pinned: GridItem[] = useMemo(() => (library ? pins.map((p) => ({ id: p.pin.id, title: p.title, subtitle: p.subtitle, coverArt: p.coverArt, badge: "pin" })) : []), [library, pins]);
+  const pinnedIds = useMemo(() => pinned.map((p) => p.id), [pinned]);
+  const fetchPage = useCallback(async (offset: number, limit: number) => {
+    const r = await bridge().query({ type: "albums", data: { server_id: "", artist_id: artistId, genre, sort, descending: desc, page: { offset, limit }, exclude: pinnedIds } });
+    if (r.type !== "albums") throw new Error("bad result");
+    return { items: r.data.items, total: r.data.total };
+  }, [artistId, genre, sort, desc, pinnedIds]);
+  const { rows, total, loaded, onNeedRange } = usePagedGrid<Album>(fetchPage, [artistId, genre, sort, desc, pinnedIds], ALBUM_DEPS, 120);
   const lead = pinned.length;
   const items: (GridItem | undefined)[] = [...pinned, ...rows.map((a) => (a ? { id: a.id, title: a.name, subtitle: [a.artist, a.year].filter(Boolean).join(" · "), coverArt: a.coverArt, badge: a.offline === "downloaded" ? "download" : undefined } : undefined))];
   const needRange = useCallback((start: number, end: number) => onNeedRange(Math.max(0, start - lead), Math.max(0, end - lead)), [onNeedRange, lead]);
@@ -39,10 +40,10 @@ export function Albums({ artistId, genre, title }: { artistId?: string; genre?: 
     <div className="view" data-testid="view-albums">
       <div className="view-header">
         <h1 className={library ? "brand-type" : undefined}>{title ?? t("albums.title")}</h1>
-        <span className="muted count-chip">{total}</span>
+        <span className="muted count-chip">{total + lead}</span>
         <div className="actions">{sorter}</div>
       </div>
-      <AlbumGrid items={items} total={loaded ? total + lead : total} lead={lead} scope={`albums:${artistId ?? ""}:${genre ?? ""}`} targetKind="albums" list={{ type: "albums", data: { server_id: "", artist_id: artistId, genre, sort, descending: desc } }} onOpen={(it) => navigate({ view: "album", id: it.id })} onPlay={(it) => playAlbum(it.id, it.title)} onNeedRange={needRange} emptyMessage={t("albums.empty")} loading={!loaded} testId="albums-grid" label={title ?? t("albums.title")} />
+      <AlbumGrid items={items} total={loaded ? total + lead : total} scope={`albums:${artistId ?? ""}:${genre ?? ""}`} targetKind="albums" list={{ type: "albums", data: { server_id: "", artist_id: artistId, genre, sort, descending: desc, pinned: pinnedIds } }} onOpen={(it) => navigate({ view: "album", id: it.id })} onPlay={(it) => playAlbum(it.id, it.title)} onNeedRange={needRange} emptyMessage={t("albums.empty")} loading={!loaded} testId="albums-grid" label={title ?? t("albums.title")} />
     </div>
   );
 }

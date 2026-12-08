@@ -40,6 +40,12 @@ object Commands {
     /** Songs as the Songs page lists them (filter and sort), for [playList] and [rows]. */
     fun songsList(sort: SortOrder, descending: Boolean, filter: FilterNode? = null, serverId: ServerId = "") =
         ListSource.Tracks(ListSourceTracksInner(serverId, filter, sort, descending))
+    /** Albums as the Albums page lists them: [pinned] first, then the rest in [sort] order (for [rows]). */
+    fun albumsList(sort: SortOrder, descending: Boolean, pinned: List<AlbumId> = emptyList(), serverId: ServerId = "") =
+        ListSource.Albums(ListSourceAlbumsInner(serverId, null, null, sort, descending, pinned.ifEmpty { null }))
+    /** Artists as the Artists page lists them: [pinned] first, then the rest in [sort] order (for [rows]). */
+    fun artistsList(sort: SortOrder, descending: Boolean, pinned: List<ArtistId> = emptyList(), serverId: ServerId = "") =
+        ListSource.Artists(ListSourceArtistsInner(serverId, sort, descending, pinned.ifEmpty { null }))
     /** Play a whole list from a row (the top when null), resolved by the core: no rows need be loaded. */
     fun playList(list: ListSource, startIndex: Int? = null, shuffle: Boolean = false) =
         Command.PlayList(CommandPlayListInner(list, startIndex?.toUInt(), shuffle))
@@ -225,8 +231,9 @@ object Queries {
     fun artistInfo(id: ArtistId) = Query.ArtistInfo(QueryArtistInfoInner(id))
     fun albumInfo(id: AlbumId) = Query.AlbumInfo(QueryAlbumInfoInner(id))
     fun tracksByIds(tracks: List<TrackRef>) = Query.TracksByIds(QueryTracksByIdsInner(tracks))
-    fun albums(serverId: ServerId, page: Page, sort: SortOrder = SortOrder.Default, descending: Boolean = false, artistId: ArtistId? = null, genre: String? = null) =
-        Query.Albums(QueryAlbumsInner(serverId, artistId, genre, sort, descending, page))
+    /** Albums in [sort] order; [exclude] leaves some out of the page and total (a list's pins, shown first). */
+    fun albums(serverId: ServerId, page: Page, sort: SortOrder = SortOrder.Default, descending: Boolean = false, artistId: ArtistId? = null, genre: String? = null, exclude: List<AlbumId> = emptyList()) =
+        Query.Albums(QueryAlbumsInner(serverId, artistId, genre, sort, descending, page, exclude.ifEmpty { null }))
     fun albumCount(serverId: ServerId, artistId: ArtistId? = null, genre: String? = null) =
         Query.AlbumCount(QueryAlbumCountInner(serverId, artistId, genre))
     fun album(id: AlbumId) = Query.Album(QueryAlbumInner(id))
@@ -236,8 +243,8 @@ object Queries {
     fun albumsOfTracks(serverId: ServerId, limit: Int, sort: SortOrder = SortOrder.Default, descending: Boolean = false, filter: FilterNode? = null) =
         Query.AlbumsOfTracks(QueryAlbumsOfTracksInner(serverId, filter, sort, descending, limit.toUInt()))
     /** Artists by name unless [sort] says album or song count, plays, date added or random. */
-    fun artists(serverId: ServerId, page: Page, sort: SortOrder = SortOrder.Default, descending: Boolean = false) =
-        Query.Artists(QueryArtistsInner(serverId, page, sort, descending))
+    fun artists(serverId: ServerId, page: Page, sort: SortOrder = SortOrder.Default, descending: Boolean = false, exclude: List<ArtistId> = emptyList()) =
+        Query.Artists(QueryArtistsInner(serverId, page, sort, descending, exclude.ifEmpty { null }))
     fun artist(id: ArtistId) = Query.Artist(QueryArtistInner(id))
     /** Others' albums the artist is credited on a track of ("Featured on"), newest first. */
     fun artistAppearsOn(id: ArtistId) = Query.ArtistAppearsOn(QueryArtistAppearsOnInner(id))

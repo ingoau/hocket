@@ -79,6 +79,8 @@
   --title-display: clamp(36px, 2.4vw + 18px, 52px);
   --title-section: 22px;
   --title-card: 18px;
+  /* A list page's compact title (Songs): a page title, not a display one. */
+  --title-page: 28px;
   /* One set of control sizes (M3 XS / S): text buttons, small buttons, the
      larger header and dialog actions, and text fields. */
   --btn-h: 36px;

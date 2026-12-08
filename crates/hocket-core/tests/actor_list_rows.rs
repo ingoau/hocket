@@ -134,6 +134,7 @@ async fn rows_resolve_from_the_lists_own_filter_and_sort() {
         genre: None,
         sort: SortOrder::Title,
         descending: true,
+        pinned: vec![],
     };
     assert_eq!(
         resolve(&t, albums, RowSelection::every()).await,
@@ -145,6 +146,7 @@ async fn rows_resolve_from_the_lists_own_filter_and_sort() {
         server_id: String::new(),
         sort: SortOrder::Default,
         descending: false,
+        pinned: vec![],
     };
     assert_eq!(
         resolve(&t, artists, RowSelection::every()).await,
@@ -165,6 +167,94 @@ async fn rows_resolve_from_the_lists_own_filter_and_sort() {
         QueryResult::Target(target) => assert_eq!(target, plain),
         other => panic!("{other:?}"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pinned_albums_and_artists_lead_and_the_query_leaves_them_out() {
+    let t = synced("list-rows-pins", 6).await;
+    // A to Z the albums are al0, al1; pinning al1 puts it first and drops it from the query.
+    match t
+        .query(Query::Albums {
+            server_id: String::new(),
+            artist_id: None,
+            genre: None,
+            sort: SortOrder::Title,
+            descending: false,
+            page: Page {
+                offset: 0,
+                limit: 50,
+            },
+            exclude: vec!["al1".into()],
+        })
+        .await
+    {
+        QueryResult::Albums(page) => {
+            assert_eq!(page.total, 1);
+            let ids: Vec<_> = page.items.iter().map(|a| a.id.as_str()).collect();
+            assert_eq!(ids, ["al0"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    let albums = ListSource::Albums {
+        server_id: String::new(),
+        artist_id: None,
+        genre: None,
+        sort: SortOrder::Title,
+        descending: false,
+        pinned: vec!["al1".into()],
+    };
+    assert_eq!(
+        resolve(&t, albums.clone(), RowSelection::every()).await,
+        ActionTarget::Albums {
+            ids: vec!["al1".into(), "al0".into()]
+        }
+    );
+    // Indices count the pins first, as the list shows them.
+    assert_eq!(
+        resolve(
+            &t,
+            albums,
+            RowSelection {
+                ranges: vec![RowRange { start: 1, end: 2 }],
+                ..Default::default()
+            }
+        )
+        .await,
+        ActionTarget::Albums {
+            ids: vec!["al0".into()]
+        }
+    );
+    match t
+        .query(Query::Artists {
+            server_id: String::new(),
+            page: Page {
+                offset: 0,
+                limit: 50,
+            },
+            sort: SortOrder::Default,
+            descending: false,
+            exclude: vec!["ar0".into()],
+        })
+        .await
+    {
+        QueryResult::Artists(page) => {
+            assert_eq!(page.total, 0);
+            assert!(page.items.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+    let artists = ListSource::Artists {
+        server_id: String::new(),
+        sort: SortOrder::Default,
+        descending: false,
+        pinned: vec!["ar0".into()],
+    };
+    assert_eq!(
+        resolve(&t, artists, RowSelection::every()).await,
+        ActionTarget::Artists {
+            ids: vec!["ar0".into()]
+        }
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

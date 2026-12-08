@@ -717,6 +717,26 @@ class FakeCoreTest {
         assertEquals(artists(SortOrder.AlbumCount, true), helper)
     }
 
+    /** As the core: album and artist queries leave out `exclude`, and a list's pins lead its rows. */
+    @Test
+    fun pinnedAlbumsAndArtistsLeadAndTheQueryLeavesThemOut() = runTest {
+        val core = core()
+        core.dispatchAndWait(Command.Start)
+        val server = core.snapshot().account!!.id
+        val all = (core.query(Queries.albums(server, Page(0u, 1000u), SortOrder.Title)) as QueryResult.Albums).data
+        val pins = listOf(all.items[4].id, all.items[1].id)
+        val rest = (core.query(Queries.albums(server, Page(0u, 1000u), SortOrder.Title, exclude = pins)) as QueryResult.Albums).data
+        assertEquals(all.total - 2u, rest.total)
+        assertTrue(rest.items.none { it.id in pins })
+        val rows = core.query(Query.ResolveTarget(QueryResolveTargetInner(Commands.rows(Commands.albumsList(SortOrder.Title, false, pins, server))))) as QueryResult.Target
+        assertEquals(ActionTarget.Albums(ActionTargetAlbumsInner(pins + rest.items.map { it.id })), rows.data)
+        val artists = (core.query(Queries.artists(server, Page(0u, 1000u))) as QueryResult.Artists).data.items
+        val pin = artists[2].id
+        val others = (core.query(Queries.artists(server, Page(0u, 1000u), exclude = listOf(pin))) as QueryResult.Artists).data.items
+        assertTrue(others.none { it.id == pin })
+        assertEquals(artists.size - 1, others.size)
+    }
+
     @Test
     fun coordinatorAddressesAreCheckedAsTheCoreChecksThem() {
         val ok = { url: String, insecure: Boolean -> FakeCore.coordinatorUrlProblem(url, insecure) == null }

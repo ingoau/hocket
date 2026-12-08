@@ -2044,10 +2044,14 @@ class FakeCore(
                 .filterIndexed { i, id -> keep(i, id) }.map { TrackRef(serverId, it) }))
             is ListSource.Albums -> {
                 val all = library.albums.filter { (list.data.artist_id == null || it.artistId == list.data.artist_id) && (list.data.genre == null || it.genre == list.data.genre) }
-                ActionTarget.Albums(ActionTargetAlbumsInner(library.sortedAlbums(all, list.data.sort, list.data.descending).filterIndexed { i, a -> keep(i, a.id) }.map { it.id }))
+                // As the core: the pins first, in order, then the rest without them.
+                val ids = (list.data.pinned.orEmpty() + library.sortedAlbums(all, list.data.sort, list.data.descending).map { it.id }).distinct()
+                ActionTarget.Albums(ActionTargetAlbumsInner(ids.filterIndexed { i, id -> keep(i, id) }))
             }
-            is ListSource.Artists -> ActionTarget.Artists(ActionTargetArtistsInner(library.sortedArtists(library.artists, list.data.sort, list.data.descending)
-                .filterIndexed { i, a -> keep(i, a.id) }.map { it.id }))
+            is ListSource.Artists -> {
+                val ids = (list.data.pinned.orEmpty() + library.sortedArtists(library.artists, list.data.sort, list.data.descending).map { it.id }).distinct()
+                ActionTarget.Artists(ActionTargetArtistsInner(ids.filterIndexed { i, id -> keep(i, id) }))
+            }
         }
     }
 
@@ -2250,7 +2254,8 @@ class FakeCore(
         Query.HomeShelves -> QueryResult.HomeShelves(homeShelves())
         is Query.TracksByIds -> QueryResult.TrackList(q.data.tracks.mapNotNull { library.track(it.id) })
         is Query.Albums -> {
-            val all = library.albums.filter { (q.data.artist_id == null || it.artistId == q.data.artist_id) && (q.data.genre == null || it.genre == q.data.genre) }
+            val exclude = q.data.exclude.orEmpty().toSet()
+            val all = library.albums.filter { (q.data.artist_id == null || it.artistId == q.data.artist_id) && (q.data.genre == null || it.genre == q.data.genre) && it.id !in exclude }
             val sorted = library.sortedAlbums(all, q.data.sort, q.data.descending)
             val off = q.data.page.offset.toInt()
             QueryResult.Albums(AlbumPage(sorted.drop(off).take(q.data.page.limit.toInt()), off.toUInt(), sorted.size.toUInt()))
@@ -2264,7 +2269,8 @@ class FakeCore(
             QueryResult.Albums(AlbumPage(albums.take(q.data.limit.toInt()), 0u, albums.size.toUInt()))
         }
         is Query.Artists -> {
-            val sorted = library.sortedArtists(library.artists, q.data.sort ?: SortOrder.Default, q.data.descending ?: false)
+            val exclude = q.data.exclude.orEmpty().toSet()
+            val sorted = library.sortedArtists(library.artists.filter { it.id !in exclude }, q.data.sort ?: SortOrder.Default, q.data.descending ?: false)
             val off = q.data.page.offset.toInt()
             QueryResult.Artists(ArtistPage(sorted.drop(off).take(q.data.page.limit.toInt()), off.toUInt(), sorted.size.toUInt()))
         }

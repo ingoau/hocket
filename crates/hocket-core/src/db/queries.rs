@@ -57,6 +57,8 @@ pub struct AlbumQuery {
     pub sort: SortOrder,
     pub descending: bool,
     pub page: Option<Page>,
+    /// Albums left out (the pins a list shows ahead of the rest).
+    pub exclude: Vec<String>,
 }
 
 pub fn offline_from_i64(v: i64) -> OfflineState {
@@ -926,31 +928,34 @@ impl Db {
     // -- artists ------------------------------------------------------------
 
     pub fn artists(&self, server_id: &str, page: Option<Page>) -> DbResult<Vec<Artist>> {
-        self.artists_sorted(server_id, page, SortOrder::Default, false)
+        self.artists_sorted(server_id, page, SortOrder::Default, false, &[])
     }
 
+    /// Artists in `sort` order, without those in `exclude` (the pins a list shows first).
     pub fn artists_sorted(
         &self,
         server_id: &str,
         page: Option<Page>,
         sort: SortOrder,
         descending: bool,
+        exclude: &[String],
     ) -> DbResult<Vec<Artist>> {
         let seed = self.random_seed();
         self.with_conn(|c| {
             let sql = format!(
-                "SELECT {ARTIST_COLUMNS} FROM artists WHERE (server_id = ?1 OR ?1 = '') ORDER BY {}{}",
+                "SELECT {ARTIST_COLUMNS} FROM artists WHERE (server_id = ?1 OR ?1 = '') AND {} ORDER BY {}{}",
+                not_in_ids(2),
                 artist_order(sort, descending, seed),
                 page_sql(&page)
             );
             let mut st = c.prepare_cached(&sql)?;
-            let rows = st.query_map([server_id], artist_from_row)?;
+            let rows = st.query_map(params![server_id, ids_json(exclude)], artist_from_row)?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
     }
 
     pub fn artist_page(&self, server_id: &str, page: Page) -> DbResult<api::ArtistPage> {
-        self.artist_page_sorted(server_id, page, SortOrder::Default, false)
+        self.artist_page_sorted(server_id, page, SortOrder::Default, false, &[])
     }
 
     pub fn artist_page_sorted(
@@ -959,9 +964,11 @@ impl Db {
         page: Page,
         sort: SortOrder,
         descending: bool,
+        exclude: &[String],
     ) -> DbResult<api::ArtistPage> {
-        let items = self.artists_sorted(server_id, Some(page.clone()), sort, descending)?;
-        let total = self.artist_count(server_id)?;
+        let items =
+            self.artists_sorted(server_id, Some(page.clone()), sort, descending, exclude)?;
+        let total = self.artist_count(server_id, exclude)?;
         Ok(api::ArtistPage {
             items,
             offset: page.offset,
@@ -969,11 +976,14 @@ impl Db {
         })
     }
 
-    pub fn artist_count(&self, server_id: &str) -> DbResult<u32> {
+    pub fn artist_count(&self, server_id: &str, exclude: &[String]) -> DbResult<u32> {
         self.with_conn(|c| {
             let n: i64 = c.query_row(
-                "SELECT count(*) FROM artists WHERE (server_id = ?1 OR ?1 = '')",
-                [server_id],
+                &format!(
+                    "SELECT count(*) FROM artists WHERE (server_id = ?1 OR ?1 = '') AND {}",
+                    not_in_ids(2)
+                ),
+                params![server_id, ids_json(exclude)],
                 |r| r.get(0),
             )?;
             Ok(n.max(0) as u32)
@@ -1665,7 +1675,21 @@ fn album_where(q: &AlbumQuery) -> (String, Vec<Value>) {
         params.push(Value::Text(g.clone()));
         sql.push_str(&format!(" AND genre = ?{}", params.len()));
     }
+    if !q.exclude.is_empty() {
+        params.push(Value::Text(ids_json(&q.exclude)));
+        sql.push_str(&format!(" AND {}", not_in_ids(params.len())));
+    }
     (sql, params)
+}
+
+/// `ids` as a JSON array, the parameter [`not_in_ids`] reads.
+fn ids_json(ids: &[String]) -> String {
+    serde_json::to_string(ids).unwrap_or_else(|_| "[]".into())
+}
+
+/// A row whose `id` isn't in the JSON array of ids bound at `?{param}`.
+fn not_in_ids(param: usize) -> String {
+    format!("id NOT IN (SELECT value FROM json_each(?{param}))")
 }
 
 pub(crate) fn upsert_tracks_in(
@@ -2439,7 +2463,7 @@ mod tests {
             limit: 10,
         };
         let ids = |sort, desc| -> Vec<String> {
-            db.artist_page_sorted("s", all.clone(), sort, desc)
+            db.artist_page_sorted("s", all.clone(), sort, desc, &[])
                 .unwrap()
                 .items
                 .into_iter()
@@ -2466,9 +2490,15 @@ mod tests {
         let whole = ids(SortOrder::Random, false);
         let paged: Vec<String> = (0..3)
             .flat_map(|offset| {
-                db.artist_page_sorted("s", Page { offset, limit: 1 }, SortOrder::Random, false)
-                    .unwrap()
-                    .items
+                db.artist_page_sorted(
+                    "s",
+                    Page { offset, limit: 1 },
+                    SortOrder::Random,
+                    false,
+                    &[],
+                )
+                .unwrap()
+                .items
             })
             .map(|a| a.id)
             .collect();
@@ -3010,7 +3040,7 @@ mod tests {
             limit: 10,
         };
         let names = |sort, desc| -> Vec<String> {
-            db.artist_page_sorted("s", all.clone(), sort, desc)
+            db.artist_page_sorted("s", all.clone(), sort, desc, &[])
                 .unwrap()
                 .items
                 .into_iter()
