@@ -57,6 +57,22 @@ impl Actor {
     /// The playing queue's point, when it is an album.
     fn live_resume_point(&self) -> Option<AlbumResumePoint> {
         let doc = self.doc()?;
+        let (position, duration) = self.live_position()?;
+        album_resume::of_document(doc, position, duration, self.now())
+    }
+
+    /// Whether the playing queue has played out (see [`album_resume::finished`]).
+    pub(crate) fn live_queue_finished(&self) -> bool {
+        let (Some(doc), Some((position, duration))) = (self.doc(), self.live_position()) else {
+            return false;
+        };
+        album_resume::document_finished(doc, position, duration)
+    }
+
+    /// How far into its current track the playing queue is, and that track's length (0 when
+    /// unknown). `None` with nothing current.
+    fn live_position(&self) -> Option<(Ms, Ms)> {
+        let doc = self.doc()?;
         let current = doc.current.as_ref()?;
         let here = Some(current.track.clone()) == self.playback.track_ref();
         // Another device plays: its last stamp, when it is for this entry (a new track's commit
@@ -84,7 +100,7 @@ impl Actor {
         } else {
             self.track_duration(&current.track)
         };
-        album_resume::of_document(doc, position, duration, self.now())
+        Some((position, duration))
     }
 
     /// The shown saved queue `album_id` resumes from: the most recently left one with

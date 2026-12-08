@@ -190,13 +190,45 @@ async fn a_finished_album_offers_nothing() {
     assert!(point(&t, "al0").await.is_none(), "the album played out");
     play(&t, album(&sid, "al1", 0)).await;
     assert!(
-        saved_album(&t, "al0").await.is_some(),
-        "the queue is still saved"
+        saved_album(&t, "al0").await.is_none(),
+        "a queue that played out isn't kept"
     );
+    assert!(point(&t, "al0").await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_album_left_on_its_last_track_is_kept() {
+    let t = synced("last-track").await;
+    let sid = t.server_id.clone();
+    play(&t, album(&sid, "al0", 3)).await;
+    t.run(Command::SeekTo {
+        position_ms: 60_000,
+    })
+    .await;
+    t.run(Command::Pause).await;
+    play(&t, album(&sid, "al1", 0)).await;
     assert!(
-        point(&t, "al0").await.is_none(),
-        "but a finished album isn't resumed"
+        saved_album(&t, "al0").await.is_some(),
+        "its last track wasn't over"
     );
+    assert!(point(&t, "al0").await.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_pinned_album_is_kept() {
+    let t = synced("pinned").await;
+    let sid = t.server_id.clone();
+    play(&t, album(&sid, "al0", 3)).await;
+    t.run(Command::PinCurrentQueue { pinned: true }).await;
+    t.run(Command::SetAutoplay { enabled: false }).await;
+    t.run(Command::SeekTo {
+        position_ms: 178_500,
+    })
+    .await;
+    t.run_for(4_000.0).await;
+    play(&t, album(&sid, "al1", 0)).await;
+    let q = saved_album(&t, "al0").await.expect("pinned queues stay");
+    assert!(q.pinned);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

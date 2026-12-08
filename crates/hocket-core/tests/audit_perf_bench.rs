@@ -240,6 +240,7 @@ impl CoordHarness {
                 0,
                 Input::LocalOp {
                     op: SessionOp::PlayContext {
+                        outgoing_finished: false,
                         args: PlayContextArgs {
                             context: QueueContext {
                                 source: "srv".into(),
@@ -267,6 +268,7 @@ impl CoordHarness {
             0,
             Input::LocalOp {
                 op: SessionOp::PlayContext {
+                    outgoing_finished: false,
                     args: PlayContextArgs {
                         context: QueueContext {
                             source: "srv".into(),
@@ -601,6 +603,7 @@ fn measure_reduce_next_latency() {
         let mut doc = reduce(
             &new_document("s", "id".into(), 0.0),
             QueueOp::PlayContext {
+                outgoing_finished: false,
                 args: PlayContextArgs {
                     context,
                     start_index: Some(0),

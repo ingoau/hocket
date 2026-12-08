@@ -837,6 +837,7 @@ impl World {
         match action {
             Action::PlayTracks { tracks, .. } => {
                 let op = SessionOp::PlayTracks {
+                    outgoing_finished: false,
                     track_ids: (tracks)
                         .into_iter()
                         .map(crate::api::TrackRef::from)

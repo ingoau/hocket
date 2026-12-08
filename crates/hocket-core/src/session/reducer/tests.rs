@@ -42,7 +42,15 @@ fn play(
         save_outgoing: true,
         start_position_ms: None,
     };
-    step(doc, e, QueueOp::PlayContext { args }).0
+    step(
+        doc,
+        e,
+        QueueOp::PlayContext {
+            outgoing_finished: false,
+            args,
+        },
+    )
+    .0
 }
 
 fn step(
@@ -753,7 +761,13 @@ fn remove_entries_anywhere_and_the_current_one_moves_on() {
 fn clear_queue_keeps_the_playing_track() {
     let e = DeterministicEntropy::new(1);
     let d = with_group(&e);
-    let (c, fx) = step(&d, &e, QueueOp::ClearQueue);
+    let (c, fx) = step(
+        &d,
+        &e,
+        QueueOp::ClearQueue {
+            outgoing_finished: false,
+        },
+    );
     assert_eq!(list(&c), ids(&["a1"]));
     assert_eq!(
         c.current.as_ref().unwrap().key,
@@ -971,6 +985,7 @@ fn a_new_context_replaces_everything_and_saves_the_old_one() {
         &b,
         &e,
         QueueOp::RestoreSavedQueue {
+            outgoing_finished: false,
             id: sq.id.clone(),
             tracks: None,
         },
@@ -996,6 +1011,7 @@ fn a_long_queue_is_saved_by_reference_and_rebuilt_around_its_song() {
         &b,
         &e,
         QueueOp::RestoreSavedQueue {
+            outgoing_finished: false,
             id: sq.id.clone(),
             tracks: None,
         },
@@ -1332,7 +1348,9 @@ fn odd_documents_do_not_panic() {
         play_next(&["n"], vec![], true),
         add_to_queue(&["g"], vec![]),
         play_later(&["l"], vec![]),
-        QueueOp::ClearQueue,
+        QueueOp::ClearQueue {
+            outgoing_finished: false,
+        },
         QueueOp::SetContextTracks { tracks: vec![] },
     ];
     for doc in [&d, &odd] {
@@ -1342,4 +1360,163 @@ fn odd_documents_do_not_panic() {
             }
         }
     }
+}
+
+/// Replace the playing queue with `next`, saying whether the outgoing one played out.
+fn play_after(
+    doc: &SessionDocument,
+    e: &DeterministicEntropy,
+    next: QueueContext,
+    outgoing_finished: bool,
+) -> SessionDocument {
+    doc_of(
+        QueueOp::PlayContext {
+            args: PlayContextArgs {
+                context: next,
+                start_index: Some(0),
+                shuffle: false,
+                save_outgoing: true,
+                start_position_ms: None,
+            },
+            outgoing_finished,
+        },
+        doc,
+        e,
+    )
+}
+
+fn labels(doc: &SessionDocument) -> Vec<&str> {
+    doc.saved_queues.iter().map(|q| q.label.as_str()).collect()
+}
+
+#[test]
+fn a_finished_queue_is_dropped_instead_of_saved() {
+    let e = DeterministicEntropy::new(1);
+    // a is playing and already has an entry (played, left, played again).
+    let d = play(&fresh(), &e, album("a", 3), Some(0), false);
+    let d = play(&d, &e, album("b", 3), Some(0), false);
+    let d = play(&d, &e, album("a", 3), Some(0), false);
+    assert_eq!(labels(&d).len(), 2);
+    let entry = d
+        .saved_queues
+        .iter()
+        .find(|q| q.label == "Album a")
+        .unwrap()
+        .clone();
+
+    let f = play_after(&d, &e, album("c", 3), true);
+    assert_eq!(labels(&f), vec!["Album b"], "a's entry went with it");
+    let buried = &f.saved_queue_deletions.tombstones;
+    assert_eq!(buried.len(), 1);
+    assert_eq!(buried[0].identity, saved::identity_of(&entry));
+    // A device still holding the old entry can't sync it back.
+    let m = doc_of(
+        QueueOp::MergeSavedQueues {
+            remote: vec![entry],
+            deletions: Default::default(),
+        },
+        &f,
+        &e,
+    );
+    assert_eq!(labels(&m), vec!["Album b"]);
+
+    // Not finished: saved as usual.
+    let k = play_after(&d, &e, album("c", 3), false);
+    assert_eq!(labels(&k).len(), 2);
+    assert!(k.saved_queue_deletions.tombstones.is_empty());
+}
+
+#[test]
+fn a_finished_queue_without_an_entry_leaves_no_trace() {
+    let e = DeterministicEntropy::new(1);
+    let d = play(&fresh(), &e, album("a", 3), Some(0), false);
+    let f = play_after(&d, &e, album("b", 3), true);
+    assert!(f.saved_queues.is_empty());
+    assert!(f.saved_queue_deletions.tombstones.is_empty());
+}
+
+#[test]
+fn a_finished_pinned_queue_is_kept() {
+    let e = DeterministicEntropy::new(1);
+    let d = play(&fresh(), &e, album("a", 3), Some(0), false);
+    let d = doc_of(QueueOp::PinCurrentQueue { pinned: true }, &d, &e);
+    let f = play_after(&d, &e, album("b", 3), true);
+    assert_eq!(labels(&f), vec!["Album a"]);
+    assert!(f.saved_queues[0].pinned);
+    assert!(f.saved_queue_deletions.tombstones.is_empty());
+}
+
+#[test]
+fn a_finished_ad_hoc_queue_is_still_saved() {
+    let e = DeterministicEntropy::new(1);
+    let d = doc_of(
+        QueueOp::PlayTracks {
+            track_ids: vec!["x".into(), "y".into()],
+            start_index: 0,
+            label: "Picked".into(),
+            shuffle: false,
+            save_outgoing: true,
+            start_position_ms: 0,
+            outgoing_finished: false,
+        },
+        &fresh(),
+        &e,
+    );
+    let f = play_after(&d, &e, album("b", 3), true);
+    assert_eq!(labels(&f), vec!["Picked"], "it may be the only copy");
+}
+
+#[test]
+fn finished_applies_to_every_replacing_op() {
+    let e = DeterministicEntropy::new(1);
+    let d = play(&fresh(), &e, album("a", 3), Some(0), false);
+    let d = play(&d, &e, album("b", 3), Some(0), false);
+    let a_id = d.saved_queues[0].id.clone();
+    // Clearing a finished b keeps nothing of it.
+    let c = doc_of(
+        QueueOp::ClearQueue {
+            outgoing_finished: true,
+        },
+        &d,
+        &e,
+    );
+    assert_eq!(labels(&c), vec!["Album a"]);
+    // Restoring a over a finished b drops b.
+    let r = doc_of(
+        QueueOp::RestoreSavedQueue {
+            id: a_id.clone(),
+            tracks: None,
+            outgoing_finished: true,
+        },
+        &d,
+        &e,
+    );
+    assert_eq!(labels(&r), vec!["Album a"]);
+    // Restoring the playing queue's own entry keeps it, finished or not.
+    let back = doc_of(
+        QueueOp::RestoreSavedQueue {
+            id: a_id.clone(),
+            tracks: None,
+            outgoing_finished: false,
+        },
+        &d,
+        &e,
+    );
+    let own = back
+        .saved_queues
+        .iter()
+        .find(|q| q.label == "Album a")
+        .unwrap()
+        .id
+        .clone();
+    let again = doc_of(
+        QueueOp::RestoreSavedQueue {
+            id: own,
+            tracks: None,
+            outgoing_finished: true,
+        },
+        &back,
+        &e,
+    );
+    assert!(labels(&again).contains(&"Album a"));
 }

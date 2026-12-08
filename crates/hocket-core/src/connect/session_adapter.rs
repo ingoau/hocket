@@ -65,7 +65,13 @@ impl RealReducer {
 /// engine handles itself.
 pub fn to_queue_op(op: &SessionOp) -> Option<QueueOp> {
     Some(match op {
-        SessionOp::PlayContext { args } => QueueOp::PlayContext { args: args.clone() },
+        SessionOp::PlayContext {
+            args,
+            outgoing_finished,
+        } => QueueOp::PlayContext {
+            args: args.clone(),
+            outgoing_finished: *outgoing_finished,
+        },
         SessionOp::PlayTracks {
             track_ids,
             start_index,
@@ -73,6 +79,7 @@ pub fn to_queue_op(op: &SessionOp) -> Option<QueueOp> {
             shuffle,
             save_outgoing,
             start_position_ms,
+            outgoing_finished,
         } => QueueOp::PlayTracks {
             track_ids: track_ids.clone(),
             start_index: *start_index,
@@ -80,6 +87,7 @@ pub fn to_queue_op(op: &SessionOp) -> Option<QueueOp> {
             shuffle: *shuffle,
             save_outgoing: *save_outgoing,
             start_position_ms: *start_position_ms,
+            outgoing_finished: *outgoing_finished,
         },
         SessionOp::PlayNext {
             track_ids,
@@ -124,7 +132,9 @@ pub fn to_queue_op(op: &SessionOp) -> Option<QueueOp> {
             key: key.clone(),
             after: after.clone(),
         },
-        SessionOp::ClearQueue => QueueOp::ClearQueue,
+        SessionOp::ClearQueue { outgoing_finished } => QueueOp::ClearQueue {
+            outgoing_finished: *outgoing_finished,
+        },
         SessionOp::ClearQueueGroup => QueueOp::ClearQueueGroup,
         SessionOp::SetShuffle { enabled } => QueueOp::SetShuffle { enabled: *enabled },
         SessionOp::Reshuffle => QueueOp::Reshuffle,
@@ -145,9 +155,14 @@ pub fn to_queue_op(op: &SessionOp) -> Option<QueueOp> {
                 .collect(),
         },
         SessionOp::TrackEnded => QueueOp::TrackEnded,
-        SessionOp::RestoreSavedQueue { id, tracks } => QueueOp::RestoreSavedQueue {
+        SessionOp::RestoreSavedQueue {
+            id,
+            tracks,
+            outgoing_finished,
+        } => QueueOp::RestoreSavedQueue {
             id: id.clone(),
             tracks: tracks.clone(),
+            outgoing_finished: *outgoing_finished,
         },
         SessionOp::SetContextTracks { tracks } => QueueOp::SetContextTracks {
             tracks: tracks.clone(),
@@ -209,6 +224,7 @@ mod tests {
 
     fn ctx_op(n: usize) -> SessionOp {
         SessionOp::PlayContext {
+            outgoing_finished: false,
             args: PlayContextArgs {
                 context: QueueContext {
                     source: "srv".into(),
@@ -376,7 +392,9 @@ mod tests {
                 after: "c".into(),
                 in_group: true,
             },
-            SessionOp::ClearQueue,
+            SessionOp::ClearQueue {
+                outgoing_finished: false,
+            },
             SessionOp::ClearQueueGroup,
             SessionOp::SetShuffle { enabled: true },
             SessionOp::Reshuffle,
@@ -390,6 +408,7 @@ mod tests {
             SessionOp::AppendAutoplay { items: vec![] },
             SessionOp::TrackEnded,
             SessionOp::RestoreSavedQueue {
+                outgoing_finished: false,
                 id: "i".into(),
                 tracks: None,
             },

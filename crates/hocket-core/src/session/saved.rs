@@ -1,8 +1,8 @@
 //! Saved queues: snapshots of the outgoing queue on context replacement.
 //!
 //! Rules (design.md "Saved queues"): auto-save on replacement, skip trivial
-//! queues, cap unpinned entries (default 10, configurable 0–50, 0 disables
-//! auto-save), LRU eviction on `last_interacted_at`, 30-day expiry for
+//! queues, drop finished ones ([`drop_finished`]), cap unpinned entries
+//! (default 10, configurable 0–50, 0 disables auto-save), LRU eviction on `last_interacted_at`, 30-day expiry for
 //! unpinned, dedupe on context identity, pinned entries are exempt from
 //! everything, snapshots of ID-referenced contexts omit their track list, and
 //! the whole set is bounded in bytes. Sync is a last-write-wins set keyed on
@@ -179,6 +179,39 @@ pub fn snapshot_parts(
         track_count: list.len() as u32,
         cover_art: None,
     })
+}
+
+/// The outgoing queue `outgoing` has played out: instead of saving it, forget its unpinned
+/// entry (and bury it, so a device that still holds it can't sync it back). Only for contexts
+/// referenced by ID, which can be played again from the library; an ad-hoc queue may be the
+/// only copy of its track list and is saved as usual. `false` when nothing applies and the
+/// caller should save as usual: an ad-hoc context, or a pinned entry (kept and refreshed).
+pub fn drop_finished(
+    list: &mut Vec<SavedQueue>,
+    deletions: &mut SavedQueueDeletions,
+    outgoing: &SavedQueue,
+    now: EpochMs,
+) -> bool {
+    if !is_id_referenced(&outgoing.context.kind) {
+        return false;
+    }
+    let identity = identity_of(outgoing);
+    if list.iter().any(|q| q.pinned && identity_of(q) == identity) {
+        return false;
+    }
+    // Stamped no earlier than what it removes, like a delete.
+    let mut at: Option<EpochMs> = None;
+    list.retain(|q| {
+        let gone = identity_of(q) == identity;
+        if gone {
+            at = Some(at.unwrap_or(now).max(q.updated_at));
+        }
+        !gone
+    });
+    if let Some(at) = at {
+        bury(deletions, &identity, at);
+    }
+    true
 }
 
 /// Serialised size estimate used for the byte cap.
