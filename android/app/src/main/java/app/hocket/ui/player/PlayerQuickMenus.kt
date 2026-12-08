@@ -226,6 +226,8 @@ internal fun rememberDeviceQuickMenuItems(
     }
 }
 
+private const val PENDING_EDIT_TIMEOUT_MS = 4_000L
+
 /** Preloaded top addable playlists and membership for [track] so swipe-up opens on frame 1. */
 internal data class QuickAddPlaylistsState(
     val playlists: List<Playlist>,
@@ -258,16 +260,27 @@ internal fun rememberQuickAddPlaylists(
     var loaded by remember(trackKey) { mutableStateOf(false) }
     var pending by remember(trackKey) { mutableStateOf<Set<String>>(emptySet()) }
     var pendingGen by remember(trackKey) { mutableIntStateOf(-1) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    // An edit the core refuses (or drops) never bumps the generation: give up waiting after a
+    // while and reload, so the row shows the real state and can be toggled again.
+    LaunchedEffect(trackKey, pending.isNotEmpty(), pendingGen) {
+        if (pending.isEmpty()) return@LaunchedEffect
+        kotlinx.coroutines.delay(PENDING_EDIT_TIMEOUT_MS)
+        pending = emptySet()
+        refreshTick++
+    }
 
     // The core bumps libraryGeneration once a playlist edit has applied (PlaylistChanged), which
     // re-runs this with the edit visible.
-    LaunchedEffect(enabled, trackKey, libraryGen) {
+    LaunchedEffect(enabled, trackKey, libraryGen, refreshTick) {
         if (!enabled || track == null) {
             allAddable = emptyList()
             return@LaunchedEffect
         }
         val raw = (client.query(Queries.playlists("")) as? QueryResult.Playlists)?.data.orEmpty()
-        val addable = addablePlaylists(raw)
+        // A playlist only takes its own account's songs (the core refuses others with a toast).
+        val source = track.ref.source.ifEmpty { track.serverId }
+        val addable = addablePlaylists(raw).filter { it.serverId == source }
         val mem = (client.query(Queries.playlistMembership("", listOf(track.ref))) as? QueryResult.Membership)?.data.orEmpty()
         val edits = PickerEdits.of(listOf(track.id), mem)
         val fresh = edits.current.mapValues { (_, byTrack) -> byTrack[track.id].orEmpty() }.filterValues { it.isNotEmpty() }
