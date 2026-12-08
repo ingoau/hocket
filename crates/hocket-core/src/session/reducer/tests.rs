@@ -1520,3 +1520,37 @@ fn finished_applies_to_every_replacing_op() {
     );
     assert!(labels(&again).contains(&"Album a"));
 }
+
+#[test]
+fn a_finished_drop_spares_a_copy_pinned_elsewhere() {
+    let e = DeterministicEntropy::new(1);
+    let d = play(&fresh(), &e, album("a", 3), Some(0), false);
+    let d = play(&d, &e, album("b", 3), Some(0), false);
+    let d = play(&d, &e, album("a", 3), Some(0), false);
+    let mut pinned = d
+        .saved_queues
+        .iter()
+        .find(|q| q.label == "Album a")
+        .unwrap()
+        .clone();
+    let f = play_after(&d, &e, album("c", 3), true);
+    assert!(f.saved_queue_deletions.tombstones[0].spares_pinned);
+    // Another device pinned a before it heard of the drop.
+    pinned.pinned = true;
+    let m = doc_of(
+        QueueOp::MergeSavedQueues {
+            remote: vec![pinned.clone()],
+            deletions: Default::default(),
+        },
+        &f,
+        &e,
+    );
+    assert!(m
+        .saved_queues
+        .iter()
+        .any(|q| q.label == "Album a" && q.pinned));
+    // An explicit delete still takes a pinned copy.
+    let mut x = SavedQueueDeletions::default();
+    saved::bury(&mut x, &saved::identity_of(&pinned), pinned.updated_at);
+    assert!(saved::is_buried(&pinned, &x));
+}

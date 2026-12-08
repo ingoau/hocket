@@ -182,7 +182,8 @@ pub fn snapshot_parts(
 }
 
 /// The outgoing queue `outgoing` has played out: instead of saving it, forget its unpinned
-/// entry (and bury it, so a device that still holds it can't sync it back). Only for contexts
+/// entry (and bury it, so a device that still holds it can't sync it back; a copy pinned
+/// elsewhere meanwhile survives the tombstone). Only for contexts
 /// referenced by ID, which can be played again from the library; an ad-hoc queue may be the
 /// only copy of its track list and is saved as usual. `false` when nothing applies and the
 /// caller should save as usual: an ad-hoc context, or a pinned entry (kept and refreshed).
@@ -209,7 +210,8 @@ pub fn drop_finished(
         !gone
     });
     if let Some(at) = at {
-        bury(deletions, &identity, at);
+        bury_as(deletions, &identity, at, true);
+        prune_deletions(deletions, now);
     }
     true
 }
@@ -374,10 +376,26 @@ pub const MAX_TOMBSTONES: usize = 200;
 
 /// Remember the context `identity` as deleted at `at`. Keeps the tombstones sorted.
 pub fn bury(deletions: &mut SavedQueueDeletions, identity: &str, at: EpochMs) {
+    bury_as(deletions, identity, at, false);
+}
+
+/// [`bury`], sparing pinned copies when `spares_pinned` (a queue that played out). Of two
+/// deletions of one identity the later decides; at the same time a delete beats a spare.
+pub fn bury_as(
+    deletions: &mut SavedQueueDeletions,
+    identity: &str,
+    at: EpochMs,
+    spares_pinned: bool,
+) {
     let tombstones = &mut deletions.tombstones;
     match tombstones.binary_search_by(|t| t.identity.as_str().cmp(identity)) {
         Ok(i) => {
             let t = &mut tombstones[i];
+            if at > t.deleted_at {
+                t.spares_pinned = spares_pinned;
+            } else if at == t.deleted_at {
+                t.spares_pinned &= spares_pinned;
+            }
             t.deleted_at = t.deleted_at.max(at);
         }
         Err(i) => tombstones.insert(
@@ -385,6 +403,7 @@ pub fn bury(deletions: &mut SavedQueueDeletions, identity: &str, at: EpochMs) {
             SavedQueueTombstone {
                 identity: identity.to_string(),
                 deleted_at: at,
+                spares_pinned,
             },
         ),
     }
@@ -405,7 +424,7 @@ pub fn merge_deletions(
         tombstones: vec![],
     };
     for t in ours.tombstones.iter().chain(&theirs.tombstones) {
-        bury(&mut out, &t.identity, t.deleted_at);
+        bury_as(&mut out, &t.identity, t.deleted_at, t.spares_pinned);
     }
     out
 }
@@ -448,7 +467,10 @@ pub fn is_buried(q: &SavedQueue, deletions: &SavedQueueDeletions) -> bool {
         .tombstones
         .binary_search_by(|t| t.identity.as_str().cmp(&identity))
     {
-        Ok(i) => q.updated_at <= deletions.tombstones[i].deleted_at,
+        Ok(i) => {
+            let t = &deletions.tombstones[i];
+            !(q.pinned && t.spares_pinned) && q.updated_at <= t.deleted_at
+        }
         Err(_) => false,
     }
 }

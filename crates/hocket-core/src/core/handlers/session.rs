@@ -2241,7 +2241,7 @@ fn restore_saved_set(
         saved::merge_deletions(&live.saved_queue_deletions, &doc.saved_queue_deletions);
     if redo {
         for t in &own.tombstones {
-            saved::bury(&mut deletions, &t.identity, now);
+            saved::bury_as(&mut deletions, &t.identity, now, t.spares_pinned);
         }
         if own.cleared_at > 0.0 {
             saved::clear(&mut deletions, now);
