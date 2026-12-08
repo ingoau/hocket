@@ -124,6 +124,8 @@ pub enum QueuePlacement {
 pub enum QueueOp {
     PlayContext {
         args: PlayContextArgs,
+        /// The outgoing queue has played out: it is dropped rather than saved, unless pinned.
+        outgoing_finished: bool,
     },
     PlayTracks {
         track_ids: Vec<TrackRef>,
@@ -133,6 +135,8 @@ pub enum QueueOp {
         save_outgoing: bool,
         /// Where the chosen track starts, in audio time.
         start_position_ms: Ms,
+        /// The outgoing queue has played out: it is dropped rather than saved, unless pinned.
+        outgoing_finished: bool,
     },
     /// Directly after the current entry. `queued`: into the group (the Queue
     /// section setting); with a group already there the entries join it
@@ -188,7 +192,10 @@ pub enum QueueOp {
         key: QueueKey,
         after: QueueKey,
     },
-    ClearQueue,
+    ClearQueue {
+        /// The outgoing queue has played out: it is dropped rather than saved, unless pinned.
+        outgoing_finished: bool,
+    },
     /// Remove the "Next in queue" group's entries.
     ClearQueueGroup,
     SetShuffle {
@@ -228,6 +235,8 @@ pub enum QueueOp {
     RestoreSavedQueue {
         id: String,
         tracks: Option<Vec<TrackRef>>,
+        /// The outgoing queue has played out: it is dropped rather than saved, unless pinned.
+        outgoing_finished: bool,
     },
     /// The actor resolved the context's tracks (after `Effect::ResolveContext`).
     SetContextTracks {
@@ -268,7 +277,10 @@ impl QueueOp {
     /// default); the actor overrides it from the setting.
     pub fn from_command(cmd: &Command) -> Option<QueueOp> {
         Some(match cmd {
-            Command::PlayContext { args } => QueueOp::PlayContext { args: args.clone() },
+            Command::PlayContext { args } => QueueOp::PlayContext {
+                args: args.clone(),
+                outgoing_finished: false,
+            },
             Command::PlayTracks {
                 tracks,
                 start_index,
@@ -282,6 +294,7 @@ impl QueueOp {
                 shuffle: *shuffle,
                 save_outgoing: true,
                 start_position_ms: *start_position_ms,
+                outgoing_finished: false,
             },
             Command::PlayNext { tracks, keys } => QueueOp::PlayNext {
                 track_ids: tracks.clone(),
@@ -318,7 +331,9 @@ impl QueueOp {
                 after: after.clone(),
                 in_group: *in_group,
             },
-            Command::ClearQueue => QueueOp::ClearQueue,
+            Command::ClearQueue => QueueOp::ClearQueue {
+                outgoing_finished: false,
+            },
             Command::ClearQueueGroup => QueueOp::ClearQueueGroup,
             Command::SetShuffle { enabled } => QueueOp::SetShuffle { enabled: *enabled },
             Command::SetRepeat { mode } => QueueOp::SetRepeat { mode: *mode },
@@ -329,6 +344,7 @@ impl QueueOp {
             Command::RestoreSavedQueue { id } => QueueOp::RestoreSavedQueue {
                 id: id.clone(),
                 tracks: None,
+                outgoing_finished: false,
             },
             Command::PinSavedQueue { id, pinned } => QueueOp::PinSavedQueue {
                 id: id.clone(),
@@ -355,7 +371,7 @@ impl QueueOp {
             QueueOp::PlayContext { .. }
                 | QueueOp::PlayTracks { .. }
                 | QueueOp::RestoreSavedQueue { .. }
-                | QueueOp::ClearQueue
+                | QueueOp::ClearQueue { .. }
         )
     }
 }
@@ -1062,12 +1078,16 @@ struct Reducer<'a, 'c> {
 impl Reducer<'_, '_> {
     fn apply(&mut self, op: QueueOp) -> Result<(), ReduceError> {
         match op {
-            QueueOp::PlayContext { args } => {
+            QueueOp::PlayContext {
+                args,
+                outgoing_finished,
+            } => {
                 self.play_context(
                     args.context,
                     args.start_index,
                     args.shuffle,
                     args.save_outgoing,
+                    outgoing_finished,
                     args.start_position_ms.unwrap_or(0),
                 );
                 Ok(())
@@ -1079,6 +1099,7 @@ impl Reducer<'_, '_> {
                 shuffle,
                 save_outgoing,
                 start_position_ms,
+                outgoing_finished,
             } => {
                 let context = adhoc_context(label, track_ids);
                 self.play_context(
@@ -1086,6 +1107,7 @@ impl Reducer<'_, '_> {
                     Some(start_index),
                     shuffle,
                     save_outgoing,
+                    outgoing_finished,
                     start_position_ms,
                 );
                 Ok(())
@@ -1115,8 +1137,8 @@ impl Reducer<'_, '_> {
                 in_group,
             } => self.move_item(&key, &after, in_group),
             QueueOp::PromoteForMix { key, after } => self.promote_for_mix(&key, &after),
-            QueueOp::ClearQueue => {
-                self.clear_queue();
+            QueueOp::ClearQueue { outgoing_finished } => {
+                self.clear_queue(outgoing_finished);
                 Ok(())
             }
             QueueOp::ClearQueueGroup => {
@@ -1215,7 +1237,11 @@ impl Reducer<'_, '_> {
                 }
                 Ok(())
             }
-            QueueOp::RestoreSavedQueue { id, tracks } => self.restore(&id, tracks),
+            QueueOp::RestoreSavedQueue {
+                id,
+                tracks,
+                outgoing_finished,
+            } => self.restore(&id, tracks, outgoing_finished),
             QueueOp::SetContextTracks { tracks } => {
                 let Some(c) = self.doc.context.as_mut() else {
                     return Ok(());
@@ -1368,11 +1394,24 @@ impl Reducer<'_, '_> {
         )
     }
 
-    fn snapshot_outgoing(&mut self) {
+    /// Keep the outgoing queue as a saved queue. One that has played out
+    /// (`finished`, the sender's call) is dropped instead, unless pinned.
+    fn snapshot_outgoing(&mut self, finished: bool) {
         let id = self.ctx.entropy.next_key();
-        if let Some(s) = self.snapshot(id) {
-            saved::upsert(&mut self.doc.saved_queues, s, &saved_policy(), self.ctx.now);
+        let Some(s) = self.snapshot(id) else {
+            return;
+        };
+        if finished
+            && saved::drop_finished(
+                &mut self.doc.saved_queues,
+                &mut self.doc.saved_queue_deletions,
+                &s,
+                self.ctx.now,
+            )
+        {
+            return;
         }
+        saved::upsert(&mut self.doc.saved_queues, s, &saved_policy(), self.ctx.now);
     }
 
     /// Earlier builds and peers could produce duplicate keys; a live document
@@ -1422,10 +1461,11 @@ impl Reducer<'_, '_> {
         start_index: Option<u32>,
         shuffle: bool,
         save_outgoing: bool,
+        outgoing_finished: bool,
         start_position_ms: Ms,
     ) {
         if save_outgoing {
-            self.snapshot_outgoing();
+            self.snapshot_outgoing(outgoing_finished);
         }
         let mut context = context;
         let window = window_tracks(context.tracks.len(), start_index.unwrap_or(0) as usize);
@@ -1460,8 +1500,8 @@ impl Reducer<'_, '_> {
         self.effects.push(Effect::ContextReplaced);
     }
 
-    fn clear_queue(&mut self) {
-        self.snapshot_outgoing();
+    fn clear_queue(&mut self, outgoing_finished: bool) {
+        self.snapshot_outgoing(outgoing_finished);
         self.doc.shuffle = false;
         match self.q.current().cloned() {
             Some(mut cur) => {
@@ -1485,7 +1525,12 @@ impl Reducer<'_, '_> {
         self.effects.push(Effect::ContextReplaced);
     }
 
-    fn restore(&mut self, id: &str, tracks: Option<Vec<TrackRef>>) -> Result<(), ReduceError> {
+    fn restore(
+        &mut self,
+        id: &str,
+        tracks: Option<Vec<TrackRef>>,
+        outgoing_finished: bool,
+    ) -> Result<(), ReduceError> {
         let entry = self
             .doc
             .saved_queues
@@ -1493,7 +1538,13 @@ impl Reducer<'_, '_> {
             .find(|q| q.id == id)
             .cloned()
             .ok_or_else(|| ReduceError::UnknownSavedQueue(id.into()))?;
-        self.snapshot_outgoing();
+        // Restoring the playing queue's own entry keeps it, finished or not.
+        let restoring_itself = self
+            .doc
+            .context
+            .as_ref()
+            .is_some_and(|c| saved::context_identity(c) == saved::identity_of(&entry));
+        self.snapshot_outgoing(outgoing_finished && !restoring_itself);
         // The entry may have moved (or been merged) by the snapshot's dedupe.
         if let Some(q) = self
             .doc
@@ -1627,7 +1678,7 @@ impl Reducer<'_, '_> {
         if self.doc.context.is_none() && self.q.is_empty() && keys.is_empty() {
             // Nothing to queue behind: this becomes the queue and starts playing.
             let context = adhoc_context(ADHOC_QUEUE_LABEL.into(), track_ids);
-            self.play_context(context, Some(0), false, false, 0);
+            self.play_context(context, Some(0), false, false, false, 0);
             return Ok(());
         }
         let mut items = self.take_for_queueing(track_ids, &keys)?;

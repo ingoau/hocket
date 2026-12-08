@@ -49,6 +49,7 @@ fn playing_doc(n: usize) -> SessionDocument {
     reduce(
         &new_document("s", "id".into(), 0.0),
         QueueOp::PlayContext {
+            outgoing_finished: false,
             args: PlayContextArgs {
                 context,
                 start_index: Some(0),

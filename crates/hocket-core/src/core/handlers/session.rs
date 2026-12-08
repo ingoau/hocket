@@ -435,11 +435,16 @@ impl Actor {
         self.playback.position_now(self.now())
     }
 
-    pub(crate) fn undoable_op(&mut self, op: SessionOp, label: &str, kind: &str) {
+    pub(crate) fn undoable_op(&mut self, mut op: SessionOp, label: &str, kind: &str) {
         let Some(mut before) = self.doc().cloned() else {
             self.toast("Add a server first", None);
             return;
         };
+        // A queue that has played out isn't kept when something replaces it: this device
+        // knows how far in it is, so it decides for every replica.
+        if op.replaces_context() {
+            op.set_outgoing_finished(self.live_queue_finished());
+        }
         let before_revision = before.revision;
         // Undo of an accidental replacement lands on the outgoing track at
         // the position it was at. `same_session_state` ignores transport, so
@@ -1242,7 +1247,14 @@ impl Actor {
                 .collect();
         }
         let label = format!("Play {}", args.context.label);
-        self.undoable_op(SessionOp::PlayContext { args }, &label, "playContext");
+        self.undoable_op(
+            SessionOp::PlayContext {
+                args,
+                outgoing_finished: false,
+            },
+            &label,
+            "playContext",
+        );
     }
 
     pub(crate) fn restore_saved_queue(&mut self, id: String) {
@@ -1263,7 +1275,11 @@ impl Actor {
         };
         let label = format!("Restore {}", sq.label);
         self.undoable_op(
-            SessionOp::RestoreSavedQueue { id, tracks },
+            SessionOp::RestoreSavedQueue {
+                id,
+                tracks,
+                outgoing_finished: false,
+            },
             &label,
             "restoreSavedQueue",
         );
@@ -2241,7 +2257,7 @@ fn restore_saved_set(
         saved::merge_deletions(&live.saved_queue_deletions, &doc.saved_queue_deletions);
     if redo {
         for t in &own.tombstones {
-            saved::bury(&mut deletions, &t.identity, now);
+            saved::bury_as(&mut deletions, &t.identity, now, t.spares_pinned);
         }
         if own.cleared_at > 0.0 {
             saved::clear(&mut deletions, now);

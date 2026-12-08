@@ -996,6 +996,10 @@ pub struct SavedQueueDeletions {
 pub struct SavedQueueTombstone {
     pub identity: String,
     pub deleted_at: EpochMs,
+    /// Left by a queue that played out rather than a delete: a pinned copy (pinned on a device
+    /// that hadn't heard yet) survives it.
+    #[serde(default)]
+    pub spares_pinned: bool,
 }
 
 /// Where an album was left off, as the album page shows it: read from the album's saved queue

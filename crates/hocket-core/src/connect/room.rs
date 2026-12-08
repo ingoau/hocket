@@ -3091,6 +3091,7 @@ mod tests {
 
     fn play_op() -> SessionOp {
         SessionOp::PlayTracks {
+            outgoing_finished: false,
             track_ids: vec!["t1".into(), "t2".into(), "t3".into()],
             start_index: 0,
             label: "sel".into(),

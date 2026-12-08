@@ -41,46 +41,16 @@ pub fn point(
 ) -> Option<AlbumResumePoint> {
     let album_id = album_of(context)?;
     let current = current?;
-    let index = match &current.source {
-        QueueSource::Context { index } => *index,
-        QueueSource::Autoplay { .. } => return None,
-        // An inserted song is playing: the album continues after it, from the last of its own
-        // tracks that played.
-        QueueSource::Inserted => history
-            .iter()
-            .rev()
-            .find_map(|i| match i.source {
-                QueueSource::Context { index } => Some(index),
-                _ => None,
-            })
-            .unwrap_or(0),
-    };
-    // The album's own tracks have all played once nothing of it is left to come. A snapshot
-    // too long to keep its entries stores only the current one: the track count decides.
-    let more = upcoming
-        .iter()
-        .any(|i| matches!(i.source, QueueSource::Context { .. }));
-    let entries_kept = !history.is_empty() || !upcoming.is_empty();
-    let last = !more && (entries_kept || index + 1 >= track_count);
-    match current.source {
-        // Its last track (nearly) over.
-        QueueSource::Context { .. } => {
-            if last
-                && duration_ms > 0
-                && position_ms.saturating_add(FINISH_BUFFER_MS) >= duration_ms
-            {
-                return None;
-            }
-        }
-        // Songs added after the album's last track: the album itself is done.
-        _ => {
-            let played = history
-                .iter()
-                .any(|i| matches!(i.source, QueueSource::Context { .. }));
-            if last && played {
-                return None;
-            }
-        }
+    let index = context_index(history, current)?;
+    if finished(
+        history,
+        current,
+        upcoming,
+        track_count,
+        position_ms,
+        duration_ms,
+    ) {
+        return None;
     }
     Some(AlbumResumePoint {
         source: context.source.clone(),
@@ -91,6 +61,79 @@ pub fn point(
         duration_ms,
         updated_at,
     })
+}
+
+/// Where in its context's track list a queue is, `None` once autoplay has taken over. While an
+/// inserted song plays, the context continues after it, from the last of its own tracks that
+/// played.
+fn context_index(history: &[QueueItem], current: &QueueItem) -> Option<u32> {
+    match &current.source {
+        QueueSource::Context { index } => Some(*index),
+        QueueSource::Autoplay { .. } => None,
+        QueueSource::Inserted => Some(
+            history
+                .iter()
+                .rev()
+                .find_map(|i| match i.source {
+                    QueueSource::Context { index } => Some(index),
+                    _ => None,
+                })
+                .unwrap_or(0),
+        ),
+    }
+}
+
+/// Whether a queue has played out: nothing of its context is left to come and its last track
+/// has (nearly) ended, or what plays now came after it (autoplay, or songs added after its last
+/// track). Any kind of context, not only albums.
+///
+/// `duration_ms` is the current track's length, 0 when unknown: an unknown length never counts
+/// as finished.
+pub fn finished(
+    history: &[QueueItem],
+    current: &QueueItem,
+    upcoming: &[QueueItem],
+    track_count: u32,
+    position_ms: Ms,
+    duration_ms: Ms,
+) -> bool {
+    let Some(index) = context_index(history, current) else {
+        return true;
+    };
+    // The context's own tracks have all played once nothing of it is left to come. A snapshot
+    // too long to keep its entries stores only the current one: the track count decides.
+    let more = upcoming
+        .iter()
+        .any(|i| matches!(i.source, QueueSource::Context { .. }));
+    let entries_kept = !history.is_empty() || !upcoming.is_empty();
+    let last = !more && (entries_kept || index + 1 >= track_count);
+    match current.source {
+        // Its last track (nearly) over.
+        QueueSource::Context { .. } => {
+            last && duration_ms > 0 && position_ms.saturating_add(FINISH_BUFFER_MS) >= duration_ms
+        }
+        // Songs added after the context's last track: the context itself is done.
+        _ => {
+            last && history
+                .iter()
+                .any(|i| matches!(i.source, QueueSource::Context { .. }))
+        }
+    }
+}
+
+/// [`finished`] for the playing queue, at `position_ms` into a current track `duration_ms` long.
+pub fn document_finished(doc: &SessionDocument, position_ms: Ms, duration_ms: Ms) -> bool {
+    let (Some(context), Some(current)) = (doc.context.as_ref(), doc.current.as_ref()) else {
+        return false;
+    };
+    finished(
+        &doc.history,
+        current,
+        &doc.upcoming,
+        context.tracks.len() as u32,
+        position_ms,
+        duration_ms,
+    )
 }
 
 /// A saved queue's resume point. `duration_of` gives a track's length (0 when unknown).

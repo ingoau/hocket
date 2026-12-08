@@ -208,3 +208,46 @@ fn saved_of_finds_every_queue_of_the_album() {
     let ids: Vec<&str> = saved_of(&list, "a1").map(|q| q.id.as_str()).collect();
     assert_eq!(ids, vec!["q1", "q3"]);
 }
+
+#[test]
+fn any_context_can_be_finished() {
+    let all: Vec<QueueItem> = (0..3).map(|i| item(&format!("t{i}"), ctx(i))).collect();
+    let (history, current) = (&all[..2], &all[2]);
+    let playlist = context(ContextKind::Playlist { id: "p".into() }, 3);
+    let mut doc = crate::session::document::new_document("scope", "s".into(), 0.0);
+    doc.context = Some(playlist);
+    doc.history = history.to_vec();
+    doc.current = Some(current.clone());
+    assert!(document_finished(&doc, 176_000, 180_000));
+    assert!(
+        !document_finished(&doc, 60_000, 180_000),
+        "its last track isn't over"
+    );
+    assert!(
+        !document_finished(&doc, 176_000, 0),
+        "an unknown length isn't over"
+    );
+    // Left before the last track: not finished, however far in.
+    doc.history = all[..1].to_vec();
+    doc.current = Some(all[1].clone());
+    doc.upcoming = all[2..].to_vec();
+    assert!(!document_finished(&doc, 179_000, 180_000));
+    // Autoplay took over.
+    let auto = item(
+        "x",
+        QueueSource::Autoplay {
+            provider: AutoplayProvider::SimilarSongs,
+            reason: String::new(),
+            score: None,
+        },
+    );
+    doc.history = all.clone();
+    doc.current = Some(auto);
+    doc.upcoming = vec![];
+    assert!(document_finished(&doc, 0, 180_000));
+    // A song added after the last one.
+    let mut added = item("y", QueueSource::Inserted);
+    added.added = true;
+    doc.current = Some(added);
+    assert!(document_finished(&doc, 0, 180_000));
+}

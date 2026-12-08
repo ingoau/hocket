@@ -143,6 +143,7 @@ Playing something new replaces the queue and the old one is kept. Snapshotting d
 | Rule | Behaviour |
 |---|---|
 | Auto-save | On context replacement. Skips trivial queues: single tracks, contexts never played from. |
+| Finished | A queue that has played out (nothing of its context left to come and its last track within 5 s of the end, or autoplay or songs added after it took over) isn't kept when something replaces it, and its existing entry goes too (buried, like a delete). The device that replaces it decides, from its position and the track's length, and the op carries the verdict so every replica agrees. Pinned queues stay. Queues of an album, playlist, artist, genre or filter only: an ad-hoc queue (a search result, a selection) may be the only copy of its track list, so it is saved as usual. Leaving part way through the last track keeps the queue. |
 | Cap | The document keeps up to 50 unpinned (a protocol constant, so every replica evicts alike). The setting (default 10, 0–50) decides how many of the most recent are shown; zero shows only pinned queues. |
 | Eviction | Least recently interacted with, where interaction means played from or restored. |
 | Expiry | Unpinned entries drop after 30 days regardless of position. |

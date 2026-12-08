@@ -260,6 +260,7 @@ async fn two_engines_hand_off_through_the_coordinator() {
     // laptop plays a selection and takes transport
     a.handle(Input::LocalOp {
         op: SessionOp::PlayTracks {
+            outgoing_finished: false,
             track_ids: vec!["t1".into(), "t2".into(), "t3".into()],
             start_index: 0,
             label: "Selection".into(),
