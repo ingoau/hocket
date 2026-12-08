@@ -1,9 +1,13 @@
 package app.hocket.ui
 
 import org.junit.Assert.assertTrue
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assert
+import app.hocket.ui.components.LocalRowEnv
+import app.hocket.ui.nav.rememberRowEnv
 import kotlin.math.abs
 import app.hocket.ui.screens.settings.SettingsPageScreen
 import androidx.compose.ui.test.assertIsSelected
@@ -447,5 +451,78 @@ class SwipeActionsTest {
         val backLeft = compose.onNodeWithTag("inner").fetchSemanticsNode().boundsInRoot.left
         assertTrue("row should return to rest if not removed (left=$backLeft)", kotlin.math.abs(backLeft) < 5f)
         assertEquals("a refused dismiss runs once", 1, fired)
+    }
+
+    @Test
+    fun hoistedRowEnvRoutesQueueSwipesIndependentlyOfStash() {
+        val core = TestCore()
+        compose.setThemedContent(core) {
+            CompositionLocalProvider(LocalRowEnv provides rememberRowEnv(core.client)) {
+                QueuePanel()
+            }
+        }
+        core.start()
+        compose.waitUntil(5_000) { core.client.started.value }
+        compose.waitForIdle()
+
+        // Default queue swipe removes from queue (not stash), and never swipes away the playing track.
+        val current = core.client.queue.value.current!!
+        compose.onNodeWithTag("queue.row.${current.item.key}").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        assertEquals(current.item.key, core.client.queue.value.current?.item?.key)
+
+        val gone = core.client.queue.value.restEntries.first()
+        compose.onNodeWithTag("queue.list").performScrollToNode(hasTestTag("queue.row.${gone.item.key}"))
+        compose.onNodeWithTag("queue.row.${gone.item.key}").performTouchInput { swipeLeft() }
+        compose.waitUntil(5_000) { core.client.queue.value.restEntries.none { it.item.key == gone.item.key } }
+
+        // Updating queue swipe settings reflects through LocalRowEnv even when stash/list settings differ.
+        core.set(SettingKeys.SWIPE_STASH_START_TO_END, ActionIds.REMOVE_FROM_STASH)
+        core.set(SettingKeys.SWIPE_LIST_START_TO_END, ActionIds.PLAY_NEXT)
+        core.set(SettingKeys.SWIPE_QUEUE_START_TO_END, ActionIds.LOVE)
+        compose.waitForIdle()
+
+        val loved = core.client.queue.value.restEntries.first { !it.track.loved }
+        val count = core.client.queue.value.let { it.groupEntries.size + it.restEntries.size }
+        compose.onNodeWithTag("queue.list").performScrollToNode(hasTestTag("queue.row.${loved.item.key}"))
+        compose.onNodeWithTag("queue.row.${loved.item.key}").performTouchInput { swipeRight() }
+        compose.waitUntil(5_000) { core.fake.library.track(loved.track.id)!!.loved }
+        assertEquals(count, core.client.queue.value.let { it.groupEntries.size + it.restEntries.size })
+    }
+
+    @Test
+    fun customiseSwipePageShowsAndUpdatesQueueActionsUnderHoistedRowEnv() {
+        val core = TestCore(startPlaying = false)
+        compose.setThemedContent(core) {
+            CompositionLocalProvider(LocalRowEnv provides rememberRowEnv(core.client)) {
+                SettingsPageScreen(rememberNavController(), "customise.swipe")
+            }
+        }
+        core.start()
+        compose.waitUntil(5_000) { core.client.started.value }
+        compose.waitForIdle()
+
+        // Queue rows show their own current action labels (never blank from falling back to stash).
+        compose.onNodeWithTag("setting.customise.${SettingKeys.SWIPE_QUEUE_START_TO_END}")
+            .performScrollTo()
+            .assert(hasText("Remove from queue", substring = true))
+        compose.onNodeWithTag("setting.customise.${SettingKeys.SWIPE_QUEUE_END_TO_START}")
+            .performScrollTo()
+            .assert(hasText("Remove from queue", substring = true))
+
+        // Opening the queue picker selects the current queue option and changing it updates the row.
+        compose.onNodeWithTag("setting.customise.${SettingKeys.SWIPE_QUEUE_END_TO_START}").performClick()
+        compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("choice.cancel").assertExists() }.isSuccess }
+        compose.onNodeWithTag("customise.${SettingKeys.SWIPE_QUEUE_END_TO_START}.option.${ActionIds.REMOVE_FROM_QUEUE}").assertIsSelected()
+        compose.onNodeWithTag("customise.${SettingKeys.SWIPE_QUEUE_END_TO_START}.option.${ActionIds.LOVE}").performClick()
+        compose.waitUntil(5_000) { core.client.settings.value[SettingKeys.SWIPE_QUEUE_END_TO_START]?.value == "\"${ActionIds.LOVE}\"" }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("setting.customise.${SettingKeys.SWIPE_QUEUE_END_TO_START}")
+            .performScrollTo()
+            .assert(hasText("Love", substring = true))
+        compose.onNodeWithTag("setting.customise.${SettingKeys.SWIPE_STASH_END_TO_START}")
+            .performScrollTo()
+            .assert(hasText("Remove from stash", substring = true))
     }
 }

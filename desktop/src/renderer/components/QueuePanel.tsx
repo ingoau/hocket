@@ -323,6 +323,10 @@ export function QueuePanel({ large = false }: { large?: boolean }) {
       window.setTimeout(() => setLeaving((l) => (l?.key === key ? undefined : l)), 1500);
     },
   });
+  // Gone from the queue: done leaving (an Undo brings it back at rest).
+  useEffect(() => {
+    if (leaving && !entryByKey(queue, leaving.key)) setLeaving(undefined);
+  }, [queue, leaving]);
   const swipeOf = (e: QueueEntry): RowSwipe | undefined => {
     const k = e.item.key;
     if (leaving?.key === k) return { offset: 0, tracking: false, armed: true, side: leaving.side, reveal: leaving.side > 0 ? swipeActions(e).right : swipeActions(e).left, leaving: leaving.side, settle };

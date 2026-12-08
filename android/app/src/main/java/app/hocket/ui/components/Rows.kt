@@ -182,6 +182,7 @@ fun playsOffline(state: OfflineState): Boolean = state != OfflineState.None
 data class RowEnv(
     val offline: Boolean,
     val queueSectionOn: Boolean,
+    val queueSwipe: Pair<String, String>,
     val listSwipe: Pair<String, String>,
     val stashSwipe: Pair<String, String>,
 )
