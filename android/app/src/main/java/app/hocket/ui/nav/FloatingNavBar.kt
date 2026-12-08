@@ -85,6 +85,8 @@ internal fun FloatingNavBar(
     stash: List<app.hocket.core.api.StashItem> = emptyList(),
     onOpenStash: () -> Unit = {},
     alignment: Alignment = Alignment.Center,
+    itemModifier: @Composable (NavItem) -> Modifier = { Modifier },
+    stashChipModifier: Modifier = Modifier,
 ) {
     val client = app.hocket.ui.LocalCoreClient.current
     val nowPlaying by client.nowPlaying.collectAsStateWithLifecycle()
@@ -122,7 +124,7 @@ internal fun FloatingNavBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             items.forEach { item ->
-                FloatingNavItem(item, item == selected, colours, labelMax, onClick = { onSelect(item) })
+                FloatingNavItem(item, item == selected, colours, labelMax, onClick = { onSelect(item) }, modifier = itemModifier(item))
             }
         }
         // The chip grows out of the pill's end: the pair re-centres as it widens, the chip
@@ -142,6 +144,7 @@ internal fun FloatingNavBar(
                 app.hocket.ui.stash.StashChip(
                     shownStash,
                     onClick = onOpenStash,
+                    modifier = stashChipModifier,
                     height = FloatingNavBarDefaults.PillHeight,
                     container = colours.container,
                     content = colours.selected,
@@ -178,7 +181,7 @@ internal fun stashFitsBesideBar(width: Dp, places: Int, fontScale: Float): Boole
 private val SelectedChrome = 16.dp + 24.dp + 8.dp + 16.dp
 
 @Composable
-private fun FloatingNavItem(item: NavItem, selected: Boolean, colours: NavBarColours, labelMax: Dp, onClick: () -> Unit) {
+private fun FloatingNavItem(item: NavItem, selected: Boolean, colours: NavBarColours, labelMax: Dp, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val reduced = LocalReducedMotion.current
     val label = item.barLabel()
     // How open the place is (0, an icon-only cell; 1, the capsule round its label). It drives the
@@ -222,7 +225,7 @@ private fun FloatingNavItem(item: NavItem, selected: Boolean, colours: NavBarCol
     // The label's room (gap and text) at full width, measured as it lays out.
     val labelRoomPx = remember { floatArrayOf(0f) }
     Row(
-        Modifier
+        modifier
             .fillMaxHeight()
             // The capsule, drawn unclipped: wider than the place by the bounce's lead on the layout
             // (spread to both sides, at most the bar's padding each way so it never pokes past the

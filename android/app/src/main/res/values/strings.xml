@@ -778,6 +778,7 @@
     <string name="settings_search_kw_join_link">coordinator join link key qr code scan paste</string>
     <string name="settings_search_kw_pebble">pebble watch smartwatch wrist</string>
     <string name="settings_search_kw_player_swipe_up">gesture swipe up player now playing queue lyrics play on devices connect output menu</string>
+    <string name="settings_search_kw_quick_menus">gesture swipe up hold long press quick menu player queue devices playlists bottom bar library pins search stash</string>
     <string name="settings_search_kw_customise">customize reorder order hide show menu buttons navigation bar swipe gestures</string>
     <string name="settings_search_kw_controls">customise customize gestures swipe menu buttons notification widget launcher shortcuts home screen</string>
     <string name="settings_search_kw_backup">export import restore file transfer</string>
@@ -943,6 +944,8 @@
     <string name="settings_player_swipe_up_lyrics">Lyrics</string>
     <string name="settings_player_swipe_up_connect">Play on</string>
     <string name="settings_player_swipe_up_menu">Song menu</string>
+    <string name="settings_quick_menus">Quick menus</string>
+    <string name="settings_quick_menus_body">Swipe up on player buttons and hold or swipe up on bottom bar items to jump straight to quick actions.</string>
     <string name="settings_section_backup">Backup</string>
     <string name="settings_export_config">Export configuration</string>
     <string name="settings_export_with_secrets">Include secrets</string>
