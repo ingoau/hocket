@@ -111,7 +111,7 @@ fun LibraryScreen(nav: NavHostController) {
     var pinMenu by remember { mutableStateOf<ResolvedPin?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val scroll = TopAppBarDefaults.pinnedScrollBehavior()
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val unpinnedLabel = stringResource(R.string.library_unpinned, "%s")
     val undoLabel = stringResource(R.string.action_undo)
     fun unpinned(entry: PinEntry, at: Int, title: String) {
@@ -125,8 +125,8 @@ fun LibraryScreen(nav: NavHostController) {
     val refresh = rememberSyncRefresh()
     Scaffold(
         modifier = Modifier.syncRefresh(refresh).nestedScroll(scroll.nestedScrollConnection).testTag("library.screen"),
-        topBar = {
-            MediumFlexibleTopAppBar(
+        topBar = { app.hocket.ui.components.HeaderScrim(scroll) {
+            MediumFlexibleTopAppBar(colors = app.hocket.ui.components.clearTopBarColors(),
                 title = { Text(stringResource(R.string.nav_library), style = app.hocket.ui.brand.brandTitleStyle(), maxLines = 1, modifier = Modifier.semantics { heading() }) },
                 actions = {
                     // No "Pinned" heading (the pins speak for themselves): editing them lives up here.
@@ -137,7 +137,7 @@ fun LibraryScreen(nav: NavHostController) {
                 },
                 scrollBehavior = scroll,
             )
-        },
+        } },
         snackbarHost = { SnackbarHost(snackbar, Modifier.padding(bottom = app.hocket.ui.nav.BottomOverlayInset)) },
     ) { padding ->
         val grid = rememberLazyGridState()

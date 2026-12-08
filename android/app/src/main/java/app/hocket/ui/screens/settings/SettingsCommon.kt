@@ -240,19 +240,19 @@ fun SubScreen(nav: NavHostController, title: String, content: @Composable Column
     JumpEffect(jump, scrollState)
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection).testTag("settings.screen"),
-        topBar = {
-            app.hocket.ui.components.ContentWidthTopBar { insets -> LargeFlexibleTopAppBar(windowInsets = insets,
-                title = { Text(title, modifier = Modifier.semantics { heading() }.testTag("settings.title")) },
+        topBar = { app.hocket.ui.components.HeaderScrim(scroll, also = { scrollState.value > 0 }) {
+            app.hocket.ui.components.ContentWidthTopBar { insets -> LargeFlexibleTopAppBar(windowInsets = insets, colors = app.hocket.ui.components.clearTopBarColors(),
+                title = { Text(title, style = app.hocket.ui.brand.brandTitleStyle(), modifier = Modifier.semantics { heading() }.testTag("settings.title")) },
                 navigationIcon = { if (!LocalSettingsPane.current) IconButton(onClick = { nav.popBackStack() }, modifier = Modifier.testTag("settings.back")) { Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
                 scrollBehavior = scroll,
             ) }
-        },
+        } },
     ) { padding ->
         // Top only: the shell already keeps content clear of the navigation bar.
         val synced = remember { mutableStateOf(false) }
         androidx.compose.runtime.CompositionLocalProvider(LocalJumpTarget provides jump, LocalSyncedMark provides synced) {
             // The scroll spans the screen; the groups stop at ContentMaxWidth, centred, matching SettingsList.
-            Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).verticalScroll(scrollState).padding(bottom = BottomContentInset)) {
+            Column(Modifier.fillMaxSize().verticalScroll(scrollState).padding(top = padding.calculateTopPadding(), bottom = BottomContentInset)) {
                 Column(
                     Modifier.contentMaxWidth().padding(horizontal = 16.dp).onGloballyPositioned { jump?.containerCoords = it },
                     verticalArrangement = Arrangement.spacedBy(16.dp),

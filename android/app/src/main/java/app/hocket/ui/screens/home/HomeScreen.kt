@@ -11,10 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Size
-import app.hocket.ui.nav.easedScrim
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -304,16 +300,7 @@ fun HomeScreen(nav: NavHostController) {
             } else {
                 TopAppBarDefaults.topAppBarColors(containerColor = clear, scrolledContainerColor = clear)
             }
-            val scrimAlpha by animateFloatAsState(if (scrolled) 1f else 0f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "homeBarScrim")
-            val scrimColor = MaterialTheme.colorScheme.surface
-            Box(Modifier.drawWithCache {
-                // Solid over the bar (status bar included) down to just under its icons, then a long, soft
-                // fade past its bottom edge.
-                val solidEnd = (size.height - HomeBarScrimFadeStart.toPx()).coerceAtLeast(0f)
-                val reach = solidEnd + HomeBarScrimFade.toPx()
-                val scrim = easedScrim(scrimColor, stops = 32, solid = solidEnd / reach, fromTop = true, endY = reach)
-                onDrawBehind { if (scrimAlpha > 0f) drawRect(scrim, size = Size(size.width, reach), alpha = scrimAlpha) }
-            }.testTag("home.barScrim")) {
+            app.hocket.ui.components.HeaderScrim(scrolled = { scrolled }, Modifier.testTag("home.barScrim")) {
             TopAppBar(title = { if (overArt) HeaderMark(wipe = markWipe) else HeaderMark() }, colors = barColors, actions = {
                 AccountButton()
             })
@@ -717,9 +704,3 @@ private fun ListeningTile(content: SectionContent.Listening, onOpen: () -> Unit)
         }
     }
 }
-
-/** How far above the bottom of Home's top bar its scrim starts to fade (the empty space under its icons). */
-private val HomeBarScrimFadeStart = 8.dp
-
-/** How long Home's top-bar scrim takes to fade out. */
-private val HomeBarScrimFade = 96.dp
