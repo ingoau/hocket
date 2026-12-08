@@ -78,28 +78,177 @@ class FullPlayerLayoutTest {
         compose.waitForIdle()
     }
 
-    /** Holding the queue's name or its chevron switches to the last queue, without opening either. */
+    /** Holding or swiping up on the queue button or its chevron opens the recent queues menu (capped at 3). */
     @Test
-    fun holdingTheQueueButtonOrTheSwitcherSwitchesToTheLastQueue() {
+    fun holdingOrSwipingUpOnTheQueueSwitcherOpensRecentQueuesMenu() {
         startExpanded()
-        fun last() = app.hocket.ui.queue.mostRecentOtherQueue(core.client.savedQueues.value, core.client.queue.value.savedQueueId)
-        compose.waitUntil(5_000) { last() != null }
-        val first = last()!!
+        // Add two extra saved queues so there are 4 total; the quick menu should cap at the 3 most recent.
+        val albums = core.fake.library.albums
+        core.fake.saveAlbumQueue(albums[0].id, 0, 12_000u, at = 10_000.0)
+        core.fake.saveAlbumQueue(albums[1].id, 0, 15_000u, at = 20_000.0)
+        fun recent() = app.hocket.ui.queue.recentOtherQueues(core.client.savedQueues.value, core.client.queue.value.savedQueueId, limit = 3)
+        compose.waitUntil(5_000) { core.client.savedQueues.value.size >= 4 && recent().size == 3 }
+        val topThree = recent()
+        val fourth = core.client.savedQueues.value.filter { it.id != core.client.queue.value.savedQueueId }
+            .sortedByDescending { it.lastInteractedAt }[3]
+
+        // 1. Press and hold on the queue name: menu stays open without opening the queue panel.
         compose.onNodeWithTag("player.mode.queue").performTouchInput { longClick() }
-        compose.waitUntil(5_000) { core.client.queue.value.contextLabel == first.label }
-        compose.mainClock.advanceTimeBy(1_500)
+        compose.waitUntil(5_000) { exists("player.queue.menu") }
+        compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
-        assertTrue("the queue didn't open", !exists("queue.list"))
-        compose.waitUntil(5_000) { last() != null }
-        val second = last()!!
+        assertFalse("the queue panel didn't open", exists("queue.list"))
+        topThree.forEach { sq -> assertTrue("shows ${sq.label}", exists("player.queue.menu.${sq.id}")) }
+        assertFalse("capped at 3 recent queues", exists("player.queue.menu.${fourth.id}"))
+
+        // Tapping an item restores that queue and closes the menu.
+        val pick = topThree[1]
+        tap("player.queue.menu.${pick.id}")
+        compose.waitUntil(5_000) { core.client.queue.value.contextLabel == pick.label }
+        compose.waitUntil(5_000) { !exists("player.queue.menu") }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+
+        // 2. Press and hold on the chevron opens the menu without opening the full switcher sheet.
         compose.onNodeWithTag("player.switchQueue").performTouchInput { longClick() }
-        compose.waitUntil(5_000) { core.client.queue.value.contextLabel == second.label }
-        compose.mainClock.advanceTimeBy(1_500)
+        compose.waitUntil(5_000) { exists("player.queue.menu") }
+        compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
-        assertTrue("the switcher didn't open", !exists("queues.playing"))
-        // A plain tap still opens the queue.
+        assertFalse("the full switcher sheet didn't open", exists("queues.playing"))
+        tap("player.quickMenu.scrim")
+        compose.waitUntil(5_000) { !exists("player.queue.menu") }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+
+        // 3. Swiping up directly without waiting for long-press selects the hovered queue on release.
+        val afterRestore = recent()
+        val target = afterRestore.last()
+        val anchor = bounds("player.mode.queue")
+        compose.onNodeWithTag("player.mode.queue").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -32f * dp), delayMillis = 32)
+        }
+        compose.waitUntil(5_000) { exists("player.queue.menu.${target.id}") }
+        val targetBounds = bounds("player.queue.menu.${target.id}")
+        val targetLocal = Offset(targetBounds.center.x - anchor.left, targetBounds.center.y - anchor.top)
+        compose.onNodeWithTag("player.mode.queue").performTouchInput {
+            moveTo(targetLocal, delayMillis = 32)
+            up()
+        }
+        compose.waitUntil(5_000) { core.client.queue.value.contextLabel == target.label }
+        compose.waitUntil(5_000) { !exists("player.queue.menu") }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+
+        // 4. Plain taps still open the queue panel and the full switcher sheet.
         tap("player.mode.queue")
         compose.waitUntil(5_000) { exists("queue.list") }
+    }
+
+    /** Holding or swiping up on Play/Pause opens Shuffle & Repeat toggles without toggling playback. */
+    @Test
+    fun holdingOrSwipingUpOnPlayPauseControlsShuffleAndRepeat() {
+        startExpanded()
+        val initiallyPlaying = core.client.isPlaying.value
+        assertFalse(core.client.queue.value.shuffle)
+        assertEquals(app.hocket.core.api.RepeatMode.Off, core.client.queue.value.repeat)
+
+        // 1. Press and hold opens the menu and leaves it open for taps; playback is untouched.
+        compose.onNodeWithTag("player.playPause").performTouchInput { longClick() }
+        compose.waitUntil(5_000) { exists("player.playPause.menu") }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        assertEquals("holding didn't toggle play/pause", initiallyPlaying, core.client.isPlaying.value)
+        assertEquals(
+            "button turns into a close chevron",
+            "Close",
+            compose.onNodeWithTag("player.playPause").fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single(),
+        )
+
+        // Tapping Shuffle and Repeat updates live while keeping the menu open.
+        tap("player.playPause.menu.shuffle")
+        compose.waitUntil(5_000) { core.client.queue.value.shuffle }
+        assertTrue("menu stays open after toggling shuffle", exists("player.playPause.menu"))
+
+        tap("player.playPause.menu.repeat")
+        compose.waitUntil(5_000) { core.client.queue.value.repeat == app.hocket.core.api.RepeatMode.All }
+        tap("player.playPause.menu.repeat")
+        compose.waitUntil(5_000) { core.client.queue.value.repeat == app.hocket.core.api.RepeatMode.One }
+        assertTrue("menu stays open after cycling repeat", exists("player.playPause.menu"))
+
+        // Tapping outside dismisses the menu.
+        tap("player.quickMenu.scrim")
+        compose.waitUntil(5_000) { !exists("player.playPause.menu") }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        assertEquals("dismissing didn't toggle play/pause", initiallyPlaying, core.client.isPlaying.value)
+
+        // 2. Swiping up directly without holding selects Repeat on release and closes immediately.
+        val playBounds = bounds("player.playPause")
+        compose.onNodeWithTag("player.playPause").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -32f * dp), delayMillis = 32)
+        }
+        compose.waitUntil(5_000) { exists("player.playPause.menu.repeat") }
+        val repeatBounds = bounds("player.playPause.menu.repeat")
+        val repeatLocal = Offset(repeatBounds.center.x - playBounds.left, repeatBounds.center.y - playBounds.top)
+        compose.onNodeWithTag("player.playPause").performTouchInput {
+            moveTo(repeatLocal, delayMillis = 32)
+            up()
+        }
+        compose.waitUntil(5_000) { core.client.queue.value.repeat == app.hocket.core.api.RepeatMode.Off }
+        compose.waitUntil(5_000) { !exists("player.playPause.menu") }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        assertEquals("swipe-up select didn't toggle play/pause", initiallyPlaying, core.client.isPlaying.value)
+
+        // 3. Swiping up then dragging back down onto Play/Pause cancels without changing state.
+        compose.onNodeWithTag("player.playPause").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -32f * dp), delayMillis = 32)
+        }
+        compose.waitUntil(5_000) { exists("player.playPause.menu.shuffle") }
+        val shuffleBounds = bounds("player.playPause.menu.shuffle")
+        val shuffleLocal = Offset(shuffleBounds.center.x - playBounds.left, shuffleBounds.center.y - playBounds.top)
+        compose.onNodeWithTag("player.playPause").performTouchInput {
+            moveTo(shuffleLocal, delayMillis = 32)
+            moveTo(center, delayMillis = 32)
+            up()
+        }
+        compose.waitUntil(5_000) { !exists("player.playPause.menu") }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        assertTrue("cancelling swipe left shuffle unchanged", core.client.queue.value.shuffle)
+        assertEquals("cancelling swipe didn't toggle play/pause", initiallyPlaying, core.client.isPlaying.value)
+
+        // 4. Swiping up onto Shuffle toggles it off on release.
+        compose.onNodeWithTag("player.playPause").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -32f * dp), delayMillis = 32)
+        }
+        compose.waitUntil(5_000) { exists("player.playPause.menu.shuffle") }
+        val shuffleBounds2 = bounds("player.playPause.menu.shuffle")
+        val shuffleLocal2 = Offset(shuffleBounds2.center.x - playBounds.left, shuffleBounds2.center.y - playBounds.top)
+        compose.onNodeWithTag("player.playPause").performTouchInput {
+            moveTo(shuffleLocal2, delayMillis = 32)
+            up()
+        }
+        compose.waitUntil(5_000) { !core.client.queue.value.shuffle }
+        compose.waitUntil(5_000) { !exists("player.playPause.menu") }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+
+        // 5. TalkBack OnLongClick opens the playback options menu.
+        compose.onNodeWithTag("player.playPause").performSemanticsAction(SemanticsActions.OnLongClick)
+        compose.waitUntil(5_000) { exists("player.playPause.menu") }
+        // Activating Play/Pause via semantics while open closes the menu instead of toggling playback.
+        tap("player.playPause")
+        compose.waitUntil(5_000) { !exists("player.playPause.menu") }
+        assertEquals(initiallyPlaying, core.client.isPlaying.value)
+
+        // 6. Plain tap still toggles playback.
+        tap("player.playPause")
+        compose.waitUntil(5_000) { core.client.isPlaying.value != initiallyPlaying }
     }
 
     @Test

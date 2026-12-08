@@ -187,11 +187,17 @@ private fun PlayingQueueCard(label: String?, count: Int, index: Int, pinned: Boo
 }
 
 /**
- * The queue a long press on the player's queue button switches to: the most recently played saved
- * queue that isn't the playing one ([currentId], the queue view's `savedQueueId`), pinned or not.
+ * Up to [limit] most recently played saved queues other than the playing one ([currentId], the
+ * queue view's `savedQueueId`), newest first, pinned or not.
+ */
+fun recentOtherQueues(saved: List<SavedQueue>, currentId: String?, limit: Int = 3): List<SavedQueue> =
+    saved.filter { it.id != currentId }.sortedByDescending { it.lastInteractedAt }.take(limit)
+
+/**
+ * The most recently played saved queue that isn't the playing one ([currentId]), pinned or not.
  */
 fun mostRecentOtherQueue(saved: List<SavedQueue>, currentId: String?): SavedQueue? =
-    saved.filter { it.id != currentId }.maxByOrNull { it.lastInteractedAt }
+    recentOtherQueues(saved, currentId, limit = 1).firstOrNull()
 
 /** A one-field dialog for naming something; a blank name can't be confirmed. */
 @Composable

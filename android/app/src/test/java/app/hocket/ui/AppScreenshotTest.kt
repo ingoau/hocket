@@ -96,6 +96,90 @@ class AppScreenshotTest {
     @Config(qualifiers = "+notnight")
     fun duetLight() = captureDuet("light")
 
+    /** Hold-or-swipe-up quick menus on Play/Pause (shuffle & repeat) and the queue switcher (3 recent queues). */
+    @Test
+    @Config(qualifiers = "+night")
+    fun quickMenusDark() = captureQuickMenus("dark")
+
+    @Test
+    @Config(qualifiers = "+notnight")
+    fun quickMenusLight() = captureQuickMenus("light")
+
+    private fun captureQuickMenus(theme: String) {
+        val dir = outDir
+        assumeTrue("set HOCKET_SCREENSHOT_DIR (or -Dhocket.screenshotDir) to write screenshots", dir != null)
+        dir!!.mkdirs()
+        val core = TestCore(startPlaying = true)
+        compose.setThemedContent(core) { CompositionLocalProvider(LocalFakeCoreBanner provides false) { AppRoot(core.client) } }
+        core.start()
+        compose.waitUntil(5_000) { core.client.started.value }
+        val albums = core.fake.library.albums
+        core.fake.saveAlbumQueue(albums[0].id, 0, 12_000u, at = 10_000.0)
+        core.fake.saveAlbumQueue(albums[1].id, 0, 15_000u, at = 20_000.0)
+        core.client.dispatch(Commands.setShuffle(true))
+        awaitTag("miniPlayer")
+        compose.onNodeWithTag("miniPlayer.info").performSemanticsAction(SemanticsActions.OnClick)
+        awaitTag("player.playPause")
+        settle()
+
+        // 1. Play/Pause menu open (settled via hold / TalkBack) showing Shuffle active & Repeat off.
+        compose.onNodeWithTag("player.playPause").performSemanticsAction(SemanticsActions.OnLongClick)
+        awaitTag("player.playPause.menu")
+        settle()
+        shot(dir, "android-$theme-quick-menu-play-pause")
+        click("player.playPause.menu.repeat")
+        settle()
+        click("player.quickMenu.scrim")
+        settle()
+
+        // 2. Play/Pause menu mid-swipe-up with the gliding hover pill on Shuffle.
+        val playBounds = compose.onNodeWithTag("player.playPause").fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag("player.playPause").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -32f * compose.activity.resources.displayMetrics.density), delayMillis = 32)
+        }
+        awaitTag("player.playPause.menu.shuffle")
+        val shuffleBounds = compose.onNodeWithTag("player.playPause.menu.shuffle").fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag("player.playPause").performTouchInput {
+            moveTo(Offset(shuffleBounds.center.x - playBounds.left, shuffleBounds.center.y - playBounds.top), delayMillis = 32)
+        }
+        settle()
+        shot(dir, "android-$theme-quick-menu-play-pause-hover")
+        compose.onNodeWithTag("player.playPause").performTouchInput {
+            moveTo(center, delayMillis = 32)
+            up()
+        }
+        settle()
+
+        // 3. Queue switcher recent-queues menu open (top 3 recent queues).
+        compose.onNodeWithTag("player.mode.queue").performSemanticsAction(SemanticsActions.OnLongClick)
+        awaitTag("player.queue.menu")
+        settle()
+        shot(dir, "android-$theme-quick-menu-queues")
+        click("player.quickMenu.scrim")
+        settle()
+
+        // 4. Queue switcher menu mid-swipe-up with the gliding hover pill on the 2nd queue.
+        val secondQueue = app.hocket.ui.queue.recentOtherQueues(core.client.savedQueues.value, core.client.queue.value.savedQueueId, limit = 3)[1]
+        val queueBounds = compose.onNodeWithTag("player.mode.queue").fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag("player.mode.queue").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -32f * compose.activity.resources.displayMetrics.density), delayMillis = 32)
+        }
+        awaitTag("player.queue.menu.${secondQueue.id}")
+        val itemBounds = compose.onNodeWithTag("player.queue.menu.${secondQueue.id}").fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag("player.mode.queue").performTouchInput {
+            moveTo(Offset(itemBounds.center.x - queueBounds.left, itemBounds.center.y - queueBounds.top), delayMillis = 32)
+        }
+        settle()
+        shot(dir, "android-$theme-quick-menu-queues-hover")
+        compose.onNodeWithTag("player.mode.queue").performTouchInput {
+            moveTo(center, delayMillis = 32)
+            up()
+        }
+        settle()
+    }
+
     private fun captureDuet(theme: String) {
         val dir = outDir
         assumeTrue("set HOCKET_SCREENSHOT_DIR (or -Dhocket.screenshotDir) to write screenshots", dir != null)

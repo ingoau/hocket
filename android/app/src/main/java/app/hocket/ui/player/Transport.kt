@@ -148,6 +148,8 @@ private fun rememberPressFraction(source: InteractionSource): State<Float> {
  * The icon crossfades with a little scale; haptics are toggle on/off. While [buffering] a loading
  * indicator takes the icon's place (the button still toggles, and says it is buffering).
  */
+private enum class PlayPauseGlyph { Play, Pause, Buffering, MenuOpen }
+
 @Composable
 fun PlayPauseButton(
     playing: Boolean,
@@ -157,6 +159,7 @@ fun PlayPauseButton(
     iconSize: Dp = 40.dp,
     buffering: Boolean = false,
     playingCorner: Dp = 28.dp,
+    menuOpen: Boolean = false,
 ) {
     val reduced = LocalReducedMotion.current
     // 0 = paused (a pill), 1 = playing (rounded rectangle).
@@ -167,11 +170,17 @@ fun PlayPauseButton(
     }
     val press by rememberPressFraction(interactionSource)
     val haptics = LocalHapticFeedback.current
-    val label = stringResource(if (playing) R.string.action_pause else R.string.action_play)
+    val label = stringResource(when { menuOpen -> R.string.action_close; playing -> R.string.action_pause; else -> R.string.action_play })
     val bufferingLabel = stringResource(R.string.player_buffering)
     val density = LocalDensity.current
     val playingPx = with(density) { playingCorner.toPx() }
     val pressedPx = with(density) { PRESSED_CORNER.toPx() }
+    val glyph = when {
+        menuOpen -> PlayPauseGlyph.MenuOpen
+        buffering -> PlayPauseGlyph.Buffering
+        playing -> PlayPauseGlyph.Pause
+        else -> PlayPauseGlyph.Play
+    }
     TransportButton(
         onClick = { haptics.performHapticFeedback(if (playing) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn); onToggle() },
         label = label,
@@ -182,18 +191,22 @@ fun PlayPauseButton(
             val rest = lerp(size.height / 2f, playingPx.coerceAtMost(size.height / 2f), morphProgress.value.coerceIn(0f, 1f))
             RoundedCornerShape(lerp(rest, pressedPx, press.coerceIn(0f, 1f)))
         },
-        modifier = modifier.testTag("player.playPause").semantics { if (buffering) stateDescription = bufferingLabel },
+        modifier = modifier.testTag("player.playPause").semantics { if (buffering && !menuOpen) stateDescription = bufferingLabel },
     ) {
         AnimatedContent(
-            targetState = if (buffering) null else playing,
+            targetState = glyph,
             transitionSpec = {
                 if (reduced) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                 else (fadeIn(tween(150)) + scaleIn(initialScale = 0.6f)) togetherWith (fadeOut(tween(100)) + scaleOut(targetScale = 0.6f))
             },
             label = "playPauseIcon",
-        ) { p ->
-            if (p == null) LoadingIndicator(Modifier.size(iconSize * 1.2f), color = androidx.compose.material3.LocalContentColor.current)
-            else Icon(if (p) HocketIcons.Filled.Pause else HocketIcons.Filled.PlayArrow, null, Modifier.size(iconSize))
+        ) { g ->
+            when (g) {
+                PlayPauseGlyph.Buffering -> LoadingIndicator(Modifier.size(iconSize * 1.2f), color = androidx.compose.material3.LocalContentColor.current)
+                PlayPauseGlyph.MenuOpen -> Icon(HocketIcons.Filled.KeyboardArrowDown, null, Modifier.size(iconSize))
+                PlayPauseGlyph.Pause -> Icon(HocketIcons.Filled.Pause, null, Modifier.size(iconSize))
+                PlayPauseGlyph.Play -> Icon(HocketIcons.Filled.PlayArrow, null, Modifier.size(iconSize))
+            }
         }
     }
 }
@@ -210,7 +223,17 @@ private val PRESSED_CORNER = 12.dp
  * indicator.
  */
 @Composable
-fun TransportRow(playing: Boolean, onPrevious: () -> Unit, onToggle: () -> Unit, onNext: () -> Unit, height: Dp, modifier: Modifier = Modifier, buffering: Boolean = false) {
+fun TransportRow(
+    playing: Boolean,
+    onPrevious: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    height: Dp,
+    modifier: Modifier = Modifier,
+    buffering: Boolean = false,
+    playPauseMenuOpen: Boolean = false,
+    playPauseModifier: Modifier = Modifier,
+) {
     val prevSource = remember { MutableInteractionSource() }
     val playSource = remember { MutableInteractionSource() }
     val nextSource = remember { MutableInteractionSource() }
@@ -232,7 +255,15 @@ fun TransportRow(playing: Boolean, onPrevious: () -> Unit, onToggle: () -> Unit,
         )
         customItem(
             buttonGroupContent = {
-                PlayPauseButton(playing, onToggle, Modifier.animateWidth(playSource).weight(1f).height(height), playSource, iconSize = height * 0.4f, buffering = buffering)
+                PlayPauseButton(
+                    playing = playing,
+                    onToggle = onToggle,
+                    modifier = Modifier.animateWidth(playSource).weight(1f).height(height).then(playPauseModifier),
+                    interactionSource = playSource,
+                    iconSize = height * 0.4f,
+                    buffering = buffering,
+                    menuOpen = playPauseMenuOpen,
+                )
             },
             menuContent = { },
         )
