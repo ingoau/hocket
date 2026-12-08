@@ -1575,19 +1575,17 @@ pub(crate) fn rebase_order(wanted: &[String], current: &[String]) -> Vec<String>
         *left.entry(id.as_str()).or_default() += 1;
     }
     let mut out = Vec::with_capacity(current.len());
+    // How many copies of each id `wanted` placed: its first that many in current order are
+    // the ones already out.
+    let mut skip: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for id in wanted {
         if let Some(n) = left.get_mut(id.as_str()).filter(|n| **n > 0) {
             *n -= 1;
+            *skip.entry(id.as_str()).or_default() += 1;
             out.push(id.clone());
         }
     }
     // The rest: for each id, its last `left` copies in current order.
-    let mut skip: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for id in wanted {
-        if current.contains(id) {
-            *skip.entry(id.as_str()).or_default() += 1;
-        }
-    }
     for id in current {
         match skip.get_mut(id.as_str()).filter(|n| **n > 0) {
             Some(n) => *n -= 1,

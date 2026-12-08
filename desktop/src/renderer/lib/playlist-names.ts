@@ -13,6 +13,8 @@ export interface PlaylistNamer {
   name(raw: string): string;
   /** The folders it is in, as text (`Rock › 90s`): "" at the top level, or with folders off. */
   folder(raw: string): string;
+  /** The same folders as a path, outermost first: none at the top level, or with folders off. */
+  path(raw: string): string[];
   /**
    * A row's secondary text where playlists from different folders are listed together: the folders,
    * then [rest] (`Rock › 90s · 12 songs`).
@@ -26,6 +28,7 @@ function namer(folders: boolean): PlaylistNamer {
     folders,
     name: (raw) => displayName(raw, folders),
     folder,
+    path: (raw) => folderOf(raw, folders),
     sub: (raw, rest) => [folder(raw), rest].filter(Boolean).join(" · "),
   };
 }

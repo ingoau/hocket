@@ -78,20 +78,38 @@ export function canonicalActionId(id: string): string {
   return ACTION_ALIASES[id] ?? id;
 }
 
-/** Sidebar navigation ids → renderer views (`navigateLibrary` is the Library page, the lists' hub). */
+/**
+ * Sidebar navigation ids → renderer views. The desktop has no Library page (the phone's hub of the
+ * lists): its sidebar lists them itself, and `navigateLibrary` opens Recently added, the nearest place.
+ */
 export const NAV_VIEWS: Record<string, string> = {
-  navigateHome: "home", navigateLibrary: "library", navigateTracks: "songs", navigateAlbums: "albums", navigateArtists: "artists", navigatePlaylists: "playlists",
+  navigateHome: "home", navigateLibrary: "recentlyAdded", navigateTracks: "songs", navigateAlbums: "albums", navigateArtists: "artists", navigatePlaylists: "playlists",
   navigateGenres: "genres", navigateFilters: "filters", navigateDownloads: "downloads", navigateStats: "stats", navigateSettings: "settings",
 };
 
 /**
- * The sidebar's places from the core's `sidebar` surface: Settings lives in
- * the footer, each id gets its view, and a place is listed once (a synced
- * order can name both navigateLibrary and navigateAlbums).
+ * The desktop sidebar's own places, in order: Home, Recently added, then the lists (docs/design.md
+ * "Desktop layout"). Labels are `nav.<view>`.
+ */
+export const SIDEBAR_PLACES: readonly { view: string; icon: string }[] = [
+  { view: "home", icon: "home" },
+  { view: "recentlyAdded", icon: "schedule" },
+  { view: "songs", icon: "song" },
+  { view: "albums", icon: "album" },
+  { view: "artists", icon: "artist" },
+  { view: "genres", icon: "genre" },
+  { view: "playlists", icon: "playlist" },
+];
+
+/**
+ * The places the core's `sidebar` surface (Settings › Sidebar items) adds after the sidebar's own
+ * (SIDEBAR_PLACES): each id with its view, minus Settings (in the footer), the Library (the phone's
+ * hub; the desktop lists its places itself) and any place already listed.
  */
 export function sidebarPlaces<T extends { id: string }>(items: readonly T[]): (T & { view: string | undefined })[] {
+  const own = new Set(SIDEBAR_PLACES.map((p) => p.view));
   return items
-    .filter((it) => it.id !== "navigateSettings")
+    .filter((it) => it.id !== "navigateSettings" && it.id !== "navigateLibrary")
     .map((it) => ({ ...it, view: NAV_VIEWS[it.id] }))
-    .filter((it, i, all) => !it.view || all.findIndex((o) => o.view === it.view) === i);
+    .filter((it, i, all) => !it.view || (!own.has(it.view) && all.findIndex((o) => o.view === it.view) === i));
 }

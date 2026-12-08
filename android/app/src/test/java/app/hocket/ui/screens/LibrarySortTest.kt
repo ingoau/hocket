@@ -17,9 +17,7 @@ import app.hocket.ui.screens.library.decodeSort
 import app.hocket.ui.screens.library.defaultSort
 import app.hocket.ui.screens.library.pinnedIds
 import app.hocket.ui.screens.library.recentAlbumIds
-import app.hocket.ui.screens.library.recentArtistIds
 import app.hocket.ui.screens.library.recentGenres
-import app.hocket.ui.screens.library.recentPlaylists
 import app.hocket.ui.screens.library.recentTracks
 import app.hocket.ui.screens.library.sortGenres
 import app.hocket.ui.screens.library.sortKeys
@@ -129,7 +127,6 @@ class LibrarySortTest {
         )
         assertEquals(listOf("al1", "al2", "al3"), recentAlbumIds(history, 6))
         assertEquals(listOf("al2", "al3"), recentAlbumIds(history, 2, exclude = setOf("al1")))
-        assertEquals(listOf("ar1", "ar2", "ar3"), recentArtistIds(history, 6))
         assertEquals(listOf("t1", "t2", "t3"), recentTracks(history, 3).map { it.id })
         assertEquals(listOf("t2", "t3", "t4"), recentTracks(history, 3, exclude = setOf("t1")).map { it.id })
     }
@@ -141,7 +138,6 @@ class LibrarySortTest {
         val history = played(gone, summary("t1", album = "al1", artist = "ar1"), gone)
         assertEquals(listOf("t1"), recentTracks(history, 3).map { it.id })
         assertEquals(listOf("al1"), recentAlbumIds(history, 3))
-        assertEquals(listOf("ar1"), recentArtistIds(history, 3))
         // A real song titled like its id, but on an album, stays.
         val odd = TrackSummary("x", "s", "x", null, "Album", "alx", null, 1u, null, 0u, false, OfflineState.None, null)
         assertEquals(listOf("x"), recentTracks(played(odd), 3).map { it.id })
@@ -153,15 +149,5 @@ class LibrarySortTest {
         val played = listOf(track("a", "Jazz"), track("b", null), track("c", "Jazz"), track("d", "Gone"), track("e", "Rock"), track("f", "Dub"))
         assertEquals(listOf("Jazz", "Rock", "Dub"), recentGenres(played, genres, 6).map { it.name })
         assertEquals(listOf("Rock"), recentGenres(played, genres, 1, exclude = setOf("Jazz")).map { it.name })
-    }
-
-    @Test
-    fun recentPlaylistsAreTheLastChangedLeavingOutPins() {
-        val a = playlist("a", "A", changed = 5.0)
-        val b = playlist("b", "B", changed = 9.0)
-        val c = playlist("c", "C", changed = null)
-        val d = playlist("d", "D", changed = 7.0)
-        assertEquals(listOf(b, d, a), recentPlaylists(listOf(a, b, c, d), 3))
-        assertEquals(listOf(d, a), recentPlaylists(listOf(a, b, c, d), 3, exclude = setOf("b")))
     }
 }

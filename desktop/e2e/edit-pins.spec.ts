@@ -1,4 +1,4 @@
-// Edit pins: the side panel opened from a pin's menu (or the sidebar's pins). Its chips, unpinning with
+// Edit pins: the side panel opened from a pin's menu. Its chips, unpinning with
 // Undo and reordering (keyboard and drag) change a draft only; Done saves it, Cancel and Escape drop it.
 import type { Page } from "@playwright/test";
 import { completeSetup, expect, test } from "./fixtures";
@@ -112,7 +112,7 @@ test.describe("edit pins", () => {
     await expect(page.getByTestId("sidebar-pin").filter({ hasText: genre }).locator('svg[data-icon="shuffle"]')).toHaveCount(1);
   });
 
-  test("Cancel and Escape drop the draft; dragging reorders; the sidebar's pins area opens it too", async ({ hocket }) => {
+  test("Cancel and Escape drop the draft; dragging reorders", async ({ hocket }) => {
     const { page } = hocket;
     await completeSetup(page);
     await seedPins(page);
@@ -120,10 +120,8 @@ test.describe("edit pins", () => {
     const panel = page.getByTestId("edit-pins-panel");
     const tiles = panel.getByTestId("edit-pin");
 
-    // From the sidebar's pins area (the gap above them).
-    const pins = page.getByTestId("sidebar-pins");
-    const box = (await pins.boundingBox())!;
-    await page.mouse.click(box.x + box.width / 2, box.y + 5, { button: "right" });
+    // From a pin's menu.
+    await page.getByTestId("sidebar-pin").first().click({ button: "right" });
     await page.getByTestId("context-menu").getByRole("menuitem", { name: "Edit pins…" }).click();
     await expect(panel).toBeVisible();
 

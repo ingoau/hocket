@@ -1,8 +1,10 @@
-// The sidebar's "Your library" list: every playlist, plus the albums and artists played lately
-// (as a queue's context or through their songs), newest first by default. Pinned items are left
-// out (the pins sit just above), the chips narrow it to one kind and the inline field filters it
-// by name. Pure, so the rules are tested apart from the component (components/SidebarLibrary.tsx).
+// The sidebar's "Your library" list: the pins first, then every playlist, plus the albums and
+// artists played lately (as a queue's context or through their songs), newest first by default.
+// With playlist folders on, the playlists sit in a tree of folders (sidebarRows). The chips narrow it
+// to one kind and the inline field filters it by name (flat, each playlist naming its folders). Pure,
+// so the rules are tested apart from the component (components/SidebarLibrary.tsx).
 import type { PlayHistoryEntry, Playlist, QueueContext, SavedQueue } from "@core/api";
+import { encodeFolder } from "@shared/playlist-folders";
 import type { PlaylistNamer } from "./playlist-names";
 
 export type LibraryKind = "playlist" | "album" | "artist";
@@ -19,6 +21,8 @@ export interface LibraryEntry {
   owner?: string;
   /** The folders a playlist is in, as text (`Rock › 90s`), with playlist folders on. */
   folder?: string;
+  /** The same folders as a path, outermost first (playlists, with folders on). */
+  path?: string[];
   coverArt?: string;
   /** When it was last played (a queue from it, or one of its songs). */
   playedAt?: number;
@@ -46,7 +50,7 @@ export interface CurrentContext {
  * (playlists, the songs' album and artist) before a queue's label, which can be anything. A playlist
  * is called what [names] calls it (lib/playlist-names.ts), with the folders it is in alongside.
  */
-export function collectLibrary(playlists: readonly Playlist[], queues: readonly SavedQueue[], history: readonly PlayHistoryEntry[], current?: CurrentContext, names?: Pick<PlaylistNamer, "name" | "folder">): LibraryEntry[] {
+export function collectLibrary(playlists: readonly Playlist[], queues: readonly SavedQueue[], history: readonly PlayHistoryEntry[], current?: CurrentContext, names?: Pick<PlaylistNamer, "name" | "folder"> & Partial<Pick<PlaylistNamer, "path">>): LibraryEntry[] {
   const out = new Map<string, LibraryEntry>();
   const seen = (e: LibraryEntry) => {
     const key = entryKey(e);
@@ -64,7 +68,7 @@ export function collectLibrary(playlists: readonly Playlist[], queues: readonly 
       playedAt: Math.max(had.playedAt ?? 0, e.playedAt ?? 0) || undefined,
     });
   };
-  for (const p of playlists) seen({ kind: "playlist", id: p.id, title: names ? names.name(p.name) : p.name, folder: names?.folder(p.name) || undefined, owner: p.owner, coverArt: p.coverArt, addedAt: p.created ?? p.changed });
+  for (const p of playlists) seen({ kind: "playlist", id: p.id, title: names ? names.name(p.name) : p.name, folder: names?.folder(p.name) || undefined, path: names?.path?.(p.name).length ? names.path(p.name) : undefined, owner: p.owner, coverArt: p.coverArt, addedAt: p.created ?? p.changed });
   let albums = 0;
   let artists = 0;
   for (const h of history) {
@@ -113,6 +117,96 @@ export function viewLibrary(entries: readonly LibraryEntry[], pinned: ReadonlySe
     case "added": return list.sort((a, b) => Number(a.addedAt === undefined) - Number(b.addedAt === undefined) || (b.addedAt ?? 0) - (a.addedAt ?? 0) || recent(b) - recent(a) || byTitle(a, b));
     default: return list.sort((a, b) => recent(b) - recent(a) || byTitle(a, b));
   }
+}
+
+/** A pin as Your library lists it (lib/use-pins.ts ResolvedPin, or a test's stand-in). */
+export interface PinLike {
+  kind: string;
+  id: string;
+  title: string;
+}
+
+/** A row of Your library: a pin, a library item, or a playlist folder. [level] is its depth in the tree (1 at the top). */
+export type SidebarRow =
+  | { type: "pin"; key: string; pin: number; level: 1 }
+  | { type: "entry"; key: string; entry: LibraryEntry; level: number; parent?: string }
+  | { type: "folder"; key: string; name: string; path: string[]; count: number; level: number; open: boolean; parent?: string };
+
+/** A folder row's key: never an item's (`kind:id`). */
+export const folderKey = (path: readonly string[]): string => `folder:${encodeFolder(path)}`;
+
+export interface TreeOptions {
+  /** Whether playlist folders are on: off, every playlist is a row of its own. */
+  folders: boolean;
+  /** The folders that are open (folderKey). */
+  open: ReadonlySet<string>;
+  /** The rail: folders show but never open in place. */
+  rail?: boolean;
+}
+
+interface FolderNode {
+  name: string;
+  path: string[];
+  count: number;
+  folders: Map<string, FolderNode>;
+  items: (LibraryEntry | FolderNode)[];
+}
+
+const isFolder = (x: LibraryEntry | FolderNode): x is FolderNode => "items" in x;
+
+/**
+ * What Your library shows, row by row: the [pins] (in pin order, of the chosen kind and matching the
+ * filter), then the rest (without the [pinned] keys) as viewLibrary sorts them. With folders on and
+ * no filter typed, a playlist in a folder sits in it: a folder takes the place of its first item in
+ * that order (by recent activity, its most recently active playlist), and by name folders come
+ * first. An open folder's rows follow it, a level deeper. With a filter typed the list is flat (each
+ * playlist names its folders).
+ */
+export function sidebarRows(entries: readonly LibraryEntry[], pins: readonly PinLike[], pinned: ReadonlySet<string>, view: LibraryView, opts: TreeOptions): SidebarRow[] {
+  const q = view.query?.trim().toLocaleLowerCase() ?? "";
+  const folderText = new Map(entries.map((e) => [entryKey(e), e.folder ?? ""]));
+  const rows: SidebarRow[] = [];
+  pins.forEach((p, i) => {
+    if (view.kind && p.kind !== view.kind) return;
+    if (q && !p.title.toLocaleLowerCase().includes(q) && !(folderText.get(entryKey(p)) ?? "").toLocaleLowerCase().includes(q)) return;
+    rows.push({ type: "pin", key: `pin:${entryKey(p)}`, pin: i, level: 1 });
+  });
+  const list = viewLibrary(entries, pinned, view);
+  if (q || !opts.folders) {
+    for (const e of list) rows.push({ type: "entry", key: entryKey(e), entry: e, level: 1 });
+    return rows;
+  }
+  const root: FolderNode = { name: "", path: [], count: 0, folders: new Map(), items: [] };
+  for (const e of list) {
+    let at = root;
+    for (const seg of e.kind === "playlist" ? (e.path ?? []) : []) {
+      let next = at.folders.get(seg);
+      if (!next) {
+        next = { name: seg, path: [...at.path, seg], count: 0, folders: new Map(), items: [] };
+        at.folders.set(seg, next);
+        at.items.push(next);
+      }
+      at = next;
+      at.count++;
+    }
+    at.items.push(e);
+  }
+  const byName = (a: FolderNode, b: FolderNode) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  const walk = (node: FolderNode, level: number, parent: string | undefined) => {
+    const items = view.sort === "alpha" ? [...[...node.folders.values()].sort(byName), ...node.items.filter((x) => !isFolder(x))] : node.items;
+    for (const it of items) {
+      if (!isFolder(it)) {
+        rows.push({ type: "entry", key: entryKey(it), entry: it, level, parent });
+        continue;
+      }
+      const key = folderKey(it.path);
+      const open = !opts.rail && opts.open.has(key);
+      rows.push({ type: "folder", key, name: it.name, path: it.path, count: it.count, level, open, parent });
+      if (open) walk(it, level + 1, key);
+    }
+  };
+  walk(root, 1, undefined);
+  return rows;
 }
 
 /** A stored view (from local storage), with anything unknown dropped. */

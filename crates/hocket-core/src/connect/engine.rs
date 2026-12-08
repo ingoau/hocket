@@ -4712,7 +4712,7 @@ impl Engine {
         // A restored queue starts where it was saved; the entry is read before the op
         // replaces the set.
         let load_at = match &op {
-            SessionOp::PlayContext { args } => args.start_position_ms,
+            SessionOp::PlayContext { args, .. } => args.start_position_ms,
             SessionOp::RestoreSavedQueue { id, .. } => self
                 .confirmed
                 .saved_queues
@@ -6165,6 +6165,7 @@ mod tests {
 
     fn play_op() -> SessionOp {
         SessionOp::PlayTracks {
+            outgoing_finished: false,
             track_ids: vec!["t1".into(), "t2".into(), "t3".into()],
             start_index: 0,
             label: "sel".into(),
@@ -7035,6 +7036,7 @@ mod tests {
                 peer: "up".into(),
                 msg: WireMessage::new(Msg::OpCommitted {
                     op: SessionOp::PlayTracks {
+                        outgoing_finished: false,
                         track_ids: (1..=5)
                             .map(|i| format!("t{i}"))
                             .map(crate::api::TrackRef::from)

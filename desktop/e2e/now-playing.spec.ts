@@ -62,8 +62,8 @@ test.describe("now playing", () => {
     const { page } = hocket;
     await completeSetup(page);
     const panel = page.getByTestId("right-panel");
-    await expect(panel).toHaveAttribute("data-view", "overview");
-    await expect(page.getByTestId("sidebar-empty")).toBeVisible();
+    // With nothing playing the panel stays out of the way; playing something brings it in on the overview.
+    await expect(panel).toHaveCount(0);
     await page.evaluate(async () => {
       const s = (await window.hocket.query({ type: "account" })) as { data: { id: string } };
       window.hocket.dispatch({ type: "playTracks", data: { tracks: ["tr-1", "tr-2", "tr-3", "tr-4", "tr-5"].map((id) => ({ source: s.data.id, id })), start_index: 0, label: "e2e", shuffle: false } });

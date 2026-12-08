@@ -81,7 +81,6 @@ import app.hocket.ui.components.AlbumCardSkeleton
 import app.hocket.ui.components.Artwork
 import app.hocket.ui.components.IconArt
 import app.hocket.ui.nav.ArtworkShare
-import app.hocket.ui.nav.LocalSharedArtwork
 import app.hocket.ui.nav.rememberArtworkShareSource
 import app.hocket.ui.components.ShimmerHost
 import app.hocket.ui.icons.HocketIcons
@@ -259,15 +258,8 @@ internal fun PinArt(pin: ResolvedPin, modifier: Modifier, artSize: Int = Artwork
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun BrowseTiles(nav: NavHostController) {
-    // The Albums tile fans the same Recent covers the albums page shows at the top.
+    // The Albums tile fans the covers of the albums played last.
     val recent = rememberRecentAlbums(ALBUMS_TILE_COVERS)
-    val a0 = recent.getOrNull(0)
-    val a1 = recent.getOrNull(1)
-    val a2 = recent.getOrNull(2)
-    val s0 = rememberArtworkShareSource(a0?.let { ArtworkShare.albumsTile(it.id) }, a0?.coverArt, zIndex = 3f, rotation = FAN_ANGLES[0])
-    val s1 = rememberArtworkShareSource(a1?.let { ArtworkShare.albumsTile(it.id) }, a1?.coverArt, zIndex = 2f, rotation = FAN_ANGLES[1])
-    val s2 = rememberArtworkShareSource(a2?.let { ArtworkShare.albumsTile(it.id) }, a2?.coverArt, zIndex = 1f, rotation = FAN_ANGLES[2])
-    val session = LocalSharedArtwork.current
     @Composable fun Tile(
         label: String,
         icon: ImageVector,
@@ -280,15 +272,13 @@ private fun BrowseTiles(nav: NavHostController) {
         pressedBadge: androidx.graphics.shapes.RoundedPolygon = MaterialShapes.Circle,
         wide: Boolean = false,
         covers: List<Album> = emptyList(),
-        share: List<Modifier> = emptyList(),
-        onPrepare: () -> Unit = {},
         height: Dp = 96.dp,
     ) {
         val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
         // The badge softens towards a circle while the tile is held: touch feedback, so it springs.
         val shape = app.hocket.ui.theme.rememberPressMorphShape(badge, interaction, pressedBadge)
         Surface(
-            onClick = { onPrepare(); nav.navigate(route) { launchSingleTop = true } },
+            onClick = { nav.navigate(route) { launchSingleTop = true } },
             interactionSource = interaction,
             shape = corners,
             color = if (wide) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -297,7 +287,7 @@ private fun BrowseTiles(nav: NavHostController) {
             modifier = modifier.pressScale(interaction, TILE_PRESSED).height(height).testTag("library.browse.$tag"),
         ) {
           Box {
-            if (covers.isNotEmpty()) AlbumFan(covers, share, Modifier.align(Alignment.CenterEnd).padding(end = 16.dp))
+            if (covers.isNotEmpty()) AlbumFan(covers, Modifier.align(Alignment.CenterEnd).padding(end = 16.dp))
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
                 val badgeColour = if (wide) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f) else MaterialTheme.colorScheme.secondaryContainer
                 // Drawn rather than a background, so the outline is remade as the morph moves.
@@ -317,8 +307,7 @@ private fun BrowseTiles(nav: NavHostController) {
             Tile(
                 stringResource(R.string.library_albums), HocketIcons.Filled.Album, Route.Albums, "albums", Modifier.weight(2f),
                 MaterialShapes.Cookie9Sided, groupShape(top = true, bottom = false, start = true, end = false),
-                wide = true, covers = recent, share = listOf(s0.modifier, s1.modifier, s2.modifier),
-                onPrepare = { session?.prepareAll(listOfNotNull(s0.entry, s1.entry, s2.entry)) },
+                wide = true, covers = recent,
                 height = 112.dp,
             )
             Tile(stringResource(R.string.library_artists), HocketIcons.Filled.Person, Route.Artists, "artists", Modifier.weight(1f), MaterialShapes.Circle, groupShape(top = true, bottom = false, start = false, end = true), pressedBadge = MaterialShapes.Cookie4Sided, height = 112.dp)
@@ -377,14 +366,9 @@ internal fun groupShape(top: Boolean, bottom: Boolean, start: Boolean, end: Bool
 /** Each fan cover's tilt, front to back. */
 private val FAN_ANGLES = listOf(-8f, 4f, 12f)
 
-/**
- * Up to three album covers fanned out and overlapping, the first on top (the Albums tile's art).
- * Each cover's [share] modifier carries its tilt, so a flight to the albums page's Recent row
- * straightens it on the way out and leans it back on the way home; while they fly the fan is empty
- * (the covers have left it) rather than showing a second copy under them.
- */
+/** Up to three album covers fanned out and overlapping, the first on top (the Albums tile's art). */
 @Composable
-private fun AlbumFan(albums: List<Album>, share: List<Modifier>, modifier: Modifier = Modifier) {
+private fun AlbumFan(albums: List<Album>, modifier: Modifier = Modifier) {
     val size = 60.dp
     val step = 30.dp
     Box(
@@ -398,7 +382,7 @@ private fun AlbumFan(albums: List<Album>, share: List<Modifier>, modifier: Modif
                     .offset(x = step * i, y = if (i == 1) (-6).dp else 0.dp)
                     .size(size)
                     .testTag("library.browse.albums.fan.$i")
-                    .then(share.getOrElse(i) { Modifier.graphicsLayer { rotationZ = FAN_ANGLES.getOrElse(i) { 0f } } }),
+                    .graphicsLayer { rotationZ = FAN_ANGLES.getOrElse(i) { 0f } },
             ) {
                 Artwork(
                     album.coverArt, ArtworkSizes.GRID, null, shape = RoundedCornerShape(10.dp),

@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { Route, ViewName } from "../store/app";
 import { isSidebarItemActive } from "./sidebar-active";
 
-const ALL: ViewName[] = ["home", "library", "albums", "artists", "playlists", "songs", "genres", "filters", "downloads", "stats"];
-const active = (route: Route, items: ViewName[] = ALL, pinnedOpen = false) => items.filter((v) => isSidebarItemActive(v, route, items, pinnedOpen));
+const ALL: ViewName[] = ["home", "recentlyAdded", "albums", "artists", "playlists", "songs", "genres", "filters", "downloads", "stats"];
+const active = (route: Route, listedOpen = false) => ALL.filter((v) => isSidebarItemActive(v, route, listedOpen));
 
 describe("the highlighted sidebar item", () => {
-  it("is only the detail page's own item, not Library as well", () => {
+  it("is the list's item on its items' pages", () => {
     expect(active({ view: "album", id: "a1" })).toEqual(["albums"]);
     expect(active({ view: "artist", id: "ar1" })).toEqual(["artists"]);
     expect(active({ view: "playlist", id: "p1" })).toEqual(["playlists"]);
@@ -18,24 +18,15 @@ describe("the highlighted sidebar item", () => {
     expect(active({ view: "songs" })).toEqual(["songs"]);
     expect(active({ view: "albums" })).toEqual(["albums"]);
     expect(active({ view: "home" })).toEqual(["home"]);
+    expect(active({ view: "recentlyAdded" })).toEqual(["recentlyAdded"]);
+    expect(active({ view: "playlists", param: "[\"Rock\"]" })).toEqual(["playlists"]);
   });
 
-  it("is Library on its own page", () => {
-    expect(active({ view: "library" })).toEqual(["library"]);
+  it("is nothing among the places when a row of Your library is the open page (the row is)", () => {
+    expect(active({ view: "album", id: "a1" }, true)).toEqual([]);
   });
 
-  it("falls back to Library on library pages without an item of their own", () => {
-    const items: ViewName[] = ["home", "library"];
-    expect(active({ view: "album", id: "a1" }, items)).toEqual(["library"]);
-    expect(active({ view: "songs" }, items)).toEqual(["library"]);
-  });
-
-  it("is nothing in the sidebar list when a pin is the open page (the pin is)", () => {
-    expect(active({ view: "album", id: "a1" }, ["home", "library"], true)).toEqual([]);
-    expect(active({ view: "album", id: "a1" }, ALL, true)).toEqual([]);
-  });
-
-  it("is not Library on pages outside the library", () => {
+  it("is nothing on pages outside the lists", () => {
     expect(active({ view: "search" })).toEqual([]);
     expect(active({ view: "settings" })).toEqual([]);
   });

@@ -31,8 +31,7 @@ import java.io.FileOutputStream
 
 /**
  * Frame-by-frame recordings (one frame per 16 ms) of the artwork flights, out and back: a Home
- * card, the Library's Albums tile fan into the Recent row, an album card and a playlist row, each
- * to its page and back. For review by eye (stitch with ffmpeg); only runs with an output directory:
+ * card, an album card and a playlist row, each to its page and back. For review by eye (stitch with ffmpeg); only runs with an output directory:
  *
  *     HOCKET_SCREENSHOT_DIR=/tmp/flights ./gradlew :app:testDebugUnitTest --tests '*ArtworkFlightRecordingTest*' --rerun
  */
@@ -74,30 +73,21 @@ class ArtworkFlightRecordingTest {
 
         compose.onNodeWithTag("navBar.library").performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) { exists("library.grid") }
-        compose.onNodeWithTag("library.grid").performScrollToNode(hasTestTag("library.browse.albums"))
-        compose.waitUntil(5_000) { exists("library.browse.albums.fan.0", unmerged = true) }
-        settle()
-
-        record(dir, "3-albums-tile-open") { compose.onNodeWithTag("library.browse.albums").performSemanticsAction(SemanticsActions.OnClick) }
-        compose.waitUntil(5_000) { exists("library.group.recent") }
-        record(dir, "4-albums-tile-back") { back() }
-        compose.waitUntil(5_000) { exists("library.browse.albums") }
-
         compose.onNodeWithTag("library.grid").performScrollToNode(hasTestTag("library.album"))
         compose.waitUntil(5_000) { exists("library.album") }
         settle()
-        record(dir, "5-album-open") { compose.onAllNodesWithTag("library.album").onFirst().performSemanticsAction(SemanticsActions.OnClick) }
+        record(dir, "3-album-open") { compose.onAllNodesWithTag("library.album").onFirst().performSemanticsAction(SemanticsActions.OnClick) }
         compose.waitUntil(5_000) { exists("detail.header") }
-        record(dir, "6-album-back") { back() }
+        record(dir, "4-album-back") { back() }
         compose.waitUntil(5_000) { exists("library.album") }
 
         compose.onNodeWithTag("library.grid").performScrollToNode(hasTestTag("library.browse.playlists"))
         compose.onNodeWithTag("library.browse.playlists").performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) { exists("library.playlist") }
         settle()
-        record(dir, "7-playlist-open") { compose.onAllNodesWithTag("library.playlist").onFirst().performSemanticsAction(SemanticsActions.OnClick) }
+        record(dir, "5-playlist-open") { compose.onAllNodesWithTag("library.playlist").onFirst().performSemanticsAction(SemanticsActions.OnClick) }
         compose.waitUntil(5_000) { exists("detail.header") }
-        record(dir, "8-playlist-back") { back() }
+        record(dir, "6-playlist-back") { back() }
     }
 
     private fun settle() {

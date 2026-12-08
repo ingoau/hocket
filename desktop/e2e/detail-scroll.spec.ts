@@ -114,7 +114,7 @@ test.describe("detail pages scroll as one page", () => {
     expect(Math.abs(end - rowBottom)).toBeLessThan(2);
   });
 
-  test("Songs scrolls as one page: its groups scroll away and the column labels stick", async ({ hocket }) => {
+  test("Songs scrolls as one page: its header scrolls away and the column labels stick under the bar", async ({ hocket }) => {
     const { app, page } = hocket;
     await completeSetup(page);
     await resizeWindow(app, page, 1280, 800);
@@ -126,14 +126,18 @@ test.describe("detail pages scroll as one page", () => {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     for (let i = 0; i < 10; i++) await page.mouse.wheel(0, 200);
     await expect(async () => {
-      const [viewTop, headTop, scrolled] = await view.evaluate((el) => [el.getBoundingClientRect().top, el.querySelector(".table-head")!.getBoundingClientRect().top, el.scrollTop]);
+      const [barBottom, headTop, scrolled, stuck] = await view.evaluate((el) => {
+        const bar = el.querySelector<HTMLElement>("[data-testid=songs-bar]")!;
+        return [bar.getBoundingClientRect().bottom, el.querySelector(".table-head")!.getBoundingClientRect().top, el.scrollTop, bar.classList.contains("stuck") ? 1 : 0];
+      });
       expect(scrolled).toBeGreaterThan(1000);
-      expect(Math.abs(headTop - viewTop)).toBeLessThan(1);
+      expect(stuck).toBe(1);
+      expect(Math.abs(headTop - barBottom)).toBeLessThan(1);
     }).toPass();
     const left = await settledScrollTop(view);
     // Back from elsewhere returns to the same place in the list.
-    await page.getByTestId("nav-library").click();
-    await expect(page.getByTestId("view-library")).toBeVisible();
+    await page.getByTestId("nav-recentlyAdded").click();
+    await expect(page.getByTestId("view-recentlyAdded")).toBeVisible();
     await page.getByTestId("topbar").getByRole("button", { name: "Back", exact: true }).click();
     await expect.poll(() => page.getByTestId("view-songs").evaluate((el) => el.scrollTop)).toBe(left);
   });

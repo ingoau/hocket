@@ -194,6 +194,7 @@ mod tests {
         let fx = s
             .apply(
                 QueueOp::PlayContext {
+                    outgoing_finished: false,
                     args: PlayContextArgs {
                         context,
                         start_index: Some(0),

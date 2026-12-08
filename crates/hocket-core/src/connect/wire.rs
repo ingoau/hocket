@@ -843,6 +843,10 @@ pub struct AutoplayOpItem {
 pub enum SessionOp {
     PlayContext {
         args: PlayContextArgs,
+        /// The outgoing queue has played out (decided by the sender, which knows its position):
+        /// it is dropped rather than saved, unless pinned. See `saved::drop_finished`.
+        #[serde(default)]
+        outgoing_finished: bool,
     },
     PlayTracks {
         track_ids: Vec<TrackRef>,
@@ -853,6 +857,10 @@ pub enum SessionOp {
         /// Where the chosen track starts. Absent on older peers, who start at 0.
         #[serde(default)]
         start_position_ms: Ms,
+        /// The outgoing queue has played out (decided by the sender, which knows its position):
+        /// it is dropped rather than saved, unless pinned. See `saved::drop_finished`.
+        #[serde(default)]
+        outgoing_finished: bool,
     },
     /// `queued`: into the "Next in queue" group (the sender's Queue section
     /// setting), decided by the sender so every replica agrees.
@@ -892,7 +900,12 @@ pub enum SessionOp {
         key: QueueKey,
         after: QueueKey,
     },
-    ClearQueue,
+    ClearQueue {
+        /// The outgoing queue has played out (decided by the sender, which knows its position):
+        /// it is dropped rather than saved, unless pinned. See `saved::drop_finished`.
+        #[serde(default)]
+        outgoing_finished: bool,
+    },
     ClearQueueGroup,
     SetShuffle {
         enabled: bool,
@@ -917,6 +930,10 @@ pub enum SessionOp {
     RestoreSavedQueue {
         id: String,
         tracks: Option<Vec<TrackRef>>,
+        /// The outgoing queue has played out (decided by the sender, which knows its position):
+        /// it is dropped rather than saved, unless pinned. See `saved::drop_finished`.
+        #[serde(default)]
+        outgoing_finished: bool,
     },
     SetContextTracks {
         tracks: Vec<TrackRef>,
@@ -963,7 +980,10 @@ impl SessionOp {
     /// touch the session document.
     pub fn from_command(cmd: &Command) -> Option<SessionOp> {
         Some(match cmd {
-            Command::PlayContext { args } => SessionOp::PlayContext { args: args.clone() },
+            Command::PlayContext { args } => SessionOp::PlayContext {
+                args: args.clone(),
+                outgoing_finished: false,
+            },
             Command::PlayTracks {
                 tracks,
                 start_index,
@@ -977,6 +997,7 @@ impl SessionOp {
                 shuffle: *shuffle,
                 save_outgoing: true,
                 start_position_ms: *start_position_ms,
+                outgoing_finished: false,
             },
             Command::PlayNext { tracks, keys } => SessionOp::PlayNext {
                 track_ids: tracks.clone(),
@@ -1015,7 +1036,9 @@ impl SessionOp {
                 after: after.clone(),
                 in_group: *in_group,
             },
-            Command::ClearQueue => SessionOp::ClearQueue,
+            Command::ClearQueue => SessionOp::ClearQueue {
+                outgoing_finished: false,
+            },
             Command::ClearQueueGroup => SessionOp::ClearQueueGroup,
             Command::SetShuffle { enabled } => SessionOp::SetShuffle { enabled: *enabled },
             Command::SetRepeat { mode } => SessionOp::SetRepeat { mode: *mode },
@@ -1026,6 +1049,7 @@ impl SessionOp {
             Command::RestoreSavedQueue { id } => SessionOp::RestoreSavedQueue {
                 id: id.clone(),
                 tracks: None,
+                outgoing_finished: false,
             },
             Command::PinSavedQueue { id, pinned } => SessionOp::PinSavedQueue {
                 id: id.clone(),
@@ -1057,7 +1081,10 @@ impl SessionOp {
             v
         }
         match self {
-            SessionOp::PlayContext { mut args } => {
+            SessionOp::PlayContext {
+                mut args,
+                outgoing_finished,
+            } => {
                 let len = args.context.tracks.len();
                 let window = window_tracks(len, args.start_index.unwrap_or(0) as usize);
                 if window.len() < len {
@@ -1067,7 +1094,10 @@ impl SessionOp {
                         .start_index
                         .map(|s| (s as usize).saturating_sub(window.start) as u32);
                 }
-                SessionOp::PlayContext { args }
+                SessionOp::PlayContext {
+                    args,
+                    outgoing_finished,
+                }
             }
             SessionOp::PlayTracks {
                 mut track_ids,
@@ -1076,6 +1106,7 @@ impl SessionOp {
                 shuffle,
                 save_outgoing,
                 start_position_ms,
+                outgoing_finished,
             } => {
                 let len = track_ids.len();
                 let window = window_tracks(len, start_index as usize);
@@ -1092,6 +1123,7 @@ impl SessionOp {
                     shuffle,
                     save_outgoing,
                     start_position_ms,
+                    outgoing_finished,
                 }
             }
             SessionOp::PlayNext {
@@ -1129,6 +1161,7 @@ impl SessionOp {
             SessionOp::RestoreSavedQueue {
                 id,
                 tracks: Some(mut tracks),
+                outgoing_finished,
             } => {
                 let current = doc
                     .saved_queues
@@ -1139,9 +1172,38 @@ impl SessionOp {
                 SessionOp::RestoreSavedQueue {
                     id,
                     tracks: Some(tracks),
+                    outgoing_finished,
                 }
             }
             op => op,
+        }
+    }
+
+    /// Whether the op replaces the whole queue (and so saves the outgoing one).
+    pub fn replaces_context(&self) -> bool {
+        matches!(
+            self,
+            SessionOp::PlayContext { .. }
+                | SessionOp::PlayTracks { .. }
+                | SessionOp::RestoreSavedQueue { .. }
+                | SessionOp::ClearQueue { .. }
+        )
+    }
+
+    /// Mark the outgoing queue of a replacing op as played out. No-op for other ops.
+    pub fn set_outgoing_finished(&mut self, finished: bool) {
+        match self {
+            SessionOp::PlayContext {
+                outgoing_finished, ..
+            }
+            | SessionOp::PlayTracks {
+                outgoing_finished, ..
+            }
+            | SessionOp::RestoreSavedQueue {
+                outgoing_finished, ..
+            }
+            | SessionOp::ClearQueue { outgoing_finished } => *outgoing_finished = finished,
+            _ => {}
         }
     }
 
@@ -1155,7 +1217,7 @@ impl SessionOp {
                 | SessionOp::Next
                 | SessionOp::Previous
                 | SessionOp::JumpToQueueItem { .. }
-                | SessionOp::ClearQueue
+                | SessionOp::ClearQueue { .. }
                 | SessionOp::SkipUnavailable { .. }
                 | SessionOp::TrackEnded
                 | SessionOp::RestoreSavedQueue { .. }
@@ -2502,6 +2564,7 @@ mod tests {
         let tracks: Vec<String> = (0..n).map(|i| format!("t{i}")).collect();
         let d = doc();
         let op = SessionOp::PlayTracks {
+            outgoing_finished: false,
             track_ids: (tracks.clone())
                 .into_iter()
                 .map(crate::api::TrackRef::from)
@@ -2537,6 +2600,7 @@ mod tests {
         );
         // Short lists are untouched.
         let small = SessionOp::PlayTracks {
+            outgoing_finished: false,
             track_ids: vec!["a".into(), "b".into()],
             start_index: 1,
             label: "x".into(),

@@ -133,6 +133,7 @@ fn resolve(doc: &SessionDocument, p: &Pick, salt: usize) -> Option<QueueOp> {
     let keys = |k: &Option<usize>| k.and_then(|i| key_at(doc, i)).into_iter().collect();
     Some(match p {
         Pick::Play { n, start, shuffle } => QueueOp::PlayContext {
+            outgoing_finished: false,
             args: PlayContextArgs {
                 context: album(*n, salt as u64),
                 start_index: *start,
@@ -203,13 +204,16 @@ fn resolve(doc: &SessionDocument, p: &Pick, salt: usize) -> Option<QueueOp> {
                 })
                 .collect(),
         },
-        Pick::ClearQueue => QueueOp::ClearQueue,
+        Pick::ClearQueue => QueueOp::ClearQueue {
+            outgoing_finished: false,
+        },
         Pick::Restore(i) => {
             if doc.saved_queues.is_empty() {
                 return None;
             }
             let q = &doc.saved_queues[i % doc.saved_queues.len()];
             QueueOp::RestoreSavedQueue {
+                outgoing_finished: false,
                 id: q.id.clone(),
                 tracks: None,
             }

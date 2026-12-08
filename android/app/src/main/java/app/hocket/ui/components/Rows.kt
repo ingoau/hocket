@@ -8,7 +8,6 @@ import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.ripple
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,7 +67,6 @@ import app.hocket.ui.LocalDetailNavigator
 import app.hocket.ui.rememberPlaylistNamer
 import app.hocket.ui.nav.ArtworkShare
 import app.hocket.ui.nav.rememberArtworkShareSource
-import app.hocket.ui.nav.sharedArtworkDestination
 import app.hocket.core.api.Album
 import app.hocket.core.api.Artist
 import app.hocket.core.api.Genre
@@ -423,8 +421,8 @@ fun AlbumCard(
     onToggleSelect: () -> Unit = {},
     /** 1 in a carousel row, where cells needn't line up with a row below. */
     titleLines: Int = 2,
-    /** Extra shared-element key, e.g. the Albums tile fan flying into this Recent card. */
-    destinationShareKey: String? = null,
+    /** Shown first in its list as a pin: a small pin on the cover marks it. */
+    pinned: Boolean = false,
 ) {
     val artist = album.artist ?: stringResource(R.string.unknown_artist)
     val label = stringResource(R.string.row_album_a11y, album.name, artist)
@@ -434,13 +432,7 @@ fun AlbumCard(
         Column(Modifier.padding(6.dp)) {
             Box {
                 // The press ripple is drawn on the cover only (Navic): the text below stays calm.
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(1f).then(share.modifier)
-                        // Destination stays a sharedElement so the Recent covers are the flying
-                        // copies — they leave the fan on push and fly back into it on pop, stacked
-                        // and tilted as the fan holds them.
-                        .sharedArtworkDestination(destinationShareKey),
-                ) {
+                Box(Modifier.fillMaxWidth().aspectRatio(1f).then(share.modifier)) {
                     Artwork(
                         album.coverArt, ArtworkSizes.GRID, null,
                         Modifier.pressScale(interaction).fillMaxSize().clip(RoundedCornerShape(GridArtCorner)).indication(interaction, ripple()),
@@ -450,6 +442,7 @@ fun AlbumCard(
                 if (selected) Box(Modifier.padding(8.dp)) {
                     Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary) { Icon(HocketIcons.Filled.Check, null, Modifier.padding(4.dp), tint = MaterialTheme.colorScheme.onPrimary) }
                 }
+                if (pinned) CoverPinnedMark(Modifier.align(Alignment.TopEnd).padding(8.dp))
             }
             Spacer(Modifier.height(8.dp))
             GridCellText(album.name, artist, titleLines)
@@ -499,6 +492,8 @@ fun ArtistCard(
     selected: Boolean = false,
     selectionActive: Boolean = false,
     onToggleSelect: () -> Unit = {},
+    /** Shown first in its list as a pin: a small pin on the image marks it. */
+    pinned: Boolean = false,
 ) {
     val label = stringResource(R.string.row_artist_a11y, artist.name, artist.albumCount.toInt())
     val interaction = remember { MutableInteractionSource() }
@@ -510,6 +505,7 @@ fun ArtistCard(
                 if (selected) Box(Modifier.padding(8.dp)) {
                     Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary) { Icon(HocketIcons.Filled.Check, null, Modifier.padding(4.dp), tint = MaterialTheme.colorScheme.onPrimary) }
                 }
+                if (pinned) CoverPinnedMark(Modifier.align(Alignment.TopEnd).padding(8.dp))
             }
             Spacer(Modifier.height(8.dp))
             Text(artist.name, style = GridTitleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
@@ -540,17 +536,18 @@ fun ArtistRow(artist: Artist, onClick: () -> Unit, modifier: Modifier = Modifier
 
 /**
  * A playlist under its shown name ([PlaylistNamer]). [showFolder]: a flat list mixing folders (search,
- * a filtered picker), so the folder it is in leads the second line ("Rock › 90s · 12 songs").
+ * a filtered picker, the pins atop the Playlists list), so the folder it is in leads the second line
+ * ("Rock › 90s · 12 songs"). A smart playlist's second line starts with its icon; [pinned] adds a pin
+ * before that.
  */
 @Composable
-fun PlaylistRow(playlist: Playlist, onClick: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false, selectionActive: Boolean = false, onToggleSelect: () -> Unit = {}, segment: Pair<Int, Int>? = null, showFolder: Boolean = false) {
+fun PlaylistRow(playlist: Playlist, onClick: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false, selectionActive: Boolean = false, onToggleSelect: () -> Unit = {}, segment: Pair<Int, Int>? = null, showFolder: Boolean = false, pinned: Boolean = false) {
     val namer = rememberPlaylistNamer()
     val name = namer.name(playlist)
     val folder = if (showFolder) namer.folderLabel(playlist) else null
     val label = listOfNotNull(
         stringResource(R.string.row_playlist_a11y, name, playlist.songCount.toInt()),
         folder?.let { stringResource(R.string.row_playlist_in_folder_a11y, it) },
-        if (playlist.isSmart) stringResource(R.string.badge_smart) else null,
     ).joinToString(", ")
     val share = rememberArtworkShareSource(ArtworkShare.playlist(playlist.id), playlist.coverArt)
     SelectableRow(selected, selectionActive, { share.prepare(); onClick() }, onToggleSelect, label, modifier, state = offlineStateText(playlist.offline),
@@ -560,18 +557,35 @@ fun PlaylistRow(playlist: Playlist, onClick: () -> Unit, modifier: Modifier = Mo
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (pinned) PinnedMark(Modifier.padding(end = 4.dp))
                     OfflineBadge(playlist.offline, describe = false)
+                    // Read after the row's label: "…, Smart playlist".
+                    if (playlist.isSmart) Icon(HocketIcons.Filled.AutoAwesome, stringResource(R.string.row_smart_playlist_a11y), Modifier.padding(end = 4.dp).size(16.dp).testTag("playlist.smart"),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     val songs = pluralStringResource(R.plurals.library_count_songs, playlist.songCount.toInt(), playlist.songCount.toInt())
                     Text(folder?.let { it + stringResource(R.string.dot_separator) + songs } ?: songs, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    if (playlist.isSmart) Badge(stringResource(R.string.badge_smart))
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (selected) Icon(HocketIcons.Filled.Check, null, tint = MaterialTheme.colorScheme.primary)
             else if (segment != null) Icon(HocketIcons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+/** A pinned card's mark, on its cover's corner: the pin on a small disc, read as "pinned". */
+@Composable
+private fun CoverPinnedMark(modifier: Modifier = Modifier) {
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = modifier) {
+        PinnedMark(Modifier.padding(5.dp))
+    }
+}
+
+/** The small pin that marks a pinned item shown first in its list; read as "pinned". */
+@Composable
+fun PinnedMark(modifier: Modifier = Modifier) {
+    Icon(HocketIcons.Filled.PushPin, stringResource(R.string.row_pinned_a11y), modifier.size(14.dp).testTag("row.pinned"), tint = MaterialTheme.colorScheme.primary)
 }
 
 /**

@@ -48,6 +48,61 @@ class CoreClientTest {
         assertTrue(client.roomDiagnostics.value!!.requestId != forced)
     }
 
+    /** Select all over a named list is that list's rows by query (less the unticked), not the ids the client knows. */
+    @Test
+    fun selectAllOverANamedListTargetsItsRows() = runTest {
+        val core = FakeCore(seed = 3, timers = false, now = { clock }, dispatcher = Dispatchers.Unconfined)
+        val client = CoreClient(core, backgroundScope, now = { clock })
+        runCurrent()
+        val songs = Commands.songsList(SortOrder.Title, false)
+        assertFalse("nothing named yet", client.selectAllListed())
+        client.setSelectionList(SelectionKind.Tracks, songs, 40)
+        assertTrue(client.selectAllListed())
+        assertEquals(40, client.selection.value.count)
+        assertEquals(Commands.rows(songs), client.selectionTarget())
+        client.toggleSelected(SelectionKind.Tracks, "t1")
+        assertEquals(Commands.rows(songs, exclude = listOf("t1")), client.selectionTarget())
+        // Another list replaces it: the select-all over the old one doesn't carry over.
+        val albums = Commands.albumsList(SortOrder.Title, false, pinned = listOf("al1"))
+        client.setSelectionList(SelectionKind.Albums, albums, 10)
+        client.selectAllListed()
+        assertEquals(Commands.rows(albums), client.selectionTarget())
+        client.clearSelectionList(songs)
+        assertEquals("a stale clear leaves the current list", Commands.rows(albums), client.selectionTarget())
+        client.clearSelectionList(albums)
+        client.clearSelection()
+        client.toggleSelected(SelectionKind.Albums, "al2")
+        assertEquals(Commands.albums(listOf("al2")), client.selectionTarget())
+    }
+
+    /**
+     * A screen whose list changes (a filter, sort or pin) disposes the old list's effect before the
+     * new one names its list: the select-all over the old list still doesn't carry over.
+     */
+    @Test
+    fun selectAllDoesNotCarryOverWhenAScreensListChanges() = runTest {
+        val core = FakeCore(seed = 3, timers = false, now = { clock }, dispatcher = Dispatchers.Unconfined)
+        val client = CoreClient(core, backgroundScope, now = { clock })
+        runCurrent()
+        val byTitle = Commands.songsList(SortOrder.Title, false)
+        val byArtist = Commands.songsList(SortOrder.Artist, false)
+        client.setSelectionList(SelectionKind.Tracks, byTitle, 40)
+        client.selectAllListed()
+        client.toggleSelected(SelectionKind.Tracks, "t1")
+        // Compose's order: the old key's onDispose, then the new key's effect.
+        client.clearSelectionList(byTitle)
+        // Meanwhile (the new list's total not known yet) the inverted selection names nothing,
+        // never its unticked rows as if they were the picked ones.
+        assertEquals(ActionTarget.None, client.selectionTarget())
+        client.setSelectionList(SelectionKind.Tracks, byArtist, 40)
+        assertFalse(client.selection.value.active)
+        // The same list named again (a screen recreated) keeps its select-all.
+        client.selectAllListed()
+        client.clearSelectionList(byArtist)
+        client.setSelectionList(SelectionKind.Tracks, byArtist, 40)
+        assertEquals(Commands.rows(byArtist), client.selectionTarget())
+    }
+
     @Test
     fun reportUploadFollowsTheCoresEvents() = runTest {
         val core = FakeCore(seed = 3, timers = false, now = { clock }, dispatcher = Dispatchers.Unconfined)

@@ -176,7 +176,10 @@
         <item quantity="one">%1$d song</item>
         <item quantity="other">%1$d songs</item>
     </plurals>
-    <string name="library_count_artists">%1$d artists</string>
+    <plurals name="library_count_artists">
+        <item quantity="one">%1$d artist</item>
+        <item quantity="other">%1$d artists</item>
+    </plurals>
     <plurals name="library_count_playlists">
         <item quantity="one">%1$d playlist</item>
         <item quantity="other">%1$d playlists</item>
@@ -222,11 +225,47 @@
     <string name="library_pane_empty">Pick something to see it here</string>
     <string name="library_group_pinned">Pinned</string>
     <string name="library_group_recent">Recent</string>
-    <string name="library_all_albums">All albums</string>
-    <string name="library_all_artists">All artists</string>
-    <string name="library_all_playlists">All playlists</string>
-    <string name="library_all_songs">All songs</string>
     <string name="library_all_genres">All genres</string>
+    <!-- A pinned item shown first in its list, spoken after its label. -->
+    <string name="row_pinned_a11y">pinned</string>
+    <!-- The icon that marks a smart playlist on its row, spoken. -->
+    <string name="row_smart_playlist_a11y">Smart playlist</string>
+    <!-- The Songs toolbar: Play and Shuffle act on the whole list, or on the selected songs ("Play 12"). -->
+    <string name="songs_play_selected">Play %1$d</string>
+    <string name="songs_shuffle_selected">Shuffle %1$d</string>
+    <string name="songs_filter">Filter</string>
+    <!-- The Filter button with filters on, spoken: "Filter, 2 on". -->
+    <plurals name="songs_filter_active_a11y">
+        <item quantity="one">Filter, %1$d on</item>
+        <item quantity="other">Filter, %1$d on</item>
+    </plurals>
+    <string name="songs_filter_clear_all">Clear all</string>
+    <string name="songs_filter_loved">Loved</string>
+    <string name="songs_filter_downloaded">Downloaded</string>
+    <string name="songs_filter_genre">Genre</string>
+    <string name="songs_filter_genres_all">Show all</string>
+    <string name="songs_filter_genres_fewer">Show fewer</string>
+    <string name="songs_filter_year">Year</string>
+    <string name="songs_filter_year_from">From</string>
+    <string name="songs_filter_year_to">To</string>
+    <string name="songs_filter_rating">Rating</string>
+    <!-- A star in the minimum rating picker, spoken: "At least 3 stars". -->
+    <plurals name="songs_filter_rating_star_a11y">
+        <item quantity="one">At least %1$d star</item>
+        <item quantity="other">At least %1$d stars</item>
+    </plurals>
+    <!-- Active filter chips: a year range, an open-ended one, a minimum rating. -->
+    <string name="songs_filter_chip_years">%1$d–%2$d</string>
+    <string name="songs_filter_chip_year_from">From %1$d</string>
+    <string name="songs_filter_chip_year_to">Up to %1$d</string>
+    <plurals name="songs_filter_chip_rating">
+        <item quantity="one">%1$d+ star</item>
+        <item quantity="other">%1$d+ stars</item>
+    </plurals>
+    <!-- The close button on an active filter chip, spoken: "Remove Loved". -->
+    <string name="songs_filter_remove_a11y">Remove %1$s</string>
+    <string name="songs_filtered_empty_title">No songs match</string>
+    <string name="songs_filtered_empty_body">Remove a filter to see more.</string>
     <string name="selected_count">%1$d selected</string>
     <string name="selection_mode">Selection mode</string>
     <string name="row_track_a11y">%1$s, %2$s, %3$s</string>

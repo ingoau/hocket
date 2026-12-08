@@ -24,7 +24,7 @@
 /* The item count: a small tonal chip riding the title's baseline. */
 .view-header .count-chip {
   display: inline-flex; align-items: center; height: 26px; padding: 0 12px; border-radius: var(--shape-full);
-  background: var(--accent-soft); color: var(--accent-text); font-weight: 700; font-size: var(--fs-sm);
+  background: var(--bg-active); color: var(--fg-muted); font-weight: 700; font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums; position: relative; top: -6px;
 }
 .view-header .count-chip:empty { display: none; }
@@ -44,11 +44,56 @@
 .list-top { padding: 0 var(--page-gutter); flex: 0 0 auto; }
 .list-top .list-all { margin-bottom: 8px; }
 .list-top-groups { padding-inline: 4px; margin-inline: -4px; }
-/* Songs scrolls as one page, as a native player's song list does: the title, the groups and the
-   sort scroll away and the column labels stick at the top, over a table that windows its rows
-   against the page (TrackTable's pageScroll). */
-.view.page-songs { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+/* Songs scrolls as one page, as a native player's song list does: the compact header (title, count,
+   the list toolbar) scrolls away, a bar (title, Play, Shuffle) fades in at the top once the toolbar
+   is under it, and the column labels stick below the bar, over a table that windows its rows against
+   the page (TrackTable's pageScroll). */
+.view.page-songs { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; --list-bar-h: 56px; scroll-padding-top: var(--list-bar-h); }
 .view.page-songs > .view-body { flex: 0 0 auto; min-height: 0; overflow: visible; padding-bottom: 24px; }
+.view.page-songs .table-head { top: var(--list-bar-h); }
+.view.page-songs .tr { scroll-margin-top: calc(var(--list-bar-h) + 44px); }
+/* The compact header: a page-size title with its count beside it, the toolbar below. */
+.view-header.list-head { align-items: center; padding-top: 20px; padding-bottom: 8px; }
+.view-header.list-head h1 { font-size: var(--title-page); line-height: 1.15; letter-spacing: -0.02em; }
+.view-header.list-head .count-chip { top: 0; }
+/* The bar overlays the header's top (no space of its own) and stays out of the way until stuck. */
+.list-bar {
+  position: sticky; top: 0; z-index: 3; flex: 0 0 auto; box-sizing: border-box;
+  height: var(--list-bar-h); margin-bottom: calc(-1 * var(--list-bar-h));
+  display: flex; align-items: center; gap: 10px; padding: 0 var(--page-gutter);
+  background: var(--bg-elev); border-bottom: 1px solid var(--border);
+  opacity: 0; transition: opacity var(--dur-short) var(--ease-emphasized);
+}
+.list-bar.stuck { opacity: 1; }
+.list-bar-title { order: -1; min-width: 0; margin-right: 6px; font-size: 20px; font-weight: 800; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The list toolbar: Play (filled, the accent), Shuffle, Filter and its chips, then find and sort at the end. */
+.list-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0 12px; min-width: 0; }
+.list-toolbar .spacer { flex: 1 1 0; min-width: 0; }
+.btn.list-play, .btn.list-shuffle, .btn.list-filter { height: var(--btn-h-lg); padding: 0 18px 0 14px; gap: 6px; font-size: var(--fs-md); font-weight: 600; border-radius: var(--shape-full); }
+.btn.list-shuffle, .btn.list-filter { color: var(--fg); }
+.btn.list-play.compact, .btn.list-shuffle.compact { width: 40px; height: 40px; padding: 0; justify-content: center; }
+.btn.list-filter.on { background: var(--state-selected); }
+.btn.list-filter.open { background: color-mix(in srgb, var(--fg) 15%, transparent); }
+.list-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.list-chips .filter-chip { display: inline-flex; align-items: center; gap: 4px; }
+.list-chips .filter-chip.on { padding-right: 8px; }
+.list-find { display: inline-flex; align-items: center; gap: 6px; height: var(--btn-h-lg); padding: 0 12px; border-radius: var(--shape-full); background: var(--bg-hover); color: var(--fg-muted); min-width: 0; flex: 0 1 220px; }
+.list-find:focus-within { box-shadow: inset 0 0 0 2px var(--accent-ring); }
+.list-find input { flex: 1 1 auto; min-width: 0; width: 100%; border: 0; background: transparent; color: var(--fg); font: inherit; font-size: var(--fs-md); outline: none; }
+/* The Filter popover: each choice applies at once. */
+.menu.filter-pop { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 12px; border-radius: 20px; max-width: calc(100vw - 16px); }
+.filter-pop .menu-heading { padding: 2px 4px 4px; }
+.filter-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; padding: 0 4px; border: 0; margin: 0; font-size: var(--fs-md); }
+.filter-row.check { justify-content: flex-start; border-radius: var(--shape-md); cursor: pointer; }
+.filter-row.check:hover { background: var(--bg-hover); }
+.filter-row.check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.filter-row select, .filter-row input[type="number"] { height: 34px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--shape-sm); background: var(--bg-elev); color: var(--fg); font: inherit; font-size: var(--fs-md); }
+.filter-row select { max-width: 170px; }
+.filter-row.years { flex-wrap: wrap; justify-content: flex-start; }
+.filter-row.years legend { float: left; margin-right: auto; padding: 0; }
+.filter-row.years label { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-muted); }
+.filter-row.years input { width: 76px; }
+.filter-actions { display: flex; justify-content: flex-end; padding-top: 4px; }
 .grid-header .list-all { margin-top: 4px; }
 :is(.group-row, .genre-row, .group-songs) {
   display: flex; gap: 6px; overflow-x: auto; padding: 6px 4px 10px; margin: -6px -4px 0;
@@ -74,7 +119,7 @@
   background: var(--surface-tonal-sunken); color: var(--fg); text-align: left; font: inherit;
   transition: background-color var(--dur-short) var(--ease-emphasized), border-radius var(--dur-spring) var(--spring-fast);
 }
-.group-song-main:hover { background: var(--accent-soft); border-radius: var(--shape-lg); }
+.group-song-main:hover { background: var(--bg-active); border-radius: var(--shape-lg); }
 .group-song-main .art { width: 44px; height: 44px; border-radius: var(--shape-sm); flex: 0 0 auto; }
 .group-song-main .text { display: flex; flex-direction: column; min-width: 0; }
 .group-song-main .t1, .group-song-main .t2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -83,8 +128,8 @@
 
 /* The sort button: one tonal pill naming the order, the arrow its direction. */
 .btn.tonal.sort-button { height: var(--btn-h-lg); padding: 0 14px 0 18px; gap: 8px; font-size: var(--fs-md); font-weight: 600; color: var(--fg); }
-.btn.tonal.sort-button svg { color: var(--accent-text); }
-.btn.tonal.sort-button.open { background: var(--selection); border-radius: var(--shape-md); }
+.btn.tonal.sort-button svg { color: var(--fg-muted); }
+.btn.tonal.sort-button.open { background: color-mix(in srgb, var(--fg) 15%, transparent); border-radius: var(--shape-md); }
 
 /* The sort popover: a "Sort by" heading over the orders as a connected list (2px apart, the list's
    ends round and the joins tight; the chosen row tonal with a check), then the direction as a
@@ -121,7 +166,7 @@
   transition: background-color var(--dur-short) var(--ease-emphasized), transform var(--dur-spring) var(--spring-bouncy);
 }
 .tile-main { gap: 8px; }
-.tile:hover { background: var(--accent-soft); }
+.tile:hover { background: var(--bg-hover); }
 .tile.selected { background: var(--selection); }
 .tile.selected:hover { background: var(--selection); }
 .tile .art {
@@ -151,7 +196,7 @@
 .home-section:last-child { margin-bottom: 8px; }
 .section-icon {
   display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex: 0 0 auto;
-  border-radius: 50%; background: var(--selection); color: var(--accent-text);
+  border-radius: 50%; background: var(--bg-sunken); color: var(--fg-muted);
 }
 /* A shelf runs out under the page's gutters to the pane's edges, so tiles slide under the pane's
    edge rather than being cut at the gutter; the padding keeps hover lifts and focus rings in. No
@@ -282,10 +327,28 @@
 /* Where the page scrolls rather than the table, a row brought into view by the
    keyboard stops below the stuck header (its 40px plus 4px gap), not under it. */
 :is(.view.detail-page, .page-search, .page-songs) .tr { scroll-margin-top: 44px; }
-.table-head .th.sortable:hover { background: var(--bg-hover); }
-.table-head .th.sorted { color: var(--fg); }
-.table-head .th.sorted .th-btn { background: var(--state-selected); color: var(--fg); }
-.table-head .th.sortable .th-btn { transition: background-color var(--dur-short) var(--ease-emphasized), border-radius var(--dur-spring) var(--spring-fast); }
+/* Sorting stays quiet: the sorted column's label is just stronger, with its arrow; hover is a faint layer. */
+.table-head .th.sortable:hover { background: var(--bg-hover); border-radius: var(--shape-sm); }
+.table-head .th.sorted, .table-head .th.sorted .th-btn { color: var(--fg); }
+.table-head .th.sortable .th-btn { border-radius: var(--shape-sm); transition: background-color var(--dur-short) var(--ease-emphasized); }
+/* A configurable header (TrackTable `columnsKey`): each edge drags to resize, a header drags to move
+   (an insertion line shows where it lands), right-click or Shift+F10 opens the column menu. */
+.table-head.configurable .th { position: relative; overflow: visible; }
+.table-head.configurable .th > .th-btn, .table-head.configurable .th { min-width: 0; }
+.table-head.configurable .th-btn { overflow: hidden; text-overflow: ellipsis; }
+.th-resize { position: absolute; top: 6px; bottom: 6px; inset-inline-end: -4px; width: 8px; cursor: col-resize; z-index: 1; touch-action: none; }
+.th-resize::after { content: ""; position: absolute; top: 4px; bottom: 4px; inset-inline-start: 3.5px; width: 1px; background: var(--border); opacity: 0; transition: opacity var(--dur-short) var(--ease-emphasized); }
+.table-head.configurable:hover .th-resize::after { opacity: 1; }
+.th-resize:hover::after, .th-resize:active::after { opacity: 1; background: var(--fg-muted); width: 2px; inset-inline-start: 3px; }
+.table-head.moving { cursor: grabbing; }
+.table-head .th.dragged { opacity: 0.5; }
+.table-head .th.drop-before::before, .table-head .th.drop-after::before { content: ""; position: absolute; top: 6px; bottom: 6px; width: 2px; border-radius: 1px; background: var(--accent); pointer-events: none; }
+.table-head .th.drop-before::before { inset-inline-start: -1px; }
+.table-head .th.drop-after::before { inset-inline-end: -1px; }
+/* Quiet rows: an unset heart or rating shows only on the row's hover, selection or focus (a loved
+   song's heart and a rated song's stars always show); it fades, so the columns never move. */
+.tr .td.quiet:not(.set) > * { opacity: 0; transition: opacity var(--dur-short) var(--ease-emphasized); }
+.tr:hover .td.quiet > *, .tr.selected .td.quiet > *, .tr:focus-within .td.quiet > *, .tr .td.quiet:focus-within > * { opacity: 1; }
 .tr {
   font-size: 14px; border-radius: var(--shape-md);
   transition: background-color var(--dur-short) var(--ease-emphasized), border-radius var(--dur-spring) var(--spring-fast);
@@ -310,7 +373,7 @@
   position: relative; min-height: 120px; justify-content: flex-start; gap: 4px;
   padding: 18px 16px 16px 20px; border: 0; border-radius: var(--shape-xl); background: var(--bg-sunken);
 }
-.genre-tile:hover { background: var(--accent-soft); border-radius: var(--shape-lg); }
+.genre-tile:hover { background: var(--bg-hover); border-radius: var(--shape-lg); }
 .genre-tile .genre-name { font-size: var(--fs-lg); font-weight: 750; letter-spacing: -0.01em; line-height: 1.2; overflow-wrap: anywhere; }
 /* Decorative only: a flex item below the text, so it never sits behind it. */
 .genre-tile::after {
@@ -322,7 +385,7 @@
 .empty { gap: 12px; font-size: var(--fs-lg); max-width: 520px; margin: 0 auto; }
 .empty-icon {
   display: inline-flex; align-items: center; justify-content: center; width: 80px; height: 80px; flex: 0 0 auto;
-  clip-path: var(--lib-cookie-9); background: var(--accent-soft); color: var(--accent-text);
+  clip-path: var(--lib-cookie-9); background: var(--bg-sunken); color: var(--fg-muted);
 }
 .empty-cell { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 /* In the side panel the same empty state, a size down. */

@@ -1,6 +1,6 @@
-// The sidebar: its places, the pins, then Your library (every playlist, the albums and artists
-// played lately, newest first) with its chips, filter and sort; and the top bar's toggle that
-// folds it to a rail of icons and covers.
+// The sidebar: its places (Home, Recently added, the lists), then Your library (the pins first, then
+// every playlist and the albums and artists played lately, newest first) with its chips, filter and
+// sort; and the top bar's toggle that folds it to a rail of icons and covers. Folders: playlist-folders.spec.ts.
 import type { Page } from "@playwright/test";
 import type { AccountInfo } from "../src/core/api";
 import { completeSetup, expect, resizeWindow, test } from "./fixtures";
@@ -15,7 +15,31 @@ async function playAlbum(page: Page, id: string): Promise<void> {
 const entries = (page: Page) => page.getByTestId("sidebar-library-item").evaluateAll((els) => els.map((el) => el.getAttribute("data-entry")));
 
 test.describe("Your library in the sidebar", () => {
-  test("lists what was just played first, leaves out pins, and narrows by kind, by name and by sort", async ({ hocket }) => {
+  test("the places, in order, each opening its page", async ({ hocket }) => {
+    const { page } = hocket;
+    await completeSetup(page);
+    const places = page.getByTestId("sidebar").locator(".sidebar-places .nav-item");
+    await expect(places).toHaveText(["Home", "Recently added", "Songs", "Albums", "Artists", "Genres", "Playlists"]);
+    // Plain icon and text rows: no artwork among them.
+    await expect(page.locator(".sidebar-places .art")).toHaveCount(0);
+    await page.getByTestId("nav-recentlyAdded").click();
+    await expect(page.getByTestId("view-recentlyAdded")).toBeVisible();
+    await expect(page.getByTestId("nav-recentlyAdded")).toHaveAttribute("aria-current", "page");
+    // Albums and playlists, newest first; the chips narrow it to one, remembered.
+    await expect(page.getByTestId("recent-album").first()).toBeVisible();
+    await page.getByTestId("recent-chip-playlist").click();
+    await expect(page.getByTestId("recent-album")).toHaveCount(0);
+    await page.getByTestId("recent-chip-album").click();
+    await expect(page.getByTestId("recent-album").first()).toBeVisible();
+    await expect(page.getByTestId("recent-playlist")).toHaveCount(0);
+    await page.reload();
+    await page.getByTestId("nav-recentlyAdded").click();
+    await expect(page.getByTestId("recent-chip-album")).toHaveAttribute("aria-pressed", "true");
+    // No Library page any more: the phone's Library place opens Recently added.
+    await expect(page.getByTestId("nav-library")).toHaveCount(0);
+  });
+
+  test("lists what was just played first, puts pins first, and narrows by kind, by name and by sort", async ({ hocket }) => {
     const { page } = hocket;
     await completeSetup(page);
     await playAlbum(page, "al-3");
@@ -27,10 +51,13 @@ test.describe("Your library in the sidebar", () => {
     // The rows are virtualised: what is near the top is drawn.
     expect(await entries(page)).toContain("album:al-3");
 
-    // A pinned album moves up to the pins and out of the list.
-    await page.evaluate(() => window.hocket.dispatch({ type: "setSetting", data: { key: "library.pins", value: JSON.stringify([{ kind: "album", id: "al-1", tap: "open" }]) } }));
-    await expect(page.locator('[data-testid="sidebar-pin"][data-pin="album:al-1"]')).toBeVisible();
-    await expect(page.locator('[data-testid="sidebar-library-item"][data-entry="album:al-1"]')).toHaveCount(0);
+    // A pinned album moves to the top of the list, marked with a pin, and isn't listed twice.
+    await page.evaluate(() => window.hocket.dispatch({ type: "setSetting", data: { key: "library.pins", value: JSON.stringify([{ kind: "album", id: "al-3", tap: "open" }]) } }));
+    const pin = page.locator('[data-testid="sidebar-pin"][data-pin="album:al-3"]');
+    await expect(pin).toBeVisible();
+    await expect(pin.locator(".pin-mark")).toBeVisible();
+    await expect(page.locator('[data-testid="sidebar-library-item"][data-entry="album:al-3"]')).toHaveCount(0);
+    await expect(page.getByTestId("side-lib-tree").locator('[role="treeitem"]').first()).toHaveAttribute("data-pin", "album:al-3");
 
     // Albums only, then back to everything.
     await page.getByTestId("side-lib-chip-album").click();
@@ -92,8 +119,8 @@ test.describe("Your library from the keyboard", () => {
     expect(await rows.evaluateAll((els) => els.filter((el) => (el as HTMLElement).tabIndex === 0).length)).toBe(1);
     await rows.first().focus();
     const focused = () => page.evaluate(() => {
-      const li = document.activeElement?.closest("li");
-      return { pos: Number(li?.getAttribute("aria-posinset")), size: Number(li?.getAttribute("aria-setsize")), entry: document.activeElement?.getAttribute("data-entry") };
+      const row = document.activeElement;
+      return { pos: Number(row?.getAttribute("aria-posinset")), size: Number(row?.getAttribute("aria-setsize")), entry: row?.getAttribute("data-entry") };
     });
     expect((await focused()).pos).toBe(1);
     await page.keyboard.press("ArrowDown");

@@ -245,20 +245,25 @@ class CacheUiTest {
     // -- available offline -------------------------------------------------------------------------
 
     @Test
-    fun libraryChipAndDownloadsLinkShowOnlyWhatPlaysOffline() {
+    fun songsFilterAndDownloadsLinkShowOnlyWhatPlaysOffline() {
         val core = TestCore(startPlaying = false)
         compose.setThemedContent(core) { AppRoot(core.client) }
         core.start()
         awaitTag("navBar.library")
         compose.onNodeWithTag("navBar.library").performClick()
         compose.onNodeWithText("Songs").performClick()
-        awaitTag("library.availableOffline")
-        compose.onNodeWithTag("library.availableOffline").performClick()
+        // Songs' Filter › Available offline.
+        awaitTag("songs.filter")
+        compose.onNodeWithTag("songs.filter").performClick()
+        awaitTag("songs.filter.availableOffline")
+        compose.onNodeWithTag("songs.filter.availableOffline").performClick()
         compose.waitForIdle()
-        assertEquals(true, compose.onNodeWithTag("library.availableOffline").fetchSemanticsNode().config[SemanticsProperties.Selected])
+        assertEquals(true, compose.onNodeWithTag("songs.filter.availableOffline").fetchSemanticsNode().config[SemanticsProperties.Selected])
         compose.waitUntil(5_000) { songRows().isNotEmpty() && songRows().size == offlineRows().size }
 
-        compose.onNodeWithTag("library.availableOffline").performClick() // back to all songs
+        // Its chip under the toolbar takes it off again: back to all songs.
+        awaitTag("songs.filterChip")
+        compose.onNodeWithTag("songs.filterChip").performClick()
         compose.waitUntil(5_000) { songRows().size > offlineRows().size }
     }
 

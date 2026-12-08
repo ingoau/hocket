@@ -2,7 +2,7 @@ import { ErrorBoundary } from "../components/ErrorBoundary";
 import { useApp, type Route } from "../store/app";
 import { decodeFolder } from "@shared/playlist-folders";
 import { Home } from "./Home";
-import { Library } from "./Library";
+import { RecentlyAdded } from "./RecentlyAdded";
 import { Albums } from "./Albums";
 import { Artists } from "./Artists";
 import { Playlists } from "./Playlists";
@@ -40,8 +40,8 @@ function RouteView({ route }: { route: Route }) {
   switch (route.view) {
     case "home":
       return <Home />;
-    case "library":
-      return <Library />;
+    case "recentlyAdded":
+      return <RecentlyAdded />;
     case "albums":
       return <Albums />;
     case "artists":

@@ -34,8 +34,10 @@ import kotlinx.coroutines.launch
 
 /** Identifies a track list for the page cache. */
 data class TrackListKey(val serverId: ServerId, val sort: SortOrder, val descending: Boolean, val filter: FilterNode? = null)
-data class AlbumListKey(val serverId: ServerId, val sort: SortOrder, val descending: Boolean, val artistId: ArtistId? = null, val genre: String? = null)
-data class ArtistListKey(val serverId: ServerId, val sort: SortOrder = SortOrder.Default, val descending: Boolean = false)
+/** An album list's pages; [exclude] (the pins a list shows first) is left out of them and their total. */
+data class AlbumListKey(val serverId: ServerId, val sort: SortOrder, val descending: Boolean, val artistId: ArtistId? = null, val genre: String? = null, val exclude: List<AlbumId> = emptyList())
+/** An artist list's pages; [exclude] (the pins a list shows first) is left out of them and their total. */
+data class ArtistListKey(val serverId: ServerId, val sort: SortOrder = SortOrder.Default, val descending: Boolean = false, val exclude: List<ArtistId> = emptyList())
 data class PlaylistTracksKey(val playlistId: PlaylistId)
 
 /** The handoff picker as the UI sees it. */
@@ -341,14 +343,14 @@ class CoreClient(
         }
     }
     val albumPages = PageCache<AlbumListKey, Album>(scope) { key, offset, limit ->
-        when (val r = query(Queries.albums(key.serverId, Page(offset.toUInt(), limit.toUInt()), key.sort, key.descending, key.artistId, key.genre))) {
+        when (val r = query(Queries.albums(key.serverId, Page(offset.toUInt(), limit.toUInt()), key.sort, key.descending, key.artistId, key.genre, key.exclude))) {
             is QueryResult.Albums -> PageCache.Page(r.data.items, r.data.offset.toInt(), r.data.total.toInt())
             null -> unavailable() // leave the page absent; the next ensure() retries
             else -> PageCache.Page(emptyList(), offset, 0)
         }
     }
     val artistPages = PageCache<ArtistListKey, Artist>(scope, pageSize = 100) { key, offset, limit ->
-        when (val r = query(Queries.artists(key.serverId, Page(offset.toUInt(), limit.toUInt()), key.sort, key.descending))) {
+        when (val r = query(Queries.artists(key.serverId, Page(offset.toUInt(), limit.toUInt()), key.sort, key.descending, key.exclude))) {
             is QueryResult.Artists -> PageCache.Page(r.data.items, r.data.offset.toInt(), r.data.total.toInt())
             null -> unavailable() // leave the page absent; the next ensure() retries
             else -> PageCache.Page(emptyList(), offset, 0)
@@ -389,6 +391,44 @@ class CoreClient(
         _selectionKind.value = kind
         _selection.update { it.toggle(id) }
         publishSelection()
+    }
+
+    /**
+     * The list a screen shows selectable rows of, by query: a select-all over it (an inverted
+     * selection) then names its rows as [Commands.rows], so actions cover rows not loaded. Null
+     * clears it (only if it is still [list]'s, so a screen leaving doesn't clear its successor's).
+     */
+    private data class Listed(val kind: SelectionKind, val list: ListSource, val total: Int)
+    private var listed: Listed? = null
+    /**
+     * The list [clearSelectionList] last let go of: a screen whose list changes (a filter, sort or
+     * pin) clears the old one before it names the new one, and a select-all over the old one must
+     * still not carry over to it.
+     */
+    private var letGo: Listed? = null
+
+    fun setSelectionList(kind: SelectionKind, list: ListSource, total: Int) {
+        val was = listed ?: letGo
+        listed = Listed(kind, list, total)
+        letGo = null
+        // A select-all over the old list doesn't carry to a new one.
+        if (was != null && was.list != list && _selectionKind.value == kind && _selection.value.inverted) clearSelection()
+        else if (_selectionKind.value == kind && _selection.value.inverted) publishSelection()
+    }
+
+    fun clearSelectionList(list: ListSource) {
+        val l = listed
+        if (l?.list == list) {
+            letGo = l
+            listed = null
+        }
+    }
+
+    /** Selects every row of the list a screen named with [setSelectionList]; false when none is named. */
+    fun selectAllListed(): Boolean {
+        val l = listed ?: return false
+        selectAll(l.kind, l.total)
+        return true
     }
 
     fun selectAll(kind: SelectionKind, total: Int) {
@@ -438,21 +478,24 @@ class CoreClient(
 
     /** The core snapshots the selection alongside commands so undo can restore it. */
     private fun publishSelection() {
-        val sel = _selection.value
-        val ids = sel.ids.toList()
-        val target = if (!sel.active) ActionTarget.None else when (_selectionKind.value) {
-            SelectionKind.Tracks -> Commands.tracks(trackRefs(ids))
-            SelectionKind.Albums -> Commands.albums(ids)
-            SelectionKind.Artists -> Commands.artists(ids)
-            SelectionKind.Playlists -> Commands.playlists(ids)
-            SelectionKind.QueueItems -> Commands.queueItems(ids)
-        }
+        val target = if (!_selection.value.active) ActionTarget.None else selectionTarget()
         dispatch(Commands.setSelection(target))
     }
 
-    /** The selection as an action target for `Query.Actions`. Inverted selections send the known ids. */
+    /**
+     * The selection as an action target (`Query.Actions`, commands). A select-all (inverted) over
+     * the list named by [setSelectionList] is that list's rows less the ones unticked, resolved by
+     * the core ([ActionTarget.None] with no list named: its ids are the unticked rows); anything
+     * else names its ids.
+     */
     fun selectionTarget(): ActionTarget {
-        val ids = _selection.value.ids.toList()
+        val sel = _selection.value
+        val ids = sel.ids.toList()
+        val l = listed
+        if (sel.inverted) {
+            // Its ids are the rows left out: without the list they belong to there is nothing to name.
+            return if (l != null && l.kind == _selectionKind.value) Commands.rows(l.list, exclude = ids) else ActionTarget.None
+        }
         return when (_selectionKind.value) {
             SelectionKind.Tracks -> Commands.tracks(trackRefs(ids))
             SelectionKind.Albums -> Commands.albums(ids)

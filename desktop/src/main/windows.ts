@@ -13,14 +13,14 @@ import type { StoreFile } from "./store-file";
  * renderer has drawn, and Windows' caption buttons, which sit on the top bar.
  */
 export const WINDOW_CHROME: Record<WindowTheme, { ground: string; ink: string }> = {
-  dark: { ground: "#1b1730", ink: "#ece9ff" },
-  light: { ground: "#eceaf4", ink: "#1b1730" },
+  dark: { ground: "#0b0b0d", ink: "#f2f2f3" },
+  light: { ground: "#ededef", ink: "#18181b" },
 };
 /**
  * Windows' caption buttons over the fullscreen player: white on the dark ground. Opaque, as Electron
  * documents no alpha for the overlay's colour, and white symbols need a dark backing whatever the artwork.
  */
-const PLAYER_OVERLAY = { color: "#1b1730", symbolColor: "#ffffff" };
+const PLAYER_OVERLAY = { color: "#0b0b0d", symbolColor: "#ffffff" };
 /** The top bar's height (m3-shell.css --topbar-h): Windows' caption buttons fill it. */
 const TOPBAR_HEIGHT = 56;
 

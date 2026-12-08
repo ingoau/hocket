@@ -1,19 +1,13 @@
-// The top of a library list: a Pinned group and a Recent group (each a single row of tiles, or a
-// couple of compact rows for songs), hidden when empty, then the whole list under its own header
-// with the sort control (lib/list-groups.ts has the rules, lib/list-sort.ts the sorts).
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ActionTarget, Album, Artist, PlayHistoryEntry } from "@core/api";
+// The top of the Genres list: a Pinned group and a Recent group (each a single row of cards), hidden
+// when empty, then the whole list under its own header with the sort control (lib/list-groups.ts has
+// the rules, lib/list-sort.ts the sorts). The other lists put their pins first in the list itself.
+import { useMemo, type ReactNode } from "react";
+import type { ActionTarget, PlayHistoryEntry } from "@core/api";
 import { t } from "@shared/strings";
 import { useApp } from "../store/app";
-import { useLibraryVersion, useQuery } from "../store/queries";
-import { ALBUM_DEPS, ARTIST_DEPS } from "../store/library-changes";
-import { bridge } from "../core/bridge";
+import { useQuery } from "../store/queries";
 import { usePins, useResolvedPins, type ResolvedPin } from "../lib/use-pins";
 import type { PinKind } from "../lib/library-pins";
-import { useRoving } from "../lib/roving";
-import { Tile, TileList } from "./Tile";
-import { Artwork } from "./Artwork";
-import { libraryDragProps } from "../lib/queue-drag";
 
 /** One item of a group, however its list draws it. */
 export interface GroupItem {
@@ -46,33 +40,6 @@ export function ListSection({ id, title, actions, children, testId, className = 
       <ListHeader id={id} title={title} actions={actions} />
       {children}
     </section>
-  );
-}
-
-/** A group as one row of artwork tiles (it scrolls sideways when the window is narrow). */
-export function TileRow({ items, label, testId }: { items: GroupItem[]; label: string; testId: string }) {
-  return (
-    <TileList label={label} className="scroller group-row">
-      {items.map((it) => <Tile key={it.key} title={it.title} subtitle={it.subtitle} coverArt={it.coverArt} round={it.round} onOpen={it.open} onPlay={it.play} onContextMenu={it.menu} dragTarget={it.dragTarget} testId={testId} />)}
-    </TileList>
-  );
-}
-
-/** A group of songs as compact rows (cover, title, artist): Enter or a click plays. */
-export function SongRows({ items, label, testId }: { items: GroupItem[]; label: string; testId: string }) {
-  const ref = useRef<HTMLUListElement>(null);
-  const roving = useRoving(ref);
-  return (
-    <ul ref={ref} className="plain-list group-songs" aria-label={label} {...roving}>
-      {items.map((it) => (
-        <li key={it.key} className="group-song" onContextMenu={it.menu} data-testid={testId}>
-          <button type="button" className="group-song-main" data-roving aria-label={it.subtitle ? `${it.title}, ${it.subtitle}` : it.title} onClick={it.open} {...libraryDragProps(it.dragTarget, it.title)}>
-            <Artwork id={it.coverArt} size={96} className="art" />
-            <span className="text"><span className="t1">{it.title}</span>{it.subtitle ? <span className="t2">{it.subtitle}</span> : null}</span>
-          </button>
-        </li>
-      ))}
-    </ul>
   );
 }
 
@@ -110,20 +77,4 @@ export function usePinnedIds(kind: PinKind): ReadonlySet<string> {
 export function useRecentHistory(): PlayHistoryEntry[] | undefined {
   const nowId = useApp((s) => s.session?.current?.track.id);
   return useQuery(() => ({ type: "recentlyPlayed", data: { limit: 100 } }), "history", [nowId]).data;
-}
-
-/** Albums or artists by id, in that order (the core has no batch query for them). */
-export function useDetails<K extends "album" | "artist">(kind: K, ids: string[]): (K extends "album" ? Album : Artist)[] {
-  const key = ids.join(",");
-  const libraryVersion = useLibraryVersion(kind === "album" ? ALBUM_DEPS : ARTIST_DEPS, () => ids);
-  const [state, setState] = useState<{ key: string; items: (Album | Artist)[] }>({ key: "", items: [] });
-  useEffect(() => {
-    if (!ids.length) return;
-    let live = true;
-    void Promise.all(ids.map((id) => bridge().query(kind === "album" ? { type: "album", data: { id } } : { type: "artist", data: { id } })
-      .then((r) => (r.type === "albumDetail" || r.type === "artistDetail" ? r.data : undefined)).catch(() => undefined)))
-      .then((list) => { if (live) setState({ key, items: list.filter((x): x is Album | Artist => !!x) }); });
-    return () => { live = false; };
-  }, [key, kind, libraryVersion]); // eslint-disable-line react-hooks/exhaustive-deps
-  return (ids.length && state.key === key ? state.items : []) as (K extends "album" ? Album : Artist)[];
 }

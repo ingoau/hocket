@@ -65,11 +65,11 @@ class SharedArtworkTest {
     }
 
     @Test
-    fun theFanFliesTogetherCarryingItsPose() {
+    fun severalArtworksFlyTogether() {
         val session = SharedArtworkSession()
-        val a = SharedArtworkEntry("albums-tile:al1", "fan-0", "c1", rotation = -8f, zIndex = 3f)
-        val b = SharedArtworkEntry("albums-tile:al2", "fan-1", "c2", rotation = 4f, zIndex = 2f)
-        val c = SharedArtworkEntry("albums-tile:al3", "fan-2", "c3", rotation = 12f, zIndex = 1f)
+        val a = SharedArtworkEntry("playlist:p1", "card-0", "c1", zIndex = 3f)
+        val b = SharedArtworkEntry("playlist:p2", "card-1", "c2", zIndex = 2f)
+        val c = SharedArtworkEntry("playlist:p3", "card-2", "c3", zIndex = 1f)
         session.attach("library")
         session.prepareAll(listOf(a, b, c))
         session.attach("albums")
@@ -77,10 +77,10 @@ class SharedArtworkTest {
         assertTrue(session.matchesSource(b.key, b.sourceId))
         assertTrue(session.matchesDestination("albums", c.key))
         assertEquals(b, session.entryFor("albums", b.key))
-        assertEquals("c2", session.coverArtFor("albums", "albums-tile:al2"))
+        assertEquals("c2", session.coverArtFor("albums", "playlist:p2"))
 
-        // A Recent card opened from there flies on its own; popping back to the albums page still
-        // has the fan's entries for the flight home to the tile.
+        // A card opened from there flies on its own; popping back to that page still has the
+        // group's entries for the flight home.
         session.prepare("album:al1", "recent-card", "c1")
         session.attach("album")
         assertTrue(session.matchesDestination("album", "album:al1"))
@@ -99,12 +99,6 @@ class SharedArtworkTest {
         assertTrue(session.matchesDestination("album", "album:al1"))
         assertFalse(session.matchesSource("album:al1", "any-card"))
         assertNull(session.coverArtFor(null, "album:al1"))
-    }
-
-    @Test
-    fun albumsTileKeyDiffersFromTheAlbumDetailKey() {
-        assertEquals("albums-tile:al1", ArtworkShare.albumsTile("al1"))
-        assertEquals("album:al1", ArtworkShare.album("al1"))
     }
 
     @Test

@@ -843,7 +843,7 @@ fn context_of(
 }
 
 /// The songs a target stands for (resolving queue keys and containers).
-fn track_refs_of(
+pub(crate) fn track_refs_of(
     target: &ActionTarget,
     state: &StateView,
     resolver: &dyn Resolver,
@@ -882,7 +882,8 @@ fn track_refs_of(
             })
             .into_iter()
             .collect(),
-        ActionTarget::SavedQueue { .. } => vec![],
+        // Resolved by the actor before it gets here (`Actor::resolve_target`).
+        ActionTarget::SavedQueue { .. } | ActionTarget::Rows { .. } => vec![],
     }
 }
 
@@ -962,6 +963,26 @@ fn play_commands(
             let tracks = track_refs_of(target, state, resolver);
             if tracks.is_empty() {
                 return vec![];
+            }
+            if shuffle {
+                // No start: a shuffle starts anywhere in the selection, not at its first song.
+                return vec![Command::PlayContext {
+                    args: PlayContextArgs {
+                        context: QueueContext {
+                            source: tracks[0].source.clone(),
+                            kind: ContextKind::AdHoc {
+                                label: "Selection".into(),
+                            },
+                            label: "Selection".into(),
+                            sort: SortOrder::Default,
+                            tracks,
+                        },
+                        start_index: None,
+                        shuffle,
+                        save_outgoing: true,
+                        start_position_ms: None,
+                    },
+                }];
             }
             vec![Command::PlayTracks {
                 tracks,

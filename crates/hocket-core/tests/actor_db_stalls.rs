@@ -75,6 +75,7 @@ async fn library_queries_answer_while_the_database_writer_is_busy() {
                 offset: 0,
                 limit: 50,
             },
+            exclude: vec![],
         })
         .await
     {

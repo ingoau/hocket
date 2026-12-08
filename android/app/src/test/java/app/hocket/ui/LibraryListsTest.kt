@@ -4,7 +4,6 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -99,7 +98,7 @@ class LibraryListsTest {
             }
         }
         compose.mainClock.advanceTimeBy(1_000)
-        compose.waitUntil(5_000) { !exists("library.sortSheet") }
+        compose.waitUntil(5_000) { !exists("library.sortSheet") && !exists("songs.filterSheet") }
     }
 
     @Test
@@ -140,7 +139,7 @@ class LibraryListsTest {
     fun artistsAreAGridInTheCoresOrder() {
         start()
         openList("artists")
-        val inGrid = hasTestTag("library.artist") and !hasAnyAncestor(hasTestTag("library.group.row"))
+        val inGrid = hasTestTag("library.artist")
         fun gridArtists() = compose.onAllNodes(inGrid).fetchSemanticsNodes()
         compose.waitUntil(5_000) { gridArtists().size >= 2 }
         // Two columns: the first two cards side by side.
@@ -164,32 +163,62 @@ class LibraryListsTest {
     }
 
     @Test
-    fun pinnedThenRecentThenTheWholeList() {
+    fun pinsComeFirstThenTheRestOfTheList() {
         val lib0 = TestCore(startPlaying = false).fake.library
         val pinned = listOf(lib0.playlists[3], lib0.playlists[0])
         start(pinned.map { PinEntry("playlist", it.id) } + PinEntry("album", lib0.albums[0].id))
         openList("playlists")
-        await("library.group.pinned")
-        await("library.group.recent")
-        fun top(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.top
-        assertTrue(top("library.group.pinned") < top("library.group.recent"))
-        assertTrue(top("library.group.recent") < top("library.group.all"))
-
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("row.pinned", useUnmergedTree = true).fetchSemanticsNodes().size == 2 }
+        // No Pinned or Recent groups any more: the count and sort, then the pins in pin order, marked.
+        assertFalse(exists("library.group.pinned"))
+        assertFalse(exists("library.group.recent"))
         val lib = core.fake.library
-        fun rowTop(name: String, after: Float) = compose.onAllNodes(hasText(name, substring = true)).fetchSemanticsNodes().map { it.boundsInRoot.top }.filter { it > after }.min()
-        // The pins of this kind, in pin order, between Pinned and Recent.
-        val p0 = rowTop(pinned[0].name, top("library.group.pinned"))
-        val p1 = rowTop(pinned[1].name, top("library.group.pinned"))
-        assertTrue(p0 < p1 && p1 < top("library.group.recent"))
-        // Recent: the playlists changed last, pins left out.
-        val recent = lib.playlists.filter { it.id !in pinned.map { p -> p.id } }.sortedByDescending { it.changed }.take(3)
-        val tops = recent.map { rowTop(it.name, top("library.group.recent")) }
-        assertEquals(tops.sorted(), tops)
-        assertTrue(tops.all { it < top("library.group.all") })
-        // The full list stays complete under its header, sorted by name.
-        val full = compose.onAllNodesWithTag("library.playlist").fetchSemanticsNodes()
-        assertTrue(full.all { it.boundsInRoot.top > top("library.group.all") })
-        assertEquals("Playlist ${lib.playlists.minBy { it.name.lowercase() }.name}", full.first().config[SemanticsProperties.ContentDescription].first().substringBefore(","))
+        val names = compose.onAllNodesWithTag("library.playlist").fetchSemanticsNodes().map { it.config[SemanticsProperties.ContentDescription].first().substringBefore(",") }
+        assertEquals(pinned.map { "Playlist ${it.name}" }, names.take(2))
+        // Then the rest by name, each once: the pins aren't listed again.
+        val rest = lib.playlists.filter { it.id !in pinned.map { p -> p.id } }.sortedBy { it.name.lowercase() }
+        assertEquals("Playlist ${rest.first().name}", names[2])
+        assertEquals(names.size, names.toSet().size)
+        assertTrue(compose.onNodeWithTag("library.sortBar").fetchSemanticsNode().boundsInRoot.top < compose.onAllNodesWithTag("library.playlist").fetchSemanticsNodes().first().boundsInRoot.top)
+
+        // Albums: the pinned album is the first card, marked, and also in its place further on.
+        back()
+        openList("albums")
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("row.pinned", useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
+        val first = compose.onAllNodesWithTag("library.album").fetchSemanticsNodes().first()
+        assertTrue(first.config[SemanticsProperties.ContentDescription].first().startsWith("Album ${lib.albums[0].name}"))
+    }
+
+    @Test
+    fun songsToolbarPlaysTheFilteredListAndItsChipsRemoveFilters() {
+        start()
+        openList("songs")
+        await("songs.toolbar")
+        val lib = core.fake.library
+        fun songRows() = compose.onAllNodesWithTag("library.songs").fetchSemanticsNodes().firstOrNull()?.children.orEmpty()
+            .filter { it.config.getOrNull(SemanticsProperties.ContentDescription) != null && it.config.getOrNull(SemanticsActions.OnClick)?.label == "Play" }
+
+        // Play: the whole list in its sort, none of it needing to be loaded.
+        click("songs.play")
+        compose.waitUntil(5_000) { core.client.queue.value.total.toInt() == lib.tracks.size }
+
+        // Filter › Loved: the list narrows, the button counts it, a chip shows it.
+        click("songs.filter")
+        await("songs.filterSheet")
+        click("songs.filter.loved")
+        closeSheet()
+        await("songs.filterChip")
+        assertEquals("Filter, 1 on", compose.onNodeWithTag("songs.filter").fetchSemanticsNode().config[SemanticsProperties.ContentDescription].first())
+        val loved = lib.tracks.count { it.loved }
+        compose.waitUntil(5_000) { songRows().isNotEmpty() && songRows().all { "loved" in it.config[SemanticsProperties.ContentDescription].first() } }
+        // Shuffle now plays just the loved songs.
+        click("songs.shuffle")
+        compose.waitUntil(5_000) { core.client.queue.value.total.toInt() == loved }
+
+        // The chip takes the filter off again.
+        click("songs.filterChip")
+        compose.waitUntil(5_000) { !exists("songs.filterChip") }
+        assertEquals("Filter", compose.onNodeWithTag("songs.filter").fetchSemanticsNode().config[SemanticsProperties.ContentDescription].first())
     }
 
     @Test
@@ -209,14 +238,13 @@ class LibraryListsTest {
         compose.onAllNodesWithTag("library.playlistFolder")[1].performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Rock").fetchSemanticsNodes().isNotEmpty() && labels("library.playlistFolder") == listOf("Folder 90s, 2 playlists") }
         assertEquals(listOf("Playlist Classics"), labels("library.playlist").map { it.substringBefore(",") })
-        assertFalse("Pinned and Recent are the root's", exists("library.group.recent"))
         compose.onAllNodesWithTag("library.playlistFolder")[0].performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) { labels("library.playlist").map { it.substringBefore(",") }.toSet() == setOf("Playlist Grunge", "Playlist Britpop") }
         // Folders turned off elsewhere: the folder pages leave, back to the whole list under raw names.
         core.client.dispatch(Commands.setSetting(SettingKeys.LIBRARY_PLAYLIST_FOLDERS, "false"))
         compose.mainClock.advanceTimeBy(2_000)
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("90s").fetchSemanticsNodes().isEmpty() && compose.onAllNodesWithText("Rock").fetchSemanticsNodes().isEmpty() && exists("library.group.recent")
+            compose.onAllNodesWithText("90s").fetchSemanticsNodes().isEmpty() && compose.onAllNodesWithText("Rock").fetchSemanticsNodes().isEmpty() && exists("library.sortBar")
         }
         assertFalse(exists("library.playlistFolder"))
         assertTrue(compose.onAllNodesWithText("Playlists").fetchSemanticsNodes().isNotEmpty())
@@ -230,7 +258,8 @@ class LibraryListsTest {
         assertTrue(exists("library.browse.albums.fan", unmerged = true))
         assertTrue(exists("library.browse.albums.fan.0", unmerged = true))
         openList("albums")
-        await("library.group.recent")
+        await("library.sortBar")
+        assertFalse(exists("library.group.recent"))
     }
 
     @Test
