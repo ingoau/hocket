@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -61,6 +62,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -95,6 +99,7 @@ internal data class HoldSwipeMenuSpec(
     val items: List<HoldSwipeMenuItem>,
     val containerColor: Color,
     val contentColor: Color,
+    val paneTitle: String,
     val closeOnTap: Boolean = true,
     val minWidth: Dp = 200.dp,
     val maxWidth: Dp = 260.dp,
@@ -132,6 +137,7 @@ internal class HoldSwipeMenuState {
     private val anchors = HashMap<Any, LayoutCoordinates>()
     private val itemBounds = HashMap<Int, Rect>()
     private var menuRect: Rect = Rect.Zero
+    private var activeAnchorRect: Rect = Rect.Zero
     private var latestItems: List<HoldSwipeMenuItem> = emptyList()
     private var lastPointerInOverlay: Offset? = null
     private var horizontalSlopPx: Float = 0f
@@ -162,8 +168,9 @@ internal class HoldSwipeMenuState {
         itemBounds.keys.retainAll(items.indices)
     }
 
-    internal fun updateMenuRect(rect: Rect) {
+    internal fun updateMenuRect(rect: Rect, anchorRect: Rect) {
         menuRect = rect
+        activeAnchorRect = anchorRect
         if (dragging) recheckPointer()
     }
 
@@ -175,6 +182,7 @@ internal class HoldSwipeMenuState {
     internal fun clearItemBounds() {
         itemBounds.clear()
         menuRect = Rect.Zero
+        activeAnchorRect = Rect.Zero
     }
 
     fun openFromGesture(id: Any) {
@@ -228,6 +236,9 @@ internal class HoldSwipeMenuState {
 
     private fun hitTest(pos: Offset): Int? {
         if (itemBounds.isEmpty() || menuRect == Rect.Zero) return null
+        // Never highlight a row while the finger is still inside the anchor button itself (guards
+        // short landscape screens where the menu may overlap the button).
+        if (activeAnchorRect != Rect.Zero && activeAnchorRect.contains(pos)) return null
         if (pos.x < menuRect.left - horizontalSlopPx || pos.x > menuRect.right + horizontalSlopPx) return null
         if (pos.y > menuRect.bottom || pos.y < menuRect.top - topOverhangPx) return null
         // Exact row match first.
@@ -301,37 +312,58 @@ internal fun Modifier.holdSwipeMenuAnchor(
                     else HapticFeedbackType.GestureThresholdActivate,
                 )
                 state.openFromGesture(id)
-                var movedIntoMenu = false
-                if (openTrigger == OpenTrigger.SwipeUp) {
-                    if (state.updatePointer(id, triggerPos) != null) movedIntoMenu = true
-                }
-
-                // Consume the rest of the gesture so the anchor button's click never fires.
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == down.id }
-                    event.changes.forEach { it.consume() }
-                    if (change == null || !change.pressed) break
-                    val prevHover = state.hoveredIndex
-                    val newHover = state.updatePointer(id, change.position)
-                    if (newHover != null) movedIntoMenu = true
-                    if (newHover != prevHover && newHover != null) {
-                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                var finished = false
+                try {
+                    var movedIntoMenu = false
+                    if (openTrigger == OpenTrigger.SwipeUp) {
+                        if (state.updatePointer(id, triggerPos) != null) movedIntoMenu = true
                     }
-                }
 
-                val selected = state.hoveredIndex
-                if (selected != null) {
-                    val item = state.itemAt(selected)
-                    state.close()
-                    if (item != null) {
-                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        item.onSelect()
+                    // Consume the rest of the gesture so the anchor button's click never fires.
+                    var liftedCleanly = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        // A genuine finger lift is unconsumed on Initial; a synthetic/cancelled
+                        // release arrives already consumed (or missing).
+                        val cleanUp = change != null && change.changedToUp()
+                        event.changes.forEach { it.consume() }
+                        if (change == null || !change.pressed) {
+                            liftedCleanly = cleanUp
+                            break
+                        }
+                        val prevHover = state.hoveredIndex
+                        val newHover = state.updatePointer(id, change.position)
+                        if (newHover != null) movedIntoMenu = true
+                        if (newHover != prevHover && newHover != null) {
+                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        }
                     }
-                } else if (openTrigger == OpenTrigger.LongPress && !movedIntoMenu) {
-                    state.settleOpen()
-                } else {
-                    state.close()
+
+                    finished = true
+                    if (!liftedCleanly) {
+                        state.close()
+                    } else {
+                        val selected = state.hoveredIndex
+                        if (selected != null) {
+                            val item = state.itemAt(selected)
+                            state.close()
+                            if (item != null) {
+                                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                item.onSelect()
+                            }
+                        } else if (openTrigger == OpenTrigger.LongPress && !movedIntoMenu) {
+                            state.settleOpen()
+                        } else {
+                            state.close()
+                        }
+                    }
+                } finally {
+                    // If the pointer coroutine is cancelled mid-drag (ACTION_CANCEL, composition
+                    // removal, or window focus loss), never leave the menu stuck in dragging state.
+                    if (!finished && state.dragging && state.isOpen(id)) {
+                        state.close()
+                    }
                 }
             }
         }
@@ -400,34 +432,46 @@ internal fun HoldSwipeMenuOverlay(
             .onGloballyPositioned { state.overlayCoordinates = it },
     ) {
         // Outside-tap scrim: active only once settled in tap mode so it never interferes with an
-        // in-progress drag from the anchor button.
+        // in-progress drag from the anchor button. Swallows all pointer events (including drags so
+        // sheet collapse / swipe-up gestures never trigger underneath) and dismisses on release.
+        // Hidden from TalkBack so screen-reader focus lands directly on the menu card, which
+        // exposes a Dismiss action instead.
         if (activeId != null && !state.dragging) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .testTag("player.quickMenu.scrim")
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClickLabel = closeLabel,
-                        onClick = { state.close() },
-                    ),
+                    .clearAndSetSemantics { }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            do {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
+                            } while (event.changes.any { it.pressed })
+                            state.close()
+                        }
+                    },
             )
         }
 
         val showId = renderedId
         val spec = liveSpec ?: lastSpec
         if (showId != null && spec != null && (activeId != null || reveal.value > 0.01f)) {
-            val anchor = state.anchorBounds(showId).takeIf { it != Rect.Zero } ?: lastAnchor
-            if (anchor != Rect.Zero) {
+            val fallbackAnchor = state.anchorBounds(showId).takeIf { it != Rect.Zero } ?: lastAnchor
+            if (fallbackAnchor != Rect.Zero) {
                 key(showId) {
                     HoldSwipeMenuCard(
                         state = state,
+                        menuId = showId,
                         spec = spec,
-                        anchor = anchor,
+                        fallbackAnchor = fallbackAnchor,
+                        closeLabel = closeLabel,
                         reveal = { reveal.value },
                         isOpen = activeId != null,
                         edgePadding = edgePadding,
+                        onDismiss = { state.close() },
                         onTapItem = { item ->
                             haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                             item.onSelect()
@@ -443,11 +487,14 @@ internal fun HoldSwipeMenuOverlay(
 @Composable
 private fun HoldSwipeMenuCard(
     state: HoldSwipeMenuState,
+    menuId: Any,
     spec: HoldSwipeMenuSpec,
-    anchor: Rect,
+    fallbackAnchor: Rect,
+    closeLabel: String,
     reveal: () -> Float,
     isOpen: Boolean,
     edgePadding: Dp,
+    onDismiss: () -> Unit,
     onTapItem: (HoldSwipeMenuItem) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -464,6 +511,7 @@ private fun HoldSwipeMenuCard(
     var menuTop by remember { mutableFloatStateOf(0f) }
     var menuWidth by remember { mutableFloatStateOf(0f) }
     var pivotX by remember { mutableFloatStateOf(0.5f) }
+    var placedBelow by remember { mutableStateOf(false) }
 
     val rowTops = remember { mutableStateMapOf<Int, Float>() }
     val rowHeights = remember { mutableStateMapOf<Int, Float>() }
@@ -503,13 +551,21 @@ private fun HoldSwipeMenuCard(
                 shadowElevation = MENU_ELEVATION,
                 modifier = Modifier
                     .then(if (spec.testTag != null) Modifier.testTag(spec.testTag) else Modifier)
-                    .then(if (!isOpen) Modifier.clearAndSetSemantics { } else Modifier)
+                    .then(
+                        if (!isOpen) Modifier.clearAndSetSemantics { }
+                        else Modifier.semantics {
+                            paneTitle = spec.paneTitle
+                            isTraversalGroup = true
+                            dismiss(closeLabel) { onDismiss(); true }
+                        },
+                    )
                     .graphicsLayer {
                         val p = reveal().coerceIn(0f, 1.15f)
-                        transformOrigin = TransformOrigin(pivotX, 1f)
+                        transformOrigin = TransformOrigin(pivotX, if (placedBelow) 0f else 1f)
                         scaleX = lerp(0.84f, 1f, p)
                         scaleY = lerp(0.72f, 1f, p)
-                        translationY = lerp(risePx, 0f, p.coerceIn(0f, 1f))
+                        val startShift = if (placedBelow) -risePx else risePx
+                        translationY = lerp(startShift, 0f, p.coerceIn(0f, 1f))
                         alpha = (p * 1.4f).coerceIn(0f, 1f)
                     },
             ) {
@@ -626,16 +682,26 @@ private fun HoldSwipeMenuCard(
                 minHeight = 0,
             ),
         )
+        val anchor = state.anchorBounds(menuId).takeIf { it != Rect.Zero } ?: fallbackAnchor
         val maxX = (constraints.maxWidth - edgePx - placeable.width).coerceAtLeast(edgePx)
         val x = (anchor.center.x - placeable.width / 2f).roundToInt().coerceIn(edgePx, maxX)
         val maxY = (constraints.maxHeight - placeable.height).coerceAtLeast(0)
-        val y = (anchor.top - gapPx - placeable.height).roundToInt().coerceIn(topMarginPx.coerceAtMost(maxY), maxY)
+        val aboveY = (anchor.top - gapPx - placeable.height).roundToInt()
+        val belowY = (anchor.bottom + gapPx).roundToInt()
+        val fitsAbove = aboveY >= topMarginPx
+        val fitsBelow = belowY + placeable.height <= constraints.maxHeight - edgePx
+        val useBelow = !fitsAbove && fitsBelow
+        val y = (if (useBelow) belowY else aboveY).coerceIn(topMarginPx.coerceAtMost(maxY), maxY)
 
         menuLeft = x.toFloat()
         menuTop = y.toFloat()
         menuWidth = placeable.width.toFloat()
+        placedBelow = useBelow
         pivotX = ((anchor.center.x - x) / placeable.width.coerceAtLeast(1).toFloat()).coerceIn(0.15f, 0.85f)
-        state.updateMenuRect(Rect(menuLeft, menuTop, menuLeft + menuWidth, menuTop + placeable.height.toFloat()))
+        state.updateMenuRect(
+            Rect(menuLeft, menuTop, menuLeft + menuWidth, menuTop + placeable.height.toFloat()),
+            anchor,
+        )
         // Keep previously placed rows synced if the menu shifted (e.g. item count changed).
         for ((index, top) in rowTops) {
             val height = rowHeights[index] ?: continue

@@ -354,6 +354,7 @@ internal fun FullPlayer(
         LaunchedEffect(picking, queues, handoff, info, addTo) {
             if (picking || queues || handoff || info || addTo) quickMenu.close()
         }
+        LaunchedEffect(mode) { quickMenu.close() }
         LaunchedEffect(Unit) {
             snapshotFlow { shown() }.collect { if (!it) quickMenu.close() }
         }
@@ -1360,7 +1361,7 @@ private fun PlayerActions(
             trailingButton = {
                 val turn by animateFloatAsState(if (chevronExpanded) 180f else 0f, Motion.settle, label = "chevron")
                 SplitButtonDefaults.TrailingButton(
-                    checked = chevronExpanded,
+                    checked = switcherOpen,
                     onCheckedChange = {
                         if (recentMenuOpen) quickMenu.close() else onSwitchQueue()
                     },
@@ -1715,6 +1716,7 @@ private fun playerQuickMenuSpec(menu: PlayerQuickMenu, queueShown: Boolean): Hol
                 ),
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
+                paneTitle = stringResource(R.string.player_playback_options),
                 closeOnTap = false,
                 minWidth = 196.dp,
                 maxWidth = 236.dp,
@@ -1744,6 +1746,7 @@ private fun playerQuickMenuSpec(menu: PlayerQuickMenu, queueShown: Boolean): Hol
                 },
                 containerColor = container,
                 contentColor = content,
+                paneTitle = stringResource(R.string.player_recent_queues),
                 closeOnTap = true,
                 minWidth = 220.dp,
                 maxWidth = 280.dp,

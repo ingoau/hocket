@@ -109,16 +109,20 @@ class FullPlayerLayoutTest {
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
 
-        // 2. Press and hold on the chevron opens the menu without opening the full switcher sheet.
+        // 2. Press and hold on the chevron opens the menu without opening the full switcher sheet;
+        // dragging up on the scrim dismisses without switching to the queue panel underneath.
         compose.onNodeWithTag("player.switchQueue").performTouchInput { longClick() }
         compose.waitUntil(5_000) { exists("player.queue.menu") }
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
         assertFalse("the full switcher sheet didn't open", exists("queues.playing"))
-        tap("player.quickMenu.scrim")
+        compose.onNodeWithTag("player.quickMenu.scrim", useUnmergedTree = true).performTouchInput {
+            swipe(Offset(width * 0.5f, height * 0.4f), Offset(width * 0.5f, height * 0.1f), 120)
+        }
         compose.waitUntil(5_000) { !exists("player.queue.menu") }
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
+        assertFalse("upward drag on scrim didn't open the queue panel", exists("queue.list"))
 
         // 3. Swiping up directly without waiting for long-press selects the hovered queue on release.
         val afterRestore = recent()
@@ -129,6 +133,8 @@ class FullPlayerLayoutTest {
             moveBy(Offset(0f, -32f * dp), delayMillis = 32)
         }
         compose.waitUntil(5_000) { exists("player.queue.menu.${target.id}") }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
         val targetBounds = bounds("player.queue.menu.${target.id}")
         val targetLocal = Offset(targetBounds.center.x - anchor.left, targetBounds.center.y - anchor.top)
         compose.onNodeWithTag("player.mode.queue").performTouchInput {
@@ -140,9 +146,23 @@ class FullPlayerLayoutTest {
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
 
-        // 4. Plain taps still open the queue panel and the full switcher sheet.
+        // 4. Plain taps still open the queue panel.
         tap("player.mode.queue")
         compose.waitUntil(5_000) { exists("queue.list") }
+    }
+
+    /** With no other saved queues, holding the queue switcher does not open the quick menu and behaves as a plain press. */
+    @Test
+    fun holdingTheQueueSwitcherWithNoOtherSavedQueuesDoesNotOpenMenu() {
+        startExpanded()
+        core.client.savedQueues.value.forEach { sq -> core.client.dispatch(Commands.deleteSavedQueue(sq.id)) }
+        compose.waitUntil(5_000) { core.client.savedQueues.value.isEmpty() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("player.mode.queue").performTouchInput { longClick() }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        assertFalse("menu does not open when empty", exists("player.queue.menu"))
+        assertTrue("unarmed hold acts as a normal press and opens the queue", exists("queue.list"))
     }
 
     /** Holding or swiping up on Play/Pause opens Shuffle & Repeat toggles without toggling playback. */
@@ -176,20 +196,24 @@ class FullPlayerLayoutTest {
         compose.waitUntil(5_000) { core.client.queue.value.repeat == app.hocket.core.api.RepeatMode.One }
         assertTrue("menu stays open after cycling repeat", exists("player.playPause.menu"))
 
-        // Tapping outside dismisses the menu.
-        tap("player.quickMenu.scrim")
+        // Tapping the scrim (even over the Play/Pause button) dismisses without toggling playback.
+        val playBounds = bounds("player.playPause")
+        compose.onNodeWithTag("player.quickMenu.scrim", useUnmergedTree = true).performTouchInput {
+            click(playBounds.center)
+        }
         compose.waitUntil(5_000) { !exists("player.playPause.menu") }
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
-        assertEquals("dismissing didn't toggle play/pause", initiallyPlaying, core.client.isPlaying.value)
+        assertEquals("dismissing via scrim didn't toggle play/pause", initiallyPlaying, core.client.isPlaying.value)
 
         // 2. Swiping up directly without holding selects Repeat on release and closes immediately.
-        val playBounds = bounds("player.playPause")
         compose.onNodeWithTag("player.playPause").performTouchInput {
             down(center)
             moveBy(Offset(0f, -32f * dp), delayMillis = 32)
         }
         compose.waitUntil(5_000) { exists("player.playPause.menu.repeat") }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
         val repeatBounds = bounds("player.playPause.menu.repeat")
         val repeatLocal = Offset(repeatBounds.center.x - playBounds.left, repeatBounds.center.y - playBounds.top)
         compose.onNodeWithTag("player.playPause").performTouchInput {
@@ -208,6 +232,8 @@ class FullPlayerLayoutTest {
             moveBy(Offset(0f, -32f * dp), delayMillis = 32)
         }
         compose.waitUntil(5_000) { exists("player.playPause.menu.shuffle") }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
         val shuffleBounds = bounds("player.playPause.menu.shuffle")
         val shuffleLocal = Offset(shuffleBounds.center.x - playBounds.left, shuffleBounds.center.y - playBounds.top)
         compose.onNodeWithTag("player.playPause").performTouchInput {
@@ -221,12 +247,33 @@ class FullPlayerLayoutTest {
         assertTrue("cancelling swipe left shuffle unchanged", core.client.queue.value.shuffle)
         assertEquals("cancelling swipe didn't toggle play/pause", initiallyPlaying, core.client.isPlaying.value)
 
-        // 4. Swiping up onto Shuffle toggles it off on release.
+        // 4. Cancelling a touch (ACTION_CANCEL) while hovering Shuffle never applies it and never leaves the menu stuck.
         compose.onNodeWithTag("player.playPause").performTouchInput {
             down(center)
             moveBy(Offset(0f, -32f * dp), delayMillis = 32)
         }
         compose.waitUntil(5_000) { exists("player.playPause.menu.shuffle") }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        val cancelBounds = bounds("player.playPause.menu.shuffle")
+        val cancelLocal = Offset(cancelBounds.center.x - playBounds.left, cancelBounds.center.y - playBounds.top)
+        compose.onNodeWithTag("player.playPause").performTouchInput {
+            moveTo(cancelLocal, delayMillis = 32)
+            cancel()
+        }
+        compose.waitUntil(5_000) { !exists("player.playPause.menu") }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        assertTrue("cancelled gesture didn't toggle shuffle", core.client.queue.value.shuffle)
+
+        // 5. Swiping up onto Shuffle toggles it off on release.
+        compose.onNodeWithTag("player.playPause").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -32f * dp), delayMillis = 32)
+        }
+        compose.waitUntil(5_000) { exists("player.playPause.menu.shuffle") }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
         val shuffleBounds2 = bounds("player.playPause.menu.shuffle")
         val shuffleLocal2 = Offset(shuffleBounds2.center.x - playBounds.left, shuffleBounds2.center.y - playBounds.top)
         compose.onNodeWithTag("player.playPause").performTouchInput {
@@ -238,17 +285,45 @@ class FullPlayerLayoutTest {
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
 
-        // 5. TalkBack OnLongClick opens the playback options menu.
+        // 6. Back closes an open menu without collapsing the Now Playing sheet.
         compose.onNodeWithTag("player.playPause").performSemanticsAction(SemanticsActions.OnLongClick)
         compose.waitUntil(5_000) { exists("player.playPause.menu") }
-        // Activating Play/Pause via semantics while open closes the menu instead of toggling playback.
+        assertEquals(
+            "TalkBack-opened button also says Close",
+            "Close",
+            compose.onNodeWithTag("player.playPause").fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single(),
+        )
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.waitUntil(5_000) { !exists("player.playPause.menu") }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        assertTrue("player stays expanded after Back closes the menu", bounds("nowPlaying.sheet").top < 100f * dp)
+
+        // 7. TalkBack Dismiss on the menu card and semantics click on Play/Pause both close cleanly.
+        compose.onNodeWithTag("player.playPause").performSemanticsAction(SemanticsActions.OnLongClick)
+        compose.waitUntil(5_000) { exists("player.playPause.menu") }
+        compose.onNodeWithTag("player.playPause.menu").performSemanticsAction(SemanticsActions.Dismiss)
+        compose.waitUntil(5_000) { !exists("player.playPause.menu") }
+        compose.onNodeWithTag("player.playPause").performSemanticsAction(SemanticsActions.OnLongClick)
+        compose.waitUntil(5_000) { exists("player.playPause.menu") }
         tap("player.playPause")
         compose.waitUntil(5_000) { !exists("player.playPause.menu") }
         assertEquals(initiallyPlaying, core.client.isPlaying.value)
 
-        // 6. Plain tap still toggles playback.
+        // 8. Plain tap still toggles playback.
         tap("player.playPause")
         compose.waitUntil(5_000) { core.client.isPlaying.value != initiallyPlaying }
+
+        // 9. A downward drag starting on Play/Pause passes through to collapse the sheet without opening the menu.
+        compose.onNodeWithTag("player.playPause").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, 36f * dp), delayMillis = 32)
+            up()
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        assertFalse("downward drag didn't open the menu", exists("player.playPause.menu"))
+        assertTrue("downward drag collapsed the sheet", bounds("nowPlaying.sheet").top > 600f * dp)
     }
 
     @Test

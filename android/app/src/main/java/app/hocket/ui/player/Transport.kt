@@ -182,7 +182,10 @@ fun PlayPauseButton(
         else -> PlayPauseGlyph.Play
     }
     TransportButton(
-        onClick = { haptics.performHapticFeedback(if (playing) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn); onToggle() },
+        onClick = {
+            if (!menuOpen) haptics.performHapticFeedback(if (playing) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+            onToggle()
+        },
         label = label,
         container = MaterialTheme.colorScheme.primary,
         content = MaterialTheme.colorScheme.onPrimary,

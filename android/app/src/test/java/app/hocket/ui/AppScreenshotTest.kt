@@ -129,7 +129,7 @@ class AppScreenshotTest {
         shot(dir, "android-$theme-quick-menu-play-pause")
         click("player.playPause.menu.repeat")
         settle()
-        click("player.quickMenu.scrim")
+        compose.onNodeWithTag("player.playPause.menu").performSemanticsAction(SemanticsActions.Dismiss)
         settle()
 
         // 2. Play/Pause menu mid-swipe-up with the gliding hover pill on Shuffle.
@@ -139,6 +139,7 @@ class AppScreenshotTest {
             moveBy(Offset(0f, -32f * compose.activity.resources.displayMetrics.density), delayMillis = 32)
         }
         awaitTag("player.playPause.menu.shuffle")
+        settle()
         val shuffleBounds = compose.onNodeWithTag("player.playPause.menu.shuffle").fetchSemanticsNode().boundsInRoot
         compose.onNodeWithTag("player.playPause").performTouchInput {
             moveTo(Offset(shuffleBounds.center.x - playBounds.left, shuffleBounds.center.y - playBounds.top), delayMillis = 32)
@@ -156,7 +157,7 @@ class AppScreenshotTest {
         awaitTag("player.queue.menu")
         settle()
         shot(dir, "android-$theme-quick-menu-queues")
-        click("player.quickMenu.scrim")
+        compose.onNodeWithTag("player.queue.menu").performSemanticsAction(SemanticsActions.Dismiss)
         settle()
 
         // 4. Queue switcher menu mid-swipe-up with the gliding hover pill on the 2nd queue.
@@ -167,6 +168,7 @@ class AppScreenshotTest {
             moveBy(Offset(0f, -32f * compose.activity.resources.displayMetrics.density), delayMillis = 32)
         }
         awaitTag("player.queue.menu.${secondQueue.id}")
+        settle()
         val itemBounds = compose.onNodeWithTag("player.queue.menu.${secondQueue.id}").fetchSemanticsNode().boundsInRoot
         compose.onNodeWithTag("player.mode.queue").performTouchInput {
             moveTo(Offset(itemBounds.center.x - queueBounds.left, itemBounds.center.y - queueBounds.top), delayMillis = 32)
