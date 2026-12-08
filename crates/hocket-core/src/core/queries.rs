@@ -371,6 +371,7 @@ impl Actor {
             ),
             Query::UndoState => QueryResult::Undo(self.undo.state()),
             Query::Actions { surface, target } => {
+                let target = self.resolve_target(target);
                 let state = self.state_view_for(&target);
                 let list = match Surface::parse(&surface) {
                     Some(s) => self.registry.actions_for(s, &target, &state),
@@ -384,6 +385,7 @@ impl Actor {
                 app_items,
                 extras,
             } => {
+                let target = self.resolve_target(target);
                 let state = self.state_view_for(&target);
                 let overrides = crate::actions::menu::parse_overrides(
                     &self.settings.get(crate::settings::keys::MENU_OVERRIDES),
@@ -430,11 +432,13 @@ impl Actor {
             Query::SetupSettings => QueryResult::Text(
                 serde_json::Value::Object(self.settings.setup_settings()).to_string(),
             ),
+            Query::ResolveTarget { target } => QueryResult::Target(self.resolve_target(target)),
             Query::ShareLinks {
                 target,
                 whole_albums,
                 service,
             } => {
+                let target = self.resolve_target(target);
                 self.share_links_query(target, whole_albums, service, reply);
                 return;
             }
@@ -489,7 +493,7 @@ impl Actor {
         }
     }
 
-    fn where_for(&self, node: Option<&FilterNode>) -> Option<WhereClause> {
+    pub(crate) fn where_for(&self, node: Option<&FilterNode>) -> Option<WhereClause> {
         let node = node?;
         match crate::filters::where_clause(node, self.now()) {
             Ok(w) => Some(WhereClause::new(w.sql, w.params)),
@@ -650,7 +654,10 @@ impl Actor {
                 }
                 return items;
             }
-            ActionTarget::None | ActionTarget::SavedQueue { .. } => return items,
+            // Rows are resolved before (`Actor::resolve_target`).
+            ActionTarget::None | ActionTarget::SavedQueue { .. } | ActionTarget::Rows { .. } => {
+                return items
+            }
         };
         let known: Vec<(TrackRef, Option<Track>)> = tracks
             .into_iter()

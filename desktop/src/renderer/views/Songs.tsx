@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { SortOrder, TrackRef } from "@core/api";
+import type { ListSource, SortOrder, TrackRef } from "@core/api";
 import { t } from "@shared/strings";
 import { useApp } from "../store/app";
 import { TRACKS_DEPS } from "../store/library-changes";
@@ -25,12 +25,10 @@ export function Songs() {
     return { items: r.data.items, total: r.data.total };
   }, [sort, desc]);
   const { rows, total, loaded, onNeedRange } = usePagedTracks(fetchPage, [sort, desc], TRACKS_DEPS);
-  const onPlay = (index: number) => {
-    // "All songs" is an ad-hoc context; play from the sorted list around the row.
-    const refs = rows.filter((x): x is NonNullable<typeof x> => !!x).map(refOf);
-    const start = rows.slice(0, index).filter(Boolean).length;
-    bridge().dispatch({ type: "playTracks", data: { tracks: refs, start_index: start, label: t("songs.title"), shuffle: false } });
-  };
+  // The list as shown (filter and sort): select all, ranges and play act on every row of it, loaded or not.
+  const list = useMemo<ListSource>(() => ({ type: "tracks", data: { server_id: "", filter: undefined, sort, descending: desc } }), [sort, desc]);
+  // The whole sorted list from the row (the core resolves it; rows not loaded included).
+  const onPlay = (index: number) => bridge().dispatch({ type: "playList", data: { list, start_index: index } });
   // The page scrolls as a whole (one scrollbar, the groups scrolling away above the table); Back
   // returns to where it was left.
   const page = useRef<HTMLDivElement>(null);
@@ -43,7 +41,7 @@ export function Songs() {
         <ListHeader id="songs-all" title={t("songs.all")} actions={<SortMenu list="songs" value={order} onChange={choose} testId="songs-sort" />} className="list-all" />
       </div>
       <div className="view-body no-pad">
-        <TrackTable pageScroll loading={!loaded} tracks={rows} total={total} columns={["art", "title", "artist", "album", "year", "genre", "rating", "love", "plays", "bpm", "duration", "offline"]} scope="songs" sort={sort} descending={desc} onSort={(s, d) => choose({ sort: s, descending: d })} onNeedRange={onNeedRange} onPlay={onPlay} playingTrackId={playing} emptyMessage={t("songs.empty")} testId="songs-table" />
+        <TrackTable pageScroll loading={!loaded} tracks={rows} total={total} columns={["art", "title", "artist", "album", "year", "genre", "rating", "love", "plays", "bpm", "duration", "offline"]} scope="songs" list={list} sort={sort} descending={desc} onSort={(s, d) => choose({ sort: s, descending: d })} onNeedRange={onNeedRange} onPlay={onPlay} playingTrackId={playing} emptyMessage={t("songs.empty")} testId="songs-table" />
       </div>
     </div>
   );

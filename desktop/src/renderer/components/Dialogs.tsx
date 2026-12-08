@@ -56,7 +56,7 @@ export function Dialogs() {
     <div className={`overlay ${dialog.kind === "connect" ? "overlay-popover" : ""} ${closing ? "closing" : ""}`} style={popoverStyle} inert={closing} onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div {...exitProps} className={`dialog ${dialog.kind === "trackInfo" ? "dialog-wide" : ""} ${dialog.kind === "shareLinks" ? "dialog-share" : ""} ${dialog.kind === "report" ? "dialog-report" : ""} ${dialog.kind === "connect" ? "dialog-popover connect-popover" : ""} ${motion}`} role={dialog.kind === "confirm" ? "alertdialog" : "dialog"} aria-modal="true" aria-labelledby="dialog-title" aria-describedby={dialog.kind === "confirm" ? "dialog-message" : undefined} onKeyDown={onKey} data-testid={`dialog-${dialog.kind}`}>
         {dialog.kind === "prompt" ? <Prompt {...dialog} /> : null}
-        {dialog.kind === "newPlaylist" ? <NewPlaylist tracks={dialog.tracks} initial={dialog.initial} folder={dialog.folder} /> : null}
+        {dialog.kind === "newPlaylist" ? <NewPlaylist tracks={dialog.tracks} initial={dialog.initial} folder={dialog.folder} newFolder={dialog.newFolder} /> : null}
         {dialog.kind === "editPlaylist" ? <EditPlaylistDialog playlistId={dialog.playlistId} /> : null}
         {dialog.kind === "playlistCover" ? <PlaylistCoverDialog playlistId={dialog.playlistId} /> : null}
         {dialog.kind === "moveToFolder" ? <MoveToFolderDialog playlistIds={dialog.playlistIds} /> : null}
@@ -98,28 +98,45 @@ function Prompt({ title, label, initial, confirmLabel, onConfirm }: { title: str
   );
 }
 
-/** New playlist; from inside a playlist folder ([folder]), it goes in that folder. */
-function NewPlaylist({ tracks, initial, folder }: { tracks: TrackRef[]; initial?: string; folder?: string[] }) {
+/**
+ * New playlist; from inside a playlist folder ([folder]), it goes in that folder. As New folder
+ * ([newFolder]) it asks for the folder's name too, and makes the playlist in it: a folder is only
+ * there while a playlist is in it.
+ */
+function NewPlaylist({ tracks, initial, folder, newFolder }: { tracks: TrackRef[]; initial?: string; folder?: string[]; newFolder?: boolean }) {
   const close = useApp((s) => s.closeDialog);
   const signedIn = useApp((s) => !!s.account);
   const [value, setValue] = useState(initial ?? "");
+  const [folderName, setFolderName] = useState("");
+  const ready = !!value.trim() && (!newFolder || !!folderName.trim());
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!value.trim() || !signedIn) return;
-    bridge().dispatch({ type: "createPlaylist", data: { name: folder ? nameInFolder(folder, value.trim()) : value.trim(), tracks } });
+    if (!ready || !signedIn) return;
+    // One folder level: a slash typed in its name is part of the name.
+    const path = newFolder ? [...(folder ?? []), folderName.trim()] : folder;
+    bridge().dispatch({ type: "createPlaylist", data: { name: path ? nameInFolder(path, value.trim()) : value.trim(), tracks } });
     close();
   };
   return (
     <form onSubmit={submit}>
-      <h2 className="dialog-title" id="dialog-title">{t("dialog.newPlaylist")}</h2>
+      <h2 className="dialog-title" id="dialog-title">{newFolder ? t("playlists.newFolderTitle") : t("dialog.newPlaylist")}</h2>
       {folder ? <p className="dialog-body" data-testid="new-playlist-folder">{t("dialog.newPlaylistIn", { folder: folderLabel(folder) })}</p> : null}
+      {newFolder ? (
+        <>
+          <p className="dialog-body">{t("playlists.newFolderBody")}</p>
+          <label>
+            {t("dialog.folderName")}
+            <input className="input" value={folderName} onChange={(e) => setFolderName(e.target.value)} data-testid="new-folder-name" />
+          </label>
+        </>
+      ) : null}
       <label>
-        {t("dialog.playlistName")}
+        {newFolder ? t("playlists.firstPlaylistName") : t("dialog.playlistName")}
         <input className="input" value={value} onChange={(e) => setValue(e.target.value)} data-testid="prompt-input" />
       </label>
       <div className="buttons">
         <button type="button" className="btn" onClick={close}>{t("dialog.cancel")}</button>
-        <button type="submit" className="btn primary" disabled={!value.trim()}>{t("dialog.ok")}</button>
+        <button type="submit" className="btn primary" disabled={!ready} data-testid="new-playlist-ok">{t("dialog.ok")}</button>
       </div>
     </form>
   );

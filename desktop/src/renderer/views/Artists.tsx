@@ -31,7 +31,7 @@ export function Artists() {
   return (
     <div className="view" data-testid="view-artists">
       <div className="view-header"><h1 className="brand-type">{t("artists.title")}</h1><span className="muted count-chip">{total}</span></div>
-      <AlbumGrid items={items} total={total} scope="artists" targetKind="artists" onOpen={(it) => navigate({ view: "artist", id: it.id })} onPlay={(it) => playArtist(it.id, it.title)} onNeedRange={onNeedRange} tileWidth={150} emptyMessage={t("artists.empty")} loading={!loaded} testId="artists-grid" label={t("artists.title")}
+      <AlbumGrid items={items} total={total} scope="artists" targetKind="artists" list={{ type: "artists", data: { server_id: "", sort, descending: desc } }} onOpen={(it) => navigate({ view: "artist", id: it.id })} onPlay={(it) => playArtist(it.id, it.title)} onNeedRange={onNeedRange} tileWidth={150} emptyMessage={t("artists.empty")} loading={!loaded} testId="artists-grid" label={t("artists.title")}
         header={<><ArtistGroups play={playArtist} /><ListHeader id="artists-all" title={t("artists.all")} actions={sorter} className="list-all" /></>} />
     </div>
   );

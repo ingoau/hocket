@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dragFromControl, dragLabel, insertIndex, parsePayload, targetCount, toDragTarget } from "./drag";
+import { dragFromControl, dragLabel, insertIndex, parsePayload, payloadCount, targetCount, toDragTarget } from "./drag";
 import { playlistAccepts } from "./playlist-drop";
 import { parseLibraryTarget } from "./queue-drag";
 
@@ -97,3 +97,25 @@ describe("playlistAccepts", () => {
     expect(playlistAccepts({ target: { type: "tracks", data: { tracks: [ref("t")] } } }, "smart", new Set(["smart"]))).toBe(false);
   });
 });
+
+describe("list rows by query", () => {
+  const songs = { type: "rows" as const, data: { list: { type: "tracks" as const, data: { server_id: "", sort: "title" as const, descending: false } }, rows: { all: true, exclude: ["x"] } } };
+  it("travel with the count the list knows", () => {
+    const p = parsePayload(JSON.stringify({ target: songs, count: 4999 }));
+    expect(p?.target).toEqual(songs);
+    expect(p && payloadCount(p)).toBe(4999);
+    expect(p && dragLabel(p)).toBe("4999 songs");
+    const albums = { ...songs, data: { ...songs.data, list: { type: "albums" as const, data: { server_id: "", sort: "default" as const, descending: false } } } };
+    expect(dragLabel({ target: albums, count: 3 })).toBe("3 albums");
+    expect(toDragTarget({ type: "rows", data: { list: { type: "bogus", data: {} }, rows: {} } })).toBeUndefined();
+  });
+  it("drop on a playlist as songs (not artists, not onto their own playlist)", () => {
+    expect(playlistAccepts({ target: songs }, "p1", new Set())).toBe(true);
+    expect(parseLibraryTarget(JSON.stringify({ target: songs }))).toEqual(songs);
+    const own = { type: "rows" as const, data: { list: { type: "playlistTracks" as const, data: { id: "p1" } }, rows: { all: true } } };
+    expect(playlistAccepts({ target: own }, "p1", new Set())).toBe(false);
+    const artists = { type: "rows" as const, data: { list: { type: "artists" as const, data: { server_id: "", sort: "default" as const, descending: false } }, rows: { all: true } } };
+    expect(playlistAccepts({ target: artists }, "p1", new Set())).toBe(false);
+  });
+});
+

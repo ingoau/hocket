@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EMPTY_SELECTION, explicitIds, isSelected, navigate, selectAll, selectOnly, selectRange, selectionCount, toggle, typeAhead } from "./selection";
+import { EMPTY_SELECTION, explicitIds, hasRanges, isSelected, navigate, rowSelection, selectAll, selectOnly, selectRange, selectRangeAt, selectionCount, toggle, typeAhead } from "./selection";
 
 const order = ["a", "b", "c", "d", "e"];
 
@@ -42,5 +42,44 @@ describe("selection model", () => {
     expect(typeAhead("b", labels, 1)).toBe(3);
     expect(typeAhead("b", labels, 3)).toBe(1);
     expect(typeAhead("zz", labels, 0)).toBeUndefined();
+  });
+
+  it("keeps a shift-click range by row index, across rows that aren't loaded", () => {
+    // The anchor at row 3, then a click at row 5000 (rows in between were never loaded).
+    let s = selectRangeAt(selectOnly("a", 3), "z", 5000, false);
+    expect(hasRanges(s)).toBe(true);
+    expect(isSelected(s, "anything", 2500)).toBe(true);
+    expect(isSelected(s, "a", 3)).toBe(true);
+    expect(isSelected(s, "b", 5001)).toBe(false);
+    expect(selectionCount(s)).toBe(4998);
+    // Explicit ids can't stand for it: the core resolves the rows from the list.
+    expect(explicitIds(s)).toBeUndefined();
+    expect(rowSelection(s)).toEqual({ all: false, ranges: [{ start: 3, end: 5001 }], include: [], exclude: [] });
+    // Ctrl+click inside the range takes a row out; outside it adds one.
+    s = toggle(s, "m", 100);
+    expect(isSelected(s, "m", 100)).toBe(false);
+    s = toggle(s, "x", 9000);
+    expect(isSelected(s, "x", 9000)).toBe(true);
+    expect(selectionCount(s)).toBe(4998);
+    expect(rowSelection(s)).toEqual({ all: false, ranges: [{ start: 3, end: 5001 }], include: ["x"], exclude: ["m"] });
+    // The Ctrl+click moved the anchor (row 9000); a shift-click from it replaces the range.
+    s = selectRangeAt(s, "q", 1, false);
+    expect(rowSelection(s).ranges).toEqual([{ start: 1, end: 9001 }]);
+    expect(selectionCount(s)).toBe(9000);
+    // Ctrl+Shift adds a range.
+    s = selectRangeAt({ ...s, anchorIndex: 1 }, "q", 9, false);
+    expect(selectionCount(s)).toBe(9);
+    s = selectRangeAt({ ...s, anchorIndex: 20 }, "r", 24, true);
+    expect(rowSelection(s).ranges).toEqual([{ start: 1, end: 10 }, { start: 20, end: 25 }]);
+    expect(selectionCount(s)).toBe(14);
+    // Overlapping ranges count once: rows 1 to 24.
+    s = selectRangeAt({ ...s, anchorIndex: 8 }, "r", 22, true);
+    expect(selectionCount(s)).toBe(24);
+  });
+
+  it("sends select all as every row but the ones taken out", () => {
+    const all = toggle(selectAll(100), "b");
+    expect(rowSelection(all)).toEqual({ all: true, exclude: ["b"] });
+    expect(isSelected(all, "b", 5)).toBe(false);
   });
 });

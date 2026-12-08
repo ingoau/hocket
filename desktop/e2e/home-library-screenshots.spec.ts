@@ -1,6 +1,6 @@
-// Screenshots of the customisable Home (its sections, a section's menu, the Customise panel) and
-// the Library (the hub, the sidebar's pins and a pin's menu with "When clicked"), for reviewing by
-// eye. Not an assertion test: it runs only with an output folder.
+// Screenshots of the customisable Home (its sections, a section's menu, the Customise panel), the
+// sidebar (its places, Your library with the pins first, a pin's menu with "When clicked"), Recently
+// added, and the shell with something playing (the side panel shows), for reviewing by eye. Not an assertion test: it runs only with an output folder.
 //
 //   pnpm build && HOCKET_SCREENSHOT_DIR=/tmp/shots xvfb-run -a -s "-screen 0 2000x1600x24" pnpm test:e2e home-library-screenshots
 
@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type Page } from "@playwright/test";
-import { completeSetup, expect, launchFake, resizeWindow } from "./fixtures";
+import { completeSetup, expect, launchFake, openPlace, resizeWindow } from "./fixtures";
 
 const out = process.env.HOCKET_SCREENSHOT_DIR;
 
@@ -71,18 +71,25 @@ test("home and library", async () => {
       // (Its Close: on a page this narrow the panel lies over Customise.)
       await page.getByTestId("home-customise-panel").getByRole("button", { name: "Close" }).click();
 
-      await page.getByTestId("nav-library").click();
-      await expect(page.getByTestId("view-library")).toBeVisible();
-      await shot("04-library");
+      await page.getByTestId("nav-recentlyAdded").click();
+      await expect(page.getByTestId("recent-album").first()).toBeVisible();
+      await shot("04-recently-added");
 
       await page.getByTestId("sidebar-pin").nth(1).click({ button: "right" });
       await expect(page.getByTestId("context-menu")).toBeVisible();
       await shot("05-pin-menu");
       await page.keyboard.press("Escape");
 
-      await page.getByTestId("library-filters").click();
+      await openPlace(page, "filters");
       await expect(page.getByTestId("view-filters")).toBeVisible();
       await shot("06-filters");
+
+      // Something playing: the side panel shows beside the content.
+      await openPlace(page, "albums");
+      await page.getByTestId("grid-tile").first().dblclick();
+      await page.getByTestId("album-play").click();
+      await expect(page.getByTestId("right-panel")).toBeVisible();
+      await shot("07-playing");
     } finally {
       await app.close();
       rmSync(userData, { recursive: true, force: true });

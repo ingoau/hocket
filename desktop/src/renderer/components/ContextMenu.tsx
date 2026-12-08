@@ -22,7 +22,7 @@ import { DEFAULT_KEYMAP, canonicalActionId } from "@shared/keymap";
 import { t } from "@shared/strings";
 import { fetchMenu } from "../store/queries";
 import { useApp, type MenuItem } from "../store/app";
-import { executeAction, type ActionContext } from "../store/actions";
+import { executeAction, resolveTarget, type ActionContext } from "../store/actions";
 import { Icon } from "./Icon";
 import { Artwork } from "./Artwork";
 import { PlaylistSubmenu } from "./PlaylistSubmenu";
@@ -70,7 +70,10 @@ export async function openContextMenu(e: MenuOpening, target: ActionTarget, cont
   // The screen's own rows (Start over, a pin's choices) count towards the phone's short list.
   const extras = items?.filter((i) => !i.heading).length ?? 0;
   const screen = context?.screen ?? "list";
-  const [layout, facts] = await Promise.all([none ? [] : fetchMenu(target, screen, appItemsFor(target), extras), none ? undefined : fetchMenuFacts(target, context)]);
+  // List rows by query (select all over a paged list): the header and app rows need the items; the
+  // actions still name the rows (the core resolves them).
+  const concrete = target.type === "rows" ? await resolveTarget(target) : target;
+  const [layout, facts] = await Promise.all([none ? [] : fetchMenu(target, screen, appItemsFor(concrete), extras), none ? undefined : fetchMenuFacts(concrete, context)]);
   if (!layout.length && !items?.length) return;
   // Still held once the rows are in (Linux and macOS open on the press; Windows on the release).
   pressedAt = keyboard ? null : rightHeld;

@@ -1,7 +1,7 @@
 /* panes: the desktop's shell, loaded last (docs/design.md "Desktop layout").
-   The window is the brand's violet ground; the sidebar, the content and the
-   side panel are rounded panes floating on it with an 8px gutter, the top bar
-   and the player bar sit on the ground itself. Colours only come from the
+   The window is a near-black (light: pale grey) ground; the sidebar, the content
+   and the side panel are rounded panes a step lighter floating on it with an 8px
+   gutter, the top bar and the player bar sit on the ground itself. Colours only come from the
    theme tokens (global.css), so both themes and the artwork accent follow. */
 
 :root {
@@ -55,6 +55,7 @@
   content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 28px; pointer-events: none;
   background: linear-gradient(to top, var(--bg-elev), color-mix(in srgb, var(--bg-elev) 0%, transparent));
 }
+/* The places: plain icon and text rows, the current one in the text colour on a neutral fill. */
 .sidebar .nav-item { height: 36px; padding: 0 12px; gap: 14px; border-radius: var(--shape-md); font-weight: 600; color: var(--fg-muted); }
 .sidebar .nav-item + .nav-item { margin-top: 0; }
 .sidebar .nav-item:hover { color: var(--fg); background: var(--bg-hover); }
@@ -64,15 +65,12 @@
 .sidebar-places { display: flex; flex-direction: column; }
 
 /* Pins and Your library share a row: cover, title, a kind line. */
-.sidebar-pins-gap { height: 8px; }
-.sidebar .nav-item.pin-item, .sidebar .nav-item.lib-item { height: 56px; padding: 0 8px; gap: 12px; font-weight: 500; color: var(--fg); }
+.sidebar .nav-item.lib-item { height: 56px; padding: 0 8px 0 calc(8px + var(--level, 0) * 16px); gap: 12px; font-weight: 500; color: var(--fg); }
 .pin-thumb, .pin-thumb .art, .lib-thumb, .lib-thumb .art { width: 44px; height: 44px; }
 .pin-thumb .art, .lib-thumb .art { border-radius: var(--shape-sm); box-shadow: none; object-fit: cover; }
 .pin-thumb.artist .art, .lib-thumb.artist .art { border-radius: 50%; }
 .pin-thumb.playlist .art { border-radius: var(--shape-sm); }
 .pin-thumb.icon-thumb { border-radius: var(--shape-sm); clip-path: none; }
-.pin-kind { font-size: var(--fs-sm); color: var(--fg-muted); font-weight: 400; }
-.pin-title { font-weight: 500; }
 
 /* Your library: the header (title, filter, sort, New playlist) and the chips stick at the top. */
 .side-lib { margin-top: 8px; container-type: inline-size; }
@@ -101,13 +99,24 @@
 .side-lib-filter .input { width: 100%; height: 32px; padding-left: 32px; border-radius: var(--shape-full); background: var(--bg-sunken); border-color: transparent; font-size: var(--fs-sm); }
 /* The chips wrap onto a second row in a narrow sidebar rather than running past its edge. */
 .side-lib-chips { display: flex; flex-wrap: wrap; gap: 6px 8px; padding: 8px 4px 2px; }
-.side-lib-chip { flex: 0 0 auto; }
-.side-lib-chip {
+.side-lib-chip, .filter-chip { flex: 0 0 auto; }
+.side-lib-chip, .filter-chip {
   height: 30px; padding: 0 12px; border: 0; border-radius: var(--shape-full); background: var(--bg-hover); color: var(--fg); font: inherit; font-size: var(--fs-sm); font-weight: 600;
   transition: background-color var(--dur-short) var(--ease-emphasized), color var(--dur-short) var(--ease-emphasized);
 }
-.side-lib-chip:hover { background: var(--bg-active); }
-.side-lib-chip.on { background: var(--fg); color: var(--bg-elev); }
+.side-lib-chip:hover, .filter-chip:hover { background: var(--bg-active); }
+.side-lib-chip.on, .filter-chip.on { background: var(--fg); color: var(--bg-elev); }
+/* The same chips on a page (Recently added). */
+.filter-chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 var(--page-title-inset) 16px; }
+
+/* ---- A folder page's trail back up (Playlists › Rock › 90s) ----------------- */
+.breadcrumb { padding: 20px var(--page-pad) 0; }
+.breadcrumb + .view-header { padding-top: 10px; }
+.breadcrumb ol { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; font-size: var(--fs-md); font-weight: 600; color: var(--fg-muted); }
+.breadcrumb li { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.breadcrumb a { padding: 2px 4px; border-radius: var(--shape-xs); }
+.breadcrumb a:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
+.breadcrumb [aria-current="page"] span { padding: 2px 4px; color: var(--fg); }
 .side-lib-list { display: flex; flex-direction: column; }
 .lib-thumb { flex: 0 0 auto; display: grid; place-items: center; }
 .lib-text { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.25; gap: 2px; }
@@ -115,6 +124,18 @@
 .lib-sub { font-size: var(--fs-sm); color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lib-item.playing .lib-title { color: var(--accent-text); font-weight: 600; }
 .lib-playing { flex: 0 0 auto; color: var(--accent-text); }
+/* A pin: a small pin before its second line; what a click does (play, shuffle) at its end. */
+.pin-mark { flex: 0 0 auto; margin-right: 4px; vertical-align: -1px; color: var(--fg-muted); }
+.pin-item .pin-tap { flex: 0 0 auto; color: var(--fg-muted); }
+/* A playlist folder: its icon where a cover would be, and the chevron that opens it in place at the row's end. */
+.lib-thumb.folder { width: 44px; height: 44px; border-radius: var(--shape-sm); background: var(--bg-sunken); color: var(--fg-muted); }
+.folder-item .lib-text { order: 1; }
+.folder-chevron {
+  order: 2; flex: 0 0 auto; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: var(--fg-muted);
+  transition: background-color var(--dur-short) var(--ease-emphasized), color var(--dur-short) var(--ease-emphasized);
+}
+.folder-chevron:hover { background: var(--bg-active); color: var(--fg); }
+.folder-item[aria-expanded="true"] .lib-thumb.folder { color: var(--fg); }
 .side-lib-empty { padding: 4px 12px 12px; margin: 0; }
 
 /* ---- The rail: collapsed, or a narrow window -------------------------------- */
@@ -129,12 +150,10 @@
 .sidebar.rail .nav-item > span:not(.pin-thumb, .lib-thumb), .sidebar.rail .nav-item > .icon:not(:first-child), .sidebar.rail .lib-playing {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
-.sidebar.rail .nav-item.pin-item, .sidebar.rail .nav-item.lib-item { height: 52px; }
+.sidebar.rail .nav-item.lib-item { height: 52px; padding: 0; }
 .sidebar.rail .nav-item.pin-item > .icon { display: none; }
-.sidebar.rail .sidebar-pins-empty { display: none; }
+.sidebar.rail .lib-thumb.folder { width: var(--rail-thumb); height: var(--rail-thumb); }
 .sidebar.rail .side-lib { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); }
-.sidebar.rail .sidebar-pins { padding-bottom: 4px; }
-.sidebar.rail .sidebar-pins-gap { height: 4px; }
 /* The playing item keeps a mark in the rail: a ring around its cover. */
 .sidebar.rail .lib-item.playing .lib-thumb .art { box-shadow: 0 0 0 2px var(--bg-elev), 0 0 0 4px var(--accent); }
 
@@ -169,7 +188,7 @@
   :root { --pane-gap: 6px; --rail-w: 60px; }
   .sidebar.rail { --rail-pad: 6px; --rail-thumb: 36px; }
   .sidebar.rail .nav-item { height: 40px; }
-  .sidebar.rail .nav-item.pin-item, .sidebar.rail .nav-item.lib-item { height: 46px; }
+  .sidebar.rail .nav-item.lib-item { height: 46px; }
   .app-body { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
   .search { flex: 1 1 120px; width: auto; max-width: none; min-width: 0; }
 }
@@ -180,7 +199,13 @@
 
 @media (forced-colors: active) {
   .sidebar-foot::before, .side-lib-head::after { display: none; }
-  .side-lib-chip { border: 1px solid ButtonText; }
-  .side-lib-chip.on { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .side-lib-chip, .filter-chip { border: 1px solid ButtonText; }
+  .side-lib-chip.on, .filter-chip.on { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   .sidebar, .content, .side-pane { border: 1px solid CanvasText; }
 }
+
+/* ---- Covers fade in once they have loaded, over a placeholder (components/Artwork.tsx) ---- */
+img.art[data-art="loading"] { background-color: var(--bg-sunken); }
+img.art[data-art="in"] { animation: art-in var(--dur-short) var(--ease-emphasized); }
+@keyframes art-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { img.art[data-art="in"] { animation: none; } }

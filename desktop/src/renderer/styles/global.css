@@ -1,5 +1,6 @@
 /* Hocket desktop: design tokens and base styles. Dense, keyboard-first, native-feeling: rounded
-   panes floating on a deep violet ground (the brand's tile colours), docs/design.md "Desktop layout". */
+   panes a step lighter than a near-black ground (a neutral grey ramp; light theme the same, inverted),
+   the accent kept for selection, what's playing and primary buttons. docs/design.md "Desktop layout". */
 /* The UI face: Geist (Vercel, SIL OFL 1.1), the variable font served from the app (CSP font-src
    'self'), its licence beside it in assets/fonts. Every window loads this sheet. */
 @font-face {
@@ -60,12 +61,11 @@
      --dur-short. lib/presence.ts keeps a closed surface mounted, with the
      `closing` class in place of `fade-in`, until its exit animation ends. */
   --dur-exit: 200ms;
-  /* Tonal surfaces. A 5% accent wash over any theme surface keeps every text
-     colour at 4.5:1 plain and hovered (checked across the contrast.test accent
-     sweep), but not under --bg-active; so items on a tonal surface use the
-     opaque --state-selected below for pressed and highlighted states. */
-  --surface-tonal: color-mix(in srgb, var(--accent-tint) 5%, var(--bg-elev));
-  --surface-tonal-sunken: color-mix(in srgb, var(--accent-tint) 5%, var(--bg-sunken));
+  /* Tonal surfaces: neutral (the accent is kept for selection, what's playing and primary
+     buttons), the theme's own surfaces. Items on them still use the opaque --state-selected
+     for pressed and highlighted states. */
+  --surface-tonal: var(--bg-elev);
+  --surface-tonal-sunken: var(--bg-sunken);
   --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.12), 0 1px 3px 1px rgba(0, 0, 0, 0.06);
   --shadow-2: 0 2px 6px 2px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.14);
   /* One layout grid for every page. Filled blocks in a page body (heroes,
@@ -89,17 +89,17 @@
 
 :root, :root[data-theme="light"] {
   color-scheme: light;
-  /* The ground the panes float on, the panes, and wells inside them (fields, placeholders). */
-  --bg: #eceaf4;
+  /* The ground the panes float on, the panes, and wells inside them (fields, placeholders): neutral greys. */
+  --bg: #ededef;
   --bg-elev: #ffffff;
-  --bg-sunken: #e4e1ee;
+  --bg-sunken: #e6e6e9;
   --bg-hover: rgba(0, 0, 0, 0.05);
   --bg-active: rgba(0, 0, 0, 0.09);
   /* Text colours reach 4.5:1 on every surface, hovered and pressed ones
      included (contrast.test.ts parses this block and the dark one). */
-  --fg: #1b1730;
-  --fg-muted: #4e4867;
-  --fg-faint: #57516f;
+  --fg: #18181b;
+  --fg-muted: #4c4c53;
+  --fg-faint: #55555c;
   /* The side panel's dimmed lyrics: the alpha of --fg that still reaches 4.5:1 on the pane. */
   --lyrics-dim: 0.6;
   --border: rgba(0, 0, 0, 0.11);
@@ -112,23 +112,23 @@
   --selection: color-mix(in srgb, var(--accent-tint) 22%, transparent);
   /* The selection tint composited onto the elevated surface (opaque), so it can sit on a tonal surface without stacking tints. */
   --state-selected: color-mix(in srgb, var(--accent-tint) 22%, var(--bg-elev));
-  --accent-text: #574e96;
+  --accent-text: #585091;
   --accent-inverse: #8f80f5;
   --accent-tint: #8f80f5;
-  --focus-ring: #7f71d9;
+  --focus-ring: #8174db;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  /* The brand tile's violet: the ground (its gradient's bottom stop), the panes, and wells. */
-  --bg: #1b1730;
-  --bg-elev: #241f3d;
-  --bg-sunken: #16132a;
+  /* A near-black ground, the panes a step lighter, and wells (fields, placeholders) a step lighter again. Neutral greys. */
+  --bg: #0b0b0d;
+  --bg-elev: #151517;
+  --bg-sunken: #1f1f22;
   --bg-hover: rgba(255, 255, 255, 0.06);
   --bg-active: rgba(255, 255, 255, 0.11);
-  --fg: #ece9ff;
-  --fg-muted: #b5aed8;
-  --fg-faint: #aaa3cf;
+  --fg: #f2f2f3;
+  --fg-muted: #a9a9b0;
+  --fg-faint: #a2a2a9;
   --lyrics-dim: 0.54;
   --border: rgba(255, 255, 255, 0.09);
   --border-strong: rgba(255, 255, 255, 0.2);
@@ -136,12 +136,12 @@
   --danger-fg: #000000;
   --warn: #f0b04a;
   --ok: #4ccb84;
-  --shadow: 0 12px 36px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow: 0 12px 36px rgba(0, 0, 0, 0.6), 0 1px 3px rgba(0, 0, 0, 0.45);
   --selection: color-mix(in srgb, var(--accent-tint) 30%, transparent);
   --state-selected: color-mix(in srgb, var(--accent-tint) 30%, var(--bg-elev));
-  --accent-text: #a99df8;
-  --accent-inverse: #685cb2;
-  --accent-tint: #7a6dd2;
+  --accent-text: #a397f5;
+  --accent-inverse: #6d62b9;
+  --accent-tint: #7569c7;
   --focus-ring: #8f80f5;
 }
 
@@ -157,7 +157,8 @@ body {
   cursor: default;
 }
 /* Desktop chrome: nothing is selectable or pointer-cursored unless it is real text or a real link. */
-input, textarea, [contenteditable] { user-select: text; cursor: text; }
+/* Text fields and real text (.selectable: a description, a biography, a file path) select and show the I-beam; checkboxes, sliders and other inputs don't. */
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="color"], [type="file"]), textarea, [contenteditable] { user-select: text; cursor: text; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button, select, label, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"] { cursor: default; user-select: none; }
 button { text-decoration: none; }
@@ -242,9 +243,10 @@ main:focus-visible { outline: none; }
 .btn.primary:where(:not(.player *, .fullscreen *)) { box-shadow: var(--shadow-1); }
 .btn.primary:where(:not(.player *, .fullscreen *)):hover { box-shadow: var(--shadow-2); }
 /* Filled tonal: the secondary action next to a primary one (Shuffle beside Play). */
-.btn.tonal { background: var(--accent-soft); color: var(--fg); border-color: transparent; }
-.btn.tonal:hover { background: var(--selection); border-color: transparent; }
-.btn.tonal:active { background: var(--selection); }
+/* Secondary buttons: neutral (the accent is for primary buttons, selection and what's playing). */
+.btn.tonal { background: var(--bg-active); color: var(--fg); border-color: transparent; }
+.btn.tonal:hover { background: color-mix(in srgb, var(--fg) 15%, transparent); border-color: transparent; }
+.btn.tonal:active { background: color-mix(in srgb, var(--fg) 18%, transparent); }
 /* Icon buttons: a circular state layer; a toggle that is on fills tonally. */
 .btn.icon:where(:not(.player *, .fullscreen *)) { padding: 0; border-radius: 50%; }
 .btn.icon:where(.on, [aria-pressed="true"]):where(:not(.heart, .player *, .fullscreen *)) { background: var(--accent-soft); color: var(--accent-text); }
@@ -356,7 +358,7 @@ h3 { font-size: var(--fs-lg); }
 .nav-item span { overflow: hidden; text-overflow: ellipsis; }
 .resize-handle { position: absolute; top: 0; bottom: 0; right: -3px; width: 6px; cursor: col-resize; z-index: 2; }
 .resize-handle::after { content: ""; position: absolute; inset: 0 2px; border-radius: var(--shape-full); transition: background-color var(--dur-short) var(--ease-emphasized); }
-.resize-handle:hover::after, .resize-handle.dragging::after { background: var(--accent-soft); }
+.resize-handle:hover::after, .resize-handle.dragging::after { background: var(--border-strong); }
 .resize-handle.h::after { inset: 2px 0; }
 .resize-handle.h { position: relative; left: 0; right: 0; top: -3px; height: 6px; width: auto; cursor: row-resize; }
 /* While a splitter is dragged: its cursor everywhere, and nothing under the pointer lights up. */

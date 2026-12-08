@@ -20,6 +20,8 @@ onDragEnded(() => useApp.getState().setQueueDropReveal(false));
 export const LIBRARY_MIME = "application/x-hocket-library";
 
 const KINDS = ["tracks", "albums", "artists", "playlists"] as const;
+/** List rows by query (a select all over a paged list): their songs, albums or artists. */
+const ROWS_OF = ["tracks", "playlistTracks", "albums", "artists"] as const;
 
 /** The player surfaces that reveal the queue while a library drag is over them. */
 const PLAYER_ZONE = "[data-testid='player-bar'], [data-testid='right-panel'], [data-testid='fullscreen-player']";
@@ -34,13 +36,13 @@ export function parseLibraryTarget(raw: string): ActionTarget | undefined {
   return target && isLibraryTarget(target) ? target : undefined;
 }
 
-export function startLibraryDrag(e: { dataTransfer: DataTransfer | null; preventDefault: () => void; currentTarget?: EventTarget | null }, target: ActionTarget, label?: string, origin?: string): void {
+export function startLibraryDrag(e: { dataTransfer: DataTransfer | null; preventDefault: () => void; currentTarget?: EventTarget | null }, target: ActionTarget, label?: string, origin?: string, count?: number): void {
   const dt = isLibraryTarget(target) ? toDragTarget(target) : undefined;
   if (!dt) {
     e.preventDefault();
     return;
   }
-  beginDrag(e, { target: dt, label, origin });
+  beginDrag(e, { target: dt, label, origin, count });
 }
 
 export function endLibraryDrag(): void {
@@ -62,6 +64,7 @@ export function libraryDragTarget(dt: DataTransfer | null | undefined): ActionTa
 
 export function isLibraryTarget(target: ActionTarget): boolean {
   if (target.type === "tracks") return Array.isArray(target.data.tracks);
+  if (target.type === "rows") return (ROWS_OF as readonly string[]).includes(target.data?.list?.type);
   return (KINDS as readonly string[]).includes(target.type) && Array.isArray((target as { data?: { ids?: unknown } }).data?.ids);
 }
 

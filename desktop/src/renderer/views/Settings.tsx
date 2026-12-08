@@ -923,7 +923,7 @@ function OrderList({ surface, anchor, title }: { surface: string; anchor: string
     const hidden = new Set(NOT_LISTED[surface] ?? []);
     const shown = chosen.data.filter((a) => !hidden.has(a.id));
     const on = new Set(shown.map((a) => a.id));
-    const off = (CUSTOMISABLE[surface] ?? []).filter((id) => !on.has(id)).flatMap((id) => palette.data?.filter((a) => a.id === id) ?? []);
+    const off = (CUSTOMISABLE[surface] ?? []).filter((id) => !on.has(id) && !hidden.has(id)).flatMap((id) => palette.data?.filter((a) => a.id === id) ?? []);
     setItems([...shown.map((a) => ({ a, on: true })), ...off.map((a) => ({ a, on: false }))]);
   }, [chosen.data, palette.data, surface]);
   // The stored order ([] = the default), so ids this list can't show keep their places. Read raw:

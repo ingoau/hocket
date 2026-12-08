@@ -313,14 +313,14 @@ test.describe("motion, contrast and zoom", () => {
     await playShowcase(page);
     await setZoom(app, 2);
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(900);
-    for (const view of ["home", "library", "albums", "songs", "playlists", "genres", "downloads", "filters", "stats"] as const) {
-      if (view === "home" || view === "library") await page.getByTestId(`nav-${view}`).click();
+    for (const view of ["home", "recentlyAdded", "albums", "songs", "playlists", "genres", "downloads", "filters", "stats"] as const) {
+      if (view === "home") await page.getByTestId(`nav-${view}`).click();
       else await openPlace(page, view);
       await expect(page.getByTestId(`view-${view}`)).toBeVisible();
       await check(`200% ${view}`);
     }
     // The sidebar is an icon rail whose items keep their names.
-    await expect(page.getByTestId("nav-library")).toHaveAccessibleName("Library");
+    await expect(page.getByTestId("nav-recentlyAdded")).toHaveAccessibleName("Recently added");
     expect((await page.getByTestId("sidebar").boundingBox())!.width).toBeLessThan(60);
     await openPlace(page, "albums");
     await page.getByTestId("grid-tile").first().dblclick();

@@ -843,7 +843,7 @@ fn context_of(
 }
 
 /// The songs a target stands for (resolving queue keys and containers).
-fn track_refs_of(
+pub(crate) fn track_refs_of(
     target: &ActionTarget,
     state: &StateView,
     resolver: &dyn Resolver,
@@ -882,7 +882,8 @@ fn track_refs_of(
             })
             .into_iter()
             .collect(),
-        ActionTarget::SavedQueue { .. } => vec![],
+        // Resolved by the actor before it gets here (`Actor::resolve_target`).
+        ActionTarget::SavedQueue { .. } | ActionTarget::Rows { .. } => vec![],
     }
 }
 

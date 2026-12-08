@@ -1,5 +1,5 @@
-// Screenshots of the library lists (Albums, the Artists grid, Playlists with Pinned and Recent,
-// Songs, Genres) and the sort popover, in both themes, for reviewing by eye. Not an assertion test:
+// Screenshots of the library lists (Albums, the Artists grid, Playlists with the pinned ones first,
+// Songs, Genres, Recently added) and the sort popover, in both themes, for reviewing by eye. Not an assertion test:
 // it runs only with an output folder.
 //
 //   pnpm build && HOCKET_SCREENSHOT_DIR=/tmp/shots xvfb-run -a -s "-screen 0 2000x1600x24" pnpm test:e2e lists-screenshots
@@ -64,7 +64,7 @@ test("library lists and the sort popover", async () => {
       await page.keyboard.press("Escape");
       await shot("list-artists");
       await openPlace(page, "playlists");
-      await expect(page.getByTestId("playlists-pinned")).toBeVisible();
+      await expect(page.getByTestId("playlists-grid").getByTestId("grid-tile").first()).toBeVisible();
       await shot("list-playlists");
       await openPlace(page, "songs");
       await expect(page.getByTestId("track-row").first()).toBeVisible();
@@ -72,8 +72,9 @@ test("library lists and the sort popover", async () => {
       await openPlace(page, "genres");
       await expect(page.getByTestId("genre-tile").first()).toBeVisible();
       await shot("list-genres");
-      await page.getByTestId("nav-library").click();
-      await shot("library");
+      await openPlace(page, "recentlyAdded");
+      await expect(page.getByTestId("recent-album").first()).toBeVisible();
+      await shot("recently-added");
     } finally {
       await app.close().catch(() => undefined);
       rmSync(userData, { recursive: true, force: true });

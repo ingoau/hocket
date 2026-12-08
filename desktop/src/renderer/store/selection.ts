@@ -1,35 +1,78 @@
 // Selection model for virtualised lists: keyed by id, with an "all matching"
 // predicate mode so Ctrl+A over 50,000 rows never materialises ids
-// (design.md "Library and bulk edits → Lists").
+// (design.md "Library and bulk edits → Lists"). A shift-click range is kept by row
+// index, so it holds rows a paged list has let go of (or never loaded); the core
+// resolves it from the list's query (`ActionTarget` `rows`).
+import type { RowSelection } from "@core/api";
+
 export interface Selection {
-  /** Explicit ids when `all` is false; exclusions when `all` is true. */
+  /** Explicit ids when `all` is false (added to `ranges`); exclusions when `all` is true. */
   ids: ReadonlySet<string>;
   all: boolean;
   /** Count of the filtered list, for `all` mode. */
   total: number;
   anchor: string | undefined;
   focus: string | undefined;
+  /** The anchor's row index, where the list knows it: a range reaches rows not loaded. */
+  anchorIndex?: number;
+  /** Row ranges (inclusive) selected by index, when `all` is false. */
+  ranges?: readonly (readonly [number, number])[];
+  /** Ids taken back out of `ranges` (a Ctrl+click inside a range). */
+  excluded?: ReadonlySet<string>;
 }
 
 export const EMPTY_SELECTION: Selection = { ids: new Set(), all: false, total: 0, anchor: undefined, focus: undefined };
 
-export function isSelected(sel: Selection, id: string): boolean {
-  return sel.all ? !sel.ids.has(id) : sel.ids.has(id);
+function inRanges(sel: Selection, index: number | undefined): boolean {
+  return index !== undefined && !!sel.ranges?.some(([lo, hi]) => lo <= index && index <= hi);
+}
+
+/** Whether a row is selected; `index` is its row, for a selection that holds ranges. */
+export function isSelected(sel: Selection, id: string, index?: number): boolean {
+  if (sel.all) return !sel.ids.has(id);
+  return sel.ids.has(id) || (inRanges(sel, index) && !sel.excluded?.has(id));
+}
+
+/** Whether the selection names rows by index (it can only be resolved from its list). */
+export function hasRanges(sel: Selection): boolean {
+  return !sel.all && !!sel.ranges?.length;
+}
+
+/** Rows the ranges cover (overlaps once). */
+function rangeRows(ranges: readonly (readonly [number, number])[]): number {
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0]);
+  let n = 0;
+  let end = -1;
+  for (const [lo, hi] of sorted) {
+    if (hi <= end) continue;
+    n += hi - Math.max(lo, end + 1) + 1;
+    end = hi;
+  }
+  return n;
 }
 
 export function selectionCount(sel: Selection): number {
-  return sel.all ? Math.max(0, sel.total - sel.ids.size) : sel.ids.size;
+  if (sel.all) return Math.max(0, sel.total - sel.ids.size);
+  if (!sel.ranges?.length) return sel.ids.size;
+  return Math.max(0, rangeRows(sel.ranges) - (sel.excluded?.size ?? 0)) + sel.ids.size;
 }
 
-export function selectOnly(id: string): Selection {
-  return { ids: new Set([id]), all: false, total: 0, anchor: id, focus: id };
+export function selectOnly(id: string, index?: number): Selection {
+  return { ids: new Set([id]), all: false, total: 0, anchor: id, focus: id, anchorIndex: index };
 }
 
-export function toggle(sel: Selection, id: string): Selection {
+/** Ctrl+click: in or out of the selection (out of a range when `index` is in one). */
+export function toggle(sel: Selection, id: string, index?: number): Selection {
+  if (!sel.all && inRanges(sel, index)) {
+    const excluded = new Set(sel.excluded);
+    if (excluded.has(id)) excluded.delete(id);
+    else excluded.add(id);
+    return { ...sel, excluded, anchor: id, focus: id, anchorIndex: index };
+  }
   const ids = new Set(sel.ids);
   if (ids.has(id)) ids.delete(id);
   else ids.add(id);
-  return { ...sel, ids, anchor: id, focus: id };
+  return { ...sel, ids, anchor: id, focus: id, anchorIndex: index };
 }
 
 /** Shift-click: select the contiguous range between anchor and `id` in `order`. */
@@ -41,7 +84,39 @@ export function selectRange(sel: Selection, id: string, order: readonly string[]
   const [lo, hi] = a < b ? [a, b] : [b, a];
   const ids = additive && !sel.all ? new Set(sel.ids) : new Set<string>();
   for (let i = lo; i <= hi; i++) ids.add(order[i] as string);
-  return { ids, all: false, total: sel.total, anchor, focus: id };
+  return { ids, all: false, total: sel.total, anchor, focus: id, anchorIndex: sel.anchorIndex };
+}
+
+/**
+ * Shift-click in a paged list: the rows between the anchor's row and `index`, by index, so rows
+ * scrolled out of memory (or never loaded) are in it too. `additive` (Ctrl+Shift) keeps what was
+ * selected.
+ */
+export function selectRangeAt(sel: Selection, id: string, index: number, additive: boolean): Selection {
+  const from = sel.anchorIndex ?? index;
+  const range = [Math.min(from, index), Math.max(from, index)] as const;
+  const keep = additive && !sel.all;
+  return {
+    ids: keep ? new Set(sel.ids) : new Set(),
+    all: false,
+    total: sel.total,
+    anchor: sel.anchor ?? id,
+    anchorIndex: from,
+    focus: id,
+    ranges: keep ? [...(sel.ranges ?? []), range] : [range],
+    excluded: keep ? new Set(sel.excluded) : new Set(),
+  };
+}
+
+/** The selection as the core's rows of its list (select all, ranges, picks). */
+export function rowSelection(sel: Selection): RowSelection {
+  if (sel.all) return { all: true, exclude: [...sel.ids] };
+  return {
+    all: false,
+    ranges: (sel.ranges ?? []).map(([lo, hi]) => ({ start: lo, end: hi + 1 })),
+    include: [...sel.ids],
+    exclude: [...(sel.excluded ?? [])],
+  };
 }
 
 export function selectAll(total: number): Selection {
@@ -52,9 +127,9 @@ export function clearSelection(): Selection {
   return EMPTY_SELECTION;
 }
 
-/** Materialise ids for a command when not in `all` mode. Returns undefined in `all` mode. */
+/** Materialise ids for a command when not in `all` mode. Returns undefined in `all` mode (or with ranges). */
 export function explicitIds(sel: Selection): string[] | undefined {
-  return sel.all ? undefined : [...sel.ids];
+  return sel.all || hasRanges(sel) ? undefined : [...sel.ids];
 }
 
 /** Keyboard navigation over a list: returns the new focus index. */

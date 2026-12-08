@@ -186,6 +186,16 @@ export function SortPlaylistDialog({ playlistId }: { playlistId: string }) {
   );
 }
 
+/**
+ * New folder, inside [path] (the top level when empty): it asks for the folder's name and the name of
+ * a first playlist to put in it, since a folder is only there while it holds a playlist.
+ */
+export function openNewFolder(path: readonly string[]): void {
+  const app = useApp.getState();
+  if (!app.account) return;
+  app.openDialog({ kind: "newPlaylist", tracks: [], folder: path.length ? [...path] : undefined, newFolder: true });
+}
+
 /** A folder tile's menu: rename it, ungroup it (its contents move up a level), or make a playlist in it. */
 /** Whether any playlist in `folder`, all the way down, is the user's own (only those move). */
 export function folderHasOwn(folder: PlaylistFolder<{ isMine: boolean }>): boolean {
@@ -197,6 +207,7 @@ export function folderMenuItems(path: string[], editable = true): MenuItem[] {
   const name = path.at(-1) ?? "";
   return [
     { id: "newPlaylistHere", label: t("playlists.newPlaylistHere"), icon: "plus", enabled: true, run: () => void executeAction("newPlaylist", undefined, { folder: path }) },
+    { id: "newFolderHere", label: t("playlists.newFolder"), icon: "folder", enabled: true, run: () => openNewFolder(path) },
     {
       id: "renameFolder", label: t("playlists.renameFolder"), icon: "edit", enabled: editable,
       run: () => app.openDialog({ kind: "prompt", title: t("dialog.renameFolder"), label: t("dialog.folderName"), initial: name, confirmLabel: t("dialog.save"), onConfirm: (v) => {

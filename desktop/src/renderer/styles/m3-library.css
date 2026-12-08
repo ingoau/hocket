@@ -24,7 +24,7 @@
 /* The item count: a small tonal chip riding the title's baseline. */
 .view-header .count-chip {
   display: inline-flex; align-items: center; height: 26px; padding: 0 12px; border-radius: var(--shape-full);
-  background: var(--accent-soft); color: var(--accent-text); font-weight: 700; font-size: var(--fs-sm);
+  background: var(--bg-active); color: var(--fg-muted); font-weight: 700; font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums; position: relative; top: -6px;
 }
 .view-header .count-chip:empty { display: none; }
@@ -74,7 +74,7 @@
   background: var(--surface-tonal-sunken); color: var(--fg); text-align: left; font: inherit;
   transition: background-color var(--dur-short) var(--ease-emphasized), border-radius var(--dur-spring) var(--spring-fast);
 }
-.group-song-main:hover { background: var(--accent-soft); border-radius: var(--shape-lg); }
+.group-song-main:hover { background: var(--bg-active); border-radius: var(--shape-lg); }
 .group-song-main .art { width: 44px; height: 44px; border-radius: var(--shape-sm); flex: 0 0 auto; }
 .group-song-main .text { display: flex; flex-direction: column; min-width: 0; }
 .group-song-main .t1, .group-song-main .t2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -83,8 +83,8 @@
 
 /* The sort button: one tonal pill naming the order, the arrow its direction. */
 .btn.tonal.sort-button { height: var(--btn-h-lg); padding: 0 14px 0 18px; gap: 8px; font-size: var(--fs-md); font-weight: 600; color: var(--fg); }
-.btn.tonal.sort-button svg { color: var(--accent-text); }
-.btn.tonal.sort-button.open { background: var(--selection); border-radius: var(--shape-md); }
+.btn.tonal.sort-button svg { color: var(--fg-muted); }
+.btn.tonal.sort-button.open { background: color-mix(in srgb, var(--fg) 15%, transparent); border-radius: var(--shape-md); }
 
 /* The sort popover: a "Sort by" heading over the orders as a connected list (2px apart, the list's
    ends round and the joins tight; the chosen row tonal with a check), then the direction as a
@@ -121,7 +121,7 @@
   transition: background-color var(--dur-short) var(--ease-emphasized), transform var(--dur-spring) var(--spring-bouncy);
 }
 .tile-main { gap: 8px; }
-.tile:hover { background: var(--accent-soft); }
+.tile:hover { background: var(--bg-hover); }
 .tile.selected { background: var(--selection); }
 .tile.selected:hover { background: var(--selection); }
 .tile .art {
@@ -151,7 +151,7 @@
 .home-section:last-child { margin-bottom: 8px; }
 .section-icon {
   display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex: 0 0 auto;
-  border-radius: 50%; background: var(--selection); color: var(--accent-text);
+  border-radius: 50%; background: var(--bg-sunken); color: var(--fg-muted);
 }
 /* A shelf runs out under the page's gutters to the pane's edges, so tiles slide under the pane's
    edge rather than being cut at the gutter; the padding keeps hover lifts and focus rings in. No
@@ -310,7 +310,7 @@
   position: relative; min-height: 120px; justify-content: flex-start; gap: 4px;
   padding: 18px 16px 16px 20px; border: 0; border-radius: var(--shape-xl); background: var(--bg-sunken);
 }
-.genre-tile:hover { background: var(--accent-soft); border-radius: var(--shape-lg); }
+.genre-tile:hover { background: var(--bg-hover); border-radius: var(--shape-lg); }
 .genre-tile .genre-name { font-size: var(--fs-lg); font-weight: 750; letter-spacing: -0.01em; line-height: 1.2; overflow-wrap: anywhere; }
 /* Decorative only: a flex item below the text, so it never sits behind it. */
 .genre-tile::after {
@@ -322,7 +322,7 @@
 .empty { gap: 12px; font-size: var(--fs-lg); max-width: 520px; margin: 0 auto; }
 .empty-icon {
   display: inline-flex; align-items: center; justify-content: center; width: 80px; height: 80px; flex: 0 0 auto;
-  clip-path: var(--lib-cookie-9); background: var(--accent-soft); color: var(--accent-text);
+  clip-path: var(--lib-cookie-9); background: var(--bg-sunken); color: var(--fg-muted);
 }
 .empty-cell { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 /* In the side panel the same empty state, a size down. */

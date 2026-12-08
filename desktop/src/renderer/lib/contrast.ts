@@ -106,8 +106,8 @@ export type ThemeName = "light" | "dark";
 
 /** The theme surfaces and text colours; mirrored from global.css (contrast.test.ts checks they match). */
 export const THEME_COLOURS: Record<ThemeName, { bg: string; elev: string; sunken: string; fg: string; muted: string; faint: string; softPct: number; selectionPct: number }> = {
-  light: { bg: "#eceaf4", elev: "#ffffff", sunken: "#e4e1ee", fg: "#1b1730", muted: "#4e4867", faint: "#57516f", softPct: 0.18, selectionPct: 0.22 },
-  dark: { bg: "#1b1730", elev: "#241f3d", sunken: "#16132a", fg: "#ece9ff", muted: "#b5aed8", faint: "#aaa3cf", softPct: 0.18, selectionPct: 0.3 },
+  light: { bg: "#ededef", elev: "#ffffff", sunken: "#e6e6e9", fg: "#18181b", muted: "#4c4c53", faint: "#55555c", softPct: 0.18, selectionPct: 0.22 },
+  dark: { bg: "#0b0b0d", elev: "#151517", sunken: "#1f1f22", fg: "#f2f2f3", muted: "#a9a9b0", faint: "#a2a2a9", softPct: 0.18, selectionPct: 0.3 },
 };
 
 export interface AccentTokens {

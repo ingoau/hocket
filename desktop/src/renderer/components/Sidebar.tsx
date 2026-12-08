@@ -1,33 +1,30 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "@shared/strings";
-import { NAV_VIEWS, sidebarPlaces } from "@shared/keymap";
+import { SIDEBAR_PLACES, sidebarPlaces } from "@shared/keymap";
 import { executeAction } from "../store/actions";
 import { SIDEBAR_MAX, SIDEBAR_MIN, useApp, type ViewName } from "../store/app";
 import { useActions } from "../store/queries";
-import { openContextMenu } from "./ContextMenu";
 import { Icon } from "./Icon";
-import { openItemsMenu } from "./ContextMenu";
 import { Artwork } from "./Artwork";
-import { usePins, useResolvedPins, performPin, type ResolvedPin } from "../lib/use-pins";
-import { editPinsItem, pinMenuItems } from "../lib/pin-menus";
-import { pinTap } from "../lib/library-pins";
+import { usePins, useResolvedPins, type ResolvedPin } from "../lib/use-pins";
 import { isSidebarItemActive } from "../lib/sidebar-active";
 import { NARROW, useMediaQuery } from "../lib/media";
-import { SidebarLibrary, shownLibrary, useLibraryEntries, useLibraryView } from "./SidebarLibrary";
-import { libraryDragProps } from "../lib/queue-drag";
-import { playlistDropZone } from "../lib/playlist-drop";
+import { usePlaylistNamer } from "../lib/playlist-names";
+import { sidebarRows, entryKey, folderKey } from "../lib/sidebar-library";
+import { decodeFolder } from "@shared/playlist-folders";
+import { SidebarLibrary, useLibraryEntries, useLibraryView, useOpenFolders } from "./SidebarLibrary";
 
 const clampWidth = (w: number) => Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, w));
 /** How far past its narrowest the splitter is dragged before the sidebar becomes the rail. */
 const SNAP_TO_RAIL = 80;
 
-// The sidebar, one scrolling column: the places (the customisable sidebar actions), the pins, then
-// Your library (SidebarLibrary). Settings stays at the foot. Collapsed (the top bar's first button,
-// Mod+B), or in a narrow window, it is a rail: icons and covers, the names as tooltips.
+// The sidebar, one scrolling column: the places (Home, Recently added and the lists, plain icon and
+// text rows, then any the Settings' Sidebar items add), then Your library (SidebarLibrary): the pins
+// first, then everything else, playlists in their folders. Settings stays at the foot. Collapsed (the
+// top bar's first button, Mod+B), or in a narrow window, it is a rail: icons and covers, the names as tooltips.
 export function Sidebar() {
   const route = useApp((s) => s.route);
   const navigate = useApp((s) => s.navigate);
-  const pins = useResolvedPins();
   const narrow = useMediaQuery(NARROW);
   const panels = useApp((s) => s.panels);
   const setPanels = useApp((s) => s.setPanels);
@@ -58,79 +55,49 @@ export function Sidebar() {
     };
   }, [dragging, setPanels]);
 
-  const fallback = ["navigateHome", "navigateLibrary"];
-  const fallbackIcon: Record<string, string> = { navigateHome: "home", navigateLibrary: "library", navigateAlbums: "album", navigateArtists: "artist", navigatePlaylists: "playlist", navigateTracks: "song", navigateGenres: "genre", navigateDownloads: "download", navigateFilters: "filter", navigateStats: "stats", navigateRecent: "restore" };
-  const items = sidebarPlaces(navActions.length ? navActions.map((a) => ({ id: a.id, label: a.label, icon: a.icon })) : fallback.map((id) => ({ id, label: t(`nav.${NAV_VIEWS[id] ?? "home"}` as never), icon: fallbackIcon[id] ?? "music" })))
-    .map((it) => ({ ...it, view: it.view as ViewName | undefined }));
+  const items = [
+    ...SIDEBAR_PLACES.map((p) => ({ id: `nav-${p.view}`, label: t(`nav.${p.view}` as never), icon: p.icon, view: p.view as ViewName })),
+    ...sidebarPlaces(navActions.map((a) => ({ id: a.id, label: a.label, icon: a.icon }))).map((it) => ({ ...it, view: it.view as ViewName | undefined })),
+  ];
   const rail = narrow || panels.sidebarCollapsed;
-  // What Your library leaves out: the pins straight from the setting, so nothing doubles up while they resolve.
+  // What the list leaves out of its other rows: the pins straight from the setting, so nothing doubles up while they resolve.
   const rawPins = usePins();
+  const pins = useResolvedPins();
   const pinnedKeys = useMemo(() => new Set(rawPins.map((p) => `${p.kind}:${p.id}`)), [rawPins]);
+  const pinRows = useMemo(() => (pins ?? []).map((rp) => ({ kind: rp.kind, id: rp.pin.id, title: rp.title })), [pins]);
   const library = useLibraryEntries();
   const libView = useLibraryView(rail);
-  const shown = useMemo(() => shownLibrary(library, pinnedKeys, libView, rail), [library, pinnedKeys, libView, rail]);
+  const names = usePlaylistNamer();
+  const folders = useMemo(() => new Map(library.flatMap((e) => (e.folder ? [[entryKey(e), e.folder] as const] : []))), [library]);
+  const [openFolders, toggleFolder] = useOpenFolders();
+  const rows = useMemo(
+    () => sidebarRows(library, pinRows, pinnedKeys, rail ? { sort: libView.view.sort } : { ...libView.view, query: libView.query }, { folders: names.folders, open: openFolders, rail }),
+    [library, pinRows, pinnedKeys, libView.view, libView.query, names.folders, openFolders, rail],
+  );
   // State, not a ref: Your library's virtualiser needs the element once it exists.
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
-  // A pin or a Your library row that is open is the highlight; its list page's place isn't as well.
-  // Open from elsewhere (not listed, or filtered out), the place is.
-  const libraryOpen = !!route.id && shown.some((e) => e.kind === route.view && e.id === route.id);
-  const pinnedOpen = (pins ?? []).some((rp) => isPinActive(rp)) || libraryOpen;
-  const itemViews = items.map((it) => it.view);
-  const isActive = (v: ViewName | undefined) => isSidebarItemActive(v, route, itemViews, pinnedOpen);
-  function isPinActive(rp: ResolvedPin): boolean {
-    const view = rp.kind === "track" ? undefined : rp.kind;
-    return !!view && route.view === view && route.id === rp.pin.id;
+  // A row of Your library that is open is the highlight; its list's place isn't as well. Open from
+  // elsewhere (not listed, or filtered out), the place is.
+  const openKey = route.view === "playlists" && route.param ? folderKey(decodeFolder(route.param)) : route.id ? `${route.view}:${route.id}` : "";
+  const listedOpen = !!openKey && rows.some((r) => (r.type === "pin" ? isPinActive(pins?.[r.pin]) : r.type === "entry" ? entryKey(r.entry) === openKey : r.key === openKey));
+  const isActive = (v: ViewName | undefined) => isSidebarItemActive(v, route, listedOpen);
+  function isPinActive(rp: ResolvedPin | undefined): boolean {
+    const view = !rp || rp.kind === "track" ? undefined : rp.kind;
+    return !!view && route.view === view && route.id === rp?.pin.id;
   }
 
   return (
-    <nav className={`sidebar ${rail ? "rail" : ""}`} aria-label={t("nav.library")} data-testid="sidebar" data-rail={rail || undefined}>
-      <div ref={setScroller} className="sidebar-scroll" onContextMenu={(e) => { if (!e.defaultPrevented && pins?.length && (e.target === e.currentTarget || (e.target as Element).closest(".sidebar-pins"))) openItemsMenu(e, [editPinsItem()]); }}>
+    <nav className={`sidebar ${rail ? "rail" : ""}`} aria-label={t("a11y.sidebar")} data-testid="sidebar" data-rail={rail || undefined}>
+      <div ref={setScroller} className="sidebar-scroll">
         <div className="sidebar-places">
           {items.map((it) => (
             <a key={it.id} href="#" className={`nav-item ${isActive(it.view) ? "active" : ""}`} aria-current={isActive(it.view) ? "page" : undefined} title={it.label} onClick={(e) => { e.preventDefault(); if (it.view) navigate({ view: it.view }); else void executeAction(it.id); }} data-testid={`nav-${it.view ?? it.id}`}>
-              <Icon name={it.icon} size={18} filled={isActive(it.view)} />
+              <Icon name={it.icon} size={20} filled={isActive(it.view)} />
               <span>{it.label}</span>
             </a>
           ))}
         </div>
-        {/* No visible "Pinned" title (the pins' thumbnails say it); a gap, and the name for screen readers.
-            Right-clicking around and below the pins (not on one: that has its own menu) offers Edit pins. */}
-        <div className="sidebar-pins" data-testid="sidebar-pins">
-          <div className="sidebar-pins-gap" role="presentation" />
-          <div className="sr-only">{t("library.pinned")}</div>
-          {pins && !pins.length && !rail ? <p className="sidebar-pins-empty small muted">{t("library.pinsEmpty")}</p> : null}
-          {(pins ?? []).map((rp) => {
-            const active = isPinActive(rp);
-            // A song always plays; the rest do what their pin says.
-            const tap = rp.kind === "track" ? "play" : pinTap(rp.pin);
-            const hint = tap === "play" ? t("library.pinPlays") : tap === "shuffle" ? t("library.pinShuffles") : t("library.pinOpens");
-            return (
-              <a
-                key={`${rp.pin.kind}:${rp.pin.id}`}
-                href="#"
-                className={`nav-item pin-item ${active ? "active" : ""}`}
-                aria-current={active ? "page" : undefined}
-                title={`${rp.title} · ${t(`library.kind.${rp.kind}` as never)} · ${hint}`}
-                onClick={(e) => { e.preventDefault(); performPin(rp); }}
-                onContextMenu={(e) => {
-                  const items = pinMenuItems(rp.pin, rp.title, !rp.target, (pins ?? []).map((x) => x.pin));
-                  if (rp.target) void openContextMenu(e, rp.target, undefined, items);
-                  else openItemsMenu(e, items);
-                }}
-                // A pin drags what it names (onto the queue or a playlist); a playlist's pin takes songs dropped on it.
-                {...libraryDragProps(rp.target, rp.title, { allowControls: true })}
-                {...(rp.kind === "playlist" ? playlistDropZone(rp.pin.id, rp.title) : {})}
-                data-testid="sidebar-pin"
-                data-pin={`${rp.pin.kind}:${rp.pin.id}`}
-              >
-                <PinThumb rp={rp} />
-                <span className="pin-text"><span className="pin-title">{rp.title}</span><span className="pin-kind">{t(`library.kind.${rp.kind}` as never)}</span></span>
-                {tap !== "open" && rp.kind !== "track" ? <Icon name={tap} size={14} /> : null}
-              </a>
-            );
-          })}
-        </div>
-        <SidebarLibrary rail={rail} shown={shown} lib={libView} scroller={scroller} />
+        <SidebarLibrary rail={rail} rows={rows} pins={pins ?? []} folders={folders} lib={libView} scroller={scroller} toggleFolder={toggleFolder} isPinActive={isPinActive} />
       </div>
       {/* Pinned below the scrolling list, like a native source list's footer. */}
       <div className="sidebar-foot">

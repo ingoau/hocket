@@ -200,11 +200,9 @@ test.describe("cached and downloaded badges", () => {
 });
 
 test.describe("available offline", () => {
-  test("the Library links to the Downloads tab listing what plays offline", async ({ hocket }) => {
+  test("Downloads links to the page listing what plays offline", async ({ hocket }) => {
     const { page } = hocket;
     await completeSetup(page);
-    await page.getByTestId("nav-library").click();
-    await expect(page.getByTestId("library-offline")).toHaveText("Available offline");
     await openPlace(page, "offline");
     await expect(page.getByTestId("view-downloads")).toBeVisible();
     await expect(page.getByRole("heading", { level: 1, name: "Available offline" })).toBeVisible();

@@ -71,6 +71,32 @@ test.describe("drag and drop onto playlists and the queue", () => {
     await expect.poll(() => playlistTrackIds(page, "pl-1")).toEqual([...before, ...albumIds]);
   });
 
+  test("several selected rows of an open playlist move together", async ({ hocket }) => {
+    const { page } = hocket;
+    await completeSetup(page);
+    await openPlace(page, "playlists");
+    await page.locator('[data-testid="grid-tile"][data-id="pl-1"]').dblclick();
+    await expect(page.getByTestId("view-playlist")).toBeVisible();
+    const before = await playlistTrackIds(page, "pl-1");
+    const rows = page.getByTestId("track-row");
+    // On the title: the artist and album cells are links.
+    await rows.nth(0).locator(".td.title").click();
+    await rows.nth(2).locator(".td.title").click({ modifiers: ["Control"] });
+    await expect(page.locator('[data-testid="track-row"].selected')).toHaveCount(2);
+    const target = rows.nth(4);
+    await target.scrollIntoViewIfNeeded();
+    // Dragged down by the first: the gap after the row dropped on.
+    await html5DragStart(page, rows.nth(0));
+    await html5DragOver(page, target);
+    await expect(rows.nth(5)).toHaveClass(/drop-before/);
+    await html5Drop(page, target);
+    const moved = [before[1], before[3], before[4], before[0], before[2], ...before.slice(5)];
+    await expect.poll(() => playlistTrackIds(page, "pl-1")).toEqual(moved);
+    // One undo puts them back.
+    await page.keyboard.press("Control+z");
+    await expect.poll(() => playlistTrackIds(page, "pl-1")).toEqual(before);
+  });
+
   test("the song playing drops between an open playlist's rows", async ({ hocket }) => {
     const { page } = hocket;
     await completeSetup(page);

@@ -541,10 +541,13 @@ impl Actor {
 
     pub(crate) fn run_action(&mut self, action_id: &str, target: ActionTarget) {
         let id = canonical_id(action_id).to_string();
-        let state = self.state_view_for(&target);
+        // List rows named by query act on the whole list, not what the UI has loaded. The
+        // selection keeps the query (it is what the UI selected).
+        let resolved = self.resolve_target(target.clone());
+        let state = self.state_view_for(&resolved);
         let commands = {
             let resolver = DbResolver { actor: self };
-            self.registry.commands(&id, &target, &state, &resolver)
+            self.registry.commands(&id, &resolved, &state, &resolver)
         };
         match commands {
             Ok(cmds) => {

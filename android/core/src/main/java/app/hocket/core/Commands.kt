@@ -37,6 +37,15 @@ object Commands {
 
     fun playContext(context: QueueContext, startIndex: Int? = null, shuffle: Boolean = false, saveOutgoing: Boolean = true) =
         Command.PlayContext(CommandPlayContextInner(PlayContextArgs(context, startIndex?.toUInt(), shuffle, saveOutgoing)))
+    /** Songs as the Songs page lists them (filter and sort), for [playList] and [rows]. */
+    fun songsList(sort: SortOrder, descending: Boolean, filter: FilterNode? = null, serverId: ServerId = "") =
+        ListSource.Tracks(ListSourceTracksInner(serverId, filter, sort, descending))
+    /** Play a whole list from a row (the top when null), resolved by the core: no rows need be loaded. */
+    fun playList(list: ListSource, startIndex: Int? = null, shuffle: Boolean = false) =
+        Command.PlayList(CommandPlayListInner(list, startIndex?.toUInt(), shuffle))
+    /** Every row of `list` but `exclude` (select all), as an action target the core resolves. */
+    fun rows(list: ListSource, exclude: List<String> = emptyList()) =
+        ActionTarget.Rows(ActionTargetRowsInner(list, RowSelection(all = true, exclude = exclude.ifEmpty { null })))
     fun resumeAlbum(albumId: AlbumId) = Command.ResumeAlbum(CommandResumeAlbumInner(albumId))
     fun clearAlbumResume(albumId: AlbumId) = Command.ClearAlbumResume(CommandClearAlbumResumeInner(albumId))
     fun playTracks(tracks: List<TrackRef>, startIndex: Int, label: String, shuffle: Boolean = false, startPositionMs: Long = 0) =
@@ -93,6 +102,9 @@ object Commands {
         Command.PlaylistRemove(CommandPlaylistRemoveInner(playlistId, indices.map { it.toUInt() }))
     fun playlistMove(playlistId: PlaylistId, from: Int, to: Int) =
         Command.PlaylistMove(CommandPlaylistMoveInner(playlistId, from.toUInt(), to.toUInt()))
+    /** Move several rows (indices in the current order) together to the gap before row `before`. */
+    fun playlistMoveRows(playlistId: PlaylistId, indices: List<Int>, before: Int) =
+        Command.PlaylistMoveRows(CommandPlaylistMoveRowsInner(playlistId, indices.map { it.toUInt() }, before.toUInt()))
     /** Puts the playlist's songs in the order of [trackIds] (every entry, by id; undoable). */
     fun reorderPlaylist(playlistId: PlaylistId, trackIds: List<TrackId>) =
         Command.ReorderPlaylist(CommandReorderPlaylistInner(playlistId, trackIds))

@@ -100,14 +100,24 @@ export async function showMenuRows(page: Page, ...ids: string[]): Promise<void> 
   await setSettings(page, { "menu.overrides": Object.fromEntries(ids.map((id) => [id, "shown"])) });
 }
 
-/** A place in the Library, reached as a user would: the sidebar's Library, then its tile or link. */
-export type Place = "albums" | "artists" | "playlists" | "songs" | "genres" | "filters" | "queues" | "offline" | "downloads" | "stats";
+/** A place reached as a user would: the sidebar's own places, or the command palette for the rest. */
+export type Place = "albums" | "artists" | "playlists" | "songs" | "genres" | "recentlyAdded" | "filters" | "offline" | "downloads" | "stats";
 
-/** Opens `place` from the Library page (the sidebar lists Home and Library, plus pins). */
+/** What the palette calls the places the sidebar doesn't list (the fake core's labels). */
+const PALETTE_PLACES: Partial<Record<Place, string>> = { filters: "Filters", downloads: "Downloads", stats: "Stats", offline: "Downloads" };
+
+/** Opens `place`: from the sidebar (Home, Recently added and the lists), else from the command palette. */
 export async function openPlace(page: Page, place: Place): Promise<void> {
-  await page.getByTestId("nav-library").click();
-  await expect(page.getByTestId("view-library")).toBeVisible();
-  await page.getByTestId(`library-${place}`).click();
+  const label = PALETTE_PLACES[place];
+  if (!label) {
+    await page.getByTestId(`nav-${place}`).click();
+    return;
+  }
+  await page.keyboard.press("Control+k");
+  await page.getByTestId("palette-input").fill(label);
+  await page.getByTestId("palette").getByTestId("palette-item").filter({ hasText: new RegExp(`^${label}`) }).first().click();
+  // Available offline opens from Downloads' storage card.
+  if (place === "offline") await page.getByTestId("downloads-open-offline").click();
 }
 
 /** Plays the first album and shows the queue in the side panel (its overview is the default view). */

@@ -14,7 +14,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { ActiveTransition, ArtworkEdge, ImmersiveArtwork, QueueEntry, Track, TrackRef } from "@core/api";
 import { t } from "@shared/strings";
 import { SK } from "@shared/settings-keys";
-import { showSideView, useApp, useSetting, type Route, type SideView } from "../store/app";
+import { showSideView, sidePanelShown, useApp, useSetting, type Route, type SideView } from "../store/app";
 import { useQuery } from "../store/queries";
 import { usePositionValue } from "../store/position";
 import { bridge } from "../core/bridge";
@@ -93,12 +93,12 @@ export function NowPlayingSidebar() {
   }, [widthDrag, setPanels]);
 
   const narrow = useMediaQuery(NARROW);
-  const drawerOpen = useApp((s) => s.drawerOpen);
   const setDrawerOpen = useApp((s) => s.setDrawerOpen);
   const reveal = useApp((s) => s.queueDropReveal);
   // The drawer withdraws before it unmounts; the docked panel is part of the
   // layout (the content pane widens the moment it closes), so it just goes.
-  const open = (narrow ? drawerOpen : panels.rightOpen) || reveal;
+  // With nothing playing it isn't shown at all (store/app.ts sidePanelShown).
+  const open = useApp((s) => sidePanelShown(s, narrow));
   const presence = usePresence(open || undefined, ref, { instant: !narrow });
   if (!presence.value) return null;
   const view = reveal ? "queue" : panels.rightView;

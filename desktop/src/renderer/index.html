@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Hocket</title>
+    <!-- The UI face (global.css @font-face), fetched with the page rather than once the stylesheet asks for it, so text is never held invisible waiting on it. -->
+    <link rel="preload" href="/assets/fonts/geist.woff2" as="font" type="font/woff2" crossorigin />
   </head>
   <body>
     <div id="root"></div>

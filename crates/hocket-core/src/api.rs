@@ -2370,12 +2370,112 @@ pub struct ActionDescriptor {
 #[serde(rename_all = "camelCase", tag = "type", content = "data")]
 pub enum ActionTarget {
     None,
-    Tracks { tracks: Vec<TrackRef> },
-    Albums { ids: Vec<AlbumId> },
-    Artists { ids: Vec<ArtistId> },
-    Playlists { ids: Vec<PlaylistId> },
-    QueueItems { keys: Vec<QueueKey> },
-    SavedQueue { id: String },
+    Tracks {
+        tracks: Vec<TrackRef>,
+    },
+    Albums {
+        ids: Vec<AlbumId>,
+    },
+    Artists {
+        ids: Vec<ArtistId>,
+    },
+    Playlists {
+        ids: Vec<PlaylistId>,
+    },
+    QueueItems {
+        keys: Vec<QueueKey>,
+    },
+    SavedQueue {
+        id: String,
+    },
+    /// Rows of a list the UI pages through (select all, a shift-click range over rows not
+    /// loaded), resolved by the core from the list's own query rather than the rows the UI
+    /// happens to hold. Songs and playlist songs act as `Tracks`, albums as `Albums`, artists
+    /// as `Artists`; `Query::ResolveTarget` gives that concrete target.
+    Rows {
+        list: ListSource,
+        rows: RowSelection,
+    },
+}
+
+/// A list as a UI shows it (filter and sort), named so the core can resolve its rows itself.
+#[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", tag = "type", content = "data")]
+pub enum ListSource {
+    /// Songs matching `filter` (all of the library's without one), in `sort` order: the Songs
+    /// page (what `Query::Tracks` pages through).
+    Tracks {
+        server_id: ServerId,
+        filter: Option<FilterNode>,
+        sort: SortOrder,
+        descending: bool,
+    },
+    /// A playlist's songs, in playlist order (`Query::PlaylistTracks`).
+    PlaylistTracks { id: PlaylistId },
+    /// Albums, as `Query::Albums` pages through them.
+    Albums {
+        server_id: ServerId,
+        artist_id: Option<ArtistId>,
+        genre: Option<String>,
+        sort: SortOrder,
+        descending: bool,
+    },
+    /// Artists, as `Query::Artists` pages through them.
+    Artists {
+        server_id: ServerId,
+        sort: SortOrder,
+        descending: bool,
+    },
+}
+
+/// Which rows of a [`ListSource`] are meant: a row is in when its id isn't in `exclude` and
+/// it is in a range (every row with `all`) or its id is in `include`. Kept in list order.
+#[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RowSelection {
+    #[serde(default)]
+    pub all: bool,
+    /// Row index ranges in the list's order.
+    #[serde(default)]
+    pub ranges: Vec<RowRange>,
+    #[serde(default)]
+    pub include: Vec<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+impl RowSelection {
+    /// Every row of the list.
+    pub fn every() -> RowSelection {
+        RowSelection {
+            all: true,
+            ..Default::default()
+        }
+    }
+
+    /// Whether the row at `index` with `id` is in.
+    pub fn contains(&self, index: u32, id: &str) -> bool {
+        if self.exclude.iter().any(|x| x == id) {
+            return false;
+        }
+        self.all
+            || self
+                .ranges
+                .iter()
+                .any(|r| r.start <= index && index < r.end)
+            || self.include.iter().any(|x| x == id)
+    }
+}
+
+/// Rows `start` up to (not including) `end`.
+#[typeshare]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RowRange {
+    pub start: u32,
+    pub end: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -2992,6 +3092,16 @@ pub enum Command {
     PlayContext {
         args: PlayContextArgs,
     },
+    /// Play a whole list (the Songs page as filtered and sorted, a playlist) from the row at
+    /// `start_index` (the top when none), resolved by the core: no need to have its rows
+    /// loaded. `shuffle` plays it shuffled, as the Shuffle action does.
+    PlayList {
+        list: ListSource,
+        #[serde(default)]
+        start_index: Option<u32>,
+        #[serde(default)]
+        shuffle: bool,
+    },
     /// Play an ad-hoc list (search results, a selection).
     PlayTracks {
         tracks: Vec<TrackRef>,
@@ -3193,6 +3303,13 @@ pub enum Command {
         playlist_id: PlaylistId,
         from_index: u32,
         to_index: u32,
+    },
+    /// Move several rows (indices in the current order) together, in their order, to the gap
+    /// before the row now at `before` (the playlist's length for the end). One undo step.
+    PlaylistMoveRows {
+        playlist_id: PlaylistId,
+        indices: Vec<u32>,
+        before: u32,
     },
     /// Put the playlist in exactly this order (track ids, the same songs as
     /// now). Rebased on the server's order when sent: songs added elsewhere
@@ -3796,6 +3913,11 @@ pub enum Query {
     /// their songs. With `whole_albums`, the songs that make up a whole album (two or more)
     /// share as that album's one link, where its first song was. The answer is
     /// `QueryResult::ShareLinks`.
+    /// The concrete target a [`ActionTarget::Rows`] stands for (`Tracks`, `Albums` or
+    /// `Artists`, in list order): `QueryResult::Target`. Any other target comes back as it is.
+    ResolveTarget {
+        target: ActionTarget,
+    },
     ShareLinks {
         target: ActionTarget,
         whole_albums: bool,
@@ -4026,6 +4148,7 @@ pub enum QueryResult {
     Devices(Vec<DeviceInfo>),
     Undo(UndoState),
     Actions(Vec<ActionDescriptor>),
+    Target(ActionTarget),
     Menu(MenuLayout),
     MenuItems(Vec<MenuItemInfo>),
     Shortcuts(Vec<Shortcut>),

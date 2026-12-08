@@ -84,6 +84,11 @@ impl Actor {
 
             // -- queue --
             Command::PlayContext { args } => self.play_context(args),
+            Command::PlayList {
+                list,
+                start_index,
+                shuffle,
+            } => self.play_list(list, start_index, shuffle),
             c @ (Command::PlayTracks { .. }
             | Command::PlayNext { .. }
             | Command::AddToQueue { .. }
@@ -155,6 +160,11 @@ impl Actor {
                 from_index,
                 to_index,
             } => self.playlist_move(playlist_id, from_index, to_index),
+            Command::PlaylistMoveRows {
+                playlist_id,
+                indices,
+                before,
+            } => self.playlist_move_rows(playlist_id, indices, before),
             Command::ReorderPlaylist {
                 playlist_id,
                 track_ids,

@@ -62,7 +62,7 @@ The word mark adds two inks, chosen with the word mark rather than taken from ex
 - **Bundled** in both, as live text, until the outlined SVGs exist (see Not done yet). Each ships the whole variable font with its licence beside it:
   - Desktop: `desktop/src/renderer/assets/fonts/unbounded.ttf`, licence `unbounded-OFL.txt` in the same folder, loaded by the `@font-face` in `desktop/src/renderer/styles/m3-pages.css` (served from the app, so the CSP's `font-src 'self'` holds).
   - Android: `android/app/src/main/res/font/unbounded.ttf`, licence in `android/app/src/main/assets/licenses/unbounded-OFL.txt`, with the weights mapped onto its axis.
-- **Page titles** may be set in the word mark's type without being the word mark: Unbounded 500 in the title's own size and case (Library's title, "Library", on both apps). Android tracks these −0.015em, as a top-bar title is at most display size briefly; desktop −0.03em, at its large page-title size.
+- **Page titles** may be set in the word mark's type without being the word mark: Unbounded 500 in the title's own size and case (the Library's title on Android, the list pages' titles on the desktop: "Recently added", "Playlists"). Android tracks these −0.015em, as a top-bar title is at most display size briefly; desktop −0.03em, at its large page-title size.
 
 
 ## The header lockup  
@@ -80,7 +80,7 @@ The app's name as a page header, inside the app: the bare wave (no tile), then t
 Where it's used:
 
 - **Android Home** — the wave alone, no word mark (`HeaderMark` in `android/app/src/main/java/app/hocket/ui/brand/Wordmark.kt`, used by `ui/screens/home/HomeScreen.kt`), 22 dp tall in the single-row top bar, level with its actions; named *Hocket*. Over Spotlight it takes each slide's ink where that slide is behind it, split at the edge between slides, so a swipe wipes across it. The exception to "one-colour wave only beside the word mark": on a light cover it's in `#1B1730`.
-- **Desktop Home** — the page header (`h1.brand-lockup` in `desktop/src/renderer/views/Home.tsx`, the wave from `components/BrandMark.tsx`, styles in `styles/m3-pages.css`), at the Library title's size.
+- **Desktop Home** — the page header (`h1.brand-lockup` in `desktop/src/renderer/views/Home.tsx`, the wave from `components/BrandMark.tsx`, styles in `styles/m3-pages.css`), at the page titles' size.
 - **Desktop first-run setup** — the hero (`.setup .brand` in `desktop/src/renderer/views/Setup.tsx` and `m3-pages.css`), the same lockup at hero size, above the setup heading.
 - **Android lyrics share card** — the footer (`Lockup` in `Wordmark.kt`) sets the bare wave and `hocket` in `#ECE9FF` alone, one colour, on the card's dark ground.
 
@@ -104,7 +104,7 @@ For outside the app (a website, a README, a store listing): the app icon (the ti
 **Geist** (Vercel, with basement.studio), for all of the desktop app's text but the word mark and the page titles set in it, in every window (main, mini player).
 
 - **Licence** SIL Open Font License 1.1, from the official `geist` npm package (1.9.2).
-- **Bundled** as the variable font, weights 100–900, served from the app (CSP `font-src 'self'`): `desktop/src/renderer/assets/fonts/geist.woff2`, licence `geist-OFL.txt` in the same folder, loaded by the `@font-face` in `desktop/src/renderer/styles/global.css`; `--font-ui` falls back to the platform's sans.
+- **Bundled** as the variable font, weights 100–900, served from the app (CSP `font-src 'self'`): `desktop/src/renderer/assets/fonts/geist.woff2`, licence `geist-OFL.txt` in the same folder, loaded by the `@font-face` in `desktop/src/renderer/styles/global.css` and preloaded by `desktop/src/renderer/index.html`, so it arrives with the page and text is never held invisible waiting on it; `--font-ui` falls back to the platform's sans.
 - **Numbers** in times and counts use `font-variant-numeric: tabular-nums`, not a mono face; Geist Mono isn't bundled.
 - **Android** keeps the platform's type.
 

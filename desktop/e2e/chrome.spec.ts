@@ -39,13 +39,14 @@ test.describe("window chrome", () => {
     const { page } = hocket;
     await completeSetup(page);
     const styleOf = (testId: string, props: string[]) => page.getByTestId(testId).first().evaluate((el, ps) => { const cs = getComputedStyle(el); return Object.fromEntries(ps.map((p) => [p, cs.getPropertyValue(p)])); }, props);
-    const nav = await styleOf("nav-library", ["text-decoration-line", "cursor", "user-select", "font-size", "font-family"]);
+    const nav = await styleOf("nav-albums", ["text-decoration-line", "cursor", "user-select", "font-size", "font-family"]);
     expect(nav["text-decoration-line"]).toBe("none");
     expect(nav.cursor).toBe("default");
     expect(nav["user-select"]).toBe("none");
     expect(nav["font-size"]).toBe("13px");
     expect(nav["font-family"]!.startsWith('Geist, system-ui') || nav["font-family"]!.startsWith('"Geist", system-ui')).toBe(true);
-    // The bundled face, not a fallback.
+    // The bundled face, not a fallback, asked for with the page (preloaded) so text never waits invisible on it.
+    expect(await page.locator('link[rel="preload"][as="font"]').getAttribute("href")).toMatch(/geist.*\.woff2$/);
     expect(await page.evaluate(async () => { await document.fonts.ready; return Array.from(document.fonts as unknown as Iterable<FontFace>).some((f) => f.family.replace(/"/g, "") === "Geist" && f.status === "loaded"); })).toBe(true);
     const btn = await styleOf("play-pause", ["cursor", "user-select", "text-decoration-line"]);
     expect(btn.cursor).toBe("default");
@@ -71,7 +72,7 @@ test.describe("window chrome", () => {
     expect(glyphs).toEqual([]);
     expect(await page.locator("svg.icon").count()).toBeGreaterThan(10);
     // Mouse click gives no focus ring; Tab does.
-    const library = page.getByTestId("nav-library");
+    const library = page.getByTestId("nav-albums");
     await library.click();
     expect(await library.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("none");
     await page.getByTestId("content").click();
@@ -157,24 +158,27 @@ test.describe("window chrome", () => {
     await check();
   });
 
-  test("a sidebar place switched on in Settings shows, and switched off stays listed to switch back on", async ({ hocket }) => {
+  test("an extra sidebar place switched on in Settings shows after the sidebar's own, and switched off stays listed to switch back on", async ({ hocket }) => {
     const { page } = hocket;
     await completeSetup(page);
     await page.getByTestId("nav-settings").click();
     await page.getByTestId("settings-nav-customisation").click();
     const list = page.getByTestId("order-sidebar");
-    // Settings is always in the sidebar's footer, so it isn't offered here.
+    // Settings is always in the sidebar's footer, and Home, Recently added and the lists always in
+    // the sidebar, so they aren't offered here: only the extra places are.
     await expect(list.getByRole("switch", { name: "Settings" })).toHaveCount(0);
-    const genres = list.getByRole("switch", { name: "Genres" });
-    // Off by default: the Library holds it.
-    await expect(genres).not.toBeChecked();
-    await expect(page.getByTestId("sidebar").getByTestId("nav-genres")).toHaveCount(0);
-    await genres.click();
-    await expect(genres).toBeChecked();
-    await expect(page.getByTestId("sidebar").getByTestId("nav-genres")).toBeVisible();
-    await genres.click();
-    await expect(page.getByTestId("sidebar").getByTestId("nav-genres")).toHaveCount(0);
-    await expect(genres).not.toBeChecked();
+    await expect(list.getByRole("switch", { name: "Genres" })).toHaveCount(0);
+    await expect(list.getByRole("switch", { name: "Library" })).toHaveCount(0);
+    const stats = list.getByRole("switch", { name: "Stats" });
+    await expect(stats).not.toBeChecked();
+    await expect(page.getByTestId("sidebar").getByTestId("nav-stats")).toHaveCount(0);
+    await stats.click();
+    await expect(stats).toBeChecked();
+    // Listed after the sidebar's own places.
+    await expect(page.getByTestId("sidebar").locator(".sidebar-places .nav-item").last()).toHaveAttribute("data-testid", "nav-stats");
+    await stats.click();
+    await expect(page.getByTestId("sidebar").getByTestId("nav-stats")).toHaveCount(0);
+    await expect(stats).not.toBeChecked();
   });
 
   test("the context menu's items are shown, under the phone's More or hidden, and reset", async ({ hocket }) => {

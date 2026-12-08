@@ -19,7 +19,7 @@ import { SK } from "@shared/settings-keys";
 import type { MenuFacts } from "../lib/menu-model";
 import { LEAVE_OFFLINE_MODE_GRACE_MS, leavingOfflineMode, offlineReason, ownsPlayback, type OfflineReason } from "../lib/offline";
 
-export type ViewName = "home" | "library" | "albums" | "artists" | "playlists" | "songs" | "genres" | "downloads" | "filters" | "stats" | "settings" | "developer" | "album" | "artist" | "playlist" | "genre" | "filter" | "search";
+export type ViewName = "home" | "recentlyAdded" | "albums" | "artists" | "playlists" | "songs" | "genres" | "downloads" | "filters" | "stats" | "settings" | "developer" | "album" | "artist" | "playlist" | "genre" | "filter" | "search";
 
 export interface Route {
   view: ViewName;
@@ -85,7 +85,7 @@ export type DialogState =
   | { kind: "connect" }
   | { kind: "trackInfo"; track: TrackRef }
   /** Name a new playlist (it goes to the account). */
-  | { kind: "newPlaylist"; tracks: TrackRef[]; initial?: string; /** The playlist folder to make it in (shared/playlist-folders.ts). */ folder?: string[] }
+  | { kind: "newPlaylist"; tracks: TrackRef[]; initial?: string; /** The playlist folder to make it in (shared/playlist-folders.ts). */ folder?: string[]; /** New folder: a folder (in [folder]) named first, with the playlist in it. */ newFolder?: boolean }
   /** A playlist's name (its own, the folder kept), description and public flag (Command.RenamePlaylist). */
   | { kind: "editPlaylist"; playlistId: string }
   /** Choose or remove a playlist's custom cover (Command.SetPlaylistCover). */
@@ -402,16 +402,27 @@ export function isNarrow(): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 900px)").matches;
 }
 
-/** Whether the side panel is showing: the in-flow panel normally, the drawer when narrow. */
+/** Whether the side panel is showing: the in-flow panel normally, the drawer when narrow (sidePanelShown). */
 export function sidePanelOpen(): boolean {
-  const app = useApp.getState();
-  return isNarrow() ? app.drawerOpen : app.panels.rightOpen;
+  return sidePanelShown(useApp.getState(), isNarrow());
 }
 
 function setSidePanelOpen(open: boolean): void {
   const app = useApp.getState();
   if (isNarrow()) app.setDrawerOpen(open);
   else if (app.panels.rightOpen !== open) app.setPanels({ rightOpen: open });
+}
+
+/**
+ * Whether the side panel shows: open (the docked panel, or the drawer when narrow) and with
+ * something to show. With nothing playing it stays out of the way, unless it was asked for on the
+ * queue or the recent queues (where something can be started), or a drag is revealing the queue.
+ * Closing it is remembered (panels.rightOpen, device-local), across restarts too.
+ */
+export function sidePanelShown(s: Pick<AppStore, "panels" | "drawerOpen" | "queueDropReveal" | "nowPlaying">, narrow: boolean): boolean {
+  if (s.queueDropReveal) return true;
+  if (!(narrow ? s.drawerOpen : s.panels.rightOpen)) return false;
+  return !!s.nowPlaying || s.panels.rightView === "queue" || s.panels.rightView === "recent";
 }
 
 /** Show or hide the side panel; showing it starts on the overview. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PlayHistoryEntry, Playlist, SavedQueue } from "@core/api";
-import { RECENT_ALBUMS, collectLibrary, entryKey, parseLibraryView, viewLibrary, type LibraryEntry } from "./sidebar-library";
+import { RECENT_ALBUMS, collectLibrary, entryKey, folderKey, parseLibraryView, sidebarRows, viewLibrary, type LibraryEntry, type SidebarRow } from "./sidebar-library";
 
 const playlist = (id: string, name: string, created?: number, owner = "me"): Playlist =>
   ({ id, serverId: "s", name, owner, public: false, songCount: 3, durationMs: 0, created, changed: created, isSmart: false, isMine: true, offline: "none" }) as unknown as Playlist;
@@ -28,9 +28,10 @@ describe("collecting the sidebar library", () => {
   });
 
   it("calls a playlist what the namer does, with its folders, and filters on them", () => {
-    const names = { name: (raw: string) => raw.split("/").at(-1) ?? raw, folder: (raw: string) => raw.split("/").slice(0, -1).join(" › ") };
+    const names = { name: (raw: string) => raw.split("/").at(-1) ?? raw, folder: (raw: string) => raw.split("/").slice(0, -1).join(" › "), path: (raw: string) => raw.split("/").slice(0, -1) };
     const all = collectLibrary([playlist("p1", "Rock/90s/Grunge", 100), playlist("p2", "Top", 50)], [queue("playlist", "p1", "Rock/90s/Grunge", 700)], [], undefined, names);
-    expect(all.find((e) => e.id === "p1")).toMatchObject({ title: "Grunge", folder: "Rock › 90s" });
+    expect(all.find((e) => e.id === "p1")).toMatchObject({ title: "Grunge", folder: "Rock › 90s", path: ["Rock", "90s"] });
+    expect(all.find((e) => e.id === "p2")?.path).toBeUndefined();
     expect(all.find((e) => e.id === "p2")?.folder).toBeUndefined();
     expect(keys(viewLibrary(all, new Set(), { sort: "alpha", query: "rock" }))).toEqual(["playlist:p1"]);
     // Without a namer, the name as it is.
@@ -86,5 +87,51 @@ describe("viewing the sidebar library", () => {
     expect(parseLibraryView({ kind: "album", sort: "alpha" })).toEqual({ kind: "album", sort: "alpha" });
     expect(parseLibraryView({ kind: "genre", sort: "loud" })).toEqual({ kind: undefined, sort: "recents" });
     expect(parseLibraryView(null)).toEqual({ kind: undefined, sort: "recents" });
+  });
+});
+
+describe("Your library's rows", () => {
+  const entries: LibraryEntry[] = [
+    { kind: "playlist", id: "grunge", title: "Grunge", path: ["Rock", "90s"], folder: "Rock › 90s", addedAt: 100, playedAt: 900 },
+    { kind: "playlist", id: "classic", title: "Classic", path: ["Rock"], folder: "Rock", addedAt: 50 },
+    { kind: "playlist", id: "chill", title: "Chill", addedAt: 300 },
+    { kind: "playlist", id: "zz", title: "Zz", path: ["Ambient"], folder: "Ambient", addedAt: 10 },
+    { kind: "album", id: "a1", title: "Tidewater", playedAt: 1000 },
+    { kind: "album", id: "a2", title: "Copper Hours", playedAt: 500 },
+  ];
+  const rowKeys = (rows: SidebarRow[]) => rows.map((r) => (r.type === "folder" ? `${"  ".repeat(r.level - 1)}[${r.name}]` : `${"  ".repeat(r.level - 1)}${r.key}`));
+  const tree = { folders: true, open: new Set<string>() };
+
+  it("puts a folder where its most recently active playlist would be, closed", () => {
+    expect(rowKeys(sidebarRows(entries, [], new Set(), { sort: "recents" }, tree))).toEqual(["album:a1", "[Rock]", "album:a2", "playlist:chill", "[Ambient]"]);
+  });
+
+  it("lists an open folder's rows after it, a level deeper, its own folders among them", () => {
+    const open = new Set([folderKey(["Rock"]), folderKey(["Rock", "90s"])]);
+    const rows = sidebarRows(entries, [], new Set(), { sort: "recents" }, { folders: true, open });
+    expect(rowKeys(rows)).toEqual(["album:a1", "[Rock]", "  [90s]", "    playlist:grunge", "  playlist:classic", "album:a2", "playlist:chill", "[Ambient]"]);
+    expect(rows.find((r) => r.key === "playlist:grunge")).toMatchObject({ level: 3, parent: folderKey(["Rock", "90s"]) });
+    expect(rows.find((r) => r.type === "folder" && r.name === "Rock")).toMatchObject({ open: true, count: 2 });
+  });
+
+  it("puts folders first by name", () => {
+    const open = new Set([folderKey(["Rock"])]);
+    expect(rowKeys(sidebarRows(entries, [], new Set(), { sort: "alpha" }, { folders: true, open }))).toEqual(["[Ambient]", "[Rock]", "  [90s]", "  playlist:classic", "playlist:chill", "album:a2", "album:a1"]);
+  });
+
+  it("puts the pins first, leaves them out of the rest, and drops a folder left empty", () => {
+    const pins = [{ kind: "playlist", id: "zz", title: "Zz" }, { kind: "genre", id: "Folk", title: "Folk" }];
+    const rows = sidebarRows(entries, pins, new Set(["playlist:zz", "genre:Folk"]), { sort: "recents" }, tree);
+    expect(rowKeys(rows)).toEqual(["pin:playlist:zz", "pin:genre:Folk", "album:a1", "[Rock]", "album:a2", "playlist:chill"]);
+    // A chip narrows the pins too: a genre pin isn't a playlist.
+    expect(rowKeys(sidebarRows(entries, pins, new Set(["playlist:zz", "genre:Folk"]), { kind: "playlist", sort: "recents" }, tree))).toEqual(["pin:playlist:zz", "[Rock]", "playlist:chill"]);
+  });
+
+  it("is flat while a filter is typed (matching the folder names too), with folders off, and closed in the rail", () => {
+    expect(rowKeys(sidebarRows(entries, [{ kind: "playlist", id: "zz", title: "Zz" }], new Set(["playlist:zz"]), { sort: "recents", query: "rock" }, tree))).toEqual(["playlist:grunge", "playlist:classic"]);
+    expect(rowKeys(sidebarRows(entries, [{ kind: "playlist", id: "zz", title: "Zz" }], new Set(["playlist:zz"]), { sort: "recents", query: "ambient" }, tree))).toEqual(["pin:playlist:zz"]);
+    expect(sidebarRows(entries, [], new Set(), { sort: "recents" }, { folders: false, open: new Set() }).every((r) => r.type === "entry" && r.level === 1)).toBe(true);
+    const rail = sidebarRows(entries, [], new Set(), { sort: "recents" }, { folders: true, open: new Set([folderKey(["Rock"])]), rail: true });
+    expect(rowKeys(rail)).toEqual(["album:a1", "[Rock]", "album:a2", "playlist:chill", "[Ambient]"]);
   });
 });

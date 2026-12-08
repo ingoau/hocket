@@ -53,12 +53,12 @@ test.describe("axe: no violations anywhere", () => {
     ]) } }));
     for (const theme of THEMES) {
       await setTheme(page, theme);
-      for (const view of ["home", "library", "albums", "artists", "songs", "playlists", "genres", "downloads", "filters", "stats"] as const) {
-        if (view === "home" || view === "library") await page.getByTestId(`nav-${view}`).click();
+      for (const view of ["home", "recentlyAdded", "albums", "artists", "songs", "playlists", "genres", "downloads", "filters", "stats"] as const) {
+        if (view === "home") await page.getByTestId(`nav-${view}`).click();
         else await openPlace(page, view);
         await expect(page.getByTestId(`view-${view}`)).toBeVisible();
-        if (view === "playlists" || view === "albums" || view === "artists" || view === "songs") await expect(page.getByTestId(`${view}-pinned`)).toBeVisible();
-        if (view === "playlists" || view === "albums" || view === "genres") await expect(page.getByTestId(`${view}-recent`)).toBeVisible();
+        if (view === "albums" || view === "artists" || view === "songs") await expect(page.getByTestId(`${view}-pinned`)).toBeVisible();
+        if (view === "albums" || view === "genres") await expect(page.getByTestId(`${view}-recent`)).toBeVisible();
         await page.waitForTimeout(250);
         await expectNoViolations(page, `${theme} ${view}`);
       }

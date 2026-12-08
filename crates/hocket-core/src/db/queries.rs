@@ -493,6 +493,27 @@ impl Db {
         })
     }
 
+    /// [`Db::track_ids`] with each track's account: the rows of a song list, in its order.
+    pub fn track_refs(&self, q: &TrackQuery) -> DbResult<Vec<api::TrackRef>> {
+        let seed = self.random_seed();
+        self.with_conn(|c| {
+            let (where_sql, params) = track_where(&q.server_id, &q.filter);
+            let sql = format!(
+                "SELECT server_id, id FROM tracks WHERE {where_sql} ORDER BY {}{}",
+                track_order(q.sort, q.descending, seed),
+                page_sql(&q.page)
+            );
+            let mut st = c.prepare_cached(&sql)?;
+            let rows = st.query_map(params_from_iter(params.iter()), |r| {
+                Ok(api::TrackRef::new(
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                ))
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     /// A track by bare id. Prefer [`Db::track_ref`] wherever the source is
     /// known.
     pub fn track(&self, id: &str) -> DbResult<Option<Track>> {

@@ -132,8 +132,8 @@ test.describe("detail pages scroll as one page", () => {
     }).toPass();
     const left = await settledScrollTop(view);
     // Back from elsewhere returns to the same place in the list.
-    await page.getByTestId("nav-library").click();
-    await expect(page.getByTestId("view-library")).toBeVisible();
+    await page.getByTestId("nav-recentlyAdded").click();
+    await expect(page.getByTestId("view-recentlyAdded")).toBeVisible();
     await page.getByTestId("topbar").getByRole("button", { name: "Back", exact: true }).click();
     await expect.poll(() => page.getByTestId("view-songs").evaluate((el) => el.scrollTop)).toBe(left);
   });

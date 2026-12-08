@@ -55,14 +55,14 @@ export function PlaylistDetail({ id }: { id: string }) {
           {p ? <span className="eyebrow">{p.isSmart ? t("playlists.smart") : p.public ? t("playlist.public") : t("playlist.private")}</span> : null}
           <h1>{edit ? <button type="button" className="detail-title-edit" title={t("playlist.edit")} onClick={edit} data-testid="playlist-title-edit">{name}</button> : name}</h1>
           <div className="detail-sub"><span>{[by, t("playlist.tracks", { count: p?.songCount ?? 0, duration: fmtDuration(p?.durationMs ?? 0) })].filter(Boolean).join(" · ")}</span></div>
-          {p?.comment ? <div className="detail-note">{p.comment}</div> : null}
+          {p?.comment ? <div className="detail-note selectable">{p.comment}</div> : null}
           {p?.isSmart ? <div className="detail-sub"><span><Icon name="info" size={12} /> {t("playlists.readOnly")}</span></div> : null}
       </DetailHead>
       <div className="view-body">
         <section className="detail-section" aria-labelledby="playlist-tracks-title">
           <div className="detail-section-head"><h2 id="playlist-tracks-title">{t("album.tracksTitle")}</h2></div>
-          <TrackTable pageScroll loading={!loaded} tracks={rows} total={loaded ? total : (p?.songCount ?? 0)} columns={["position", "art", "title", "artist", "album", "love", "duration", "offline"]} scope={`playlist:${id}`} label={p ? name : undefined} onNeedRange={onNeedRange} onPlay={(i) => play(i)} playingTrackId={playing} context={{ playlistId: id, screen: editable ? "playlist" : "list" }}
-              onReorder={editable ? (from, to) => bridge().dispatch({ type: "playlistMove", data: { playlist_id: id, from_index: from, to_index: to } }) : undefined}
+          <TrackTable pageScroll loading={!loaded} tracks={rows} total={loaded ? total : (p?.songCount ?? 0)} columns={["position", "art", "title", "artist", "album", "love", "duration", "offline"]} scope={`playlist:${id}`} list={{ type: "playlistTracks", data: { id } }} label={p ? name : undefined} onNeedRange={onNeedRange} onPlay={(i) => play(i)} playingTrackId={playing} context={{ playlistId: id, screen: editable ? "playlist" : "list" }}
+              onReorder={editable ? (indices, before) => bridge().dispatch({ type: "playlistMoveRows", data: { playlist_id: id, indices, before } }) : undefined}
               onDropItems={editable && p ? (d, at) => void dropOnPlaylist(d, id, name, at) : undefined} acceptsDrop={(d) => playlistAccepts(d, id)}
               onDelete={editable ? (indices) => bridge().dispatch({ type: "playlistRemove", data: { playlist_id: id, indices } }) : undefined}
               emptyMessage={t("songs.empty")} testId="playlist-tracks" primer={primer} />

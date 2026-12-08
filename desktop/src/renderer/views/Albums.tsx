@@ -37,7 +37,7 @@ export function Albums({ artistId, genre, title }: { artistId?: string; genre?: 
         <span className="muted count-chip">{total}</span>
         {library ? null : <div className="actions">{sorter}</div>}
       </div>
-      <AlbumGrid items={items} total={total} scope={`albums:${artistId ?? ""}:${genre ?? ""}`} targetKind="albums" onOpen={(it) => navigate({ view: "album", id: it.id })} onPlay={(it) => playAlbum(it.id, it.title)} onNeedRange={onNeedRange} emptyMessage={t("albums.empty")} loading={!loaded} testId="albums-grid" label={title ?? t("albums.title")}
+      <AlbumGrid items={items} total={total} scope={`albums:${artistId ?? ""}:${genre ?? ""}`} targetKind="albums" list={{ type: "albums", data: { server_id: "", artist_id: artistId, genre, sort, descending: desc } }} onOpen={(it) => navigate({ view: "album", id: it.id })} onPlay={(it) => playAlbum(it.id, it.title)} onNeedRange={onNeedRange} emptyMessage={t("albums.empty")} loading={!loaded} testId="albums-grid" label={title ?? t("albums.title")}
         header={library ? <><AlbumGroups play={playAlbum} /><ListHeader id="albums-all" title={t("albums.all")} actions={sorter} className="list-all" /></> : undefined} />
     </div>
   );

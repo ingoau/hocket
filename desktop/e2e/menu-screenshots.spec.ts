@@ -157,7 +157,7 @@ test("context menu and add to playlist", async () => {
         { kind: "genre", id: genres.data?.[0]?.name ?? "Ambient", tap: "shuffle" },
         { kind: "filter", id: "builtin:available-offline", tap: "open" },
       ]);
-      await page.getByTestId("nav-library").click();
+      await page.getByTestId("nav-recentlyAdded").click();
       const pinRow = page.getByTestId("sidebar-pin").first();
       await expect(pinRow).toBeVisible();
       await pinRow.click({ button: "right" });

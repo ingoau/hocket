@@ -196,7 +196,7 @@ test.describe("library lists", () => {
     for (const c of await covers()) expect(c).toEqual({ width: 32, fits: true });
   });
 
-  test("playlists start with Pinned (in pin order) and Recent (the latest changed, not pinned)", async ({ hocket }) => {
+  test("playlists list the pinned ones first (in the list's order), then the rest; no Pinned or Recent sections", async ({ hocket }) => {
     const { page } = hocket;
     await completeSetup(page);
     const sid = await serverId(page);
@@ -208,23 +208,16 @@ test.describe("library lists", () => {
       { kind: "playlist", id: b.id, tap: "open" },
     ]);
     await openPlace(page, "playlists");
-    const pinned = page.getByTestId("playlists-pinned");
-    await expect(pinned.getByRole("heading", { name: "Pinned" })).toBeVisible();
-    await expect(pinned.getByTestId("group-pinned-item")).toHaveCount(2);
-    await expect(pinned.getByTestId("group-pinned-item").nth(0)).toContainText(a.name);
-    await expect(pinned.getByTestId("group-pinned-item").nth(1)).toContainText(b.name);
-    const recent = page.getByTestId("playlists-recent");
-    await expect(recent.getByRole("heading", { name: "Recent" })).toBeVisible();
-    const expected = lists.data.filter((p) => p.id !== a.id && p.id !== b.id && p.changed !== undefined).sort((x, y) => (y.changed ?? 0) - (x.changed ?? 0) || x.id.localeCompare(y.id)).slice(0, 4).map((p) => p.name);
-    await expect(recent.getByTestId("group-recent-item")).toHaveCount(expected.length);
-    expect(await recent.getByTestId("group-recent-item").locator(".t1").allTextContents()).toEqual(expected);
-    // The whole list is still complete, under its own header with the sort.
-    await expect(page.getByRole("heading", { name: "All playlists" })).toBeVisible();
-    await expect(page.getByTestId("playlists-grid").getByTestId("grid-tile")).toHaveCount(lists.data.length);
-    // A group tile opens its playlist.
-    await pinned.getByTestId("group-pinned-item").first().locator(".tile-main").click();
+    await expect(page.getByTestId("playlists-pinned")).toHaveCount(0);
+    await expect(page.getByTestId("playlists-recent")).toHaveCount(0);
+    const tiles = page.getByTestId("playlists-grid").getByTestId("grid-tile");
+    await expect(tiles).toHaveCount(lists.data.length);
+    // The two pinned first, in the grid's sort (by name here), then the rest.
+    const firstTwo = await tiles.locator(".t1").evaluateAll((els) => els.slice(0, 2).map((el) => el.textContent));
+    expect([...firstTwo].sort()).toEqual([a.name, b.name].sort());
+    // A pinned tile opens its playlist.
+    await tiles.first().dblclick();
     await expect(page.getByTestId("view-playlist")).toBeVisible();
-    await expect(page.getByTestId("view-playlist").locator("h1")).toHaveText(a.name);
     // Albums: Recent holds the albums of the recently played songs; nothing pinned there but al-1.
     await openPlace(page, "albums");
     await expect(page.getByTestId("albums-pinned").getByTestId("group-pinned-item")).toHaveCount(1);
@@ -236,14 +229,14 @@ test.describe("library lists", () => {
     expect(await recentAlbums.count()).toBeLessThanOrEqual(6);
   });
 
-  test("the Library's Recently added has no Newest first note, and the list titles use the wordmark", async ({ hocket }) => {
+  test("Recently added has no Newest first note, and the list titles use the wordmark", async ({ hocket }) => {
     const { page } = hocket;
     await completeSetup(page);
-    await page.getByTestId("nav-library").click();
-    await expect(page.getByTestId("view-library").getByRole("heading", { name: "Recently added" })).toBeVisible();
-    await expect(page.getByTestId("view-library").getByText("Newest first")).toHaveCount(0);
+    await openPlace(page, "recentlyAdded");
+    await expect(page.getByTestId("view-recentlyAdded").getByRole("heading", { name: "Recently added" })).toBeVisible();
+    await expect(page.getByTestId("view-recentlyAdded").getByText("Newest first")).toHaveCount(0);
     const font = (view: string) => page.getByTestId(view).locator(".view-header h1").evaluate((el) => getComputedStyle(el).fontFamily);
-    expect(await font("view-library")).toContain("Unbounded");
+    expect(await font("view-recentlyAdded")).toContain("Unbounded");
     for (const place of ["albums", "artists", "playlists", "songs", "genres", "filters", "downloads", "stats"] as const) {
       await openPlace(page, place);
       expect(await font(`view-${place}`), place).toContain("Unbounded");

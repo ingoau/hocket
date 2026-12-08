@@ -2,7 +2,7 @@
 // keyed by id; Ctrl+A selects the predicate ("all matching") using `total`.
 import { Fragment, type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
-import type { ActionTarget, SortOrder, Track, TrackRef } from "@core/api";
+import type { ActionTarget, ListSource, SortOrder, Track, TrackRef } from "@core/api";
 import { t } from "@shared/strings";
 import { useApp, useOfflineDimming, useSetting } from "../store/app";
 import { useLibraryVersion } from "../store/queries";
@@ -13,7 +13,7 @@ import { useSettle, useSwipe } from "../lib/swipe-hook";
 import { isRtl, rowSwipeAction, runRowSwipe, SWIPE_DEFAULTS, SWIPE_KEYS, type RowSwipeAction } from "../lib/swipe-actions";
 import { usePrefersReducedMotion } from "../lib/media";
 import { SwipeReveal } from "./SwipeReveal";
-import { EMPTY_SELECTION, clearSelection, isSelected, navigate, selectAll, selectOnly, selectRange, selectionCount, toggle, typeAhead, type Selection } from "../store/selection";
+import { EMPTY_SELECTION, clearSelection, hasRanges, isSelected, navigate, rowSelection, selectAll, selectOnly, selectRangeAt, selectionCount, toggle, typeAhead, type Selection } from "../store/selection";
 import { bridge } from "../core/bridge";
 import { openContextMenu } from "./ContextMenu";
 import { executeAction, type ActionContext } from "../store/actions";
@@ -128,8 +128,14 @@ export interface TrackTableProps {
   /** Play: from this row index within the list's context. */
   onPlay: (index: number, track: Track) => void;
   context?: ActionContext;
-  /** Playlist rows can be reordered by drag. */
-  onReorder?: (from: number, to: number) => void;
+  /**
+   * The list's own query, for a list that pages: select all and shift-click ranges then name its
+   * rows by query (an `ActionTarget` `rows`), so they cover rows that aren't loaded. Without it they
+   * are the loaded rows (a list that is all loaded: an album, search results).
+   */
+  list?: ListSource;
+  /** Playlist rows can be reordered by drag: the rows at `indices` (the dragged row, or the selection it is in) go to the gap before row `before`. */
+  onReorder?: (indices: number[], before: number) => void;
   /** Songs, albums or queue rows dragged in from elsewhere (accepted by `acceptsDrop`) land at the gap before `atIndex`. */
   onDropItems?: (p: DragPayload, atIndex: number) => void;
   acceptsDrop?: (p: DragPayload) => boolean;
@@ -184,7 +190,7 @@ function useScrollMargin(body: HTMLElement | null, scroller: HTMLElement | null)
 }
 
 export function TrackTable(props: TrackTableProps) {
-  const { tracks, total, scope, sort, descending, onSort, onNeedRange, onPlay, context, onReorder, onDelete, playingTrackId, primer, pageScroll = false } = props;
+  const { tracks, total, scope, sort, descending, onSort, onNeedRange, onPlay, context, list, onReorder, onDelete, playingTrackId, primer, pageScroll = false } = props;
   const parentRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLDivElement>(null);
   // In a page that scrolls as a whole, the rows are windowed against the page's scroller, offset by
@@ -221,7 +227,8 @@ export function TrackTable(props: TrackTableProps) {
   const offline = useOfflineDimming();
   const [focusIdx, setFocusIdx] = useState(0);
   const typeBuf = useRef({ text: "", at: 0 });
-  const dragFrom = useRef<number | undefined>(undefined);
+  /** A reorder drag in this list: the row dragged by, and every row that moves with it. */
+  const dragFrom = useRef<{ index: number; indices: number[] } | undefined>(undefined);
   // The insertion line while something is dragged over the rows: the gap before this index.
   const [dropGap, setDropGap] = useState<number | undefined>(undefined);
   useEffect(() => onDragEnded(() => { dragFrom.current = undefined; setDropGap(undefined); }), []);
@@ -239,7 +246,7 @@ export function TrackTable(props: TrackTableProps) {
     if (onReorder && from !== undefined) {
       e.preventDefault();
       e.dataTransfer.dropEffect = "move";
-      setDropGap(i > from ? i + 1 : i);
+      setDropGap(i > from.index ? i + 1 : i);
       return;
     }
     if (!external(e)) return;
@@ -252,7 +259,8 @@ export function TrackTable(props: TrackTableProps) {
     const from = dragFrom.current;
     if (onReorder && from !== undefined && at !== "end") {
       e.preventDefault();
-      if (from !== i) onReorder(from, i);
+      // The gap the line shows: before the row dropped on, or after it below where the drag began.
+      if (!from.indices.includes(i)) onReorder(from.indices, i > from.index ? i + 1 : i);
       finishDrag();
       return;
     }
@@ -324,14 +332,18 @@ export function TrackTable(props: TrackTableProps) {
   });
   useEffect(() => {
     if (!onNeedRange || !items.length) return;
-    const first = items[0]?.index ?? 0;
-    const last = items[items.length - 1]?.index ?? 0;
-    onNeedRange(first, last);
+    // The focused row is always rendered (rangeExtractor); far from the rows on screen it isn't part
+    // of the range wanted, which would otherwise span the whole list and let the rows on screen go.
+    const at = items.map((x) => x.index);
+    let lo = 0;
+    let hi = at.length - 1;
+    if (hi > 0 && at[0] === focusRef.current && (at[1] ?? 0) - (at[0] ?? 0) > 1) lo = 1;
+    if (hi > lo && at[hi] === focusRef.current && (at[hi] ?? 0) - (at[hi - 1] ?? 0) > 1) hi -= 1;
+    onNeedRange(at[lo] ?? 0, at[hi] ?? 0);
   }, [items, onNeedRange]);
 
   const template = useMemo(() => columns.map((c) => COLUMNS[c].width).join(" "), [columns]);
   const idAt = useCallback((i: number) => tracks[i]?.id, [tracks]);
-  const loadedIds = useMemo(() => tracks.map((x) => x?.id ?? ""), [tracks]);
   // The selection is by row id; commands name songs by reference (their account too).
   const refsFor = useCallback((ids: Iterable<string>): TrackRef[] => {
     const byId = new Map<string, Track>();
@@ -339,12 +351,20 @@ export function TrackTable(props: TrackTableProps) {
     return [...ids].map((id) => byId.get(id)).filter((x): x is Track => !!x).map(refOf);
   }, [tracks]);
 
+  /** The loaded rows a selection holds (by index too: a range names rows by index). */
+  const loadedSelected = useCallback((sel: Selection): TrackRef[] => tracks.flatMap((x, i) => (x && isSelected(sel, x.id, i) ? [refOf(x)] : [])), [tracks]);
+  /** The whole selection as a target: by query where the list has one and it is more than picked rows. */
+  const selectionTarget = useCallback((sel: Selection): ActionTarget => {
+    if (sel.all || hasRanges(sel)) return list ? { type: "rows", data: { list, rows: rowSelection(sel) } } : { type: "tracks", data: { tracks: loadedSelected(sel) } };
+    return { type: "tracks", data: { tracks: refsFor(sel.ids) } };
+  }, [list, loadedSelected, refsFor]);
+
   const publish = useCallback((sel: Selection) => {
-    setSelection(sel, scope, "tracks", sel.all ? undefined : refsFor(sel.ids));
+    setSelection(sel, scope, "tracks", sel.all || hasRanges(sel) ? undefined : refsFor(sel.ids));
     // Tell the core what the selection is so commands can snapshot it (undo restores it).
-    const target: ActionTarget = sel.all ? { type: "none" } : { type: "tracks", data: { tracks: refsFor(sel.ids) } };
+    const target: ActionTarget = sel.all && !list ? { type: "none" } : selectionTarget(sel);
     bridge().dispatch({ type: "setSelection", data: { target } });
-  }, [setSelection, scope, refsFor]);
+  }, [setSelection, scope, refsFor, list, selectionTarget]);
 
   // A table shown in full on its page (album, playlist) doesn't scroll itself: the page does. Keeping
   // the focused row in view and sizing Page Up/Down then go by the page's scroller instead.
@@ -375,25 +395,26 @@ export function TrackTable(props: TrackTableProps) {
     const id = idAt(i);
     if (!id) return;
     setFocusIdx(i);
-    if (e.shiftKey) publish(selectRange(selection, id, loadedIds, e.ctrlKey || e.metaKey));
-    else if (e.ctrlKey || e.metaKey) publish(toggle(selection.all ? { ...clearSelection(), total } : selection, id));
-    else publish(selectOnly(id));
+    // By row index: the anchor's row may have been let go of (or never loaded) in a paged list.
+    if (e.shiftKey) publish(selectRangeAt(selection, id, i, e.ctrlKey || e.metaKey));
+    else if (e.ctrlKey || e.metaKey) publish(toggle(selection.all ? { ...clearSelection(), total } : selection, id, i));
+    else publish(selectOnly(id, i));
   };
 
   const targetFor = (i: number): ActionTarget => {
     const id = idAt(i);
-    if (id && isSelected(selection, id) && selectionCount(selection) > 1 && !selection.all) return { type: "tracks", data: { tracks: refsFor(selection.ids) } };
-    if (selection.all) return { type: "tracks", data: { tracks: tracks.filter((x): x is Track => !!x && !selection.ids.has(x.id)).map(refOf) } };
+    if (selection.all) return selectionTarget(selection);
+    if (id && isSelected(selection, id, i) && selectionCount(selection) > 1) return selectionTarget(selection);
     const tr = tracks[i];
     return { type: "tracks", data: { tracks: tr ? [refOf(tr)] : [] } };
   };
-  const selectedIndices = (): number[] => tracks.map((x, i) => (x && isSelected(selection, x.id) ? i : -1)).filter((i) => i >= 0);
+  const selectedIndices = (): number[] => tracks.map((x, i) => (x && isSelected(selection, x.id, i) ? i : -1)).filter((i) => i >= 0);
 
   const onContext = (e: React.MouseEvent, i: number) => {
     const id = idAt(i);
-    if (id && !isSelected(selection, id)) {
+    if (id && !isSelected(selection, id, i)) {
       setFocusIdx(i);
-      publish(selectOnly(id));
+      publish(selectOnly(id, i));
       const tr = tracks[i];
       void openContextMenu(e, { type: "tracks", data: { tracks: tr ? [refOf(tr)] : [] } }, { ...context, indices: [i] });
       return;
@@ -422,7 +443,7 @@ export function TrackTable(props: TrackTableProps) {
       moveFocus(next);
       rowVirtualizer.scrollToIndex(next, { align: "auto" });
       const id = idAt(next);
-      if (id) publish(e.shiftKey ? selectRange(selection, id, loadedIds, true) : selectOnly(id));
+      if (id) publish(e.shiftKey ? selectRangeAt(selection, id, next, false) : selectOnly(id, next));
       return;
     }
     if (e.key === "Enter") {
@@ -460,7 +481,7 @@ export function TrackTable(props: TrackTableProps) {
         moveFocus(idx);
         rowVirtualizer.scrollToIndex(idx, { align: "auto" });
         const id = idAt(idx);
-        if (id) publish(selectOnly(id));
+        if (id) publish(selectOnly(id, idx));
       }
     }
   };
@@ -498,7 +519,7 @@ export function TrackTable(props: TrackTableProps) {
         <div style={{ height: rowVirtualizer.getTotalSize(), position: "relative" }}>
           {items.map((vi) => {
             const tr = tracks[vi.index];
-            const selected = tr ? isSelected(selection, tr.id) : false;
+            const selected = tr ? isSelected(selection, tr.id, vi.index) : false;
             const focused = vi.index === focusIdx;
             const playing = !!tr && tr.id === playingTrackId;
             const away = !!tr && unavailableOffline(offline, tr.offline);
@@ -533,11 +554,12 @@ export function TrackTable(props: TrackTableProps) {
                 onDragStart={tr ? (e) => {
                   if (dragFromControl(e)) { e.preventDefault(); return; }
                   const target = targetFor(vi.index);
-                  const n = target.type === "tracks" ? target.data.tracks.length : 0;
-                  if (target.type !== "tracks" || !n) { e.preventDefault(); return; }
-                  beginDrag(e, { target, label: n === 1 ? tr.title : undefined, origin: scope });
-                  // A selection of several goes elsewhere as songs; reorder here is one row at a time.
-                  dragFrom.current = onReorder && n === 1 ? vi.index : undefined;
+                  const n = target.type === "tracks" ? target.data.tracks.length : target.type === "rows" ? selectionCount(selection) : 0;
+                  if ((target.type !== "tracks" && target.type !== "rows") || !n) { e.preventDefault(); return; }
+                  beginDrag(e, { target, label: n === 1 ? tr.title : undefined, count: n, origin: scope });
+                  // Reordering moves the dragged row, or every loaded row of the selection it is in.
+                  const moving = n > 1 && isSelected(selection, tr.id, vi.index) ? selectedIndices() : [vi.index];
+                  dragFrom.current = onReorder ? { index: vi.index, indices: moving } : undefined;
                 } : undefined}
                 onDragEnd={finishDrag}
                 onDragOver={onReorder || onDropItems ? (e) => rowDragOver(e, vi.index) : undefined}
