@@ -152,6 +152,11 @@ import app.hocket.ui.LocalCoreClient
 import app.hocket.ui.a11y.LocalReducedMotion
 import app.hocket.ui.components.Artwork
 import app.hocket.ui.components.PlaylistPicker
+import app.hocket.ui.components.HoldSwipeMenuOverlay
+import app.hocket.ui.components.HoldSwipeMenuState
+import app.hocket.ui.components.MenuPage
+import app.hocket.ui.components.holdSwipeMenuAnchor
+import app.hocket.ui.components.rememberHoldSwipeMenuState
 import app.hocket.ui.components.RatingStars
 import app.hocket.ui.components.formatClock
 import app.hocket.ui.icons.HocketIcons
@@ -229,6 +234,8 @@ internal fun FullPlayer(
     val settings by client.settings.collectAsStateWithLifecycle()
     val showRating = settings[SettingKeys.DISPLAY_PLAYER_RATING]?.value?.trim() == "true"
     val lyricLine = settings[SettingKeys.LYRICS_PLAYER_LINE]?.value?.trim() == "true"
+    val quickMenusEnabled = settings[SettingKeys.SWIPE_QUICK_MENUS]?.value?.trim() != "false"
+    val sleep by client.sleepTimer.collectAsStateWithLifecycle()
     val track = entry?.track
     val density = LocalDensity.current
     var handoff by remember { mutableStateOf(false) }
@@ -253,29 +260,44 @@ internal fun FullPlayer(
     val collapse = remember(scope) { ControlsCollapse(scope) }
     collapse.range = with(density) { COLLAPSE_SCROLL.toPx() }
     val reducedMotion = LocalReducedMotion.current
+    val sleepState = sleep?.let { t -> t.endsAt?.let { resources.getString(R.string.sleep_active, formatClock((it - System.currentTimeMillis()).toLong().coerceAtLeast(0))) } ?: resources.getString(R.string.sleep_active_end_of_track) }
+    val menuExtras = track?.let { t ->
+        val timing = lyricsDoc?.let { doc ->
+            app.hocket.ui.components.SongMenuExtra(timingLabel, HocketIcons.Filled.Tune, onClick = { lyricsTiming = true },
+                supporting = resources.getString(R.string.lyrics_offset_value, doc.offsetMs), testTag = "player.lyricsTiming", item = app.hocket.core.MenuItemIds.LYRICS_TIMING)
+        }
+        // While the lyrics show (found or not): ask their sources again, past the cache (the core
+        // toasts the outcome). Under More: rarely needed.
+        val refetch = if (mode == PlayerMode.Lyrics) app.hocket.ui.components.SongMenuExtra(refetchLabel, HocketIcons.Filled.Refresh,
+            onClick = { client.dispatch(Commands.fetchLyrics(t.id)) }, testTag = "player.lyricsRefetch", underMore = true) else null
+        listOfNotNull(timing, refetch, app.hocket.ui.components.SongMenuExtra(sleepLabel, HocketIcons.Filled.Bedtime,
+            page = MenuPage.Sleep, supporting = sleepState, highlighted = sleep != null, testTag = "player.sleep",
+            // Under More until it's set; a running timer stays in view.
+            underMore = sleep == null))
+    }.orEmpty()
     /** Opens the song menu ([pull] when a swipe brings it up); false when there is no song. */
-    val openMenu = { pull: app.hocket.ui.components.SheetPull? ->
+    val openMenu: (app.hocket.ui.components.SheetPull?, MenuPage) -> Boolean = { pull, initialPage ->
         // The song menu is hosted at the app level, not in this (moving) sheet; the player adds
         // the sleep timer as its extra (it has no other place in the player), and Lyrics timing
         // (with lyrics) as the core's app item, placed and folded like the core's own rows.
-        val sleep = client.sleepTimer.value
-        val sleepState = sleep?.let { t -> t.endsAt?.let { resources.getString(R.string.sleep_active, formatClock((it - System.currentTimeMillis()).toLong().coerceAtLeast(0))) } ?: resources.getString(R.string.sleep_active_end_of_track) }
         track?.let {
-            val timing = lyricsDoc?.let { doc ->
-                app.hocket.ui.components.SongMenuExtra(timingLabel, HocketIcons.Filled.Tune, onClick = { lyricsTiming = true },
-                    supporting = resources.getString(R.string.lyrics_offset_value, doc.offsetMs), testTag = "player.lyricsTiming", item = app.hocket.core.MenuItemIds.LYRICS_TIMING)
-            }
-            // While the lyrics show (found or not): ask their sources again, past the cache (the core
-            // toasts the outcome). Under More: rarely needed.
-            val refetch = if (mode == PlayerMode.Lyrics) app.hocket.ui.components.SongMenuExtra(refetchLabel, HocketIcons.Filled.Refresh,
-                onClick = { client.dispatch(Commands.fetchLyrics(it.id)) }, testTag = "player.lyricsRefetch", underMore = true) else null
-            songMenu.open(it, extras = listOfNotNull(timing, refetch, app.hocket.ui.components.SongMenuExtra(sleepLabel, HocketIcons.Filled.Bedtime,
-                page = app.hocket.ui.components.MenuPage.Sleep, supporting = sleepState, highlighted = sleep != null, testTag = "player.sleep",
-                // Under More until it's set; a running timer stays in view.
-                underMore = sleep == null)), pull = pull,
-                screen = app.hocket.core.api.MenuScreen.NowPlaying)
+            songMenu.open(it, extras = menuExtras, pull = pull,
+                screen = app.hocket.core.api.MenuScreen.NowPlaying, initialPage = initialPage)
         } ?: false
     }
+    val deviceQuickItems = rememberDeviceQuickMenuItems("player.connect.menu")
+    val quickAddPlaylists = rememberQuickAddPlaylists(track, enabled = quickMenusEnabled)
+    val quickSongCoreMenu = rememberQuickSongMenu(track, menuExtras, enabled = quickMenusEnabled)
+    val songActionQuickItems = buildPlayerSongActionItems(
+        track = track,
+        coreMenu = quickSongCoreMenu,
+        extras = menuExtras,
+        onAddTo = { addTo = true },
+        onInfo = { info = true },
+        onOpenAlbum = onOpenAlbum,
+        onOpenArtist = onOpenArtist,
+        onOpenSongMenuPage = { page -> openMenu(null, page); Unit },
+    )
     // `swipe.playerUp` set to the device picker or the song menu: the swipe brings it up as a sheet
     // that follows the finger (the queue and the lyrics are the sheet's own [SwipeUpPull.onOpen]).
     if (swipeUp != null) SideEffect {
@@ -288,7 +310,7 @@ internal fun FullPlayer(
                 handoff = true
                 true
             }
-            SwipeOptions.PLAYER_UP_MENU -> { pull -> openMenu(pull) }
+            SwipeOptions.PLAYER_UP_MENU -> { pull -> openMenu(pull, MenuPage.Main) }
             else -> null
         }
     }
@@ -351,8 +373,8 @@ internal fun FullPlayer(
         val navBottom = if (asPanel) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val quickMenu = rememberHoldSwipeMenuState()
         val playbackOptionsLabel = stringResource(R.string.player_playback_options)
-        LaunchedEffect(picking, queues, handoff, info, addTo) {
-            if (picking || queues || handoff || info || addTo) quickMenu.close()
+        LaunchedEffect(picking, queues, handoff, info, addTo, quickMenusEnabled) {
+            if (picking || queues || handoff || info || addTo || !quickMenusEnabled) quickMenu.close()
         }
         LaunchedEffect(mode) { quickMenu.close() }
         LaunchedEffect(Unit) {
@@ -380,7 +402,27 @@ internal fun FullPlayer(
                     ) { header() }
                 },
                 area = { ModeArea(mode, hero, lyricsVisible, queueModifier = if (folding) Modifier.nestedScroll(collapse.connection) else Modifier, queueDrawer = wide) },
-                title = { Box(pickHidden) { PlayerTitle(mode, hero, showRating, carousel, neighbours, thumbInRow = !artAbove, onInfo = { info = true }, onAddTo = { addTo = true }, shown = shown) } },
+                title = {
+                    Box(pickHidden) {
+                        PlayerTitle(
+                            mode = mode,
+                            hero = hero,
+                            showRating = showRating,
+                            carousel = carousel,
+                            neighbours = neighbours,
+                            thumbInRow = !artAbove,
+                            onInfo = { info = true },
+                            onAddTo = { addTo = true },
+                            addToModifier = Modifier.holdSwipeMenuAnchor(
+                                quickMenu,
+                                PlayerQuickMenu.AddToPlaylist,
+                                enabled = quickMenusEnabled && !picking && quickAddPlaylists.playlists.isNotEmpty(),
+                                allowLongPress = false,
+                            ),
+                            shown = shown,
+                        )
+                    }
+                },
                 seek = { Box(pickHidden) { PlayerSeek(position, fold, shown) } },
                 above = { if (lyricLine) Box(pickHidden) { AboveTitleLine(lyricLineVisible, modeFraction, onOpen = { onMode(PlayerMode.Lyrics) }) } },
                 // Its room whenever the setting is on, with lyrics or not, so the artwork stays put from song to song.
@@ -398,8 +440,12 @@ internal fun FullPlayer(
                         height = foldedTransport(transportHeight, fold()),
                         playPauseMenuOpen = optionsOpen,
                         playPauseModifier = Modifier
-                            .holdSwipeMenuAnchor(quickMenu, PlayerQuickMenu.PlaybackOptions, enabled = !picking)
-                            .semantics { onLongClick(playbackOptionsLabel) { quickMenu.openForTap(PlayerQuickMenu.PlaybackOptions); true } },
+                            .holdSwipeMenuAnchor(quickMenu, PlayerQuickMenu.PlaybackOptions, enabled = quickMenusEnabled && !picking)
+                            .semantics {
+                                if (quickMenusEnabled && !picking) {
+                                    onLongClick(playbackOptionsLabel) { quickMenu.openForTap(PlayerQuickMenu.PlaybackOptions); true }
+                                }
+                            },
                         modifier = pickHidden.padding(horizontal = PAGE_PADDING),
                     )
                 },
@@ -410,8 +456,11 @@ internal fun FullPlayer(
                         switcherOpen = queues,
                         onSwitchQueue = { queues = true },
                         onConnect = { handoff = true },
-                        onMore = { openMenu(null); Unit },
+                        onMore = { openMenu(null, MenuPage.Main); Unit },
                         quickMenu = quickMenu,
+                        quickMenusEnabled = quickMenusEnabled,
+                        hasQuickDevices = deviceQuickItems.size > 1,
+                        hasQuickSongActions = songActionQuickItems.isNotEmpty(),
                         // Folding away: fading as it slides off the bottom of the page.
                         modifier = Modifier
                             .graphicsLayer { alpha = (1f - 1.6f * fold()).coerceIn(0f, 1f) }
@@ -460,11 +509,19 @@ internal fun FullPlayer(
         // inside the queue's panel (a phone's leaves room for only a couple of rows).
         if (folding) app.hocket.ui.components.SelectionDrawer(Modifier.matchParentSize(), kinds = setOf(app.hocket.core.client.SelectionKind.QueueItems),
             onSelectAll = { scope.launch { app.hocket.ui.queue.selectUpcoming(client) }; Unit }, onPeekHeight = { drawerPeekPx = it })
-        // Hold-or-swipe-up quick menus anchored to Play/Pause (shuffle & repeat) and the queue
-        // switcher (recent queues), drawn above everything in the player so they never clip and
-        // stay in the same pointer tree as the opening gesture.
-        HoldSwipeMenuOverlay(quickMenu, Modifier.matchParentSize()) { menuId ->
-            playerQuickMenuSpec(menuId as PlayerQuickMenu, actionsMode == PlayerMode.Queue)
+        // Hold-or-swipe-up quick menus anchored to Play/Pause, Queue, Device switcher, More, and
+        // Add to playlist, drawn above everything in the player so they never clip and stay in the
+        // same pointer tree as the opening gesture.
+        val deviceElsewhere = playingOn(remoteDevice()) != null
+        HoldSwipeMenuOverlay(quickMenu, Modifier.matchParentSize(), edgePadding = PAGE_PADDING) { menuId ->
+            playerQuickMenuSpec(
+                menu = menuId as PlayerQuickMenu,
+                queueShown = actionsMode == PlayerMode.Queue,
+                deviceItems = deviceQuickItems,
+                deviceElsewhere = deviceElsewhere,
+                songActionItems = songActionQuickItems,
+                addPlaylists = quickAddPlaylists,
+            )
         }
     }
     if (handoff) HandoffSheet(onDismiss = { handoff = false; handoffPull?.dismiss(); handoffPull = null }, pull = handoffPull)
@@ -872,7 +929,7 @@ private fun Modifier.fadingEdges(top: Dp = 20.dp, bottom: Dp = 28.dp): Modifier 
 
 /** The title row ([TitleRow]), or what to do when nothing is queued. */
 @Composable
-private fun PlayerTitle(mode: PlayerMode, hero: HeroGeometry, showRating: Boolean, carousel: SkipCarousel, neighbours: Neighbours, thumbInRow: Boolean, onInfo: () -> Unit, onAddTo: () -> Unit, shown: () -> Boolean) {
+private fun PlayerTitle(mode: PlayerMode, hero: HeroGeometry, showRating: Boolean, carousel: SkipCarousel, neighbours: Neighbours, thumbInRow: Boolean, onInfo: () -> Unit, onAddTo: () -> Unit, addToModifier: Modifier = Modifier, shown: () -> Boolean) {
     val client = LocalCoreClient.current
     val entry by client.nowPlaying.collectAsStateWithLifecycle()
     val track = entry?.track
@@ -883,7 +940,7 @@ private fun PlayerTitle(mode: PlayerMode, hero: HeroGeometry, showRating: Boolea
                 Text(stringResource(R.string.empty_queue_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             }
         } else {
-            TitleRow(track, compact = mode != PlayerMode.Artwork, hero, showRating, carousel, neighbours, thumbInRow, onInfo, onAddTo, shown)
+            TitleRow(track, compact = mode != PlayerMode.Artwork, hero, showRating, carousel, neighbours, thumbInRow, onInfo, onAddTo, addToModifier, shown)
         }
     }
 }
@@ -1013,7 +1070,7 @@ private fun SeekStatus() {
  * with the swipe.
  */
 @Composable
-private fun TitleRow(track: TrackSummary, compact: Boolean, hero: HeroGeometry, showRating: Boolean, carousel: SkipCarousel, neighbours: Neighbours, thumbInRow: Boolean, onInfo: () -> Unit, onAddTo: () -> Unit, shown: () -> Boolean) {
+private fun TitleRow(track: TrackSummary, compact: Boolean, hero: HeroGeometry, showRating: Boolean, carousel: SkipCarousel, neighbours: Neighbours, thumbInRow: Boolean, onInfo: () -> Unit, onAddTo: () -> Unit, addToModifier: Modifier = Modifier, shown: () -> Boolean) {
     val client = LocalCoreClient.current
     val infoLabel = stringResource(R.string.player_about_title)
     val trackDesc = stringResource(R.string.player_track_a11y, track.title, track.artist ?: stringResource(R.string.unknown_artist))
@@ -1086,7 +1143,7 @@ private fun TitleRow(track: TrackSummary, compact: Boolean, hero: HeroGeometry, 
                 }
             },
             {
-                FilledTonalIconButton(onClick = onAddTo, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(48.dp).testTag("player.addToPlaylist")) {
+                FilledTonalIconButton(onClick = onAddTo, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(48.dp).then(addToModifier).testTag("player.addToPlaylist")) {
                     Icon(HocketIcons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.player_add_to_playlist))
                 }
             },
@@ -1308,6 +1365,9 @@ private fun PlayerActions(
     onConnect: () -> Unit,
     onMore: () -> Unit,
     quickMenu: HoldSwipeMenuState,
+    quickMenusEnabled: Boolean,
+    hasQuickDevices: Boolean,
+    hasQuickSongActions: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val client = LocalCoreClient.current
@@ -1328,7 +1388,9 @@ private fun PlayerActions(
     val chevronExpanded = switcherOpen || recentMenuOpen
     // TalkBack: the same recent-queues menu as a long-press action on both halves.
     val recentQueueSemantics = Modifier.semantics {
-        if (recentQueues.isNotEmpty()) onLongClick(recentQueuesLabel) { quickMenu.openForTap(PlayerQuickMenu.RecentQueues); true }
+        if (quickMenusEnabled && recentQueues.isNotEmpty()) {
+            onLongClick(recentQueuesLabel) { quickMenu.openForTap(PlayerQuickMenu.RecentQueues); true }
+        }
     }
     Row(modifier.fillMaxWidth().height(48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         val colors = if (queueShown) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
@@ -1372,10 +1434,18 @@ private fun PlayerActions(
                     Icon(HocketIcons.Filled.KeyboardArrowDown, null, Modifier.size(SplitButtonDefaults.TrailingIconSize).graphicsLayer { rotationZ = 180f + turn })
                 }
             },
-            // Armed only when there is at least one other saved queue to switch to.
-            modifier = Modifier.weight(1f).holdSwipeMenuAnchor(quickMenu, PlayerQuickMenu.RecentQueues, enabled = recentQueues.isNotEmpty()),
+            // Armed only when quick menus are on and there is at least one other saved queue.
+            modifier = Modifier.weight(1f).holdSwipeMenuAnchor(quickMenu, PlayerQuickMenu.RecentQueues, enabled = quickMenusEnabled && recentQueues.isNotEmpty()),
         )
-        DeviceButton(onConnect)
+        DeviceButton(
+            onConnect = onConnect,
+            modifier = Modifier.holdSwipeMenuAnchor(
+                quickMenu,
+                PlayerQuickMenu.Devices,
+                enabled = quickMenusEnabled && hasQuickDevices,
+                allowLongPress = false,
+            ),
+        )
         FilledIconToggleButton(
             checked = lyricsShown,
             onCheckedChange = { onMode(if (lyricsShown) PlayerMode.Artwork else PlayerMode.Lyrics) },
@@ -1387,7 +1457,19 @@ private fun PlayerActions(
             ),
             modifier = Modifier.size(48.dp).testTag("player.mode.lyrics"),
         ) { Icon(HocketIcons.Filled.Lyrics, lyricsLabel) }
-        IconButton(onClick = onMore, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(48.dp).testTag("player.more")) {
+        IconButton(
+            onClick = onMore,
+            shapes = IconButtonDefaults.shapes(),
+            modifier = Modifier
+                .size(48.dp)
+                .holdSwipeMenuAnchor(
+                    quickMenu,
+                    PlayerQuickMenu.SongActions,
+                    enabled = quickMenusEnabled && hasQuickSongActions,
+                    allowLongPress = false,
+                )
+                .testTag("player.more"),
+        ) {
             Icon(HocketIcons.Filled.MoreVert, stringResource(R.string.action_more))
         }
     }
@@ -1401,7 +1483,7 @@ private fun PlayerActions(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DeviceButton(onConnect: () -> Unit) {
+private fun DeviceButton(onConnect: () -> Unit, modifier: Modifier = Modifier) {
     val client = LocalCoreClient.current
     val devices by client.devices.collectAsStateWithLifecycle()
     val remote = remoteDevice()
@@ -1426,7 +1508,7 @@ private fun DeviceButton(onConnect: () -> Unit) {
     // Casting from here: what the receiver is; the device playing casts: we can't tell, so Cast.
     val icon = if (casting) castIcon(cast.active?.kind.takeIf { remote == null }, filled = true) else remote?.let { deviceIcon(it.platform) } ?: outputButtonIcon(output.current)
     Box(
-        Modifier
+        modifier
             .size(48.dp)
             .graphicsLayer { shape = RoundedCornerShape(percent = (corner * 100).roundToInt()); clip = true; alpha = if (syncing) CONNECT_SYNC_ALPHA else 1f }
             .background(container)
@@ -1654,104 +1736,5 @@ private fun NeighbourCover(cover: PeekCover, hero: HeroGeometry, scale: () -> Fl
             .clearAndSetSemantics { },
     ) {
         Artwork(cover.coverArt, ArtworkSizes.FULL, null, Modifier.fillMaxSize().then(if (immersive != null) Modifier.immersiveFade(immersive.bottom, fraction = { 1f }, top = immersive.top) else Modifier), RectangleShape)
-    }
-}
-
-private enum class PlayerQuickMenu { PlaybackOptions, RecentQueues }
-
-private const val RECENT_QUEUE_MENU_LIMIT = 3
-
-@Composable
-private fun playerQuickMenuSpec(menu: PlayerQuickMenu, queueShown: Boolean): HoldSwipeMenuSpec? {
-    val client = LocalCoreClient.current
-    val queue by client.queue.collectAsStateWithLifecycle()
-    return when (menu) {
-        PlayerQuickMenu.PlaybackOptions -> {
-            val shuffleLabel = stringResource(R.string.action_shuffle)
-            val shuffleState = stringResource(if (queue.shuffle) R.string.player_shuffle_on else R.string.player_shuffle_off)
-            val repeatDesc = stringResource(R.string.action_label_repeat)
-            val repeatLabel = stringResource(
-                when (queue.repeat) {
-                    RepeatMode.Off -> R.string.action_label_repeat
-                    RepeatMode.All -> R.string.player_repeat_all
-                    RepeatMode.One -> R.string.player_repeat_one
-                },
-            )
-            val repeatState = stringResource(
-                when (queue.repeat) {
-                    RepeatMode.Off -> R.string.player_repeat_off
-                    RepeatMode.All -> R.string.player_repeat_all
-                    RepeatMode.One -> R.string.player_repeat_one
-                },
-            )
-            val nextRepeat = when (queue.repeat) {
-                RepeatMode.Off -> RepeatMode.All
-                RepeatMode.All -> RepeatMode.One
-                RepeatMode.One -> RepeatMode.Off
-            }
-            HoldSwipeMenuSpec(
-                items = listOf(
-                    HoldSwipeMenuItem(
-                        key = "shuffle",
-                        label = shuffleLabel,
-                        icon = HocketIcons.Filled.Shuffle,
-                        active = queue.shuffle,
-                        trailingIcon = if (queue.shuffle) HocketIcons.Filled.Check else null,
-                        contentDescription = shuffleLabel,
-                        stateDescription = shuffleState,
-                        testTag = "player.playPause.menu.shuffle",
-                        onSelect = { client.dispatch(Commands.setShuffle(!queue.shuffle)) },
-                    ),
-                    HoldSwipeMenuItem(
-                        key = "repeat",
-                        label = repeatLabel,
-                        icon = if (queue.repeat == RepeatMode.One) HocketIcons.Filled.RepeatOne else HocketIcons.Filled.Repeat,
-                        active = queue.repeat != RepeatMode.Off,
-                        trailingIcon = if (queue.repeat != RepeatMode.Off) HocketIcons.Filled.Check else null,
-                        contentDescription = repeatDesc,
-                        stateDescription = repeatState,
-                        testTag = "player.playPause.menu.repeat",
-                        onSelect = { client.dispatch(Commands.setRepeat(nextRepeat)) },
-                    ),
-                ),
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                paneTitle = stringResource(R.string.player_playback_options),
-                closeOnTap = false,
-                minWidth = 196.dp,
-                maxWidth = 236.dp,
-                testTag = "player.playPause.menu",
-            )
-        }
-        PlayerQuickMenu.RecentQueues -> {
-            val saved by client.savedQueues.collectAsStateWithLifecycle()
-            val recent = recentOtherQueues(saved, queue.savedQueueId, limit = RECENT_QUEUE_MENU_LIMIT)
-            if (recent.isEmpty()) return null
-            val container = if (queueShown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer
-            val content = if (queueShown) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer
-            HoldSwipeMenuSpec(
-                items = recent.map { sq ->
-                    val count = sq.trackCount.toInt()
-                    val tracksLabel = pluralStringResource(R.plurals.saved_tracks, count, count)
-                    HoldSwipeMenuItem(
-                        key = sq.id,
-                        label = sq.label,
-                        icon = HocketIcons.AutoMirrored.Outlined.QueueMusic,
-                        subtitle = tracksLabel,
-                        trailingIcon = if (sq.pinned) HocketIcons.Filled.PushPin else null,
-                        contentDescription = "${sq.label}, $tracksLabel",
-                        testTag = "player.queue.menu.${sq.id}",
-                        onSelect = { client.dispatch(Commands.restoreSavedQueue(sq.id)) },
-                    )
-                },
-                containerColor = container,
-                contentColor = content,
-                paneTitle = stringResource(R.string.player_recent_queues),
-                closeOnTap = true,
-                minWidth = 220.dp,
-                maxWidth = 280.dp,
-                testTag = "player.queue.menu",
-            )
-        }
     }
 }

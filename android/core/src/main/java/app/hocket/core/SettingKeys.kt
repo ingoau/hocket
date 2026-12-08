@@ -114,6 +114,8 @@ object SettingKeys {
     const val SWIPE_STASH_END_TO_START = "swipe.stash.endToStart"
     /** What swiping up on the full player opens: one of [SwipeOptions.PLAYER_UP]. */
     const val SWIPE_PLAYER_UP = "swipe.playerUp"
+    /** Swipe-up / hold quick-action menus on player controls and bottom bar items (synced, on by default). */
+    const val SWIPE_QUICK_MENUS = "swipe.quickMenus"
 
     fun actionOrder(surface: String) = "actions.order.$surface"
 }

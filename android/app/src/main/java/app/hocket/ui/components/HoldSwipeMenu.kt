@@ -1,4 +1,4 @@
-package app.hocket.ui.player
+package app.hocket.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -19,13 +19,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -73,6 +76,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import app.hocket.R
+import app.hocket.core.ArtworkSizes
 import app.hocket.ui.a11y.LocalReducedMotion
 import app.hocket.ui.theme.Motion
 import kotlinx.coroutines.launch
@@ -80,14 +84,22 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** One selectable row inside a [HoldSwipeMenuOverlay]. */
+/**
+ * One selectable row inside a [HoldSwipeMenuOverlay].
+ *
+ * Callers can supply either simple [icon] / [trailingIcon] vectors or custom [leading] / [trailing]
+ * composable slots (for example, artwork thumbnails or status badges). When [leading] is set it
+ * takes precedence over [icon]; likewise [trailing] takes precedence over [trailingIcon].
+ */
 internal data class HoldSwipeMenuItem(
     val key: String,
     val label: String,
-    val icon: ImageVector,
+    val icon: ImageVector? = null,
     val active: Boolean = false,
     val subtitle: String? = null,
     val trailingIcon: ImageVector? = null,
+    val leading: (@Composable () -> Unit)? = null,
+    val trailing: (@Composable () -> Unit)? = null,
     val contentDescription: String = label,
     val stateDescription: String? = null,
     val testTag: String? = null,
@@ -109,15 +121,54 @@ internal data class HoldSwipeMenuSpec(
 private enum class OpenTrigger { LongPress, SwipeUp }
 
 /**
- * Shared coordinator for hold-or-swipe-up floating menus anchored to player controls.
+ * Compact artwork thumbnail for a [HoldSwipeMenuItem.leading] slot, falling back to a tinted icon
+ * tile when [coverArt] is absent.
+ */
+@Composable
+internal fun HoldSwipeMenuArt(
+    coverArt: String?,
+    fallbackIcon: ImageVector,
+    circle: Boolean = false,
+) {
+    val shape = if (circle) CircleShape else RoundedCornerShape(7.dp)
+    if (!coverArt.isNullOrEmpty()) {
+        Artwork(
+            coverArt = coverArt,
+            size = ArtworkSizes.THUMB,
+            contentDescription = null,
+            modifier = Modifier.size(LEADING_ART_SIZE),
+            shape = shape,
+        )
+    } else {
+        val tint = LocalContentColor.current
+        Box(
+            modifier = Modifier
+                .size(LEADING_ART_SIZE)
+                .clip(shape)
+                .background(tint.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = fallbackIcon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Shared coordinator for hold-or-swipe-up floating menus anchored to player controls and bottom
+ * navigation items.
  *
  * A control can open its menu in two ways:
  * - **Swipe up** directly from the button: the menu pops up immediately, tracks the finger across
  *   items with a gliding pill highlight and tick haptics, and activates the highlighted item on
  *   release (or dismisses if released outside the menu).
- * - **Press and hold**: the menu pops up after the long-press timeout. Releasing on the button
- *   leaves it open for ordinary taps; sliding up into an item and releasing activates it and closes
- *   the menu, just like a swipe-up.
+ * - **Press and hold** (when `allowLongPress` is enabled on [holdSwipeMenuAnchor]): the menu pops
+ *   up after the long-press timeout. Releasing on the button leaves it open for ordinary taps;
+ *   sliding up into an item and releasing activates it and closes the menu, just like a swipe-up.
  */
 @Stable
 internal class HoldSwipeMenuState {
@@ -256,18 +307,25 @@ internal fun rememberHoldSwipeMenuState(): HoldSwipeMenuState = remember { HoldS
 
 /**
  * Attaches the hold-or-swipe-up menu gesture to an anchor control and records its bounds for menu
- * placement. Runs on [PointerEventPass.Initial] so upward drags and holds claim the stream before
- * the button's own `clickable` and before parent `verticalScroll` / `anchoredDraggable` sheets,
- * while ordinary taps, downward drags (sheet collapse) and horizontal drags pass through untouched.
+ * placement. Runs on [PointerEventPass.Initial] so upward drags (and holds when [allowLongPress]
+ * is true) claim the stream before the button's own `clickable` and before parent `verticalScroll`
+ * / `anchoredDraggable` sheets, while ordinary taps, downward drags (sheet collapse) and horizontal
+ * drags pass through untouched.
+ *
+ * When [allowLongPress] is false (used on buttons whose tap already opens a menu/sheet), holding
+ * past `longPressTimeoutMillis` hands control back without consuming any event so the control's
+ * own long-press handler (e.g. pulling playback back to this phone) still runs untouched.
  */
 @Composable
 internal fun Modifier.holdSwipeMenuAnchor(
     state: HoldSwipeMenuState,
     id: Any,
     enabled: Boolean = true,
+    allowLongPress: Boolean = true,
 ): Modifier {
     val haptics = LocalHapticFeedback.current
     val latestEnabled by rememberUpdatedState(enabled)
+    val latestAllowLongPress by rememberUpdatedState(allowLongPress)
     return this
         .onGloballyPositioned { state.registerAnchor(id, it) }
         .pointerInput(state, id) {
@@ -302,7 +360,7 @@ internal fun Modifier.holdSwipeMenuAnchor(
                         }
                     }
                 }
-                if (completedBeforeTimeout == null) {
+                if (completedBeforeTimeout == null && latestAllowLongPress) {
                     trigger = OpenTrigger.LongPress
                 }
                 val openTrigger = trigger ?: return@awaitEachGesture
@@ -370,15 +428,16 @@ internal fun Modifier.holdSwipeMenuAnchor(
 }
 
 /**
- * Full-player overlay hosting whichever hold-or-swipe-up menu is active. Placed at the top of the
- * player's `BoxWithConstraints` so menus never clip against transport or action rows, stay in the
- * same pointer tree as the opening gesture, and dismiss cleanly on outside tap or Back.
+ * Overlay hosting whichever hold-or-swipe-up menu is active. Placed at the top of the enclosing
+ * container (`FullPlayer` or `MainShell`) so menus never clip against transport or nav rows, stay
+ * in the same pointer tree as the opening gesture, and dismiss cleanly on outside tap or Back.
  */
 @Composable
 internal fun HoldSwipeMenuOverlay(
     state: HoldSwipeMenuState,
     modifier: Modifier = Modifier,
-    edgePadding: Dp = PAGE_PADDING,
+    edgePadding: Dp = 16.dp,
+    scrimTestTag: String = "player.quickMenu.scrim",
     specFor: @Composable (Any) -> HoldSwipeMenuSpec?,
 ) {
     val density = LocalDensity.current
@@ -440,7 +499,7 @@ internal fun HoldSwipeMenuOverlay(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .testTag("player.quickMenu.scrim")
+                    .testTag(scrimTestTag)
                     .clearAndSetSemantics { }
                     .pointerInput(Unit) {
                         awaitEachGesture {
@@ -542,6 +601,8 @@ private fun HoldSwipeMenuCard(
         }
     }
 
+    val hasCustomLeading = remember(spec.items) { spec.items.any { it.leading != null } }
+
     Layout(
         content = {
             Surface(
@@ -626,13 +687,34 @@ private fun HoldSwipeMenuCard(
                                     }
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                             ) {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = null,
-                                    tint = rowColor,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                                Spacer(Modifier.width(12.dp))
+                                if (hasCustomLeading) {
+                                    Box(
+                                        modifier = Modifier.size(LEADING_ART_SIZE),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CompositionLocalProvider(LocalContentColor provides rowColor) {
+                                            if (item.leading != null) {
+                                                item.leading.invoke()
+                                            } else if (item.icon != null) {
+                                                Icon(
+                                                    imageVector = item.icon,
+                                                    contentDescription = null,
+                                                    tint = rowColor,
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                } else if (item.icon != null) {
+                                    Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = null,
+                                        tint = rowColor,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                }
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(1.dp),
@@ -655,7 +737,12 @@ private fun HoldSwipeMenuCard(
                                         )
                                     }
                                 }
-                                if (item.trailingIcon != null) {
+                                if (item.trailing != null) {
+                                    Spacer(Modifier.width(8.dp))
+                                    CompositionLocalProvider(LocalContentColor provides rowColor) {
+                                        item.trailing.invoke()
+                                    }
+                                } else if (item.trailingIcon != null) {
                                     Spacer(Modifier.width(8.dp))
                                     Icon(
                                         imageVector = item.trailingIcon,
@@ -727,6 +814,7 @@ private val MENU_CORNER = 24.dp
 private val MENU_INNER_PADDING = 6.dp
 private val ITEM_CORNER = 18.dp
 private val ITEM_MIN_HEIGHT = 48.dp
+private val LEADING_ART_SIZE = 28.dp
 private val MENU_GAP = 10.dp
 private val MENU_TOP_MARGIN = 12.dp
 private val MENU_RISE = 16.dp

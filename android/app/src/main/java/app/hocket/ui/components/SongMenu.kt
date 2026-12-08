@@ -64,7 +64,7 @@ class SongMenuExtra(
  * context's extras, and the playlist it was opened from (names the registry's "Remove from …").
  */
 @Immutable
-data class SongMenuRequest(val track: TrackSummary, val target: ActionTarget, val extras: List<SongMenuExtra> = emptyList(), val context: String? = null, val pull: SheetPull? = null, val screen: MenuScreen = MenuScreen.List)
+data class SongMenuRequest(val track: TrackSummary, val target: ActionTarget, val extras: List<SongMenuExtra> = emptyList(), val context: String? = null, val pull: SheetPull? = null, val screen: MenuScreen = MenuScreen.List, val initialPage: MenuPage = MenuPage.Main)
 
 /**
  * Opens THE song menu. There is one per screen tree, hosted at the app level ([SongMenuHost]) and
@@ -83,12 +83,12 @@ class SongMenuController {
      * Opens the menu for [track]; with [pull], brought up by a drag that it follows (see [SheetPull]).
      * [screen] is where it was opened (the player, the song's album or artist page).
      */
-    fun open(track: TrackSummary, target: ActionTarget = Commands.tracks(listOf(track.ref)), extras: List<SongMenuExtra> = emptyList(), context: String? = null, pull: SheetPull? = null, screen: MenuScreen = MenuScreen.List): Boolean {
+    fun open(track: TrackSummary, target: ActionTarget = Commands.tracks(listOf(track.ref)), extras: List<SongMenuExtra> = emptyList(), context: String? = null, pull: SheetPull? = null, screen: MenuScreen = MenuScreen.List, initialPage: MenuPage = MenuPage.Main): Boolean {
         if (shown != null) return false
         pending?.pull?.dismiss()
         // A pull that drops back closes its own menu, never one opened after it.
         pull?.onClosed = { if (pending?.pull === pull || shown?.first?.pull === pull) close() }
-        pending = SongMenuRequest(track, target, extras, context, pull, screen)
+        pending = SongMenuRequest(track, target, extras, context, pull, screen, initialPage)
         return true
     }
 
@@ -160,6 +160,7 @@ fun SongMenuHost(controller: SongMenuController, navigator: DetailNavigator?) {
                 onInfo = { infoFor = track },
                 pull = request.pull,
                 canPreview = request.screen != app.hocket.core.api.MenuScreen.NowPlaying,
+                initialPage = request.initialPage,
             )
         }
     }

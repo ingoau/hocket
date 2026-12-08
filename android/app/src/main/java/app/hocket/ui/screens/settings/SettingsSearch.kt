@@ -79,6 +79,7 @@ val SETTINGS_INDEX: List<SettingEntry> = listOf(
     SettingEntry("display.floatingNavBar", SettingsCategory.Appearance, R.string.settings_floating_nav_bar, R.string.settings_floating_nav_bar_body, R.string.settings_search_kw_floating_nav_bar),
     SettingEntry("display.albumTrackArtists", SettingsCategory.Appearance, R.string.settings_album_track_artists, R.string.settings_album_track_artists_body, R.string.settings_search_kw_album_artists),
     SettingEntry("library.playlistFolders", SettingsCategory.Appearance, R.string.settings_playlist_folders, R.string.settings_playlist_folders_body, R.string.settings_search_kw_playlist_folders),
+    SettingEntry("swipe.quickMenus", SettingsCategory.Controls, R.string.settings_quick_menus, R.string.settings_quick_menus_body, R.string.settings_search_kw_quick_menus),
     SettingEntry("customise.swipe", SettingsCategory.Controls, R.string.settings_swipe_actions, keywords = R.string.settings_search_kw_customise),
     SettingEntry("customise.playerSwipeUp", SettingsCategory.Controls, R.string.settings_player_swipe_up, R.string.settings_player_swipe_up_body, R.string.settings_search_kw_player_swipe_up),
     SettingEntry("customise.itemMenuSection", SettingsCategory.Controls, R.string.settings_item_menus, keywords = R.string.settings_search_kw_item_menu),

@@ -180,6 +180,87 @@ class AppScreenshotTest {
             up()
         }
         settle()
+
+        fun swipeAndCapture(anchorTag: String, menuTag: String, hoverTag: String?, shotName: String) {
+            val anchorBounds = compose.onNodeWithTag(anchorTag).fetchSemanticsNode().boundsInRoot
+            val d = compose.activity.resources.displayMetrics.density
+            compose.onNodeWithTag(anchorTag).performTouchInput {
+                down(center)
+                moveBy(Offset(0f, -32f * d), delayMillis = 32)
+            }
+            awaitTag(hoverTag ?: menuTag)
+            settle()
+            if (hoverTag != null) {
+                val targetBounds = compose.onNodeWithTag(hoverTag).fetchSemanticsNode().boundsInRoot
+                compose.onNodeWithTag(anchorTag).performTouchInput {
+                    moveTo(Offset(targetBounds.center.x - anchorBounds.left, targetBounds.center.y - anchorBounds.top), delayMillis = 32)
+                }
+                settle()
+            }
+            shot(dir, shotName)
+            compose.onNodeWithTag(anchorTag).performTouchInput {
+                moveTo(center, delayMillis = 32)
+                up()
+            }
+            settle()
+        }
+
+        // 5. Device output switcher quick menu (swipe-up only).
+        swipeAndCapture("player.connect", "player.connect.menu", "player.connect.menu.device.laptop", "android-$theme-quick-menu-devices")
+
+        // 6. Player More (...) always-shown song actions quick menu (swipe-up only).
+        swipeAndCapture("player.more", "player.more.menu", "player.more.menu.love", "android-$theme-quick-menu-more")
+
+        // 7. Player Add to playlist toggle quick menu (leading artwork + trailing check/add icon).
+        val firstPlaylistId = kotlinx.coroutines.runBlocking {
+            val all = (core.client.query(app.hocket.core.Queries.playlists("")) as app.hocket.core.api.QueryResult.Playlists).data
+            all.first { !it.isSmart && it.isMine }.id
+        }
+        // Put current track in the first playlist so both checked and unchecked states show.
+        core.client.nowPlaying.value?.track?.let { t ->
+            core.client.dispatch(Commands.playlistAdd(firstPlaylistId, listOf(TrackRef(t.serverId, t.id))))
+        }
+        settle()
+        swipeAndCapture("player.addToPlaylist", "player.addToPlaylist.menu", "player.addToPlaylist.menu.$firstPlaylistId", "android-$theme-quick-menu-playlists")
+
+        // Collapse the player to capture bottom-bar and stash quick menus.
+        click("player.collapse")
+        awaitTag("navBar.library")
+        settle()
+
+        // Seed library pins (Album = Play, Artist = Shuffle, Playlist = Open), recent searches, and stash.
+        val artists = core.fake.library.artists
+        val pinsJson = app.hocket.ui.screens.library.LibraryPins.encode(
+            listOf(
+                app.hocket.ui.screens.library.PinEntry(app.hocket.ui.screens.library.PinKind.Album.id, albums[0].id, app.hocket.ui.screens.library.PinTap.Play.id),
+                app.hocket.ui.screens.library.PinEntry(app.hocket.ui.screens.library.PinKind.Artist.id, artists[0].id, app.hocket.ui.screens.library.PinTap.Shuffle.id),
+                app.hocket.ui.screens.library.PinEntry(app.hocket.ui.screens.library.PinKind.Playlist.id, firstPlaylistId, app.hocket.ui.screens.library.PinTap.Open.id),
+            ),
+        )
+        core.client.dispatch(Commands.setSetting(app.hocket.core.SettingKeys.LIBRARY_PINS, pinsJson))
+        val recentSearchPrefs = app.hocket.RecentSearchPrefs(compose.activity)
+        recentSearchPrefs.clear()
+        recentSearchPrefs.remember("late night jazz")
+        recentSearchPrefs.remember("ambient electronics")
+        recentSearchPrefs.remember("synthwave")
+        val stashRefs = core.fake.library.tracks.take(2).map { TrackRef(it.serverId, it.id) }
+        core.client.dispatch(app.hocket.core.api.Command.StashAdd(app.hocket.core.api.CommandStashAddInner(stashRefs)))
+        awaitTag("stash.chip")
+        settle()
+
+        // 8. Library tab quick menu (pinned items with artwork leading slot + tap-action trailing slot).
+        swipeAndCapture("navBar.library", "navBar.library.menu", "navBar.library.menu.album.${albums[0].id}", "android-$theme-quick-menu-library-pins")
+
+        // 9. Search tab quick menu (recent searches).
+        swipeAndCapture("navBar.search", "navBar.search.menu", "navBar.search.menu.0", "android-$theme-quick-menu-search")
+
+        // 10. Home tab quick menu (off-bar quick jumps).
+        swipeAndCapture("navBar.home", "navBar.home.menu", "navBar.home.menu.downloads", "android-$theme-quick-menu-home")
+
+        // 11. Stash chip quick menu.
+        swipeAndCapture("stash.chip", "stash.chip.menu", "stash.chip.menu.play", "android-$theme-quick-menu-stash")
+
+        recentSearchPrefs.clear()
     }
 
     private fun captureDuet(theme: String) {

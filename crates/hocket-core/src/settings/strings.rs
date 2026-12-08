@@ -72,6 +72,7 @@ pub const TEXTS: &[SettingText] = &[
     t("swipe.stash.startToEnd", "Stash: swipe right", "What swiping a song in the stash does, towards the end of the line (right in left-to-right languages)."),
     t("swipe.stash.endToStart", "Stash: swipe left", "What swiping a song in the stash does, towards the start of the line (left in left-to-right languages)."),
     t("swipe.playerUp", "Player: swipe up", "What swiping up on the player's artwork opens: the queue, the lyrics, the devices to play on or the song's menu."),
+    t("swipe.quickMenus", "Quick menus", "Swipe up or hold on player controls and bottom bar items for quick-action menus."),
     t("shortcuts", "Keyboard shortcuts", "Custom key bindings for this device."),
     t(
         "connect.headphone_handoff",

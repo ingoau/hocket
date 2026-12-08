@@ -132,6 +132,9 @@ pub mod keys {
     pub const SWIPE_STASH_END_TO_START: &str = "swipe.stash.endToStart";
     /// What swiping up on the phone's full player opens: [`SWIPE_PLAYER_UP_ACTIONS`].
     pub const SWIPE_PLAYER_UP: &str = "swipe.playerUp";
+    /// Quick-action floating menus triggered by swiping up (or holding) on player controls and
+    /// bottom navigation items. On by default. Synced: a preference, not a device's.
+    pub const SWIPE_QUICK_MENUS: &str = "swipe.quickMenus";
     pub const SHORTCUTS: &str = "shortcuts";
     /// The Pebble watchapp (`docs/pebble.md`). Device-local: the watch belongs to this phone.
     pub const PEBBLE_TOUCH_NAVIGATION: &str = "pebble.touchNavigation";
@@ -749,6 +752,7 @@ pub static REGISTRY: &[SettingDef] = &[
         SettingKind::Enum(SWIPE_PLAYER_UP_ACTIONS),
         || json!("queue"),
     ),
+    def(SWIPE_QUICK_MENUS, Synced, SettingKind::Bool, || json!(true)),
     json_def(SHORTCUTS, Local, || json!({}), shortcuts_valid),
     def(PEBBLE_TOUCH_NAVIGATION, Local, SettingKind::Bool, || {
         json!(false)

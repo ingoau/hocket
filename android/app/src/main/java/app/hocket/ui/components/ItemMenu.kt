@@ -407,6 +407,8 @@ fun MenuSheet(
      * one without undo) closes the menu and goes here instead of running. Null: those run as before.
      */
     onHosted: ((ActionDescriptor) -> Unit)? = null,
+    /** Sub-page to start on (default [MenuPage.Main]). */
+    initialPage: MenuPage = MenuPage.Main,
 ) {
     val client = LocalCoreClient.current
     val context = LocalContext.current
@@ -438,13 +440,13 @@ fun MenuSheet(
     // The sub-page in view (Share, Add to playlist), or the menu itself. Back (the header's arrow, the
     // system's back or its gesture) returns to the menu rather than closing the sheet.
     // Seekable, so a predictive back gesture can scrub the way back to the menu.
-    val pages = remember { SeekableTransitionState(MenuPage.Main) }
+    val pages = remember { SeekableTransitionState(initialPage) }
     val pageTransition = rememberTransition(pages, label = "menuPage")
     /**
      * The page the menu is on as far as back is concerned: set as soon as it is asked for, while the
      * transition may still be playing (whose own current state only moves when it finishes).
      */
-    var page by remember { mutableStateOf(MenuPage.Main) }
+    var page by remember { mutableStateOf(initialPage) }
     fun goTo(to: MenuPage) { page = to; scope.launch { pages.animateTo(to) } }
     val onSubPageNow by rememberUpdatedState(onSubPage)
     LaunchedEffect(page) { onSubPageNow?.invoke(page != MenuPage.Main) }

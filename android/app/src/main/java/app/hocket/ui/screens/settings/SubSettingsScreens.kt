@@ -465,6 +465,7 @@ fun ControlsSettingsScreen(nav: NavHostController) {
         val swipeScope = setting(SettingKeys.SWIPE_LIST_START_TO_END).scope
         // swipe.playerUp: what swiping up on the full player's artwork opens.
         val playerUp = setting(SettingKeys.SWIPE_PLAYER_UP)
+        val quickMenus = setting(SettingKeys.SWIPE_QUICK_MENUS)
         val playerUpOptions = listOf(
             iconOption(SwipeOptions.PLAYER_UP_QUEUE, stringResource(R.string.settings_player_swipe_up_queue), HocketIcons.AutoMirrored.Filled.QueueMusic),
             iconOption(SwipeOptions.PLAYER_UP_LYRICS, stringResource(R.string.settings_player_swipe_up_lyrics), HocketIcons.Filled.Lyrics),
@@ -472,6 +473,16 @@ fun ControlsSettingsScreen(nav: NavHostController) {
             iconOption(SwipeOptions.PLAYER_UP_MENU, stringResource(R.string.settings_player_swipe_up_menu), HocketIcons.Filled.MoreVert),
         )
         SettingsGroup {
+            item {
+                SwitchRow(
+                    stringResource(R.string.settings_quick_menus),
+                    quickMenus.bool ?: true,
+                    { quickMenus.setBool(it) },
+                    subtitle = stringResource(R.string.settings_quick_menus_body),
+                    scope = quickMenus.scope,
+                    tag = SettingKeys.SWIPE_QUICK_MENUS,
+                )
+            }
             item { NavRow(stringResource(R.string.settings_swipe_actions), scope = swipeScope, tag = "customise.swipe") { open(PAGE_SWIPE) } }
             item {
                 Column {

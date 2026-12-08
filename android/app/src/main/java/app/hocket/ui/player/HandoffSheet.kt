@@ -298,7 +298,7 @@ private fun DeviceRow(
     ) { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
 
-private fun deviceRowIcon(platform: Platform): ImageVector = when (platform) {
+internal fun deviceRowIcon(platform: Platform): ImageVector = when (platform) {
     Platform.Android -> HocketIcons.Outlined.PhoneAndroid
     Platform.Coordinator -> HocketIcons.Outlined.Speaker
     Platform.MacOs, Platform.Windows, Platform.Linux -> HocketIcons.Outlined.Laptop
@@ -307,7 +307,7 @@ private fun deviceRowIcon(platform: Platform): ImageVector = when (platform) {
 
 /** What an output is, under its name: the phone's model for its speaker, the link for the rest. */
 @Composable
-private fun outputDetail(o: AudioOutputs.Output): String? = when (o.kind) {
+internal fun outputDetail(o: AudioOutputs.Output): String? = when (o.kind) {
     AudioOutputs.Kind.Phone -> android.os.Build.MODEL?.takeIf { it.isNotBlank() }
     AudioOutputs.Kind.Bluetooth -> stringResource(R.string.handoff_bluetooth_short)
     AudioOutputs.Kind.Usb -> stringResource(R.string.handoff_usb_short)
@@ -317,7 +317,7 @@ private fun outputDetail(o: AudioOutputs.Output): String? = when (o.kind) {
 }
 
 @Composable
-private fun outputName(o: AudioOutputs.Output): String = when (o.kind) {
+internal fun outputName(o: AudioOutputs.Output): String = when (o.kind) {
     AudioOutputs.Kind.Phone -> stringResource(R.string.handoff_device_speaker)
     AudioOutputs.Kind.Bluetooth -> o.name.ifBlank { stringResource(R.string.handoff_bluetooth) }
     AudioOutputs.Kind.Wired -> stringResource(if (o.form == AudioOutputs.Form.Speaker) R.string.handoff_line_out else R.string.handoff_wired)
@@ -327,7 +327,7 @@ private fun outputName(o: AudioOutputs.Output): String = when (o.kind) {
 }
 
 /** An output's icon in the sheet's rows (outlined; the connect button has the filled ones). */
-private fun outputIcon(o: AudioOutputs.Output): ImageVector = when (o.form) {
+internal fun outputIcon(o: AudioOutputs.Output): ImageVector = when (o.form) {
     AudioOutputs.Form.Phone -> HocketIcons.Outlined.PhoneAndroid
     AudioOutputs.Form.Headphones -> HocketIcons.Outlined.Headphones
     AudioOutputs.Form.Earbuds -> HocketIcons.Outlined.Earbuds
