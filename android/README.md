@@ -151,11 +151,11 @@ the one core for the process through `CoreHost`:
   previous / play-pause / next. `PlaybackService` pushes changes; the last state is kept in
   `hocket-widget` (excluded from backups) for redraws while the service is stopped. Buttons go to the
   non-exported `WidgetActionReceiver`: a session command to the running core, or a play key that
-  starts the service (resumption) when it is stopped. Settings > Playback can pin it where the
-  launcher supports that.
+  starts the service (resumption) when it is stopped. Settings > Gestures & controls can pin it where
+  the launcher supports that.
 - `MainActivity` also declares `CATEGORY_APP_MUSIC`, so the system can open Hocket as the music app.
 - "Allow control by other apps" (`media.externalControl`, device-local, off by default; Settings >
-  Playback) gates all of the above for apps that hold no permission for it: while off, `onConnect`
+  Connect & devices) gates all of the above for apps that hold no permission for it: while off, `onConnect`
   accepts only the system's own controls (`ExternalControl`: this app, Media3's notification
   controller, and uids holding the privileged `MEDIA_CONTENT_CONTROL`: SystemUI, Bluetooth; before
   API 28 the platform's anonymous legacy controller too, since it cannot be identified) and apps the
@@ -196,7 +196,7 @@ the one core for the process through `CoreHost`:
   and Wi-Fi lock while the receiver plays. A receiver that fails before anything played ends the
   session with a toast saying it can't reach the server.
 - Launcher shortcuts (`AppShortcuts`, app module): Resume, Shuffle loved / all / offline songs and
-  Search, up to four, chosen in Settings > Playback (an app preference). They are dynamic shortcuts
+  Search, up to four, chosen in Settings > Gestures & controls (an app preference). They are dynamic shortcuts
   to `MainActivity` whose intents carry a per-install token (`hocket-shortcuts`, excluded from
   backups): MainActivity is exported, so an intent without it only opens the app.
 - Assistant: `MediaSearchActivity` handles `MEDIA_PLAY_FROM_SEARCH` (the discovery intent) with
@@ -328,7 +328,7 @@ Symbols name in the script, list it under its group, and re-run; the output is c
   and back again on pop on the pan's own curve (`ui/nav/SharedArtwork.kt`, after Navic). The
   Library's Albums tile fans the same Recent covers as the albums page and those three fly into
   that row. Reduced motion makes it a crossfade. Holding the
-  bottom bar does nothing special: it is edited from Settings > Customise.
+  bottom bar does nothing special: it is edited from Settings > Appearance.
 - Mini player: tap to expand, swipe left/right to skip with resistance past the threshold, a thin
   wavy progress line.
 - Hero artwork: horizontal swipe to skip (springs back); long-press toggles a whole-app dynamic

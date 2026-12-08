@@ -149,7 +149,7 @@ private val CATEGORY_KEYWORDS: Map<SettingsCategory, Int> = mapOf(
     SettingsCategory.Data to R.string.settings_search_kw_transcoding,
     SettingsCategory.Storage to R.string.settings_search_kw_storage,
     SettingsCategory.Connect to R.string.settings_search_kw_connect,
-    SettingsCategory.Controls to R.string.settings_search_kw_customise,
+    SettingsCategory.Controls to R.string.settings_search_kw_controls,
     SettingsCategory.Backup to R.string.settings_search_kw_backup,
     SettingsCategory.Advanced to R.string.settings_search_kw_diagnostics,
     SettingsCategory.About to R.string.settings_search_kw_about,

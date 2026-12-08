@@ -220,7 +220,9 @@ class CacheUiTest {
         val core = TestCore(startPlaying = false)
         compose.setThemedContent(core) { DataSettingsScreen(rememberNavController()) }
         core.start()
-        compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("setting.storage.prefetchOnMobileData").assertExists() }.isSuccess }
+        // The core's settings have arrived, so the row shows the stored value and scope, not defaults.
+        compose.waitUntil(5_000) { core.client.settings.value[SettingKeys.STORAGE_PREFETCH_ON_MOBILE_DATA] != null }
+        compose.waitForIdle()
         // Prefetch on mobile data: a device-local switch, off by default.
         val prefetch = compose.onNodeWithTag("setting.storage.prefetchOnMobileData")
         assertEquals(androidx.compose.ui.state.ToggleableState.Off, prefetch.fetchSemanticsNode().config[SemanticsProperties.ToggleableState])

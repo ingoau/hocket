@@ -778,6 +778,7 @@
     <string name="settings_search_kw_pebble">pebble watch smartwatch wrist</string>
     <string name="settings_search_kw_player_swipe_up">gesture swipe up player now playing queue lyrics play on devices connect output menu</string>
     <string name="settings_search_kw_customise">customize reorder order hide show menu buttons navigation bar swipe gestures</string>
+    <string name="settings_search_kw_controls">customise customize gestures swipe menu buttons notification widget launcher shortcuts home screen</string>
     <string name="settings_search_kw_backup">export import restore file transfer</string>
     <string name="settings_search_kw_diagnostics">logs bug report debug developer</string>
     <string name="settings_search_kw_about">version licence license source github</string>
@@ -1171,7 +1172,7 @@
     <string name="settings_accent_purple">Purple</string>
     <string name="settings_accent_teal">Teal</string>
     <string name="settings_accent_red">Red</string>
-    <!-- Stream cache (Downloads & storage) -->
+    <!-- Stream cache (Storage) -->
     <string name="settings_cache_usage">Stream cache</string>
     <string name="settings_cache_in_use">In use</string>
     <string name="settings_cache_usage_body">%1$s complete · %2$s partial · %3$s limit</string>
