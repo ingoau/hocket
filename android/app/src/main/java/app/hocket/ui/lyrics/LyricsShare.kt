@@ -786,7 +786,16 @@ private fun ShareOptions(
                         val on = i in selected
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                .toggleable(value = on, role = Role.Checkbox, onValueChange = { onToggle(i) })
+                                .toggleable(value = on, role = Role.Checkbox, onValueChange = {
+                                    val next = toggleSharedLine(selected, i)
+                                    val feedback = when {
+                                        next == selected -> HapticFeedbackType.Reject
+                                        on -> HapticFeedbackType.ToggleOff
+                                        else -> HapticFeedbackType.ToggleOn
+                                    }
+                                    haptics.performHapticFeedback(feedback)
+                                    onToggle(i)
+                                })
                                 .padding(horizontal = 24.dp, vertical = 8.dp)
                                 .testTag("lyrics.share.line.$i"),
                             verticalAlignment = Alignment.CenterVertically,

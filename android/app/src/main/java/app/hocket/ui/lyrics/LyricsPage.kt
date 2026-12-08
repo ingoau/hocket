@@ -610,6 +610,8 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
     val latestOnShare by rememberUpdatedState(onShare)
     val lyricsDragSelect = remember(doc, items, haptics, view, scroller, dragIndices) {
         object : DragSelectCallbacks {
+            private var capNotified = false
+
             private fun lineIndexAt(lazyIndex: Int): Int? =
                 (items.getOrNull(lazyIndex) as? LyricsSlot.Line)?.index
 
@@ -628,6 +630,7 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
                 frozenGap = latestGap
                 dragIndices[0] = i
                 dragIndices[1] = i
+                capNotified = false
                 dragSelected = setOf(i)
                 return true
             }
@@ -639,7 +642,11 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
                 val next = dragSharedLineRange(doc, start, end, isPickable = { latestIsLinePickable(it) })
                 if (next.isNotEmpty() && next != dragSelected) {
                     dragSelected = next
+                    if (next.size < MAX_SHARED_LINES) capNotified = false
                     haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                } else if (next.size >= MAX_SHARED_LINES && !capNotified && end !in next) {
+                    capNotified = true
+                    haptics.performHapticFeedback(HapticFeedbackType.Reject)
                 }
             }
 

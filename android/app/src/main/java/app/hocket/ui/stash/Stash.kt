@@ -569,7 +569,7 @@ fun StashSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, navigator: 
                 },
                 items = items,
                 picked = picked,
-                onToggle = { id -> picked = if (id in picked) picked - id else picked + id; haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) },
+                onToggle = { id -> picked = if (id in picked) picked - id else picked + id },
                 onPickedChange = { picked = it },
                 onMove = { id, to -> client.dispatch(Command.StashMove(CommandStashMoveInner(id, to.toUInt()))) },
             ) {

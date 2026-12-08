@@ -133,7 +133,12 @@ fun SelectableRow(
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = if (rowIndication) ripple() else null,
-                onClick = { if (selectionActive) onToggleSelect() else onClick() },
+                onClick = {
+                    if (selectionActive) {
+                        haptics.performHapticFeedback(if (selected) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+                        onToggleSelect()
+                    } else onClick()
+                },
                 onClickLabel = if (!selectionActive) openLabel else if (selected) deselectLabel else selectLabel,
                 onLongClick = if (dragSelectHost == null) ({ haptics.performHapticFeedback(HapticFeedbackType.LongPress); onToggleSelect() }) else null,
                 onLongClickLabel = if (dragSelectHost == null) resolvedLongClickLabel else null,

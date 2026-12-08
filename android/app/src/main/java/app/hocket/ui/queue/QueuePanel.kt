@@ -714,7 +714,10 @@ private fun QueueRow(
                 interactionSource = null,
                 onClick = {
                     when {
-                        selecting -> onToggleSelect()
+                        selecting -> {
+                            haptics.performHapticFeedback(if (selected) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+                            onToggleSelect()
+                        }
                         unavailable -> snackbar?.showOnce(unavailableText)
                         else -> onClick()
                     }

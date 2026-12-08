@@ -2,10 +2,15 @@ package app.hocket.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -560,5 +565,104 @@ class DragSelectTest {
         assertTrue(cardDesc.contains(lyrics.lines[1].text))
         assertTrue(cardDesc.contains(lyrics.lines[2].text))
         assertFalse(cardDesc.contains(lyrics.lines[3].text))
+    }
+
+    @Test
+    fun songDragSelectAndSelectionTapsEmitExpectedHaptics() {
+        val core = TestCore(startPlaying = false)
+        val lib = core.fake.library
+        val recorded = mutableListOf<HapticFeedbackType>()
+        val fakeHaptics = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                recorded += hapticFeedbackType
+            }
+        }
+        compose.mainClock.autoAdvance = false
+        compose.setThemedContent(core) {
+            CompositionLocalProvider(LocalHapticFeedback provides fakeHaptics) {
+                SongsTab(lib.serverId, SortOrder.Title, descending = false, nav = rememberNavController())
+            }
+        }
+        core.start()
+        val tracksKey = app.hocket.core.client.TrackListKey(lib.serverId, SortOrder.Title, descending = false, filter = null)
+        advanceUntil("songs loaded") {
+            val st = core.client.trackPages.state(tracksKey).value
+            st.known && st.item(0, core.client.trackPages.pageSize) != null &&
+                compose.onNodeWithTag("library.songs").fetchSemanticsNode().children.size >= 4
+        }
+        val rows = compose.onNodeWithTag("library.songs").fetchSemanticsNode().children
+        val p0 = rows[0].boundsInRoot.center
+        val p1 = rows[1].boundsInRoot.center
+        val p2 = rows[2].boundsInRoot.center
+        val p3 = rows[3].boundsInRoot.center
+
+        // Hold song 0, drag across songs 1 and 2, release -> LongPress, 2x SegmentFrequentTick, GestureEnd.
+        compose.onRoot().performTouchInput { down(p0) }
+        repeat(35) { compose.mainClock.advanceTimeByFrame() }
+        compose.onRoot().performTouchInput { moveTo(p1, 16) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.onRoot().performTouchInput { moveTo(p2, 16) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.onRoot().performTouchInput { up() }
+        repeat(5) { compose.mainClock.advanceTimeByFrame() }
+
+        assertEquals(
+            listOf(
+                HapticFeedbackType.LongPress,
+                HapticFeedbackType.SegmentFrequentTick,
+                HapticFeedbackType.SegmentFrequentTick,
+                HapticFeedbackType.GestureEnd,
+            ),
+            recorded,
+        )
+
+        // Tap unselected song 3 (ToggleOn), then tap it again to deselect (ToggleOff).
+        recorded.clear()
+        compose.onRoot().performTouchInput { click(p3) }
+        repeat(5) { compose.mainClock.advanceTimeByFrame() }
+        compose.onRoot().performTouchInput { click(p3) }
+        repeat(5) { compose.mainClock.advanceTimeByFrame() }
+        assertEquals(listOf(HapticFeedbackType.ToggleOn, HapticFeedbackType.ToggleOff), recorded)
+    }
+
+    @Test
+    fun lyricsDragSelectEmitsTicksCapRejectAndGestureEndHaptics() {
+        val core = TestCore(startPlaying = false)
+        val trackId = core.fake.library.tracks.first().id
+        val lyrics = uniqueLyricsDoc(trackId, count = 12)
+        core.fake.library.lyricsByTrack[trackId] = lyrics
+        val recorded = mutableListOf<HapticFeedbackType>()
+        val fakeHaptics = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                recorded += hapticFeedbackType
+            }
+        }
+        compose.mainClock.autoAdvance = false
+        compose.setThemedContent(core) {
+            CompositionLocalProvider(LocalHapticFeedback provides fakeHaptics) {
+                LyricsPage(visible = true)
+            }
+        }
+        core.start()
+        advanceUntil("core started") { core.client.started.value }
+        core.client.dispatch(Commands.playTracks(listOf(TrackRef(core.fake.library.serverId, trackId)), 0, "Lyrics haptics"))
+        waitForStableLine(0)
+
+        val start = compose.onNodeWithTag("lyrics.line.0").fetchSemanticsNode().boundsInRoot.center
+        compose.onRoot().performTouchInput { down(start) }
+        repeat(35) { compose.mainClock.advanceTimeByFrame() }
+        // Step through lines 1..6 one by one: lines 1..5 emit SegmentFrequentTick, line 6 hits the cap and emits Reject once.
+        for (i in 1..MAX_SHARED_LINES) {
+            val target = compose.onNodeWithTag("lyrics.line.$i").fetchSemanticsNode().boundsInRoot.center
+            compose.onRoot().performTouchInput { moveTo(target, 16) }
+            compose.mainClock.advanceTimeByFrame()
+        }
+        compose.onRoot().performTouchInput { up() }
+        repeat(5) { compose.mainClock.advanceTimeByFrame() }
+
+        assertEquals(HapticFeedbackType.LongPress, recorded.first())
+        assertEquals(MAX_SHARED_LINES - 1, recorded.count { it == HapticFeedbackType.SegmentFrequentTick })
+        assertEquals(1, recorded.count { it == HapticFeedbackType.Reject })
+        assertEquals(HapticFeedbackType.GestureEnd, recorded.last())
     }
 }

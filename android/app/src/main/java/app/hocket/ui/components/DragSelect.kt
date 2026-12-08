@@ -288,6 +288,7 @@ internal fun Modifier.lazyListDragSelect(
 
             var currentY = latestPos.y
             var lastIndex = anchorIndex
+            var draggedPastAnchor = false
             val initialVh = listState.layoutInfo.viewportSize.height.toFloat()
             var armedDown = latestPos.y <= bottomAutoScrollEdge(initialVh, bottomInsetPx, hotZonePx)
             var armedUp = latestPos.y >= topAutoScrollEdge(initialVh, topInsetPx, hotZonePx)
@@ -305,6 +306,7 @@ internal fun Modifier.lazyListDragSelect(
                 )
                 if (idx != null && idx != lastIndex) {
                     lastIndex = idx
+                    draggedPastAnchor = true
                     currentCallbacks.onRangeChange(anchorIndex, idx)
                 }
             }
@@ -373,6 +375,9 @@ internal fun Modifier.lazyListDragSelect(
             } finally {
                 scrollJob.cancel()
                 host.active = false
+                if (!dragCancelled && draggedPastAnchor) {
+                    haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
+                }
                 currentCallbacks.onEnd(dragCancelled)
             }
         }
