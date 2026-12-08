@@ -112,10 +112,10 @@ class NavBarCustomisationTest {
         await("itemMenu.bottomBar")
     }
 
-    /** The editor page, from Settings → Customise → Bottom bar (holding the bar does not open it). */
+    /** The editor page, from Settings → Appearance → Bottom bar (holding the bar does not open it). */
     private fun openEditor() {
         compose.openSettingsFromAccount()
-        compose.onNodeWithTag("settings.category.customise").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithTag("settings.category.appearance").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         compose.waitForIdle()
         click("setting.customise.bottomBar")
         await("customise.bottomBar.editor")

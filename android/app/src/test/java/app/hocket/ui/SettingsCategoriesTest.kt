@@ -43,7 +43,8 @@ class SettingsCategoriesTest {
 
     /**
      * Every row of the old single page, by id. Rows that opened a sub-screen are `open.<screen>`;
-     * those screens are now categories of their own (audio, transcoding, connect, customise, about)
+     * those screens are now categories of their own (audio, data & streaming, connect, gestures &
+     * controls, about)
      * or rows inside one (downloads, filters, stats).
      */
     private val oldPage = setOf(
@@ -74,21 +75,29 @@ class SettingsCategoriesTest {
     /** Registry settings the old page did not show, now in their category. */
     private val added = setOf("queue.section", "playback.resumeAlbums", "downloads.wifiOnly", "lyrics.defaultOffsetMs", "lyrics.playerLine",
         "media.externalControl", "storage.cacheUsage", "storage.cacheMaxBytes", "storage.clearLyricsCache", "storage.prefetchOnMobileData", "storage.dataSaved", "display.immersiveArtwork", "display.playerRating", "display.floatingNavBar", "display.albumTrackArtists", "battery.customise", "battery.autoLevel", "server.section",
-        "network.offlineMode", "network.dataSaver", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer", "library.playlistFolders") + advancedRows
+        "network.offlineMode", "network.dataSaver", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer", "library.playlistFolders",
+        // The bottom bar's editor, once only inside Customise (open.customise), now under Appearance.
+        "customise.bottomBar") + advancedRows
 
     /** Categories that open one of the older sub-screens: the old page's row for it. */
     private val screenCategories = mapOf(
-        SettingsCategory.Audio to "open.audio", SettingsCategory.Streaming to "open.transcoding", SettingsCategory.Connect to "open.connect",
-        SettingsCategory.Customise to "open.customise", SettingsCategory.About to "open.about",
+        SettingsCategory.Audio to "open.audio", SettingsCategory.Data to "open.transcoding", SettingsCategory.Connect to "open.connect",
+        SettingsCategory.Controls to "open.customise", SettingsCategory.About to "open.about",
+    )
+
+    /** Settings that moved onto one of the older sub-screens, beside what that screen always held. */
+    private val movedOnto = mapOf(
+        SettingsCategory.Data to setOf("network.offlineMode", "network.dataSaver", "downloads.wifiOnly", "storage.prefetchOnMobileData"),
+        SettingsCategory.Connect to setOf("media.externalControl"),
     )
 
     private val expected = mapOf(
-        SettingsCategory.Account to setOf("sync.master", "server.section", "server.info", "server.syncNow", "server.fullSync", "account.logOut"),
-        SettingsCategory.Appearance to setOf("display.theme", "display.accent", "display.artworkColour", "display.animatedBackground", "display.immersiveArtwork", "display.playerRating", "display.floatingNavBar", "display.albumTrackArtists"),
-        SettingsCategory.Playback to setOf("queue.section", "queue.savedCap", "queue.autoplay", "playback.resumeAlbums", "media.externalControl"),
-        SettingsCategory.Downloads to setOf("open.downloads", "downloads.wifiOnly", "storage.clearCache", "storage.clearLyricsCache", "storage.warnThreshold", "storage.cacheUsage", "storage.cacheMaxBytes", "storage.prefetchOnMobileData", "storage.dataSaved", "network.offlineMode", "network.dataSaver"),
+        SettingsCategory.Account to setOf("sync.master", "server.section", "server.info", "server.syncNow", "server.fullSync", "account.logOut", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer"),
+        SettingsCategory.Appearance to setOf("display.theme", "display.accent", "display.artworkColour", "display.animatedBackground", "display.immersiveArtwork", "display.playerRating", "customise.bottomBar", "display.floatingNavBar", "display.albumTrackArtists", "library.playlistFolders"),
+        SettingsCategory.Playback to setOf("queue.section", "queue.savedCap", "queue.autoplay", "playback.resumeAlbums"),
+        SettingsCategory.Storage to setOf("open.downloads", "storage.clearCache", "storage.clearLyricsCache", "storage.warnThreshold", "storage.cacheUsage", "storage.cacheMaxBytes", "storage.dataSaved"),
         SettingsCategory.Lyrics to setOf("lyrics.external", "lyrics.playerLine", "lyrics.defaultOffsetMs"),
-        SettingsCategory.Library to setOf("ratings.loveThreshold", "open.filters", "open.stats", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer", "library.playlistFolders"),
+        SettingsCategory.Library to setOf("ratings.loveThreshold", "open.filters", "open.stats"),
         SettingsCategory.Battery to setOf("battery.level", "battery.customise", "battery.autoEngage", "battery.autoLevel"),
         SettingsCategory.Backup to setOf("backup.includeSecrets", "backup.export", "backup.import", "backup.diagnostics"),
         SettingsCategory.Advanced to advancedRows,
@@ -118,7 +127,10 @@ class SettingsCategoriesTest {
                 // Its rows are only the settings search's jump targets on it, not page rows of the old list.
                 val anchors = SETTINGS_INDEX.filter { it.category == category }.map { it.tag }.toSet()
                 assertTrue("${category.id} is one of the older sub-screens; its only tagged rows are search targets: $rows", anchors.containsAll(rows))
+                val moved = movedOnto[category].orEmpty()
+                assertTrue("${category.id} shows what moved onto it: $rows", rows.containsAll(moved))
                 seen += old
+                seen += moved
             } else {
                 assertEquals("rows of ${category.id}", expected.getValue(category), rows.toSet())
                 assertEquals("no row twice on ${category.id}", rows.size, rows.toSet().size)
@@ -232,7 +244,7 @@ class SettingsCategoriesTest {
     fun customiseEditorsOpenAsPagesWithHumanLabelsAndHideAndShowItems() {
         val core = TestCore(startPlaying = false)
         openSettings(core)
-        open(SettingsCategory.Customise)
+        open(SettingsCategory.Controls)
         fun textOf(tag: String) = compose.onNodeWithTag(tag).performScrollTo().fetchSemanticsNode().config[SemanticsProperties.Text].joinToString("") { it.text }
         fun page(row: String, list: String) {
             compose.onNodeWithTag("setting.$row").performScrollTo().performClick()
@@ -241,7 +253,7 @@ class SettingsCategoriesTest {
         }
         fun pageBack() {
             compose.onAllNodes(hasTestTag("settings.back")).onLast().performClick()
-            compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("setting.customise.bottomBar").assertExists() }.isSuccess }
+            compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("setting.customise.itemMenuSection").assertExists() }.isSuccess }
         }
         page("customise.itemMenuSection", "customise.itemMenu")
         // Each row takes only its own tiers: Rating is shown or hidden, never under More.
@@ -267,8 +279,8 @@ class SettingsCategoriesTest {
         val core = TestCore(startPlaying = false)
         openSettings(core)
         open(SettingsCategory.Account)
-        // The account's rows end with Log out; the sync switch follows.
-        assertEquals(listOf("account.logOut", "sync.master"), rowsOnScreen().takeLast(2))
+        // The account's rows end with Log out; the sync switch follows, then library sync.
+        assertEquals(listOf("account.logOut", "sync.master", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer"), rowsOnScreen().takeLast(5))
         // Device-local rows: no mark, nothing extra read out.
         for (tag in listOf("sync.master", "server.info")) {
             assertTrue(compose.onAllNodes(hasAnyAncestor(hasTestTag("setting.$tag")).or(hasTestTag("setting.$tag")).and(hasText("Synced", substring = true))).fetchSemanticsNodes().isEmpty())

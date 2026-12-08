@@ -49,7 +49,7 @@ import app.hocket.core.SwipeOptions
 import app.hocket.core.toSummary
 import app.hocket.ui.components.TrackRow
 import app.hocket.ui.queue.QueuePanel
-import app.hocket.ui.screens.settings.CustomiseSettingsScreen
+import app.hocket.ui.screens.settings.ControlsSettingsScreen
 import androidx.navigation.compose.rememberNavController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -59,7 +59,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Swipe actions on song rows: the queue's and every other list's, as set in Customise. */
+/** Swipe actions on song rows: the queue's and every other list's, as set in Gestures & controls. */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], application = android.app.Application::class, qualifiers = "w411dp-h891dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -234,7 +234,7 @@ class SwipeActionsTest {
     @Test
     fun customiseSetsThePlayersSwipeUp() {
         val core = TestCore(startPlaying = false)
-        compose.setThemedContent(core) { CustomiseSettingsScreen(rememberNavController()) }
+        compose.setThemedContent(core) { ControlsSettingsScreen(rememberNavController()) }
         core.start()
         compose.waitUntil(5_000) { core.client.started.value }
         // The player's swipe up: the queue by default, any of the four choosable.

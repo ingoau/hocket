@@ -27,14 +27,14 @@ sealed interface Route {
     @Serializable data class Playlist(val id: String) : Route
     @Serializable data class Genre(val name: String) : Route
     @Serializable data object AudioSettings : Route
-    @Serializable data object TranscodingSettings : Route
+    @Serializable data object SettingsData : Route
     @Serializable data object ConnectSettings : Route
-    @Serializable data object CustomiseSettings : Route
+    @Serializable data object SettingsControls : Route
     @Serializable data object About : Route
     @Serializable data object SettingsAccount : Route
     @Serializable data object SettingsAppearance : Route
     @Serializable data object SettingsPlayback : Route
-    @Serializable data object SettingsDownloads : Route
+    @Serializable data object SettingsStorage : Route
     @Serializable data object SettingsLyrics : Route
     @Serializable data object SettingsLibrary : Route
     @Serializable data object SettingsBattery : Route

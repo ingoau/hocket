@@ -454,9 +454,10 @@
     <string name="downloads_legend_downloads">Downloads</string>
     <string name="downloads_legend_cache">Stream cache</string>
     <string name="downloads_legend_free">Free</string>
-    <string name="settings_group_look_and_sound">Look and sound</string>
-    <string name="settings_group_library_and_storage">Library and storage</string>
-    <string name="settings_group_devices_and_controls">Devices and controls</string>
+    <string name="settings_group_look_and_feel">Look and feel</string>
+    <string name="settings_group_listening">Listening</string>
+    <string name="settings_group_library_and_data">Library and data</string>
+    <string name="settings_group_devices">Devices</string>
     <string name="settings_group_app">App</string>
     <string name="settings_account_on">%1$s on %2$s</string>
     <string name="handoff_settings">Connect &amp; devices</string>
@@ -898,7 +899,7 @@
     <string name="settings_section_ratings">Ratings</string>
     <string name="settings_love_threshold">Love when rated at least</string>
     <string name="settings_love_threshold_off">Off</string>
-    <string name="settings_section_customise">Customise</string>
+    <string name="settings_category_controls">Gestures &amp; controls</string>
     <string name="settings_item_menus">Item menus</string>
     <string name="settings_item_menus_hint">What the menus of songs, albums, artists, playlists and saved queues show. Under More, a row waits behind the menu\'s More; a long menu also folds rows there by itself.</string>
     <string name="settings_item_menus_default">As they come</string>
@@ -948,13 +949,20 @@
     <string name="settings_copy_diagnostics">Copy diagnostics</string>
     <string name="settings_diagnostics_copied">Diagnostics copied</string>
     <string name="settings_section_about">About</string>
-    <string name="settings_category_account">Account</string>
+    <string name="settings_category_account">Account &amp; sync</string>
     <string name="settings_category_playback">Playback &amp; queue</string>
-    <string name="settings_category_streaming">Streaming &amp; transcoding</string>
-    <string name="settings_category_downloads">Downloads &amp; storage</string>
+    <string name="settings_category_data">Data &amp; streaming</string>
+    <string name="settings_category_storage">Storage</string>
     <string name="settings_category_library">Library &amp; ratings</string>
     <string name="settings_category_connect">Connect &amp; devices</string>
     <string name="settings_category_backup">Backup &amp; diagnostics</string>
+    <!-- Appearance's headings: colour and layout together. -->
+    <string name="settings_appearance_colour">Colour</string>
+    <string name="settings_appearance_player">Player</string>
+    <string name="settings_appearance_navigation">Navigation</string>
+    <string name="settings_appearance_lists">Lists</string>
+    <!-- Data & streaming: the per-network transcoding profiles. -->
+    <string name="settings_streaming_quality">Streaming quality</string>
     <string name="settings_on">On</string>
     <string name="settings_off">Off</string>
     <string name="settings_summary_no_server">No server</string>

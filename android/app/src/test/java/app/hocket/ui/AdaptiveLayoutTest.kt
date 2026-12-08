@@ -184,7 +184,7 @@ class AdaptiveLayoutTest {
         compose.onNodeWithTag("settings.search").performTextInput("cache size")
         compose.waitForIdle()
         click("settings.hit.storage.cacheMaxBytes")
-        awaitPaneTitle(R.string.settings_category_downloads)
+        awaitPaneTitle(R.string.settings_category_storage)
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
         assertNotNull(compose.onAllNodes(hasTestTag("setting.storage.cacheMaxBytes") and hasAnyAncestor(hasTestTag("settings.pane"))).fetchSemanticsNodes().singleOrNull())

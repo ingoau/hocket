@@ -80,7 +80,7 @@ fun Segment(
 }
 
 /**
- * The small label over a group ("Playing now", "Pinned", "Look and sound"): title small, a little
+ * The small label over a group ("Playing now", "Pinned", "Look and feel"): title small, a little
  * inset from the group's edge, with room for an [action] on the right.
  */
 @Composable

@@ -44,7 +44,8 @@ import app.hocket.ui.nav.AppRoot
 import app.hocket.ui.queue.QueuePanel
 import app.hocket.ui.screens.detail.AlbumDetailScreen
 import app.hocket.ui.screens.detail.PRIME_DWELL_MS
-import app.hocket.ui.screens.settings.DownloadsSettingsScreen
+import app.hocket.ui.screens.settings.DataSettingsScreen
+import app.hocket.ui.screens.settings.StorageSettingsScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -182,9 +183,9 @@ class CacheUiTest {
     // -- storage settings --------------------------------------------------------------------------
 
     @Test
-    fun storageSettingsShowCacheUsageBudgetDataSavedAndPrefetch() {
+    fun storageSettingsShowCacheUsageBudgetAndDataSaved() {
         val core = TestCore(startPlaying = false)
-        compose.setThemedContent(core) { DownloadsSettingsScreen(rememberNavController()) }
+        compose.setThemedContent(core) { StorageSettingsScreen(rememberNavController()) }
         core.start()
         compose.waitUntil(5_000) { core.client.storage.value.cacheBudgetBytes != null }
         compose.waitForIdle()
@@ -212,7 +213,14 @@ class CacheUiTest {
         compose.waitUntil(5_000) { core.client.storage.value.cacheBudgetAuto == false }
         assertEquals(2e9, core.client.settings.value[SettingKeys.STORAGE_CACHE_MAX_BYTES]!!.value.toDouble(), 1.0)
         rowHas("storage.cacheMaxBytes", "Custom: 2.00 GB")
+    }
 
+    @Test
+    fun prefetchOnMobileDataIsADeviceLocalSwitchUnderDataAndStreaming() {
+        val core = TestCore(startPlaying = false)
+        compose.setThemedContent(core) { DataSettingsScreen(rememberNavController()) }
+        core.start()
+        compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("setting.storage.prefetchOnMobileData").assertExists() }.isSuccess }
         // Prefetch on mobile data: a device-local switch, off by default.
         val prefetch = compose.onNodeWithTag("setting.storage.prefetchOnMobileData")
         assertEquals(androidx.compose.ui.state.ToggleableState.Off, prefetch.fetchSemanticsNode().config[SemanticsProperties.ToggleableState])
@@ -307,7 +315,7 @@ class CacheUiTest {
         core.start()
         compose.openSettingsFromAccount()
         // By its action: scrolled just into view, the row sits under the mini player, which would take a tap.
-        compose.onNodeWithTag("settings.category.downloads").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        compose.onNodeWithTag("settings.category.storage").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("setting.open.downloads").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("setting.open.downloads").performClick()
         awaitTag("downloads.availableOffline")

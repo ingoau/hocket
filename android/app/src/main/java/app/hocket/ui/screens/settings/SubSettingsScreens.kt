@@ -93,7 +93,6 @@ import app.hocket.core.SwipeOptions
 import app.hocket.ui.components.SwipeSurface
 import app.hocket.ui.components.swipeActionIds
 import app.hocket.ui.nav.BottomBarEditor
-import app.hocket.ui.nav.label
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -269,15 +268,28 @@ fun EqEditor(bands: List<EqBand>, enabled: Boolean, onChange: (List<EqBand>) -> 
 }
 
 /**
- * Per-network transcoding profiles: one row per network (Wi-Fi and wired, metered, and this
- * network when it has its own), each summing up its format and bitrate and opening its own page.
+ * Data & streaming: the connection (offline mode, data saver, Wi-Fi only downloads, prefetch on
+ * metered connections), then streaming quality, the per-network transcoding profiles: one row per
+ * network (Wi-Fi and wired, metered, and this network when it has its own), each summing up its
+ * format and bitrate and opening its own page.
  */
 @Composable
-fun TranscodingSettingsScreen(nav: NavHostController) {
+fun DataSettingsScreen(nav: NavHostController) {
     val client = LocalCoreClient.current
     val network by client.network.collectAsStateWithLifecycle()
-    SubScreen(nav, stringResource(R.string.settings_category_streaming)) {
-        SettingsGroup {
+    val wifiOnly = setting(SettingKeys.DOWNLOADS_WIFI_ONLY)
+    val prefetchMobile = setting(SettingKeys.STORAGE_PREFETCH_ON_MOBILE_DATA)
+    val offlineMode = setting(SettingKeys.NETWORK_OFFLINE_MODE)
+    val dataSaver = setting(SettingKeys.NETWORK_DATA_SAVER)
+    SubScreen(nav, stringResource(R.string.settings_category_data)) {
+        // Metered = mobile data, a hotspot or metered Wi-Fi, as the system reports it.
+        SettingsGroup(stringResource(R.string.settings_section_connection)) {
+            item { SwitchRow(stringResource(R.string.settings_offline_mode), offlineMode.bool ?: false, { offlineMode.setBool(it) }, stringResource(R.string.settings_offline_mode_body), offlineMode.scope, tag = "network.offlineMode") }
+            item { SwitchRow(stringResource(R.string.settings_data_saver), dataSaver.bool ?: true, { dataSaver.setBool(it) }, scope = dataSaver.scope, tag = "network.dataSaver") }
+            item { SwitchRow(stringResource(R.string.settings_downloads_wifi_only), wifiOnly.bool ?: true, { wifiOnly.setBool(it) }, scope = wifiOnly.scope, tag = "downloads.wifiOnly") }
+            item { SwitchRow(stringResource(R.string.settings_prefetch_mobile), prefetchMobile.bool ?: false, { prefetchMobile.setBool(it) }, scope = prefetchMobile.scope, tag = "storage.prefetchOnMobileData") }
+        }
+        SettingsGroup(stringResource(R.string.settings_streaming_quality)) {
             item { ProfileRow(nav, "default") }
             item { ProfileRow(nav, "metered") }
             // This network's own profile (a Wi-Fi network's SSID hash, or wired), which wins over the
@@ -397,8 +409,8 @@ private fun CannotDecodeEditor(selected: List<String>, onChange: (List<String>) 
 }
 
 /**
- * LAN discovery, headphone handoff, this device, the coordinator ([CoordinatorSettings]), and the
- * Pebble watch submenu.
+ * LAN discovery, headphone handoff, whether other apps (media browsers, Android Auto) may browse and
+ * control playback, this device, the coordinator ([CoordinatorSettings]), and the Pebble watch submenu.
  */
 @Composable
 fun ConnectSettingsScreen(nav: NavHostController) {
@@ -407,6 +419,7 @@ fun ConnectSettingsScreen(nav: NavHostController) {
     val devices by client.devices.collectAsStateWithLifecycle()
     val lan = setting(SettingKeys.CONNECT_LAN_DISCOVERY)
     val headphoneHandoff = setting(SettingKeys.CONNECT_HEADPHONE_HANDOFF)
+    val externalControl = setting(SettingKeys.MEDIA_EXTERNAL_CONTROL)
     SubScreen(nav, stringResource(R.string.settings_category_connect)) {
         SettingsGroup {
             item {
@@ -416,6 +429,10 @@ fun ConnectSettingsScreen(nav: NavHostController) {
             }
             item {
                 SwitchRow(stringResource(R.string.settings_headphone_handoff), headphoneHandoff.bool ?: true, { headphoneHandoff.setBool(it) }, stringResource(R.string.settings_headphone_handoff_body), headphoneHandoff.scope, tag = "connect.headphone_handoff")
+            }
+            item {
+                SwitchRow(stringResource(R.string.settings_external_control), externalControl.bool ?: false, { externalControl.setBool(it) },
+                    subtitle = stringResource(R.string.settings_external_control_summary), scope = externalControl.scope, tag = "media.externalControl")
             }
             devices.firstOrNull { it.isSelf }?.let {
                 item { SettingRow(stringResource(R.string.settings_device_name, it.name), it.id) }
@@ -433,29 +450,19 @@ fun ConnectSettingsScreen(nav: NavHostController) {
 }
 
 /**
- * Customise: one row per editor (bottom bar, item menus, notification buttons, swipe actions),
- * each summing up what is set and opening its own page (SettingsPages.kt); then what swiping up on
- * the player opens, as cards.
+ * Gestures & controls: what swiping does (songs sideways, the player upward), the item menus and
+ * notification buttons (each row summing up what is set and opening its own page, SettingsPages.kt),
+ * then the home screen (the now-playing widget, launcher shortcuts).
  */
 @Composable
-fun CustomiseSettingsScreen(nav: NavHostController) {
-    SubScreen(nav, stringResource(R.string.settings_section_customise)) {
+fun ControlsSettingsScreen(nav: NavHostController) {
+    SubScreen(nav, stringResource(R.string.settings_category_controls)) {
         fun open(page: String) = nav.navigate(app.hocket.ui.nav.Route.SettingsPage(page))
-        val bar = app.hocket.ui.nav.navItems()
         val menu = setting(SettingKeys.MENU_OVERRIDES)
         val changed = remember(menu.raw) { menuOverrideCount(menu.raw) }
         val media = mediaSessionIds().filter { it in ActionIds.MEDIA_SESSION_CHOICES }
         val mediaScope = setting(SettingKeys.ACTIONS_ORDER_MEDIA_SESSION).scope
         val swipeScope = setting(SettingKeys.SWIPE_LIST_START_TO_END).scope
-        SettingsGroup {
-            item { NavRow(stringResource(R.string.settings_bottom_bar), bar.map { it.label() }.joinToString(", "), tag = "customise.bottomBar") { open(PAGE_BOTTOM_BAR) } }
-            item {
-                NavRow(stringResource(R.string.settings_item_menus), if (changed == 0) stringResource(R.string.settings_item_menus_default) else pluralStringResource(R.plurals.settings_item_menus_changed, changed, changed),
-                    scope = menu.scope, tag = "customise.itemMenuSection") { open(PAGE_ITEM_MENU) }
-            }
-            item { NavRow(stringResource(R.string.settings_media_buttons), media.map { actionLabel(it) }.joinToString(", ").ifEmpty { null }, scope = mediaScope, tag = "customise.mediaSessionSection") { open(PAGE_MEDIA_BUTTONS) } }
-            item { NavRow(stringResource(R.string.settings_swipe_actions), scope = swipeScope, tag = "customise.swipe") { open(PAGE_SWIPE) } }
-        }
         // swipe.playerUp: what swiping up on the full player's artwork opens.
         val playerUp = setting(SettingKeys.SWIPE_PLAYER_UP)
         val playerUpOptions = listOf(
@@ -465,6 +472,7 @@ fun CustomiseSettingsScreen(nav: NavHostController) {
             iconOption(SwipeOptions.PLAYER_UP_MENU, stringResource(R.string.settings_player_swipe_up_menu), HocketIcons.Filled.MoreVert),
         )
         SettingsGroup {
+            item { NavRow(stringResource(R.string.settings_swipe_actions), scope = swipeScope, tag = "customise.swipe") { open(PAGE_SWIPE) } }
             item {
                 Column {
                     SettingRow(stringResource(R.string.settings_player_swipe_up), scope = playerUp.scope, tag = "customise.playerSwipeUp")
@@ -477,6 +485,14 @@ fun CustomiseSettingsScreen(nav: NavHostController) {
                 }
             }
         }
+        SettingsGroup {
+            item {
+                NavRow(stringResource(R.string.settings_item_menus), if (changed == 0) stringResource(R.string.settings_item_menus_default) else pluralStringResource(R.plurals.settings_item_menus_changed, changed, changed),
+                    scope = menu.scope, tag = "customise.itemMenuSection") { open(PAGE_ITEM_MENU) }
+            }
+            item { NavRow(stringResource(R.string.settings_media_buttons), media.map { actionLabel(it) }.joinToString(", ").ifEmpty { null }, scope = mediaScope, tag = "customise.mediaSessionSection") { open(PAGE_MEDIA_BUTTONS) } }
+        }
+        HomeScreenSection()
     }
 }
 

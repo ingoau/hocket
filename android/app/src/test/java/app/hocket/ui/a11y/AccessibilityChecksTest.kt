@@ -202,7 +202,7 @@ class AccessibilityChecksTest {
     @Test
     fun downloadsFiltersAndStatsPassTheChecks() {
         start()
-        open("downloads", "open.downloads")
+        open("storage", "open.downloads")
         check("downloads")
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
