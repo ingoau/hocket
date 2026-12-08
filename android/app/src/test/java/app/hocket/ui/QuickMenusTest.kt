@@ -4,6 +4,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -76,6 +78,7 @@ class QuickMenusTest {
         compose.waitForIdle()
     }
 
+
     private fun expandPlayer() {
         compose.waitUntil(5_000) { exists("miniPlayer.info") }
         compose.onNodeWithTag("miniPlayer.info").performSemanticsAction(SemanticsActions.OnClick)
@@ -101,6 +104,19 @@ class QuickMenusTest {
         }
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
+    }
+
+    private fun searchText(): String? =
+        if (!exists("search.input")) null
+        else compose.onNodeWithTag("search.input", useUnmergedTree = true).fetchSemanticsNode()
+            .config.getOrNull(SemanticsProperties.EditableText)?.text
+
+    /** Presses and holds [tag] past the long-press timeout, then asserts no [menuTag] opened. */
+    private fun assertHoldOpensNoMenu(tag: String, menuTag: String) {
+        compose.onNodeWithTag(tag).performTouchInput { longClick() }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        assertFalse("hold on $tag does not open $menuTag", exists(menuTag))
     }
 
     @After
@@ -225,7 +241,7 @@ class QuickMenusTest {
         startShell()
 
         swipeUpAndSelect("navBar.search", "navBar.search.menu.0")
-        compose.waitUntil(5_000) { exists("search.input") }
+        compose.waitUntil(5_000) { searchText() == "ambient" }
     }
 
     /**
@@ -258,12 +274,12 @@ class QuickMenusTest {
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
         assertFalse("long-press does not open quick menu on stash chip", exists("stash.chip.menu"))
-        if (exists("stash.sheet")) {
-            compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-            compose.waitUntil(5_000) { !exists("stash.sheet") }
-            compose.mainClock.advanceTimeBy(400)
-            compose.waitForIdle()
-        }
+        // The chip's own click still opens the stash sheet.
+        compose.waitUntil(5_000) { exists("stash.sheet") }
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.waitUntil(5_000) { !exists("stash.sheet") }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
 
         // Swipe up and clear stash.
         swipeUpAndSelect("stash.chip", "stash.chip.menu.clear")
@@ -271,8 +287,8 @@ class QuickMenusTest {
     }
 
     /**
-     * Custom bottom-bar tabs (`devices`, `recentQueues`, `downloads`, `settings`) expose their own
-     * quick menus when placed at the bottom of the screen.
+     * Custom bottom-bar tabs (`devices`, `downloads`) expose their own quick menus when placed at
+     * the bottom of the screen; tabs whose tap opens a sheet (`devices`, `recentQueues`) ignore hold.
      */
     @Test
     fun customBottomBarTabsExposeQuickMenus() {
@@ -287,6 +303,18 @@ class QuickMenusTest {
         assertFalse(core.client.settings.value[SettingKeys.NETWORK_OFFLINE_MODE]?.value == "true")
         swipeUpAndSelect("navBar.downloads", "navBar.downloads.menu.offlineMode")
         compose.waitUntil(5_000) { core.client.settings.value[SettingKeys.NETWORK_OFFLINE_MODE]?.value == "true" }
+
+        // Devices' tap opens a sheet: hold opens no quick menu, and its tap still opens the sheet.
+        assertHoldOpensNoMenu("navBar.devices", "navBar.devices.menu")
+        compose.waitUntil(5_000) { exists("handoff.sheet") }
+    }
+
+    /** Recent Queues' tap opens a sheet: hold opens no quick menu, and its tap still opens the sheet. */
+    @Test
+    fun recentQueuesTabHoldKeepsTapBehaviour() {
+        startShell(navIds = listOf("home", "recentQueues", "library"))
+        assertHoldOpensNoMenu("navBar.recentQueues", "navBar.recentQueues.menu")
+        compose.waitUntil(5_000) { exists("queueSwitcher.sheet") }
     }
 
     /**
@@ -301,10 +329,20 @@ class QuickMenusTest {
         compose.waitForIdle()
 
         // Home tab quick menu does not open when disabled.
-        compose.onNodeWithTag("navBar.home").performTouchInput { longClick() }
+        assertHoldOpensNoMenu("navBar.home", "navBar.home.menu")
+
+        // Swipe-up on a bar item opens nothing, and a tap still navigates.
+        RecentSearchPrefs(compose.activity).remember("ambient")
+        compose.onNodeWithTag("navBar.search").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -32f * dp), delayMillis = 32)
+            up()
+        }
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
-        assertFalse("home quick menu disabled", exists("navBar.home.menu"))
+        assertFalse("search quick menu disabled", exists("navBar.search.menu"))
+        compose.onNodeWithTag("navBar.search").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("search.input") }
 
         // Player Play/Pause and More quick menus do not open when disabled.
         expandPlayer()

@@ -68,6 +68,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -260,7 +261,16 @@ internal fun FullPlayer(
     val collapse = remember(scope) { ControlsCollapse(scope) }
     collapse.range = with(density) { COLLAPSE_SCROLL.toPx() }
     val reducedMotion = LocalReducedMotion.current
-    val sleepState = sleep?.let { t -> t.endsAt?.let { resources.getString(R.string.sleep_active, formatClock((it - System.currentTimeMillis()).toLong().coerceAtLeast(0))) } ?: resources.getString(R.string.sleep_active_end_of_track) }
+    // The song menu's extras are built here (the quick menus preload them), so a running sleep
+    // timer needs a ticking clock to keep its remaining time current; only ticks while one runs.
+    val sleepEndsAt = sleep?.endsAt
+    val sleepNow by produceState(System.currentTimeMillis(), sleepEndsAt) {
+        while (sleepEndsAt != null) {
+            value = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1_000L - value % 1_000L)
+        }
+    }
+    val sleepState = sleep?.let { t -> t.endsAt?.let { resources.getString(R.string.sleep_active, formatClock((it - sleepNow).toLong().coerceAtLeast(0))) } ?: resources.getString(R.string.sleep_active_end_of_track) }
     val menuExtras = track?.let { t ->
         val timing = lyricsDoc?.let { doc ->
             app.hocket.ui.components.SongMenuExtra(timingLabel, HocketIcons.Filled.Tune, onClick = { lyricsTiming = true },
@@ -285,7 +295,8 @@ internal fun FullPlayer(
                 screen = app.hocket.core.api.MenuScreen.NowPlaying, initialPage = initialPage)
         } ?: false
     }
-    val deviceQuickItems = rememberDeviceQuickMenuItems("player.connect.menu")
+    val quickMenu = rememberHoldSwipeMenuState()
+    val deviceQuickItems = rememberDeviceQuickMenuItems("player.connect.menu", scanning = quickMenu.isOpen(PlayerQuickMenu.Devices))
     val quickAddPlaylists = rememberQuickAddPlaylists(track, enabled = quickMenusEnabled)
     val quickSongCoreMenu = rememberQuickSongMenu(track, menuExtras, enabled = quickMenusEnabled)
     val songActionQuickItems = buildPlayerSongActionItems(
@@ -371,7 +382,6 @@ internal fun FullPlayer(
         val transportHeight = if (pageWidth < 360.dp || (wide && viewport < 480.dp)) 68.dp else TRANSPORT_HEIGHT
         // What the action row leaves when it has folded away: the navigation bar's room.
         val navBottom = if (asPanel) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val quickMenu = rememberHoldSwipeMenuState()
         val playbackOptionsLabel = stringResource(R.string.player_playback_options)
         LaunchedEffect(picking, queues, handoff, info, addTo, quickMenusEnabled) {
             if (picking || queues || handoff || info || addTo || !quickMenusEnabled) quickMenu.close()

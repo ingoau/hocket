@@ -105,10 +105,16 @@ internal fun rememberRecentQueueQuickMenuItems(
 internal fun rememberDeviceQuickMenuItems(
     testTagPrefix: String,
     limit: Int = DEVICE_MENU_LIMIT,
+    /** True while this menu is open: actively scans for Cast receivers, as the device sheet does. */
+    scanning: Boolean = false,
 ): List<HoldSwipeMenuItem> {
     val client = LocalCoreClient.current
     val context = LocalContext.current
     DisposableEffect(context) { AudioOutputs.start(context); onDispose { } }
+    if (scanning) DisposableEffect(Unit) {
+        CastDevices.scan(true)
+        onDispose { CastDevices.scan(false) }
+    }
     val devices by client.devices.collectAsStateWithLifecycle()
     val transport by client.transport.collectAsStateWithLifecycle()
     val outputs by AudioOutputs.outputs.collectAsStateWithLifecycle()
@@ -235,7 +241,7 @@ internal fun rememberQuickAddPlaylists(
 ): QuickAddPlaylistsState {
     val client = LocalCoreClient.current
     val settings by client.settings.collectAsStateWithLifecycle()
-    val libraryGen by client.libraryGeneration.collectAsStateWithLifecycle()
+    val libraryGen = app.hocket.ui.screens.library.rememberSettledGeneration(tables = setOf("playlists"))
     val namer = rememberPlaylistNamer()
     val pinnedIds = remember(settings[SettingKeys.LIBRARY_PINS]?.value) {
         LibraryPins.parse(settings[SettingKeys.LIBRARY_PINS]?.value)
@@ -244,21 +250,32 @@ internal fun rememberQuickAddPlaylists(
     }
 
     var allAddable by remember { mutableStateOf<List<Playlist>>(emptyList()) }
-    var membership by remember { mutableStateOf<Map<String, List<Int>>>(emptyMap()) }
-    var refreshTick by remember { mutableIntStateOf(0) }
+    // Keyed on the track so a skip never shows (or acts on) the previous song's membership.
+    val trackKey = track?.let { "${it.serverId}/${it.id}" }
+    var membership by remember(trackKey) { mutableStateOf<Map<String, List<Int>>>(emptyMap()) }
+    // Membership is exact (real indices) only once loaded for this track and no edit is in flight:
+    // removing by index while an add/remove is still applying could remove a different song.
+    var loaded by remember(trackKey) { mutableStateOf(false) }
+    var pending by remember(trackKey) { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingGen by remember(trackKey) { mutableIntStateOf(-1) }
 
-    LaunchedEffect(enabled, track?.id, track?.serverId, libraryGen, refreshTick) {
+    // The core bumps libraryGeneration once a playlist edit has applied (PlaylistChanged), which
+    // re-runs this with the edit visible.
+    LaunchedEffect(enabled, trackKey, libraryGen) {
         if (!enabled || track == null) {
             allAddable = emptyList()
-            membership = emptyMap()
             return@LaunchedEffect
         }
         val raw = (client.query(Queries.playlists("")) as? QueryResult.Playlists)?.data.orEmpty()
         val addable = addablePlaylists(raw)
         val mem = (client.query(Queries.playlistMembership("", listOf(track.ref))) as? QueryResult.Membership)?.data.orEmpty()
         val edits = PickerEdits.of(listOf(track.id), mem)
+        val fresh = edits.current.mapValues { (_, byTrack) -> byTrack[track.id].orEmpty() }.filterValues { it.isNotEmpty() }
         allAddable = addable
-        membership = edits.current.mapValues { (_, byTrack) -> byTrack[track.id].orEmpty() }.filterValues { it.isNotEmpty() }
+        if (libraryGen != pendingGen) pending = emptySet()
+        // Edits still applying keep their optimistic state rather than flicker back.
+        membership = fresh.filterKeys { it !in pending } + membership.filterKeys { it in pending }
+        loaded = true
     }
 
     // Flat top list: pinned first, then most recently changed, then alphabetical (never hidden in folders).
@@ -273,17 +290,19 @@ internal fun rememberQuickAddPlaylists(
     }
 
     val toggle: (Playlist) -> Unit = { playlist ->
-        if (track != null) {
+        if (track != null && loaded && playlist.id !in pending) {
             val indices = membership[playlist.id].orEmpty()
             if (indices.isNotEmpty()) {
                 membership = membership - playlist.id
                 client.dispatch(Commands.playlistRemove(playlist.id, indices.sortedDescending()))
             } else {
-                // Optimistically mark present until the refreshed membership query returns exact indices.
-                membership = membership + (playlist.id to listOf(playlist.songCount.toInt()))
+                // Optimistic placeholder so the row shows as added; it isn't a real index, so the
+                // playlist stays pending (not removable) until a refresh returns exact indices.
+                membership = membership + (playlist.id to listOf(-1))
                 client.dispatch(Commands.playlistAdd(playlist.id, listOf(track.ref)))
             }
-            refreshTick++
+            pending = pending + playlist.id
+            pendingGen = libraryGen
         }
     }
 
@@ -345,7 +364,10 @@ internal fun buildPlayerSongActionItems(
     val unknown = stringResource(R.string.unknown_artist)
     val subject = remember(track, pins, dot, unknown) { songSubject(track, null, pins, dot, unknown) }
     val artistChoices = subject.artistChoices
-    val layout = remember(coreMenu, extras, track.albumId != null, artistChoices.isNotEmpty()) {
+    // SongMenuExtra compares by reference and the player rebuilds its extras each recomposition:
+    // key on their content so the layout only recomputes when a row actually changes.
+    val extrasContent = extras.map { listOf(it.item, it.label, it.supporting, it.highlighted, it.underMore, it.page) }
+    val layout = remember(coreMenu, extrasContent, track.albumId != null, artistChoices.isNotEmpty()) {
         sheetLayout(
             menu = coreMenu,
             extras = extras,

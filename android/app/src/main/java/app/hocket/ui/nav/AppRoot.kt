@@ -697,7 +697,9 @@ private fun MainShell(snackbar: SnackbarHostState) {
                 app.hocket.AppLinks.search.collect { link ->
                     if (link == null) return@collect
                     launch { sheet.collapse() }
-                    if (NavItem.Search in currentItems) { if (currentSelected != NavItem.Search) go(NavItem.Search) }
+                    // Already in the Search tab but on a page opened from it: pop back to the search
+                    // page so the query shows (without a reselect's scroll-up at the root).
+                    if (NavItem.Search in currentItems) { if (currentSelected != NavItem.Search) go(NavItem.Search) else nav.reselectPlace(NavItem.Search) }
                     else nav.navigate(Route.Search) { launchSingleTop = true }
                 }
             }
@@ -726,11 +728,18 @@ private fun MainShell(snackbar: SnackbarHostState) {
             val barPins = rememberBarPins(remember(items) { items.filterIsInstance<NavItem.Pinned>() })
             val quickMenusEnabled = setting(SettingKeys.SWIPE_QUICK_MENUS).bool ?: true
             val shellQuickMenu = app.hocket.ui.components.rememberHoldSwipeMenuState()
-            val shellQuickData = rememberShellQuickMenuData(items, enabled = quickMenusEnabled && !wide)
-            var stashAddToPlaylist by remember { mutableStateOf(false) }
+            val shellQuickData = rememberShellQuickMenuData(
+                items,
+                enabled = quickMenusEnabled && !wide,
+                devicesMenuOpen = shellQuickMenu.isOpen(ShellQuickMenu.Nav(NavItem.Devices)),
+            )
+            // The stash songs the picker adds, captured when it opens (null = closed): the live stash
+            // can change while the picker is up (another device, the stash sheet).
+            var stashAddToPlaylistRefs by remember { mutableStateOf<List<app.hocket.core.api.TrackRef>?>(null) }
+            val stashAddToPlaylist = stashAddToPlaylistRefs != null
             val resources = androidx.compose.ui.platform.LocalResources.current
             LaunchedEffect(quickMenusEnabled, wide, covered, stashOpen, devicesOpen, queuesOpen, accountOpen, stashAddToPlaylist, selecting) {
-                if (!quickMenusEnabled || covered || stashOpen || devicesOpen || queuesOpen || accountOpen || stashAddToPlaylist || selecting) {
+                if (!quickMenusEnabled || wide || covered || stashOpen || devicesOpen || queuesOpen || accountOpen || stashAddToPlaylist || selecting) {
                     shellQuickMenu.close()
                 }
             }
@@ -1042,13 +1051,13 @@ private fun MainShell(snackbar: SnackbarHostState) {
                             snackbar.showSnackbar(resources.getQuantityString(R.plurals.stash_queued_next, count, count))
                         }
                     },
-                    onStashAddToPlaylist = { stashAddToPlaylist = true },
+                    onStashAddToPlaylist = { stashAddToPlaylistRefs = stash.map { it.track.ref }.ifEmpty { null } },
                 )
             }
-            if (stashAddToPlaylist && stash.isNotEmpty()) {
+            stashAddToPlaylistRefs?.let { refs ->
                 app.hocket.ui.components.PlaylistPicker(
-                    app.hocket.core.Commands.tracks(stash.map { it.track.ref }),
-                    onDismiss = { stashAddToPlaylist = false },
+                    app.hocket.core.Commands.tracks(refs),
+                    onDismiss = { stashAddToPlaylistRefs = null },
                 )
             }
             // Over everything in the shell (the bar, the players, the side panel, its snackbars).

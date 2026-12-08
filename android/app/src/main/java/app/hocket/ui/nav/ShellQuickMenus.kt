@@ -41,6 +41,7 @@ import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.player.DEVICE_MENU_LIMIT
 import app.hocket.ui.player.PLAYLIST_MENU_LIMIT
 import app.hocket.ui.player.rememberDeviceQuickMenuItems
+import app.hocket.ui.screens.library.rememberSettledGeneration
 import app.hocket.ui.player.rememberRecentQueueQuickMenuItems
 import app.hocket.ui.rememberPlaylistNamer
 import app.hocket.ui.screens.library.LibraryPins
@@ -90,11 +91,13 @@ internal data class ShellQuickMenuData(
 internal fun rememberShellQuickMenuData(
     navItems: List<NavItem>,
     enabled: Boolean,
+    devicesMenuOpen: Boolean = false,
 ): ShellQuickMenuData {
     val client = LocalCoreClient.current
     val context = LocalContext.current
     val settings by client.settings.collectAsStateWithLifecycle()
-    val libraryGen by client.libraryGeneration.collectAsStateWithLifecycle()
+    // The shell is always on screen: reload playlists only when they change, not on every play.
+    val playlistsGen = rememberSettledGeneration(tables = setOf("playlists"))
     val namer = rememberPlaylistNamer()
 
     val needsPins = enabled && navItems.any {
@@ -113,7 +116,7 @@ internal fun rememberShellQuickMenuData(
             .map { it.id }
     }
     var rawPlaylists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
-    LaunchedEffect(needsPlaylists, libraryGen) {
+    LaunchedEffect(needsPlaylists, playlistsGen) {
         if (!needsPlaylists) {
             rawPlaylists = emptyList()
             return@LaunchedEffect
@@ -131,7 +134,7 @@ internal fun rememberShellQuickMenuData(
     }
 
     val deviceItems = if (enabled && NavItem.Devices in navItems) {
-        rememberDeviceQuickMenuItems("navBar.devices.menu", limit = DEVICE_MENU_LIMIT)
+        rememberDeviceQuickMenuItems("navBar.devices.menu", limit = DEVICE_MENU_LIMIT, scanning = devicesMenuOpen)
     } else {
         emptyList()
     }
@@ -551,7 +554,8 @@ internal fun shellQuickMenuSpec(
                             trailingIcon = HocketIcons.Filled.ChevronRight,
                             contentDescription = "$openLabel $label",
                             testTag = "navBar.${item.id}.menu.open",
-                            onSelect = { performPin(client, nav, serverId, resolved, tap = PinTap.Open) },
+                            // Same as tapping the bar item: switch to its own tab rather than push its page here.
+                            onSelect = { onTapNav(item) },
                         ),
                         HoldSwipeMenuItem(
                             key = "play",
