@@ -411,14 +411,21 @@ class CoreClient(
         selectIds(SelectionKind.Tracks, tracks.map { it.id })
     }
 
-    /** Applies [selection] for [kind], remembering any [tracks] references; no-op when unchanged. */
-    fun setSelection(kind: SelectionKind, selection: Selection, tracks: Collection<TrackRef> = emptyList()) {
+    /**
+     * Applies [selection] for [kind], remembering any [tracks] references; no-op when unchanged.
+     * Pass [publish] = false during high-frequency drag updates and call [publishSelectionNow] once
+     * the gesture settles to avoid per-row IPC churn.
+     */
+    fun setSelection(kind: SelectionKind, selection: Selection, tracks: Collection<TrackRef> = emptyList(), publish: Boolean = true) {
         tracks.forEach { selectedRefs[it.id] = it }
         if (_selectionKind.value == kind && _selection.value == selection) return
         _selectionKind.value = kind
         _selection.value = selection
-        publishSelection()
+        if (publish) publishSelection()
     }
+
+    /** Publishes the current selection snapshot to the core (e.g. when a drag-select gesture ends). */
+    fun publishSelectionNow() = publishSelection()
 
     fun setSelectionTotal(total: Int) = _selection.update { it.withTotal(total) }
 

@@ -9,14 +9,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -43,6 +46,10 @@ import kotlin.math.abs
  */
 internal class DragSelectHost {
     private var ignoredPointer: PointerId? = null
+
+    /** True while a drag-selection gesture is actively held on this host's list. */
+    var active: Boolean by mutableStateOf(false)
+        internal set
 
     internal fun clearIgnored() {
         ignoredPointer = null
@@ -72,18 +79,23 @@ internal fun Modifier.dragSelectIgnored(): Modifier = composed {
 }
 
 /**
- * Provides a [DragSelectHost] for a list and its rows.
+ * Provides a [DragSelectHost] for a list and its rows. When [enabled] is false, provides `null`
+ * so child rows fall back to their normal long-press behaviour.
  */
 @Composable
-internal fun ProvideDragSelectHost(host: DragSelectHost = remember { DragSelectHost() }, content: @Composable (DragSelectHost) -> Unit) {
-    CompositionLocalProvider(LocalDragSelectHost provides host) { content(host) }
+internal fun ProvideDragSelectHost(
+    host: DragSelectHost = remember { DragSelectHost() },
+    enabled: Boolean = true,
+    content: @Composable (DragSelectHost) -> Unit,
+) {
+    CompositionLocalProvider(LocalDragSelectHost provides (if (enabled) host else null)) { content(host) }
 }
 
 /**
  * Callbacks for [Modifier.lazyListDragSelect]. Indices are raw [LazyColumn] item indices.
  */
 internal interface DragSelectCallbacks {
-    /** Whether the list item at [lazyIndex] can be drag-selected. */
+    /** Whether the list item at [lazyIndex] can be targeted during drag-selection. */
     fun isSelectable(lazyIndex: Int): Boolean
 
     /** Called when a long-press finishes on [anchorIndex]. Return false to decline the gesture. */
@@ -270,8 +282,9 @@ internal fun Modifier.lazyListDragSelect(
             ) ?: initialHit
             if (!currentCallbacks.isSelectable(anchorIndex)) return@awaitEachGesture
 
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             if (!currentCallbacks.onStart(anchorIndex)) return@awaitEachGesture
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            host.active = true
 
             var currentY = latestPos.y
             var lastIndex = anchorIndex
@@ -343,7 +356,13 @@ internal fun Modifier.lazyListDragSelect(
                     if (currentY > latestPos.y + armSlopPx) armedDown = true
                     if (currentY < latestPos.y - armSlopPx) armedUp = true
                     if (!change.pressed) {
-                        updateTarget(currentY)
+                        // A genuine finger lift arrives as Release; system cancellations (focus loss,
+                        // parent intercept) arrive as Unknown/synthetic unpressed events.
+                        if (event.type != PointerEventType.Release) {
+                            dragCancelled = true
+                        } else {
+                            updateTarget(currentY)
+                        }
                         break
                     }
                     updateTarget(currentY)
@@ -353,6 +372,7 @@ internal fun Modifier.lazyListDragSelect(
                 throw e
             } finally {
                 scrollJob.cancel()
+                host.active = false
                 currentCallbacks.onEnd(dragCancelled)
             }
         }
@@ -360,11 +380,25 @@ internal fun Modifier.lazyListDragSelect(
 }
 
 /**
- * [DragSelectCallbacks] backed by [CoreClient]'s multi-selection state.
+ * Stateful [DragSelectCallbacks] backed by [CoreClient]'s multi-selection state.
+ * Call [reapply] when asynchronously loaded pages arrive mid-drag so rows that were skeletons
+ * during an earlier pointer move are immediately included.
+ */
+internal interface CoreSelectionDragCallbacks : DragSelectCallbacks {
+    fun reapply()
+}
+
+/**
+ * [CoreSelectionDragCallbacks] backed by [CoreClient]'s multi-selection state.
  *
  * Holding an unselected item selects the contiguous range `[min(anchor, current)..max(anchor, current)]`
  * over a snapshot of the pre-drag selection; holding an already-selected item deselects the range.
  * Dragging back toward the anchor restores items outside the shrinking range to their pre-drag state.
+ *
+ * If [indexOfId] is provided, the anchor item's index is re-resolved by id on each update so rows
+ * inserted or removed above (e.g. a new queue history entry) don't shift the anchor onto another song.
+ * If [isTargetable] is provided, skeleton rows in a paged list can remain valid drag targets while
+ * their pages finish loading.
  */
 @Composable
 internal fun rememberCoreSelectionDrag(
@@ -373,59 +407,98 @@ internal fun rememberCoreSelectionDrag(
     total: () -> Int,
     itemIdAt: (Int) -> String?,
     trackRefAt: ((Int) -> TrackRef?)? = null,
-    onEnsureIndex: ((Int) -> Unit)? = null,
-): DragSelectCallbacks {
+    isTargetable: ((Int) -> Boolean)? = null,
+    indexOfId: ((String) -> Int?)? = null,
+    onEnsureRange: ((IntRange) -> Unit)? = null,
+): CoreSelectionDragCallbacks {
     val haptics = LocalHapticFeedback.current
     val latestTotal by rememberUpdatedState(total)
     val latestItemIdAt by rememberUpdatedState(itemIdAt)
     val latestTrackRefAt by rememberUpdatedState(trackRefAt)
-    val latestEnsure by rememberUpdatedState(onEnsureIndex)
+    val latestTargetable by rememberUpdatedState(isTargetable)
+    val latestIndexOfId by rememberUpdatedState(indexOfId)
+    val latestEnsureRange by rememberUpdatedState(onEnsureRange)
     return remember(client, kind, haptics) {
-        object : DragSelectCallbacks {
+        object : CoreSelectionDragCallbacks {
             private var baseSelection = Selection()
             private var targetSelected = true
+            private var anchorId: String? = null
+            private var activeAnchorIndex = -1
+            private var activeCurrentIndex = -1
             private var lastRange = IntRange.EMPTY
+            private var dragging = false
 
-            override fun isSelectable(lazyIndex: Int): Boolean = latestItemIdAt(lazyIndex) != null
+            override fun isSelectable(lazyIndex: Int): Boolean =
+                latestTargetable?.invoke(lazyIndex) ?: (latestItemIdAt(lazyIndex) != null)
 
             override fun onStart(anchorIndex: Int): Boolean {
-                val anchorId = latestItemIdAt(anchorIndex) ?: return false
+                val id = latestItemIdAt(anchorIndex) ?: return false
                 val totalNow = latestTotal()
                 val current = if (client.selectionKind.value == kind) client.selection.value else Selection(total = totalNow)
                 baseSelection = current.withTotal(totalNow)
-                targetSelected = !baseSelection.contains(anchorId)
+                targetSelected = !baseSelection.contains(id)
+                anchorId = id
+                activeAnchorIndex = anchorIndex
+                activeCurrentIndex = anchorIndex
                 lastRange = anchorIndex..anchorIndex
+                dragging = true
                 applyRange(anchorIndex, anchorIndex)
                 return true
             }
 
             override fun onRangeChange(anchorIndex: Int, currentIndex: Int) {
-                val range = minOf(anchorIndex, currentIndex)..maxOf(anchorIndex, currentIndex)
+                if (!dragging) return
+                val resolvedAnchor = resolveAnchor(anchorIndex) ?: return
+                activeAnchorIndex = resolvedAnchor
+                activeCurrentIndex = currentIndex
+                val range = minOf(resolvedAnchor, currentIndex)..maxOf(resolvedAnchor, currentIndex)
                 if (range == lastRange) return
                 lastRange = range
-                applyRange(anchorIndex, currentIndex)
+                applyRange(resolvedAnchor, currentIndex)
                 haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
             }
 
+            override fun reapply() {
+                if (!dragging || activeCurrentIndex < 0) return
+                val resolvedAnchor = resolveAnchor(activeAnchorIndex) ?: return
+                activeAnchorIndex = resolvedAnchor
+                applyRange(resolvedAnchor, activeCurrentIndex)
+            }
+
             override fun onEnd(cancelled: Boolean) {
+                if (dragging && activeCurrentIndex >= 0) {
+                    resolveAnchor(activeAnchorIndex)?.let { applyRange(it, activeCurrentIndex) }
+                }
+                dragging = false
+                anchorId = null
+                activeAnchorIndex = -1
+                activeCurrentIndex = -1
                 lastRange = IntRange.EMPTY
+                client.publishSelectionNow()
+            }
+
+            private fun resolveAnchor(fallbackIndex: Int): Int? {
+                val id = anchorId ?: return fallbackIndex
+                if (latestItemIdAt(fallbackIndex) == id) return fallbackIndex
+                val lookup = latestIndexOfId ?: return fallbackIndex
+                return lookup(id)
             }
 
             private fun applyRange(anchorIndex: Int, currentIndex: Int) {
                 val lo = minOf(anchorIndex, currentIndex)
                 val hi = maxOf(anchorIndex, currentIndex)
+                latestEnsureRange?.invoke(lo..hi)
                 val ids = ArrayList<String>(hi - lo + 1)
                 val refs = if (latestTrackRefAt != null) ArrayList<TrackRef>(hi - lo + 1) else emptyList()
                 val mutableRefs = refs as? ArrayList<TrackRef>
                 for (i in lo..hi) {
-                    latestEnsure?.invoke(i)
                     val id = latestItemIdAt(i) ?: continue
                     ids += id
                     mutableRefs?.let { list -> latestTrackRefAt?.invoke(i)?.let(list::add) }
                 }
                 val totalNow = latestTotal()
                 val next = baseSelection.withTotal(totalNow).setSelected(ids, targetSelected)
-                client.setSelection(kind, next, refs)
+                client.setSelection(kind, next, refs, publish = false)
             }
         }
     }

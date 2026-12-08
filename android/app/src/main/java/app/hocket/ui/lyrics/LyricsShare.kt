@@ -230,15 +230,15 @@ internal fun applySharedLineDragRange(
         }
         return next
     } else {
-        val toRemove = LinkedHashSet<Int>()
+        val remaining = LinkedHashSet(base)
         var pos = anchorPos
-        while (pos in pickableIndices.indices) {
-            toRemove.add(pickableIndices[pos])
+        while (pos in pickableIndices.indices && remaining.size > 1) {
+            val id = pickableIndices[pos]
+            if (id in remaining) remaining.remove(id)
             if (pos == currentPos) break
             pos += step
         }
-        val remaining = base - toRemove
-        return remaining.ifEmpty { setOf(pickableIndices[anchorPos]) }
+        return remaining
     }
 }
 
@@ -745,7 +745,11 @@ private fun ShareOptions(
                         val lineIdx = pickableIndices.getOrNull(anchorIndex) ?: return false
                         base = latestSelected
                         targetSelected = lineIdx !in base
+                        // Decline a no-op drag when already at the cap or holding the sole selected line.
+                        if (targetSelected && base.size >= MAX_SHARED_LINES) return false
+                        if (!targetSelected && base.size <= 1) return false
                         val next = applySharedLineDragRange(base, pickableIndices, anchorIndex, anchorIndex, targetSelected)
+                        if (next == base) return false
                         lastApplied = next
                         latestOnSelectedChange(next)
                         return true

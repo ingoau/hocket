@@ -63,6 +63,42 @@ class DragSelectTest {
     private fun exists(tag: String): Boolean =
         compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
+    private fun waitForStableLine(idx: Int) {
+        advanceUntil("line $idx laid out") { exists("lyrics.line.$idx") }
+        var prev = compose.onNodeWithTag("lyrics.line.$idx").fetchSemanticsNode().boundsInRoot
+        var stable = 0
+        repeat(120) {
+            compose.mainClock.advanceTimeByFrame()
+            val cur = compose.onNodeWithTag("lyrics.line.$idx").fetchSemanticsNode().boundsInRoot
+            if (cur == prev) {
+                stable++
+                if (stable >= 4) return
+            } else {
+                prev = cur
+                stable = 0
+            }
+        }
+    }
+
+    private fun uniqueLyricsDoc(trackId: String, count: Int = 14): Lyrics = Lyrics(
+        trackId = trackId,
+        tier = LyricsTier.Line,
+        source = LyricsSource.Server,
+        lines = (0 until count).map { i ->
+            LyricLine(
+                startMs = (i * 4_000).toUInt(),
+                endMs = ((i + 1) * 4_000 - 200).toUInt(),
+                text = "Unique lyric line #${i + 100}",
+                translation = null,
+                agent = null,
+                background = false,
+                syllables = emptyList(),
+            )
+        },
+        agents = emptyList(),
+        offsetMs = 0,
+    )
+
     private fun lyricsDoc(lines: List<String>): Lyrics = Lyrics(
         trackId = "t0",
         tier = LyricsTier.Line,
@@ -123,6 +159,9 @@ class DragSelectTest {
         assertEquals(setOf(0, 1, 3, 4, 5, 6), capped)
         // Dragging upwards past anchor works too.
         assertEquals(setOf(4, 3, 1), dragSharedLineRange(doc, anchorLine = 4, currentLine = 1))
+        // Custom isPickable skips hidden background lines while keeping revealed ones.
+        val withHidden = dragSharedLineRange(doc, anchorLine = 0, currentLine = 4, isPickable = { it != 1 && doc.lines[it].text.isNotBlank() })
+        assertEquals(setOf(0, 3, 4), withHidden)
     }
 
     @Test
@@ -146,7 +185,7 @@ class DragSelectTest {
             targetSelected = true,
         )
         assertEquals(setOf(0, 1, 2, 3), shrunk)
-        // Deselecting never drops below 1 selected line.
+        // Deselecting stops once 1 line remains (removing 2 leaves 3 selected).
         val neverEmpty = applySharedLineDragRange(
             base = setOf(2, 3),
             pickableIndices = pickable,
@@ -154,7 +193,7 @@ class DragSelectTest {
             currentPos = 3,
             targetSelected = false,
         )
-        assertEquals(setOf(2), neverEmpty)
+        assertEquals(setOf(3), neverEmpty)
     }
 
     // -- Song multi-select UI gesture tests -------------------------------------------------------
@@ -359,18 +398,16 @@ class DragSelectTest {
     @Test
     fun lyricsPressHoldDragSelectsMultipleLinesMovingUpDeselectsAndReleaseOpensShareCard() {
         val core = TestCore(startPlaying = false)
-        val (trackId, doc) = core.fake.library.lyricsByTrack.entries.first {
-            it.value != null && it.value!!.lines.count { l -> !l.background && l.text.isNotBlank() } >= 6
-        }
-        val lyrics = doc!!
-        val mainLines = lyrics.lines.indices.filter { !lyrics.lines[it].background && lyrics.lines[it].text.isNotBlank() }
+        val trackId = core.fake.library.tracks.first().id
+        val lyrics = uniqueLyricsDoc(trackId, count = 12)
+        core.fake.library.lyricsByTrack[trackId] = lyrics
         compose.mainClock.autoAdvance = false
         compose.setThemedContent(core) { LyricsPage(visible = true) }
         core.start()
         advanceUntil("core started") { core.client.started.value }
         core.client.dispatch(Commands.playTracks(listOf(TrackRef(core.fake.library.serverId, trackId)), 0, "Lyrics drag"))
-        advanceUntil("lyrics shown") { exists("lyrics.line.${mainLines[0]}") && exists("lyrics.line.${mainLines[3]}") }
-        repeat(10) { compose.mainClock.advanceTimeByFrame() }
+        waitForStableLine(0)
+        waitForStableLine(3)
 
         fun lineCenter(idx: Int): Offset =
             compose.onNodeWithTag("lyrics.line.$idx").fetchSemanticsNode().boundsInRoot.center
@@ -378,69 +415,60 @@ class DragSelectTest {
         fun isLineSelected(idx: Int): Boolean =
             compose.onNodeWithTag("lyrics.line.$idx").fetchSemanticsNode().config.getOrElse(SemanticsProperties.Selected) { false }
 
-        val l0 = mainLines[0]
-        val l1 = mainLines[1]
-        val l2 = mainLines[2]
-        val l3 = mainLines[3]
-
         // Press and hold on line 0: enters live drag-select, does NOT open share dialog yet.
-        compose.onRoot().performTouchInput { down(lineCenter(l0)) }
+        compose.onRoot().performTouchInput { down(lineCenter(0)) }
         repeat(35) { compose.mainClock.advanceTimeByFrame() }
         assertTrue("live badge appears while holding", exists("lyrics.dragSelect.badge"))
         assertFalse("share dialog waits until finger lifts", exists("lyrics.share"))
-        assertTrue(isLineSelected(l0))
-        assertFalse(isLineSelected(l1))
+        assertTrue(isLineSelected(0))
+        assertFalse(isLineSelected(1))
 
-        // Drag down across l1, l2, l3 -> all 4 selected live.
-        compose.onRoot().performTouchInput { moveTo(lineCenter(l1), 16) }
+        // Drag down across 1, 2, 3 -> all 4 selected live.
+        compose.onRoot().performTouchInput { moveTo(lineCenter(1), 16) }
         compose.mainClock.advanceTimeByFrame()
-        compose.onRoot().performTouchInput { moveTo(lineCenter(l2), 16) }
+        compose.onRoot().performTouchInput { moveTo(lineCenter(2), 16) }
         compose.mainClock.advanceTimeByFrame()
-        compose.onRoot().performTouchInput { moveTo(lineCenter(l3), 16) }
+        compose.onRoot().performTouchInput { moveTo(lineCenter(3), 16) }
         compose.mainClock.advanceTimeByFrame()
-        assertTrue(isLineSelected(l0))
-        assertTrue(isLineSelected(l1))
-        assertTrue(isLineSelected(l2))
-        assertTrue(isLineSelected(l3))
+        assertTrue(isLineSelected(0))
+        assertTrue(isLineSelected(1))
+        assertTrue(isLineSelected(2))
+        assertTrue(isLineSelected(3))
 
-        // Drag back up to l1 -> l2 and l3 deselect live.
-        compose.onRoot().performTouchInput { moveTo(lineCenter(l1), 16) }
+        // Drag back up to line 1 -> lines 2 and 3 deselect live.
+        compose.onRoot().performTouchInput { moveTo(lineCenter(1), 16) }
         compose.mainClock.advanceTimeByFrame()
-        assertTrue(isLineSelected(l0))
-        assertTrue(isLineSelected(l1))
-        assertFalse("moving up deselects line 2", isLineSelected(l2))
-        assertFalse("moving up deselects line 3", isLineSelected(l3))
+        assertTrue(isLineSelected(0))
+        assertTrue(isLineSelected(1))
+        assertFalse("moving up deselects line 2", isLineSelected(2))
+        assertFalse("moving up deselects line 3", isLineSelected(3))
 
-        // Lift finger -> LyricsShareDialog opens with l0 and l1 (not l2 or l3).
+        // Lift finger -> LyricsShareDialog opens with lines 0 and 1 (not 2 or 3).
         compose.onRoot().performTouchInput { up() }
         advanceUntil("share card opens") { exists("lyrics.share.card") }
         advanceUntil("drag badge clears after release") { !exists("lyrics.dragSelect.badge") }
         val cardDesc = compose.onNodeWithTag("lyrics.share.card").fetchSemanticsNode()
             .config[SemanticsProperties.ContentDescription].joinToString()
-        assertTrue("card contains l0", cardDesc.contains(lyrics.lines[l0].text))
-        assertTrue("card contains l1", cardDesc.contains(lyrics.lines[l1].text))
-        assertFalse("card excludes deselected l2", cardDesc.contains(lyrics.lines[l2].text))
-        assertFalse("card excludes deselected l3", cardDesc.contains(lyrics.lines[l3].text))
+        assertTrue("card contains line 0", cardDesc.contains(lyrics.lines[0].text))
+        assertTrue("card contains line 1", cardDesc.contains(lyrics.lines[1].text))
+        assertFalse("card excludes deselected line 2", cardDesc.contains(lyrics.lines[2].text))
+        assertFalse("card excludes deselected line 3", cardDesc.contains(lyrics.lines[3].text))
     }
 
     @Test
     fun lyricsPressHoldAndReleaseWithoutDragOpensSingleLineShareCard() {
         val core = TestCore(startPlaying = false)
-        val (trackId, doc) = core.fake.library.lyricsByTrack.entries.first {
-            it.value != null && it.value!!.lines.any { l -> !l.background && l.text.isNotBlank() }
-        }
-        val lyrics = doc!!
-        val l0 = lyrics.lines.indexOfFirst { !it.background && it.text.isNotBlank() }
-        val l1 = (l0 + 1 until lyrics.lines.size).first { !lyrics.lines[it].background && lyrics.lines[it].text.isNotBlank() }
+        val trackId = core.fake.library.tracks.first().id
+        val lyrics = uniqueLyricsDoc(trackId, count = 8)
+        core.fake.library.lyricsByTrack[trackId] = lyrics
         compose.mainClock.autoAdvance = false
         compose.setThemedContent(core) { LyricsPage(visible = true) }
         core.start()
         advanceUntil("core started") { core.client.started.value }
         core.client.dispatch(Commands.playTracks(listOf(TrackRef(core.fake.library.serverId, trackId)), 0, "Lyrics hold"))
-        advanceUntil("lyrics shown") { exists("lyrics.line.$l0") }
-        repeat(10) { compose.mainClock.advanceTimeByFrame() }
+        waitForStableLine(0)
 
-        val center = compose.onNodeWithTag("lyrics.line.$l0").fetchSemanticsNode().boundsInRoot.center
+        val center = compose.onNodeWithTag("lyrics.line.0").fetchSemanticsNode().boundsInRoot.center
         compose.onRoot().performTouchInput { down(center) }
         repeat(35) { compose.mainClock.advanceTimeByFrame() }
         compose.onRoot().performTouchInput { up() }
@@ -448,43 +476,89 @@ class DragSelectTest {
         compose.onNodeWithTag("lyrics.share.card").assertIsDisplayed()
         val cardDesc = compose.onNodeWithTag("lyrics.share.card").fetchSemanticsNode()
             .config[SemanticsProperties.ContentDescription].joinToString()
-        assertTrue(cardDesc.contains(lyrics.lines[l0].text))
-        assertFalse(cardDesc.contains(lyrics.lines[l1].text))
+        assertTrue(cardDesc.contains(lyrics.lines[0].text))
+        assertFalse(cardDesc.contains(lyrics.lines[1].text))
     }
 
     @Test
-    fun lyricsDragToBottomAutoScrollsAndCapsAtMaxSharedLines() {
+    fun lyricsDragToBottomAutoScrollsStopsAtCapAndOpensMaxSharedLines() {
         val core = TestCore(startPlaying = false)
-        val (trackId, doc) = core.fake.library.lyricsByTrack.entries.first {
-            it.value != null && it.value!!.lines.count { l -> !l.background && l.text.isNotBlank() } >= 10
-        }
-        val lyrics = doc!!
-        val mainLines = lyrics.lines.indices.filter { !lyrics.lines[it].background && lyrics.lines[it].text.isNotBlank() }
+        val trackId = core.fake.library.tracks.first().id
+        val lyrics = uniqueLyricsDoc(trackId, count = 20)
+        core.fake.library.lyricsByTrack[trackId] = lyrics
         compose.mainClock.autoAdvance = false
         compose.setThemedContent(core) { LyricsPage(visible = true) }
         core.start()
         advanceUntil("core started") { core.client.started.value }
         core.client.dispatch(Commands.playTracks(listOf(TrackRef(core.fake.library.serverId, trackId)), 0, "Lyrics scroll"))
-        advanceUntil("lyrics shown") { exists("lyrics.line.${mainLines[0]}") }
-        repeat(10) { compose.mainClock.advanceTimeByFrame() }
+        waitForStableLine(0)
 
         val rootBounds = compose.onRoot().fetchSemanticsNode().boundsInRoot
-        val start = compose.onNodeWithTag("lyrics.line.${mainLines[0]}").fetchSemanticsNode().boundsInRoot.center
+        val start = compose.onNodeWithTag("lyrics.line.0").fetchSemanticsNode().boundsInRoot.center
         val bottomEdge = Offset(start.x, rootBounds.bottom - 16f)
 
         compose.onRoot().performTouchInput { down(start) }
         repeat(35) { compose.mainClock.advanceTimeByFrame() }
         compose.onRoot().performTouchInput { moveTo(bottomEdge, 16) }
-        repeat(90) { compose.mainClock.advanceTimeByFrame() }
+        // Advance frames until the 6-line cap is reached, then keep holding to confirm auto-scroll stops.
+        repeat(50) { compose.mainClock.advanceTimeByFrame() }
+        val line5BoundsAtCap = compose.onNodeWithTag("lyrics.line.5").fetchSemanticsNode().boundsInRoot
+        repeat(50) { compose.mainClock.advanceTimeByFrame() }
+        val line5BoundsAfterHold = compose.onNodeWithTag("lyrics.line.5").fetchSemanticsNode().boundsInRoot
+        assertEquals("auto-scroll stops once MAX_SHARED_LINES is reached", line5BoundsAtCap, line5BoundsAfterHold)
         compose.onRoot().performTouchInput { up() }
 
         advanceUntil("share card opens") { exists("lyrics.share.card") }
         val cardDesc = compose.onNodeWithTag("lyrics.share.card").fetchSemanticsNode()
             .config[SemanticsProperties.ContentDescription].joinToString()
-        // First 6 visible lines should be included, 7th excluded by MAX_SHARED_LINES cap.
         for (k in 0 until MAX_SHARED_LINES) {
-            assertTrue("expected line ${mainLines[k]} on card", cardDesc.contains(lyrics.lines[mainLines[k]].text))
+            assertTrue("expected line $k on card", cardDesc.contains(lyrics.lines[k].text))
         }
-        assertFalse("7th line exceeds MAX_SHARED_LINES cap", cardDesc.contains(lyrics.lines[mainLines[MAX_SHARED_LINES]].text))
+        assertFalse("7th line exceeds MAX_SHARED_LINES cap", cardDesc.contains(lyrics.lines[MAX_SHARED_LINES].text))
+    }
+
+    @Test
+    fun lyricsShareDialogOptionsListSupportsPressHoldDragSelect() {
+        val core = TestCore(startPlaying = false)
+        val trackId = core.fake.library.tracks.first().id
+        val lyrics = uniqueLyricsDoc(trackId, count = 10)
+        core.fake.library.lyricsByTrack[trackId] = lyrics
+        compose.mainClock.autoAdvance = false
+        compose.setThemedContent(core) { LyricsPage(visible = true) }
+        core.start()
+        advanceUntil("core started") { core.client.started.value }
+        core.client.dispatch(Commands.playTracks(listOf(TrackRef(core.fake.library.serverId, trackId)), 0, "Share drag"))
+        waitForStableLine(0)
+
+        // Open share dialog with line 0 selected.
+        val start = compose.onNodeWithTag("lyrics.line.0").fetchSemanticsNode().boundsInRoot.center
+        compose.onRoot().performTouchInput { down(start) }
+        repeat(35) { compose.mainClock.advanceTimeByFrame() }
+        compose.onRoot().performTouchInput { up() }
+        advanceUntil("share options shown") { exists("lyrics.share.line.1") && exists("lyrics.share.line.2") }
+        repeat(40) { compose.mainClock.advanceTimeByFrame() }
+
+        // Press and hold unselected line 1 in ShareOptions and drag down to line 2.
+        val opt1 = compose.onNodeWithTag("lyrics.share.line.1").fetchSemanticsNode().boundsInRoot.center
+        val opt2 = compose.onNodeWithTag("lyrics.share.line.2").fetchSemanticsNode().boundsInRoot.center
+        compose.onNodeWithTag("lyrics.share.lines").performTouchInput {
+            val listTopLeft = compose.onNodeWithTag("lyrics.share.lines").fetchSemanticsNode().boundsInRoot.topLeft
+            down(opt1 - listTopLeft)
+        }
+        repeat(35) { compose.mainClock.advanceTimeByFrame() }
+        compose.onNodeWithTag("lyrics.share.lines").performTouchInput {
+            val listTopLeft = compose.onNodeWithTag("lyrics.share.lines").fetchSemanticsNode().boundsInRoot.topLeft
+            moveTo(opt2 - listTopLeft, 16)
+        }
+        compose.mainClock.advanceTimeByFrame()
+        compose.onNodeWithTag("lyrics.share.lines").performTouchInput { up() }
+        repeat(5) { compose.mainClock.advanceTimeByFrame() }
+
+        val cardDesc = compose.onNodeWithTag("lyrics.share.card").fetchSemanticsNode()
+            .config[SemanticsProperties.ContentDescription].joinToString()
+        assertTrue(cardDesc.contains(lyrics.lines[0].text))
+        assertTrue(cardDesc.contains(lyrics.lines[1].text))
+        assertTrue(cardDesc.contains(lyrics.lines[2].text))
+        assertFalse(cardDesc.contains(lyrics.lines[3].text))
     }
 }

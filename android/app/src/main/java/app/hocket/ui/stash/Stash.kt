@@ -688,31 +688,43 @@ private fun StashList(
         object : DragSelectCallbacks {
             private var basePicked = emptySet<String>()
             private var targetSelected = true
+            private var anchorId: String? = null
             private var lastRange = IntRange.EMPTY
 
             private fun entryIdAt(lazyIndex: Int): String? =
                 if (!latestShowSongs) null else latestShown.getOrNull(lazyIndex - 1)?.entryId
 
+            private fun resolveAnchor(fallbackIndex: Int): Int? {
+                val id = anchorId ?: return fallbackIndex
+                if (entryIdAt(fallbackIndex) == id) return fallbackIndex
+                if (!latestShowSongs) return null
+                val idx = latestShown.indexOfFirst { it.entryId == id }
+                return if (idx >= 0) idx + 1 else null
+            }
+
             override fun isSelectable(lazyIndex: Int): Boolean = entryIdAt(lazyIndex) != null
 
             override fun onStart(anchorIndex: Int): Boolean {
-                val anchorId = entryIdAt(anchorIndex) ?: return false
+                val id = entryIdAt(anchorIndex) ?: return false
                 basePicked = latestPicked
-                targetSelected = anchorId !in basePicked
+                targetSelected = id !in basePicked
+                anchorId = id
                 lastRange = anchorIndex..anchorIndex
                 applyRange(anchorIndex, anchorIndex)
                 return true
             }
 
             override fun onRangeChange(anchorIndex: Int, currentIndex: Int) {
-                val range = minOf(anchorIndex, currentIndex)..maxOf(anchorIndex, currentIndex)
+                val resolved = resolveAnchor(anchorIndex) ?: return
+                val range = minOf(resolved, currentIndex)..maxOf(resolved, currentIndex)
                 if (range == lastRange) return
                 lastRange = range
-                applyRange(anchorIndex, currentIndex)
+                applyRange(resolved, currentIndex)
                 haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
             }
 
             override fun onEnd(cancelled: Boolean) {
+                anchorId = null
                 lastRange = IntRange.EMPTY
             }
 
@@ -725,7 +737,7 @@ private fun StashList(
             }
         }
     }
-    ProvideDragSelectHost { dragHost ->
+    ProvideDragSelectHost(enabled = showSongs) { dragHost ->
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp)

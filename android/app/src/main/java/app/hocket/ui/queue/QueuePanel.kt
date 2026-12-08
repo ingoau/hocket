@@ -100,6 +100,7 @@ import app.hocket.ui.components.SwipeSurface
 import app.hocket.ui.components.swipeActionIds
 import app.hocket.ui.components.trackSwipeAction
 import app.hocket.ui.components.RatingDialog
+import app.hocket.ui.components.DragSelectHost
 import app.hocket.ui.components.LocalDragSelectHost
 import app.hocket.ui.components.ProvideDragSelectHost
 import app.hocket.ui.components.SelectionDrawer
@@ -463,6 +464,7 @@ private fun QueueTimeline(modifier: Modifier, contentPadding: PaddingValues, lis
     // list or for a while after they last scrolled it (Metrolist/Navic leave a browsed queue alone).
     var lastUserScroll by remember { mutableLongStateOf(-USER_SCROLL_GRACE_MS) }
     var userDragging by remember { mutableStateOf(false) }
+    val dragHost = remember { DragSelectHost() }
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { i ->
             when (i) {
@@ -492,7 +494,7 @@ private fun QueueTimeline(modifier: Modifier, contentPadding: PaddingValues, lis
         // "Now playing" at the top; history stays above, reached by scrolling up.
         val target = rows.indexOfFirst { it.key == NOW_KEY }
         if (target < 0) return@LaunchedEffect
-        fun leaveAlone() = userDragging || listState.isScrollInProgress || SystemClock.uptimeMillis() - lastUserScroll < USER_SCROLL_GRACE_MS
+        fun leaveAlone() = userDragging || dragHost.active || listState.isScrollInProgress || SystemClock.uptimeMillis() - lastUserScroll < USER_SCROLL_GRACE_MS
         when {
             // Opening the queue: start at the current track, without an animation.
             !positioned -> listState.scrollToItem(target)
@@ -509,6 +511,7 @@ private fun QueueTimeline(modifier: Modifier, contentPadding: PaddingValues, lis
         kind = SelectionKind.QueueItems,
         total = { rows.count { it is QueueLine.Item } },
         itemIdAt = { lazyIndex -> (rows.getOrNull(lazyIndex) as? QueueLine.Item)?.entry?.item?.key },
+        indexOfId = { key -> rows.indexOfFirst { (it as? QueueLine.Item)?.entry?.item?.key == key }.takeIf { it >= 0 } },
     )
     var drawerPeekPx by remember { mutableIntStateOf(0) }
     val bottomEdgeInset = maxOf(
@@ -516,7 +519,7 @@ private fun QueueTimeline(modifier: Modifier, contentPadding: PaddingValues, lis
         if (selectionDrawer) with(density) { drawerPeekPx.toDp() } else 0.dp,
     )
     Box(modifier) {
-        ProvideDragSelectHost { dragHost ->
+        ProvideDragSelectHost(host = dragHost) {
             LazyColumn(
                 state = listState,
                 contentPadding = contentPadding,

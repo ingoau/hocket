@@ -1,5 +1,6 @@
 package app.hocket.ui.screens.library
 
+import app.hocket.ui.components.DragSelectHost
 import app.hocket.ui.components.FastScrollbar
 import app.hocket.ui.components.ProvideDragSelectHost
 import app.hocket.ui.components.lazyListDragSelect
@@ -383,7 +384,7 @@ const val BUILTIN_AVAILABLE_OFFLINE = "builtin:available-offline"
  * without one (Available offline) it is the bare list in [sort] order.
  */
 @Composable
-internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, nav: NavHostController, offlineOnly: Boolean = false, onOfflineOnlyChange: ((Boolean) -> Unit)? = null, topPadding: Dp = 0.dp, control: SortControl? = null) {
+internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, nav: NavHostController, offlineOnly: Boolean = false, onOfflineOnlyChange: ((Boolean) -> Unit)? = null, topPadding: Dp = 0.dp, control: SortControl? = null, bottomOverlayInset: Dp = 0.dp) {
     val client = LocalCoreClient.current
     val filters by client.filters.collectAsStateWithLifecycle()
     val effectiveSort = if (sort == SortOrder.Default) SortOrder.Title else sort
@@ -428,8 +429,9 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
         return
     }
     val listState = rememberLazyListState()
+    val dragHost = remember { DragSelectHost() }
     ScrollToTopOnReselect(listState)
-    KeepTopForGroups(groups, { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }) { listState.requestScrollToItem(0) }
+    KeepTopForGroups(groups, { !dragHost.active && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }) { listState.requestScrollToItem(0) }
     val recentLabel = stringResource(R.string.library_group_recent)
     val pinnedLabel = stringResource(R.string.library_group_pinned)
     fun pageIndexOf(lazyIndex: Int): Int {
@@ -464,19 +466,64 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
         if (pageIdx < 0 || !state.known || pageIdx >= state.total) return null
         return state.item(pageIdx, client.trackPages.pageSize)?.ref
     }
+    fun isTargetable(lazyIndex: Int): Boolean {
+        if (trackRefAt(lazyIndex) != null) return true
+        val pageIdx = pageIndexOf(lazyIndex)
+        return state.known && pageIdx in 0 until state.total
+    }
+    fun indexOfTrackId(id: String): Int? {
+        var cursor = 0
+        if (control != null) {
+            if (groups.pinned.isNotEmpty()) {
+                cursor += 1
+                groups.pinned.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let { return cursor + it }
+                cursor += groups.pinned.size
+            }
+            if (groups.recent.isNotEmpty()) {
+                cursor += 1
+                groups.recent.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let { return cursor + it }
+                cursor += groups.recent.size
+            }
+            cursor += 1
+        }
+        if (onOfflineOnlyChange != null) cursor += 1
+        if (empty) cursor += 1
+        val pageSize = client.trackPages.pageSize
+        for ((page, items) in state.pages) {
+            val offset = items.indexOfFirst { it.id == id }
+            if (offset >= 0) return cursor + page * pageSize + offset
+        }
+        return null
+    }
     val dragSelect = rememberCoreSelectionDrag(
         client = client,
         kind = SelectionKind.Tracks,
         total = { if (state.known) state.total else 0 },
         itemIdAt = { trackRefAt(it)?.id },
         trackRefAt = ::trackRefAt,
-        onEnsureIndex = { lazyIndex ->
-            val pageIdx = pageIndexOf(lazyIndex)
-            if (state.known && pageIdx in 0 until state.total) client.trackPages.ensure(key, pageIdx)
+        isTargetable = ::isTargetable,
+        indexOfId = ::indexOfTrackId,
+        onEnsureRange = { range ->
+            if (state.known && state.total > 0) {
+                val lo = pageIndexOf(range.first).coerceIn(0, state.total - 1)
+                val hi = pageIndexOf(range.last).coerceIn(0, state.total - 1)
+                val pageSize = client.trackPages.pageSize
+                var page = lo / pageSize
+                val endPage = hi / pageSize
+                while (page <= endPage) {
+                    client.trackPages.ensure(key, page * pageSize)
+                    page++
+                }
+            }
         },
     )
+    // When pages finish loading while a drag-select is active, include any tracks that were skeletons.
+    LaunchedEffect(state.pages, dragHost.active) {
+        if (dragHost.active) dragSelect.reapply()
+    }
+    val effectiveBottomInset = maxOf(BottomContentInset, bottomOverlayInset)
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        ProvideDragSelectHost { dragHost ->
+        ProvideDragSelectHost(host = dragHost) {
             LazyColumn(
                 state = listState,
                 contentPadding = maxWidthListPadding(maxWidth, topPadding, BottomContentInset),
@@ -485,7 +532,7 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
                     host = dragHost,
                     callbacks = dragSelect,
                     topEdgeInset = topPadding,
-                    bottomEdgeInset = BottomContentInset,
+                    bottomEdgeInset = effectiveBottomInset,
                 ).testTag("library.songs"),
             ) {
             if (control != null) listGroups(groups, R.string.library_all_songs, control, { it.id }) { track, group ->
@@ -663,6 +710,8 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList, folder: List<St
                 val top = padding.calculateTopPadding()
                 // No source filter ("").
                 val source = ""
+                var drawerPeekPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+                val drawerPeekDp = with(androidx.compose.ui.platform.LocalDensity.current) { drawerPeekPx.toDp() }
                 Box(Modifier.fillMaxSize()) {
                     ShimmerHost {
                         when (list) {
@@ -671,14 +720,15 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList, folder: List<St
                             LibraryList.Playlists -> PlaylistsTab(source, control, ::open, top, folder.orEmpty()) { path -> nav.navigate(Route.PlaylistFolder(PlaylistFolders.encodePath(path))) }
                             LibraryList.Songs -> {
                                 var offlineOnly by rememberSaveable { mutableStateOf(false) }
-                                SongsTab(source, sort.order, sort.coreDescending, nav, offlineOnly, onOfflineOnlyChange = { offlineOnly = it }, topPadding = top, control = control)
+                                SongsTab(source, sort.order, sort.coreDescending, nav, offlineOnly, onOfflineOnlyChange = { offlineOnly = it }, topPadding = top, control = control, bottomOverlayInset = drawerPeekDp)
                             }
                             LibraryList.Genres -> GenresTab(serverId, control, ::open, top)
                         }
                     }
                     // Beside the pane this toolbar is for the list's own picks; the pane's page has its own for songs.
                     SelectionDrawer(Modifier.matchParentSize(),
-                        kinds = if (twoPane) setOf(SelectionKind.Albums, SelectionKind.Artists, SelectionKind.Playlists) else null)
+                        kinds = if (twoPane) setOf(SelectionKind.Albums, SelectionKind.Artists, SelectionKind.Playlists) else null,
+                        onPeekHeight = { drawerPeekPx = it })
                 }
             }
             if (twoPane) app.hocket.ui.screens.detail.DetailPane(nav, paneTarget, Modifier.weight(1f).fillMaxHeight())

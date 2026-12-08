@@ -54,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -534,7 +535,16 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
     val scroller = remember(listState, feel) { StaggeredScroll(listState, scope, feel) }
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     var dragSelected by remember(doc.trackId) { mutableStateOf<Set<Int>>(emptySet()) }
+    var lastDragCount by remember(doc.trackId) { mutableIntStateOf(1) }
+    if (dragSelected.isNotEmpty()) lastDragCount = dragSelected.size
+    // Snapshot revealed background lines and active interlude when drag-select begins so playback
+    // never opens/collapses slots and shifts lyrics under a held finger mid-drag.
+    var frozenRevealed by remember(doc.trackId) { mutableStateOf<Set<Int>?>(null) }
+    var frozenGap by remember(doc.trackId) { mutableStateOf<Interlude?>(null) }
+    // Anchor and latest line indices keyed on trackId (not doc) so offset/tier updates keep drag state.
+    val dragIndices = remember(doc.trackId) { IntArray(2) { -1 } }
     val dragSelecting = dragSelected.isNotEmpty()
+    val effectiveGap = if (dragSelecting) frozenGap else gap
     // The user's hold on the list: a drag, an active drag-select, and the fling (or wheel, key or
     // accessibility scroll) after it; the scroller's own moves don't count (they take no scroll lock).
     val held by rememberUpdatedState(dragged || listState.isScrollInProgress || dragSelecting)
@@ -574,12 +584,19 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
     val view = LocalView.current
     val haptics = LocalHapticFeedback.current
 
-    fun isLineRevealed(i: Int): Boolean {
+    fun isLiveRevealed(i: Int): Boolean {
         val line = doc.lines.getOrNull(i) ?: return false
-        if (!line.background || !collapse || i in dragSelected) return true
+        if (!line.background || !collapse) return true
         val lit = i in cursor.activeLines || (i == focus && !cursor.inGap)
         val main = mains[i]
         return lit || (main >= 0 && (main in cursor.activeLines || (main == focus && !cursor.inGap)))
+    }
+
+    fun isLineRevealed(i: Int): Boolean {
+        val line = doc.lines.getOrNull(i) ?: return false
+        if (!line.background || !collapse) return true
+        frozenRevealed?.let { return i in it }
+        return isLiveRevealed(i)
     }
 
     fun isLinePickable(i: Int): Boolean {
@@ -588,12 +605,11 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
     }
 
     val latestIsLinePickable by rememberUpdatedState(::isLinePickable)
+    val latestIsLiveRevealed by rememberUpdatedState(::isLiveRevealed)
+    val latestGap by rememberUpdatedState(gap)
     val latestOnShare by rememberUpdatedState(onShare)
-    val lyricsDragSelect = remember(doc, items, haptics, view, scroller) {
+    val lyricsDragSelect = remember(doc, items, haptics, view, scroller, dragIndices) {
         object : DragSelectCallbacks {
-            private var anchorLine = -1
-            private var lastLine = -1
-
             private fun lineIndexAt(lazyIndex: Int): Int? =
                 (items.getOrNull(lazyIndex) as? LyricsSlot.Line)?.index
 
@@ -606,16 +622,20 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
                 val i = lineIndexAt(anchorIndex) ?: return false
                 if (!latestIsLinePickable(i)) return false
                 scroller.stop()
-                anchorLine = i
-                lastLine = i
+                frozenRevealed = doc.lines.indices.filterTo(HashSet()) { idx ->
+                    doc.lines[idx].background && latestIsLiveRevealed(idx)
+                }
+                frozenGap = latestGap
+                dragIndices[0] = i
+                dragIndices[1] = i
                 dragSelected = setOf(i)
                 return true
             }
 
             override fun onRangeChange(anchorIndex: Int, currentIndex: Int) {
-                val start = lineIndexAt(anchorIndex) ?: return
+                val start = dragIndices[0].takeIf { it in doc.lines.indices } ?: lineIndexAt(anchorIndex) ?: return
                 val end = lineIndexAt(currentIndex) ?: return
-                lastLine = end
+                dragIndices[1] = end
                 val next = dragSharedLineRange(doc, start, end, isPickable = { latestIsLinePickable(it) })
                 if (next.isNotEmpty() && next != dragSelected) {
                     dragSelected = next
@@ -628,19 +648,23 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
                 // (which would push the selected lines off screen); scrolling back toward the anchor
                 // stays enabled.
                 if (dragSelected.size < MAX_SHARED_LINES) return true
+                val anchor = dragIndices[0]
+                val last = dragIndices[1]
                 return when {
-                    direction > 0 -> lastLine < anchorLine
-                    direction < 0 -> lastLine > anchorLine
+                    direction > 0 -> last < anchor
+                    direction < 0 -> last > anchor
                     else -> true
                 }
             }
 
             override fun onEnd(cancelled: Boolean) {
                 val picked = dragSelected
-                val anchor = anchorLine
+                val anchor = dragIndices[0]
                 dragSelected = emptySet()
-                anchorLine = -1
-                lastLine = -1
+                frozenRevealed = null
+                frozenGap = null
+                dragIndices[0] = -1
+                dragIndices[1] = -1
                 if (!cancelled && picked.isNotEmpty()) {
                     latestOnShare(
                         LyricsShareRequest(
@@ -683,8 +707,7 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
         val past = !lit && !focused && (line.startMs?.toLong() ?: Long.MAX_VALUE) <= cursor.effectiveMs
         // Still lines light as a whole: no cursor, so a tick recomposes no line until the lit one changes.
         val lineCursor = if ((lit || focused) && !still) cursor else LyricsCursor.EMPTY
-        val main = mains[i]
-        val revealed = !line.background || !collapse || i in dragSelected || lit || (main >= 0 && (main in cursor.activeLines || (main == focus && !cursor.inGap)))
+        val revealed = isLineRevealed(i)
         val blur = if (dragSelecting || still || lowPower || lit || doc.tier == LyricsTier.Unsynced) 0f else lineBlur(distance)
         // The core compares `position - offset` against the line start, so seeking to a line's
         // start means `start + offset` in audio time.
@@ -725,7 +748,7 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
                     when (slot) {
                         is LyricsSlot.Line -> LineRow(slot.index, doc.lines[slot.index], lazy)
                         is LyricsSlot.Gap -> {
-                            val slotGap = gap?.takeIf { it.before == slot.before }
+                            val slotGap = effectiveGap?.takeIf { it.before == slot.before }
                             val ending = slotGap != null && cursor.effectiveMs + feel.leadMs >= slotGap.endMs
                             val side = doc.lines[slot.before].agent?.let { sides[it] } ?: 0
                             InterludeSlot(
@@ -766,7 +789,7 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
                     Icon(HocketIcons.Filled.Share, null, Modifier.size(16.dp), tint = Color.White)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        stringResource(R.string.lyrics_share_drag_count, dragSelected.size, MAX_SHARED_LINES),
+                        stringResource(R.string.lyrics_share_drag_count, lastDragCount, MAX_SHARED_LINES),
                         style = MaterialTheme.typography.labelLarge,
                         color = Color.White,
                     )
@@ -1114,7 +1137,8 @@ private fun LyricLineView(index: Int, line: LyricLine, tier: LyricsTier, lit: Bo
             horizontalAlignment = if (side == 1) Alignment.End else Alignment.Start,
         ) {
             if (tier == LyricsTier.Syllable && line.syllables.isNotEmpty()) {
-                val shownSweep = if (dragSelected) List(line.syllables.size) { 1f } else sweep
+                val fullSweep = remember(line.syllables.size) { List(line.syllables.size) { 1f } }
+                val shownSweep = if (dragSelected) fullSweep else sweep
                 SyllableLineText(line, lineStyle, tone, shownSweep, heldTime[0], bright = { bright.value }, motion = !reducedMotion && !dragSelecting, background = line.background, near = near, modifier = Modifier.fillMaxWidth())
             } else {
                 // Line-timed (and unsynced): the whole line lights at once; no syllables invented.
