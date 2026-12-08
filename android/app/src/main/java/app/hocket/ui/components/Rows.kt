@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -111,6 +112,7 @@ fun SelectableRow(
     content: @Composable () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    val dragSelectHost = LocalDragSelectHost.current
     val targetColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else color
     // Avoid allocating an animateColorAsState animation per list row when selection mode is inactive.
     val container = if (selectionActive || selected) {
@@ -121,6 +123,7 @@ fun SelectableRow(
     val selectLabel = stringResource(R.string.a11y_select)
     val deselectLabel = stringResource(R.string.a11y_deselect)
     val openLabel = clickLabel ?: stringResource(R.string.a11y_open)
+    val resolvedLongClickLabel = longClickLabel ?: if (selected) deselectLabel else selectLabel
     Surface(
         color = container,
         shape = shape,
@@ -130,15 +133,27 @@ fun SelectableRow(
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = if (rowIndication) ripple() else null,
-                onClick = { if (selectionActive) onToggleSelect() else onClick() },
+                onClick = {
+                    if (selectionActive) {
+                        haptics.performHapticFeedback(if (selected) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+                        onToggleSelect()
+                    } else onClick()
+                },
                 onClickLabel = if (!selectionActive) openLabel else if (selected) deselectLabel else selectLabel,
-                onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onToggleSelect() },
-                onLongClickLabel = longClickLabel ?: if (selected) deselectLabel else selectLabel,
+                onLongClick = if (dragSelectHost == null) ({ haptics.performHapticFeedback(HapticFeedbackType.LongPress); onToggleSelect() }) else null,
+                onLongClickLabel = if (dragSelectHost == null) resolvedLongClickLabel else null,
             )
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 if (selectionActive) this.selected = selected
                 if (state != null) stateDescription = state
+                if (dragSelectHost != null) {
+                    onLongClick(resolvedLongClickLabel) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggleSelect()
+                        true
+                    }
+                }
                 if (actions.isNotEmpty()) customActions = actions
             },
     ) { content() }
@@ -370,7 +385,7 @@ fun TrackRow(
                 if (showDuration) Text(formatClock(track.durationMs), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 trailing?.invoke()
                 if (onMore != null) {
-                    IconButton(onClick = onMore) { Icon(HocketIcons.Filled.MoreVert, stringResource(R.string.action_more_for, track.title)) }
+                    IconButton(onClick = onMore, modifier = Modifier.dragSelectIgnored()) { Icon(HocketIcons.Filled.MoreVert, stringResource(R.string.action_more_for, track.title)) }
                 }
             }
         }

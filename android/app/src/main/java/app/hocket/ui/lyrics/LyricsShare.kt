@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -85,6 +86,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -117,6 +119,9 @@ import app.hocket.ui.a11y.LocalReducedMotion
 import app.hocket.ui.brand.Lockup
 import app.hocket.ui.components.Artwork
 import app.hocket.ui.components.ChoiceRow
+import app.hocket.ui.components.DragSelectCallbacks
+import app.hocket.ui.components.ProvideDragSelectHost
+import app.hocket.ui.components.lazyListDragSelect
 import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.player.artworkSeed
 import app.hocket.ui.theme.Motion
@@ -131,11 +136,18 @@ internal const val MAX_SHARED_LINES = 6
 internal class SourceLine(val bounds: Rect)
 
 /**
- * A long-press on lyric [line]. [source] says where that line sits on screen now (null once it has
- * scrolled away): the card emerges from there on open and returns there on close if still visible.
+ * A long-press (or press-and-hold drag) on lyric [lines] (at least one, anchored at [anchorLine]).
+ * [source] says where those lines sit on screen now (null once scrolled away): the card emerges
+ * from there on open and returns there on close if still visible.
  */
 @Immutable
-internal class LyricsShareRequest(val line: Int, val source: () -> SourceLine?)
+internal class LyricsShareRequest(
+    val lines: Set<Int>,
+    val anchorLine: Int = lines.minOrNull() ?: 0,
+    val source: () -> SourceLine?,
+) {
+    constructor(line: Int, source: () -> SourceLine?) : this(setOf(line), line, source)
+}
 
 internal enum class CardBackground { Artwork, Colour }
 internal enum class CardAlign { Start, Centre }
@@ -164,6 +176,70 @@ internal fun toggleSharedLine(selected: Set<Int>, index: Int): Set<Int> = when {
     index in selected -> if (selected.size > 1) selected - index else selected
     selected.size < MAX_SHARED_LINES -> selected + index
     else -> selected
+}
+
+/**
+ * Selects a contiguous range of pickable lyric line indices from [anchorLine] toward [currentLine],
+ * skipping blank (or non-pickable) lines and capping at [maxLines]. Moving [currentLine] back
+ * toward [anchorLine] shrinks the range and deselects lines outside it.
+ */
+internal fun dragSharedLineRange(
+    doc: Lyrics,
+    anchorLine: Int,
+    currentLine: Int,
+    isPickable: (Int) -> Boolean = { i -> doc.lines.getOrNull(i)?.text?.isNotBlank() == true },
+    maxLines: Int = MAX_SHARED_LINES,
+): Set<Int> {
+    if (anchorLine !in doc.lines.indices || !isPickable(anchorLine) || maxLines <= 0) return emptySet()
+    val result = LinkedHashSet<Int>(maxLines)
+    val step = if (currentLine >= anchorLine) 1 else -1
+    var i = anchorLine
+    while (i in doc.lines.indices) {
+        if (isPickable(i)) {
+            result.add(i)
+            if (result.size >= maxLines) break
+        }
+        if (i == currentLine) break
+        i += step
+    }
+    return result
+}
+
+/**
+ * Applies a drag-selection range over [pickableIndices] against a pre-drag [base] selection,
+ * keeping the resulting set within `1..[maxLines]`.
+ */
+internal fun applySharedLineDragRange(
+    base: Set<Int>,
+    pickableIndices: List<Int>,
+    anchorPos: Int,
+    currentPos: Int,
+    targetSelected: Boolean,
+    maxLines: Int = MAX_SHARED_LINES,
+): Set<Int> {
+    if (anchorPos !in pickableIndices.indices || currentPos !in pickableIndices.indices) return base
+    val step = if (currentPos >= anchorPos) 1 else -1
+    if (targetSelected) {
+        val next = LinkedHashSet(base)
+        var pos = anchorPos
+        while (pos in pickableIndices.indices) {
+            if (next.size >= maxLines) break
+            next.add(pickableIndices[pos])
+            if (pos == currentPos) break
+            pos += step
+        }
+        return next
+    } else {
+        val remaining = LinkedHashSet(base)
+        var pos = anchorPos
+        while (pos in pickableIndices.indices && remaining.size > 1) {
+            val id = pickableIndices[pos]
+            if (id in remaining) remaining.remove(id)
+            if (pos == currentPos) break
+            pos += step
+        }
+        return remaining
+    }
 }
 
 /** The exported card's width in pixels, whatever its size on screen. */
@@ -224,7 +300,10 @@ internal fun LyricsShareDialog(
     var opened by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf(false) }
-    var selected by remember(request.line) { mutableStateOf(setOf(request.line)) }
+    var selected by remember(request) {
+        val initial = request.lines.filter { it in doc.lines.indices && doc.lines[it].text.isNotBlank() }.toSet()
+        mutableStateOf(initial.ifEmpty { setOf(request.anchorLine) })
+    }
     var style by remember { mutableStateOf(LyricsCardStyle()) }
     var target by remember { mutableStateOf<Rect?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -264,7 +343,7 @@ internal fun LyricsShareDialog(
             val liveSource = request.source()
             val canReturnToLine = shouldReturnToLine(
                 hasSource = liveSource != null,
-                lineSelected = request.line in selected,
+                lineSelected = request.lines.any { it in selected },
                 reducedMotion = reducedMotion,
                 opening = mode == ShareTransition.Opening,
                 sheetOffset = sheetOffset(),
@@ -485,6 +564,7 @@ internal fun LyricsShareDialog(
                     ShareOptions(
                         doc, selected, style,
                         onToggle = { selected = toggleSharedLine(selected, it) },
+                        onSelectedChange = { selected = it },
                         onStyle = { change -> style = change(style) },
                         busy = busy,
                         onSave = {
@@ -498,7 +578,7 @@ internal fun LyricsShareDialog(
                             }
                         },
                         onShare = { withImage { ShareImages.share(context, it, name, chooserTitle) } },
-                        initialLine = request.line,
+                        initialLine = request.lines.minOrNull() ?: request.anchorLine,
                         modifier = Modifier
                             .heightIn(max = optionsMax)
                             .onSizeChanged { sheetH = it.height }
@@ -625,6 +705,7 @@ private fun ShareOptions(
     selected: Set<Int>,
     style: LyricsCardStyle,
     onToggle: (Int) -> Unit,
+    onSelectedChange: (Set<Int>) -> Unit,
     onStyle: ((LyricsCardStyle) -> LyricsCardStyle) -> Unit,
     busy: Boolean,
     onSave: () -> Unit,
@@ -646,23 +727,85 @@ private fun ShareOptions(
             Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(top = 4.dp, bottom = 12.dp).testTag("lyrics.share.options")) {
             Text(stringResource(R.string.lyrics_share_lines, MAX_SHARED_LINES), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp))
             val pickable = remember(doc) { doc.lines.withIndex().filter { it.value.text.isNotBlank() } }
-            val start = remember(doc) { (pickable.indexOfFirst { it.index == initialLine } - 1).coerceAtLeast(0) }
+            val pickableIndices = remember(pickable) { pickable.map { it.index } }
+            val start = remember(doc, initialLine) { (pickable.indexOfFirst { it.index == initialLine } - 1).coerceAtLeast(0) }
             val listState = rememberLazyListState(initialFirstVisibleItemIndex = start)
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 168.dp).testTag("lyrics.share.lines"), state = listState) {
-                items(pickable, key = { it.index }) { (i, line) ->
-                    val on = i in selected
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .toggleable(value = on, role = Role.Checkbox, onValueChange = { onToggle(i) })
-                            .padding(horizontal = 24.dp, vertical = 8.dp)
-                            .testTag("lyrics.share.line.$i"),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                            if (on) Icon(HocketIcons.Filled.Check, null, tint = MaterialTheme.colorScheme.primary)
+            val haptics = LocalHapticFeedback.current
+            val latestSelected by androidx.compose.runtime.rememberUpdatedState(selected)
+            val latestOnSelectedChange by androidx.compose.runtime.rememberUpdatedState(onSelectedChange)
+            val shareDragSelect = remember(pickableIndices, haptics) {
+                object : DragSelectCallbacks {
+                    private var base = emptySet<Int>()
+                    private var targetSelected = true
+                    private var lastApplied = emptySet<Int>()
+
+                    override fun isSelectable(lazyIndex: Int): Boolean = lazyIndex in pickableIndices.indices
+
+                    override fun onStart(anchorIndex: Int): Boolean {
+                        val lineIdx = pickableIndices.getOrNull(anchorIndex) ?: return false
+                        base = latestSelected
+                        targetSelected = lineIdx !in base
+                        // Decline a no-op drag when already at the cap or holding the sole selected line.
+                        if (targetSelected && base.size >= MAX_SHARED_LINES) return false
+                        if (!targetSelected && base.size <= 1) return false
+                        val next = applySharedLineDragRange(base, pickableIndices, anchorIndex, anchorIndex, targetSelected)
+                        if (next == base) return false
+                        lastApplied = next
+                        latestOnSelectedChange(next)
+                        return true
+                    }
+
+                    override fun onRangeChange(anchorIndex: Int, currentIndex: Int) {
+                        val next = applySharedLineDragRange(base, pickableIndices, anchorIndex, currentIndex, targetSelected)
+                        if (next != lastApplied) {
+                            lastApplied = next
+                            latestOnSelectedChange(next)
+                            haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Text(line.text, style = MaterialTheme.typography.bodyLarge, color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+
+                    override fun onEnd(cancelled: Boolean) {
+                        lastApplied = emptySet()
+                    }
+                }
+            }
+            ProvideDragSelectHost { dragHost ->
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = 168.dp)
+                        .lazyListDragSelect(
+                            listState = listState,
+                            host = dragHost,
+                            callbacks = shareDragSelect,
+                            hotZone = 40.dp,
+                            maxScrollSpeed = 600.dp,
+                        )
+                        .testTag("lyrics.share.lines"),
+                    state = listState,
+                ) {
+                    items(pickable, key = { it.index }) { (i, line) ->
+                        val on = i in selected
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .toggleable(value = on, role = Role.Checkbox, onValueChange = {
+                                    val next = toggleSharedLine(selected, i)
+                                    val feedback = when {
+                                        next == selected -> HapticFeedbackType.Reject
+                                        on -> HapticFeedbackType.ToggleOff
+                                        else -> HapticFeedbackType.ToggleOn
+                                    }
+                                    haptics.performHapticFeedback(feedback)
+                                    onToggle(i)
+                                })
+                                .padding(horizontal = 24.dp, vertical = 8.dp)
+                                .testTag("lyrics.share.line.$i"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                                if (on) Icon(HocketIcons.Filled.Check, null, tint = MaterialTheme.colorScheme.primary)
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text(line.text, style = MaterialTheme.typography.bodyLarge, color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }

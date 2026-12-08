@@ -34,7 +34,11 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
+import app.hocket.ui.components.DragSelectCallbacks
 import app.hocket.ui.components.DrawerHandle
+import app.hocket.ui.components.ProvideDragSelectHost
+import app.hocket.ui.components.dragSelectIgnored
+import app.hocket.ui.components.lazyListDragSelect
 import app.hocket.ui.theme.Motion
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -565,7 +569,8 @@ fun StashSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, navigator: 
                 },
                 items = items,
                 picked = picked,
-                onToggle = { id -> picked = if (id in picked) picked - id else picked + id; haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) },
+                onToggle = { id -> picked = if (id in picked) picked - id else picked + id },
+                onPickedChange = { picked = it },
                 onMove = { id, to -> client.dispatch(Command.StashMove(CommandStashMoveInner(id, to.toUInt()))) },
             ) {
                 // What the menu acts on, so it's never a surprise: everything, or the songs picked.
@@ -646,6 +651,7 @@ private fun StashList(
     items: List<StashItem>,
     picked: Set<String>,
     onToggle: (String) -> Unit,
+    onPickedChange: (Set<String>) -> Unit,
     onMove: (String, Int) -> Unit,
     /** False while the menu is on a sub-page, which takes the songs' place. */
     showSongs: Boolean,
@@ -674,11 +680,71 @@ private fun StashList(
     val moveDown = stringResource(R.string.stash_move_down)
     val removeLabel = stringResource(R.string.stash_remove_one)
     val client = LocalCoreClient.current
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp).testTag("stash.list"),
-        contentPadding = PaddingValues(bottom = bottomPadding),
-    ) {
+    val latestPicked by rememberUpdatedState(picked)
+    val latestOnPickedChange by rememberUpdatedState(onPickedChange)
+    val latestShown by rememberUpdatedState(shown)
+    val latestShowSongs by rememberUpdatedState(showSongs)
+    val stashDragSelect = remember(haptics) {
+        object : DragSelectCallbacks {
+            private var basePicked = emptySet<String>()
+            private var targetSelected = true
+            private var anchorId: String? = null
+            private var lastRange = IntRange.EMPTY
+
+            private fun entryIdAt(lazyIndex: Int): String? =
+                if (!latestShowSongs) null else latestShown.getOrNull(lazyIndex - 1)?.entryId
+
+            private fun resolveAnchor(fallbackIndex: Int): Int? {
+                val id = anchorId ?: return fallbackIndex
+                if (entryIdAt(fallbackIndex) == id) return fallbackIndex
+                if (!latestShowSongs) return null
+                val idx = latestShown.indexOfFirst { it.entryId == id }
+                return if (idx >= 0) idx + 1 else null
+            }
+
+            override fun isSelectable(lazyIndex: Int): Boolean = entryIdAt(lazyIndex) != null
+
+            override fun onStart(anchorIndex: Int): Boolean {
+                val id = entryIdAt(anchorIndex) ?: return false
+                basePicked = latestPicked
+                targetSelected = id !in basePicked
+                anchorId = id
+                lastRange = anchorIndex..anchorIndex
+                applyRange(anchorIndex, anchorIndex)
+                return true
+            }
+
+            override fun onRangeChange(anchorIndex: Int, currentIndex: Int) {
+                val resolved = resolveAnchor(anchorIndex) ?: return
+                val range = minOf(resolved, currentIndex)..maxOf(resolved, currentIndex)
+                if (range == lastRange) return
+                lastRange = range
+                applyRange(resolved, currentIndex)
+                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+            }
+
+            override fun onEnd(cancelled: Boolean) {
+                anchorId = null
+                lastRange = IntRange.EMPTY
+            }
+
+            private fun applyRange(anchorIndex: Int, currentIndex: Int) {
+                val lo = minOf(anchorIndex, currentIndex)
+                val hi = maxOf(anchorIndex, currentIndex)
+                val ids = (lo..hi).mapNotNull(::entryIdAt)
+                val next = if (targetSelected) basePicked + ids else basePicked - ids.toSet()
+                latestOnPickedChange(next)
+            }
+        }
+    }
+    ProvideDragSelectHost(enabled = showSongs) { dragHost ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp)
+                .lazyListDragSelect(listState = listState, host = dragHost, callbacks = stashDragSelect, enabled = showSongs, bottomEdgeInset = bottomPadding)
+                .testTag("stash.list"),
+            contentPadding = PaddingValues(bottom = bottomPadding),
+        ) {
         item(key = "stash.header") { header() }
         itemsIndexed(if (showSongs) shown else emptyList(), key = { _, it -> it.entryId }) { index, item ->
             ReorderableItem(reorder, key = item.entryId) { isDragging ->
@@ -713,6 +779,7 @@ private fun StashList(
                         Box(
                             Modifier
                                 .size(40.dp)
+                                .dragSelectIgnored()
                                 .draggableHandle(
                                     onDragStarted = { dragging = item.entryId; haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
                                     onDragStopped = {
@@ -742,6 +809,7 @@ private fun StashList(
             }
         }
         item(key = "stash.menu") { footer() }
+        }
     }
 }
 

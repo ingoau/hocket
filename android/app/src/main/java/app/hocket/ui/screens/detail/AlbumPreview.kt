@@ -503,10 +503,13 @@ internal fun Modifier.albumPreviewPull(state: AlbumPreviewState, list: LazyListS
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 state.armed = !list.canScrollBackward && !state.open
-                do {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                } while (event.changes.any { it.pressed })
-                state.armed = false
+                try {
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                    } while (event.changes.any { it.pressed })
+                } finally {
+                    state.armed = false
+                }
                 // The list's fling (and so onPreFling) normally comes first; a cancelled drag never flings.
                 scope.launch {
                     withFrameNanos { }

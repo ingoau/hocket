@@ -31,4 +31,29 @@ class SelectionTest {
         assertEquals(listOf("b"), Selection().toggle("b").resolve(all))
         assertEquals(listOf("a", "c"), Selection().selectAll(3).toggle("b").resolve(all))
     }
+
+    @Test
+    fun removeAndSetSelectedHandleNormalAndInvertedSelections() {
+        val base = Selection(ids = setOf("a", "b"), total = 5)
+        val added = base.setSelected(listOf("b", "c", "d"), selected = true)
+        assertEquals(setOf("a", "b", "c", "d"), added.ids)
+        assertEquals(4, added.count)
+
+        val removed = added.setSelected(listOf("c", "d"), selected = false)
+        assertEquals(setOf("a", "b"), removed.ids)
+        assertEquals(2, removed.count)
+
+        val all = Selection().selectAll(5)
+        val excluded = all.setSelected(listOf("b", "c"), selected = false)
+        assertTrue(excluded.inverted)
+        assertEquals(setOf("b", "c"), excluded.ids)
+        assertEquals(3, excluded.count)
+        assertFalse(excluded.contains("b"))
+        assertTrue(excluded.contains("a"))
+
+        val restored = excluded.setSelected(listOf("b"), selected = true)
+        assertEquals(setOf("c"), restored.ids)
+        assertEquals(4, restored.count)
+        assertTrue(restored.contains("b"))
+    }
 }
