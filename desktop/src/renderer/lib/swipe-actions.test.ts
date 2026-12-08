@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { hasString } from "@shared/strings";
-import { rowSwipeAction, sideKey, SWIPE_DEFAULTS, SWIPE_LIST_ACTIONS, SWIPE_QUEUE_ACTIONS, SWIPE_STASH_ACTIONS, swipeChoiceLabel } from "./swipe-actions";
+import { rowSwipeAction, sideKey, SWIPE_DEFAULTS, SWIPE_LIST_ACTIONS, SWIPE_QUEUE_ACTIONS, SWIPE_STASH_ACTIONS, swipeChoiceLabel, visibleSwipeChoices } from "./swipe-actions";
 import { DEFAULT_GESTURE_PREFS, normaliseGesturePrefs } from "./gesture-prefs";
 
 const facts = { loved: false, downloaded: false, queueSection: true };
@@ -52,6 +52,15 @@ describe("rowSwipeAction", () => {
     expect(sideKey(1, false)).toBe("startToEnd");
     expect(sideKey(-1, false)).toBe("endToStart");
     expect(sideKey(1, true)).toBe("endToStart");
+    expect(sideKey(-1, true)).toBe("startToEnd");
+  });
+
+  it("hides addToQueue in pickers when the queue section is off unless already chosen", () => {
+    expect(visibleSwipeChoices(SWIPE_LIST_ACTIONS, true, "playNext")).toContain("addToQueue");
+    expect(visibleSwipeChoices(SWIPE_LIST_ACTIONS, false, "playNext")).not.toContain("addToQueue");
+    expect(visibleSwipeChoices(SWIPE_LIST_ACTIONS, false, "addToQueue")).toContain("addToQueue");
+    expect(visibleSwipeChoices(SWIPE_STASH_ACTIONS, false, "removeFromStash")).not.toContain("addToQueue");
+    expect(visibleSwipeChoices(SWIPE_QUEUE_ACTIONS, false, "removeFromQueue")).toEqual([...SWIPE_QUEUE_ACTIONS]);
   });
 });
 

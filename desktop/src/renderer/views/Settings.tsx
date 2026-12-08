@@ -24,7 +24,7 @@ import { LYRICS_SIZES, setLyricsAnimated, setLyricsSize, useLyricsAnimated, useL
 import { setIdleHide, useIdleHide } from "../lib/idle-hide";
 import { setGesturePrefs, useGesturePrefs, type GesturePrefs } from "../lib/gesture-prefs";
 import { clearTelemetry, setTelemetryEnabled, summarise, telemetryEvents, useTelemetryEnabled, useTelemetryVersion } from "../lib/palette-telemetry";
-import { SWIPE_DEFAULTS, SWIPE_KEYS, SWIPE_LIST_ACTIONS, SWIPE_QUEUE_ACTIONS, SWIPE_STASH_ACTIONS, swipeChoiceLabel } from "../lib/swipe-actions";
+import { isRtl, sideKey, SWIPE_DEFAULTS, SWIPE_KEYS, SWIPE_LIST_ACTIONS, SWIPE_QUEUE_ACTIONS, SWIPE_STASH_ACTIONS, swipeChoiceLabel, visibleSwipeChoices } from "../lib/swipe-actions";
 import { Select, Slider, Switch } from "../components/controls";
 import { warnChoices } from "../lib/storage-warn";
 import { isWaiting, jobStateLabel } from "../lib/jobs";
@@ -793,6 +793,9 @@ function Customisation() {
 function Gestures() {
   const prefs = useGesturePrefs();
   const mac = useApp((s) => s.meta?.platform) === "macOs";
+  const rtl = isRtl();
+  const rightSide = sideKey(1, rtl);
+  const leftSide = sideKey(-1, rtl);
   const surface = (id: keyof GesturePrefs["surfaces"], anchor: string, title: StringId, desc: StringId) => (
     <Row anchor={anchor} title={t(title)} desc={t(desc)} local>
       <Switch checked={prefs.surfaces[id]} disabled={!prefs.enabled} onChange={(checked) => setGesturePrefs({ surfaces: { [id]: checked } })} aria-label={t(title)} data-testid={`setting-gesture-${id}`} />
@@ -805,14 +808,14 @@ function Gestures() {
         <Switch checked={prefs.enabled} onChange={(checked) => setGesturePrefs({ enabled: checked })} aria-label={t("settings.gestures.enabled")} data-testid="setting-gestures" />
       </Row>
       {surface("rows", "gestureRows", "settings.gestures.rows", "settings.gestures.rowsDesc")}
-      <SwipeChoice anchor="swipeListRight" settingKey={SWIPE_KEYS.list.startToEnd} fallback={SWIPE_DEFAULTS.list.startToEnd} choices={SWIPE_LIST_ACTIONS} title={t("settings.gestures.listRight")} testId="setting-swipe-list-right" />
-      <SwipeChoice anchor="swipeListLeft" settingKey={SWIPE_KEYS.list.endToStart} fallback={SWIPE_DEFAULTS.list.endToStart} choices={SWIPE_LIST_ACTIONS} title={t("settings.gestures.listLeft")} testId="setting-swipe-list-left" />
+      <SwipeChoice anchor="swipeListRight" settingKey={SWIPE_KEYS.list[rightSide]} fallback={SWIPE_DEFAULTS.list[rightSide]} choices={SWIPE_LIST_ACTIONS} title={t("settings.gestures.listRight")} testId="setting-swipe-list-right" />
+      <SwipeChoice anchor="swipeListLeft" settingKey={SWIPE_KEYS.list[leftSide]} fallback={SWIPE_DEFAULTS.list[leftSide]} choices={SWIPE_LIST_ACTIONS} title={t("settings.gestures.listLeft")} testId="setting-swipe-list-left" />
       {surface("queue", "gestureQueue", "settings.gestures.queue", "settings.gestures.queueDesc")}
-      <SwipeChoice anchor="swipeQueueRight" settingKey={SWIPE_KEYS.queue.startToEnd} fallback={SWIPE_DEFAULTS.queue.startToEnd} choices={SWIPE_QUEUE_ACTIONS} title={t("settings.gestures.queueRight")} testId="setting-swipe-queue-right" />
-      <SwipeChoice anchor="swipeQueueLeft" settingKey={SWIPE_KEYS.queue.endToStart} fallback={SWIPE_DEFAULTS.queue.endToStart} choices={SWIPE_QUEUE_ACTIONS} title={t("settings.gestures.queueLeft")} testId="setting-swipe-queue-left" />
+      <SwipeChoice anchor="swipeQueueRight" settingKey={SWIPE_KEYS.queue[rightSide]} fallback={SWIPE_DEFAULTS.queue[rightSide]} choices={SWIPE_QUEUE_ACTIONS} title={t("settings.gestures.queueRight")} testId="setting-swipe-queue-right" />
+      <SwipeChoice anchor="swipeQueueLeft" settingKey={SWIPE_KEYS.queue[leftSide]} fallback={SWIPE_DEFAULTS.queue[leftSide]} choices={SWIPE_QUEUE_ACTIONS} title={t("settings.gestures.queueLeft")} testId="setting-swipe-queue-left" />
       {surface("stash", "gestureStash", "settings.gestures.stash", "settings.gestures.stashDesc")}
-      <SwipeChoice anchor="swipeStashRight" settingKey={SWIPE_KEYS.stash.startToEnd} fallback={SWIPE_DEFAULTS.stash.startToEnd} choices={SWIPE_STASH_ACTIONS} title={t("settings.gestures.stashRight")} testId="setting-swipe-stash-right" />
-      <SwipeChoice anchor="swipeStashLeft" settingKey={SWIPE_KEYS.stash.endToStart} fallback={SWIPE_DEFAULTS.stash.endToStart} choices={SWIPE_STASH_ACTIONS} title={t("settings.gestures.stashLeft")} testId="setting-swipe-stash-left" />
+      <SwipeChoice anchor="swipeStashRight" settingKey={SWIPE_KEYS.stash[rightSide]} fallback={SWIPE_DEFAULTS.stash[rightSide]} choices={SWIPE_STASH_ACTIONS} title={t("settings.gestures.stashRight")} testId="setting-swipe-stash-right" />
+      <SwipeChoice anchor="swipeStashLeft" settingKey={SWIPE_KEYS.stash[leftSide]} fallback={SWIPE_DEFAULTS.stash[leftSide]} choices={SWIPE_STASH_ACTIONS} title={t("settings.gestures.stashLeft")} testId="setting-swipe-stash-left" />
       {surface("cover", "gestureCover", "settings.gestures.cover", "settings.gestures.coverDesc")}
       {surface("page", "gesturePage", "settings.gestures.page", "settings.gestures.pageDesc")}
       <Row anchor="swipeDirection" title={t("settings.gestures.direction")} desc={t("settings.gestures.directionDesc")} local>
@@ -835,11 +838,14 @@ function Gestures() {
 /** What one side of a row's swipe does: the core's synced setting, from that list's choices. */
 function SwipeChoice({ anchor, settingKey, fallback, choices, title, testId }: { anchor: string; settingKey: string; fallback: string; choices: readonly string[]; title: string; testId: string }) {
   const value = useSetting<string>(settingKey, fallback);
+  const queueSection = useSetting<boolean>(SK.queueSection, true);
   const set = useApp((s) => s.setSetting);
+  // Add to queue is offered with the queue section on (off, it runs as play later).
+  const visible = visibleSwipeChoices(choices, queueSection, value);
   return (
     <Row anchor={anchor} title={title} desc={t("settings.gestures.actionsDesc")} settingKey={settingKey}>
       <Select value={value} aria-label={title} onChange={(e) => set(settingKey, e.target.value)} data-testid={testId}>
-        {choices.map((id) => <option key={id} value={id}>{swipeChoiceLabel(id)}</option>)}
+        {visible.map((id) => <option key={id} value={id}>{swipeChoiceLabel(id)}</option>)}
       </Select>
     </Row>
   );

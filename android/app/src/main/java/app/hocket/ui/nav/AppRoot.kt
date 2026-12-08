@@ -156,19 +156,28 @@ import kotlinx.coroutines.launch
  * individual `TrackRow`s never subscribe directly to `network` / `settings` and unrelated settings
  * edits never recompose visible list rows.
  */
-private fun rowSettingsOf(map: Map<String, app.hocket.core.api.Setting>): Triple<Boolean, Pair<String, String>, Pair<String, String>> {
+private data class RowSettings(
+    val queueSectionOn: Boolean,
+    val queueSwipe: Pair<String, String>,
+    val listSwipe: Pair<String, String>,
+    val stashSwipe: Pair<String, String>,
+)
+
+private fun rowSettingsOf(map: Map<String, app.hocket.core.api.Setting>): RowSettings {
     fun str(key: String): String =
-        map[key]?.value?.trim()?.removeSurrounding("\"") ?: app.hocket.core.SwipeOptions.DEFAULTS.getValue(key)
+        map[key]?.value?.trim()?.takeIf { it != "null" }?.removeSurrounding("\"")
+            ?: app.hocket.core.SwipeOptions.DEFAULTS.getValue(key)
     val queueSection = map[app.hocket.core.SettingKeys.QUEUE_SECTION]?.value?.trim() != "false"
-    return Triple(
-        queueSection,
-        str(app.hocket.core.SettingKeys.SWIPE_LIST_START_TO_END) to str(app.hocket.core.SettingKeys.SWIPE_LIST_END_TO_START),
-        str(app.hocket.core.SettingKeys.SWIPE_STASH_START_TO_END) to str(app.hocket.core.SettingKeys.SWIPE_STASH_END_TO_START),
+    return RowSettings(
+        queueSectionOn = queueSection,
+        queueSwipe = str(app.hocket.core.SettingKeys.SWIPE_QUEUE_START_TO_END) to str(app.hocket.core.SettingKeys.SWIPE_QUEUE_END_TO_START),
+        listSwipe = str(app.hocket.core.SettingKeys.SWIPE_LIST_START_TO_END) to str(app.hocket.core.SettingKeys.SWIPE_LIST_END_TO_START),
+        stashSwipe = str(app.hocket.core.SettingKeys.SWIPE_STASH_START_TO_END) to str(app.hocket.core.SettingKeys.SWIPE_STASH_END_TO_START),
     )
 }
 
 @Composable
-private fun rememberRowEnv(client: CoreClient): app.hocket.ui.components.RowEnv {
+internal fun rememberRowEnv(client: CoreClient): app.hocket.ui.components.RowEnv {
     val offline by remember(client) {
         client.network.map { it?.kind == app.hocket.core.api.NetworkKind.Offline }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = client.network.value?.kind == app.hocket.core.api.NetworkKind.Offline)
@@ -178,9 +187,10 @@ private fun rememberRowEnv(client: CoreClient): app.hocket.ui.components.RowEnv 
     return remember(offline, rowSettings) {
         app.hocket.ui.components.RowEnv(
             offline = offline,
-            queueSectionOn = rowSettings.first,
-            listSwipe = rowSettings.second,
-            stashSwipe = rowSettings.third,
+            queueSectionOn = rowSettings.queueSectionOn,
+            queueSwipe = rowSettings.queueSwipe,
+            listSwipe = rowSettings.listSwipe,
+            stashSwipe = rowSettings.stashSwipe,
         )
     }
 }

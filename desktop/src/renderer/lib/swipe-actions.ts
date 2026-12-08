@@ -52,6 +52,11 @@ export function swipeChoiceLabel(id: string): string {
   return t(`swipe.choice.${id}` as StringId);
 }
 
+/** The choices offered in a swipe picker: "add to queue" stays hidden while the queue section is off unless already chosen. */
+export function visibleSwipeChoices(choices: readonly string[], queueSection: boolean, current: string): string[] {
+  return choices.filter((id) => id !== "addToQueue" || queueSection || id === current);
+}
+
 const act = (runId: string, label: StringId, icon: string, tone: SwipeTone, dismisses = false): RowSwipeAction => ({ runId, label: t(label), icon, tone, dismisses });
 
 /**
