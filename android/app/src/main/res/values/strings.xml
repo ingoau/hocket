@@ -539,6 +539,7 @@
     <string name="lyrics_share">Share lyrics</string>
     <string name="lyrics_share_close">Close</string>
     <string name="lyrics_share_lines">Lines (up to %1$d)</string>
+    <string name="lyrics_share_drag_count">%1$d / %2$d · Release to share</string>
     <string name="lyrics_share_background">Background</string>
     <string name="lyrics_share_background_artwork">Artwork</string>
     <string name="lyrics_share_background_colour">Colour</string>

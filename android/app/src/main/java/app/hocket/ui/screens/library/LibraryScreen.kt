@@ -1,6 +1,9 @@
 package app.hocket.ui.screens.library
 
 import app.hocket.ui.components.FastScrollbar
+import app.hocket.ui.components.ProvideDragSelectHost
+import app.hocket.ui.components.lazyListDragSelect
+import app.hocket.ui.components.rememberCoreSelectionDrag
 import app.hocket.ui.components.MenuDialog
 import app.hocket.ui.components.MenuDialogHost
 import app.hocket.ui.components.NewPlaylistRow
@@ -429,8 +432,62 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
     KeepTopForGroups(groups, { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }) { listState.requestScrollToItem(0) }
     val recentLabel = stringResource(R.string.library_group_recent)
     val pinnedLabel = stringResource(R.string.library_group_pinned)
+    fun pageIndexOf(lazyIndex: Int): Int {
+        var cursor = 0
+        if (control != null) {
+            if (groups.pinned.isNotEmpty()) cursor += 1 + groups.pinned.size
+            if (groups.recent.isNotEmpty()) cursor += 1 + groups.recent.size
+            cursor += 1 // all.h
+        }
+        if (onOfflineOnlyChange != null) cursor += 1
+        if (empty) cursor += 1
+        return lazyIndex - cursor
+    }
+    fun trackRefAt(lazyIndex: Int): app.hocket.core.api.TrackRef? {
+        var cursor = 0
+        if (control != null) {
+            if (groups.pinned.isNotEmpty()) {
+                cursor += 1
+                if (lazyIndex in cursor until cursor + groups.pinned.size) return groups.pinned[lazyIndex - cursor].ref
+                cursor += groups.pinned.size
+            }
+            if (groups.recent.isNotEmpty()) {
+                cursor += 1
+                if (lazyIndex in cursor until cursor + groups.recent.size) return groups.recent[lazyIndex - cursor].ref
+                cursor += groups.recent.size
+            }
+            cursor += 1
+        }
+        if (onOfflineOnlyChange != null) cursor += 1
+        if (empty) cursor += 1
+        val pageIdx = lazyIndex - cursor
+        if (pageIdx < 0 || !state.known || pageIdx >= state.total) return null
+        return state.item(pageIdx, client.trackPages.pageSize)?.ref
+    }
+    val dragSelect = rememberCoreSelectionDrag(
+        client = client,
+        kind = SelectionKind.Tracks,
+        total = { if (state.known) state.total else 0 },
+        itemIdAt = { trackRefAt(it)?.id },
+        trackRefAt = ::trackRefAt,
+        onEnsureIndex = { lazyIndex ->
+            val pageIdx = pageIndexOf(lazyIndex)
+            if (state.known && pageIdx in 0 until state.total) client.trackPages.ensure(key, pageIdx)
+        },
+    )
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        LazyColumn(state = listState, contentPadding = maxWidthListPadding(maxWidth, topPadding, BottomContentInset), modifier = Modifier.fillMaxSize().testTag("library.songs")) {
+        ProvideDragSelectHost { dragHost ->
+            LazyColumn(
+                state = listState,
+                contentPadding = maxWidthListPadding(maxWidth, topPadding, BottomContentInset),
+                modifier = Modifier.fillMaxSize().lazyListDragSelect(
+                    listState = listState,
+                    host = dragHost,
+                    callbacks = dragSelect,
+                    topEdgeInset = topPadding,
+                    bottomEdgeInset = BottomContentInset,
+                ).testTag("library.songs"),
+            ) {
             if (control != null) listGroups(groups, R.string.library_all_songs, control, { it.id }) { track, group ->
                 // A pinned or recent song plays its group from there.
                 TrackRow(track, onClick = {
@@ -465,6 +522,7 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
                     }, onMore = { songMenu.open(track.toSummary()) }, selected = selecting && selection.contains(track.id), selectionActive = selecting,
                         onToggleSelect = { client.toggleSelected(track.ref) }, nowPlaying = nowPlaying?.track?.id == track.id)
                 } else TrackRowSkeleton()
+            }
             }
         }
         FastScrollbar(listState, Modifier.align(Alignment.TopEnd), top = topPadding, bottom = BottomContentInset)

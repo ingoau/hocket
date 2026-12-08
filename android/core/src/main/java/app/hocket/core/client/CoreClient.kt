@@ -411,6 +411,15 @@ class CoreClient(
         selectIds(SelectionKind.Tracks, tracks.map { it.id })
     }
 
+    /** Applies [selection] for [kind], remembering any [tracks] references; no-op when unchanged. */
+    fun setSelection(kind: SelectionKind, selection: Selection, tracks: Collection<TrackRef> = emptyList()) {
+        tracks.forEach { selectedRefs[it.id] = it }
+        if (_selectionKind.value == kind && _selection.value == selection) return
+        _selectionKind.value = kind
+        _selection.value = selection
+        publishSelection()
+    }
+
     fun setSelectionTotal(total: Int) = _selection.update { it.withTotal(total) }
 
     fun clearSelection() {

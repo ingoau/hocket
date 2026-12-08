@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -99,7 +100,12 @@ import app.hocket.ui.components.SwipeSurface
 import app.hocket.ui.components.swipeActionIds
 import app.hocket.ui.components.trackSwipeAction
 import app.hocket.ui.components.RatingDialog
+import app.hocket.ui.components.LocalDragSelectHost
+import app.hocket.ui.components.ProvideDragSelectHost
 import app.hocket.ui.components.SelectionDrawer
+import app.hocket.ui.components.dragSelectIgnored
+import app.hocket.ui.components.lazyListDragSelect
+import app.hocket.ui.components.rememberCoreSelectionDrag
 import app.hocket.ui.components.offlineStateText
 import app.hocket.ui.components.unavailableOffline
 import app.hocket.ui.components.trackLabel
@@ -498,8 +504,33 @@ private fun QueueTimeline(modifier: Modifier, contentPadding: PaddingValues, lis
         repeat(2) { withFrameNanos { } }
         if (listState.firstVisibleItemIndex != target && !leaveAlone()) listState.scrollToItem(target)
     }
+    val queueDragSelect = rememberCoreSelectionDrag(
+        client = client,
+        kind = SelectionKind.QueueItems,
+        total = { rows.count { it is QueueLine.Item } },
+        itemIdAt = { lazyIndex -> (rows.getOrNull(lazyIndex) as? QueueLine.Item)?.entry?.item?.key },
+    )
+    var drawerPeekPx by remember { mutableIntStateOf(0) }
+    val bottomEdgeInset = maxOf(
+        contentPadding.calculateBottomPadding(),
+        if (selectionDrawer) with(density) { drawerPeekPx.toDp() } else 0.dp,
+    )
     Box(modifier) {
-        LazyColumn(state = listState, contentPadding = contentPadding, modifier = Modifier.fillMaxSize().then(listDecoration).testTag("queue.list")) {
+        ProvideDragSelectHost { dragHost ->
+            LazyColumn(
+                state = listState,
+                contentPadding = contentPadding,
+                modifier = Modifier.fillMaxSize()
+                    .lazyListDragSelect(
+                        listState = listState,
+                        host = dragHost,
+                        callbacks = queueDragSelect,
+                        topEdgeInset = contentPadding.calculateTopPadding(),
+                        bottomEdgeInset = bottomEdgeInset,
+                    )
+                    .then(listDecoration)
+                    .testTag("queue.list"),
+            ) {
             items(rows, key = { it.key }) { row ->
                 when (row) {
                     // Headers and the footer move with the rows (ReorderableItem animates those), so a
@@ -583,7 +614,7 @@ private fun QueueTimeline(modifier: Modifier, contentPadding: PaddingValues, lis
                                     modifier = Modifier.testTag("queue.row.$key"),
                                     handle = if (draggable) ({
                                         Box(
-                                            Modifier.size(48.dp).testTag("queue.handle.$key").draggableHandle(
+                                            Modifier.size(48.dp).testTag("queue.handle.$key").dragSelectIgnored().draggableHandle(
                                                 onDragStarted = { startDrag(key) },
                                                 onDragStopped = { drop() },
                                             ),
@@ -597,8 +628,9 @@ private fun QueueTimeline(modifier: Modifier, contentPadding: PaddingValues, lis
                 }
             }
             item(key = "tail") { Spacer(Modifier.height(with(density) { tailPx.toDp() })) }
+            }
         }
-        if (selectionDrawer) SelectionDrawer(Modifier.matchParentSize(), kinds = setOf(SelectionKind.QueueItems), onSelectAll = { scope.launch { selectUpcoming(client) } })
+        if (selectionDrawer) SelectionDrawer(Modifier.matchParentSize(), kinds = setOf(SelectionKind.QueueItems), onSelectAll = { scope.launch { selectUpcoming(client) } }, onPeekHeight = { drawerPeekPx = it })
     }
     pickerFor?.let { e -> PlaylistPicker(target = Commands.queueItems(listOf(e.item.key)), onDismiss = { pickerFor = null }) }
     ratingFor?.let { e ->
@@ -647,6 +679,7 @@ private fun QueueRow(
 ) {
     val track = entry.track
     val haptics = LocalHapticFeedback.current
+    val dragSelectHost = LocalDragSelectHost.current
     val current = section == Section.Current
     val marker = rowMarker(entry, section)
     val actions = trackRowActions(track, Commands.queueItems(listOf(entry.item.key)), onRate = onRate, onMore = onMore, extra = extraActions)
@@ -668,6 +701,7 @@ private fun QueueRow(
     val content = LocalContentColor.current
     val wash by animateColorAsState(if (selected) content.copy(alpha = 0.14f) else Color.Transparent, label = "queueRowSelected")
     val dim = (if (section == Section.History) 0.7f else 1f) * (if (unavailable) 0.45f else 1f)
+    val longClickText = if (selected) deselectLabel else selectLabel
     Column(
         modifier
             .fillMaxWidth()
@@ -683,13 +717,20 @@ private fun QueueRow(
                     }
                 },
                 onClickLabel = if (!selecting) playLabel else if (selected) deselectLabel else selectLabel,
-                onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onToggleSelect() },
-                onLongClickLabel = if (selected) deselectLabel else selectLabel,
+                onLongClick = if (dragSelectHost == null) ({ haptics.performHapticFeedback(HapticFeedbackType.LongPress); onToggleSelect() }) else null,
+                onLongClickLabel = if (dragSelectHost == null) longClickText else null,
             )
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 if (selecting) this.selected = selected
                 if (state != null) stateDescription = state
+                if (dragSelectHost != null) {
+                    onLongClick(longClickText) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggleSelect()
+                        true
+                    }
+                }
                 if (actions.isNotEmpty()) customActions = actions
             },
     ) {

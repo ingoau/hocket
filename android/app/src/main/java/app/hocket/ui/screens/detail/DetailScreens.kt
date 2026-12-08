@@ -106,7 +106,13 @@ import app.hocket.ui.components.ActionSheet
 import app.hocket.ui.components.Artwork
 import app.hocket.ui.components.Badge
 import app.hocket.ui.components.EmptyState
+import app.hocket.ui.components.DragSelectCallbacks
+import app.hocket.ui.components.DragSelectHost
 import app.hocket.ui.components.FastScrollbar
+import app.hocket.ui.components.LocalDragSelectHost
+import app.hocket.ui.components.dragSelectIgnored
+import app.hocket.ui.components.lazyListDragSelect
+import app.hocket.ui.components.rememberCoreSelectionDrag
 import app.hocket.ui.components.ContentMaxWidth
 import app.hocket.ui.components.adaptiveColumns
 import app.hocket.ui.components.contentMaxWidth
@@ -180,6 +186,8 @@ private fun DetailScaffold(
     overlay: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = { SelectionDrawer(Modifier.matchParentSize(), kinds = paneSelectionKinds(embedded)) },
     /** An album's song preview: pulling the page down from its top brings the cover out ([AlbumPreviewOverlay], in [overlay]). */
     preview: AlbumPreviewState? = null,
+    /** Press-and-hold drag-to-select for track lists inside this scaffold. */
+    dragSelect: DragSelectCallbacks? = null,
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -203,9 +211,18 @@ private fun DetailScaffold(
         if (!embedded) app.hocket.ui.nav.PageColors(look.scheme, statusLight = if (previewUp) false else overArt ?: !look.dark)
         MaterialTheme(colorScheme = look.scheme) {
             androidx.compose.runtime.CompositionLocalProvider(app.hocket.ui.theme.LocalDarkTheme provides look.dark, androidx.compose.material3.LocalContentColor provides look.scheme.onBackground) {
+                val dragHost = remember { DragSelectHost() }
+                val barBottomDp = with(LocalDensity.current) { barBottom.toDp() }
                 Box(Modifier.fillMaxSize().background(look.scheme.background)) {
                     ShimmerHost {
-                        LazyColumn(state = listState, contentPadding = PaddingValues(bottom = BottomContentInset), modifier = Modifier.fillMaxSize().then(if (preview != null) Modifier.albumPreviewPull(preview, listState) else Modifier)) {
+                        androidx.compose.runtime.CompositionLocalProvider(LocalDragSelectHost provides (if (dragSelect != null) dragHost else null)) {
+                            LazyColumn(
+                                state = listState,
+                                contentPadding = PaddingValues(bottom = BottomContentInset),
+                                modifier = Modifier.fillMaxSize()
+                                    .then(if (dragSelect != null) Modifier.lazyListDragSelect(listState, dragHost, dragSelect, topEdgeInset = barBottomDp, bottomEdgeInset = BottomContentInset) else Modifier)
+                                    .then(if (preview != null) Modifier.albumPreviewPull(preview, listState) else Modifier),
+                            ) {
                             item(key = "header", contentType = "header") {
                                 DetailHero(
                                     look = look,
@@ -223,6 +240,7 @@ private fun DetailScaffold(
                                 return@LazyColumn
                             }
                             content()
+                            }
                         }
                     }
                     // A long playlist's thumb, under the bar and clear of the bottom chrome.
@@ -446,8 +464,16 @@ fun AlbumDetailScreen(nav: NavHostController, id: String, embedded: Boolean = fa
     }
     val preview = rememberAlbumPreviewState()
     val previewTracks = tracks.orEmpty()
+    val albumDragSelect = rememberCoreSelectionDrag(
+        client = client,
+        kind = SelectionKind.Tracks,
+        total = { tracks?.size ?: 0 },
+        itemIdAt = { lazyIndex -> tracks?.getOrNull(lazyIndex - 2)?.id },
+        trackRefAt = { lazyIndex -> tracks?.getOrNull(lazyIndex - 2)?.ref },
+    )
     DetailScaffold(nav, embedded, a.name, a.coverArt, shareKey = shareKey,
         preview = preview.takeIf { previewTracks.isNotEmpty() && !selecting },
+        dragSelect = albumDragSelect,
         barActions = {
             DetailLoveButton(a.loved, onToggle = { client.dispatch(Commands.loveAlbum(a.id, it)) })
             DetailDownloadButton(downloaded, onToggle = { client.dispatch(Commands.runAction(if (it) ActionIds.DOWNLOAD else ActionIds.UNPIN, target)) })
@@ -955,8 +981,15 @@ fun PlaylistDetailScreen(nav: NavHostController, id: String, embedded: Boolean =
     val downloaded = pins.any { it.target == Commands.playlistPin(p.id) }
     val editable = !p.isSmart && p.isMine
     val dot = stringResource(R.string.dot_separator)
+    val playlistDragSelect = rememberCoreSelectionDrag(
+        client = client,
+        kind = SelectionKind.Tracks,
+        total = { entries?.size ?: 0 },
+        itemIdAt = { lazyIndex -> entries?.getOrNull(lazyIndex - 2)?.track?.id },
+        trackRefAt = { lazyIndex -> entries?.getOrNull(lazyIndex - 2)?.track?.ref },
+    )
     // A playlist's cover (often a mosaic of its albums) shows as a tile, never edge to edge.
-    DetailScaffold(nav, embedded, shown, p.coverArt, immersive = false, shareKey = shareKey, listState = listState,
+    DetailScaffold(nav, embedded, shown, p.coverArt, immersive = false, shareKey = shareKey, listState = listState, dragSelect = playlistDragSelect,
         barActions = {
             if (p.isMine) DetailBarButton(HocketIcons.Filled.Edit, stringResource(R.string.playlist_edit), onClick = { editing = true }, modifier = Modifier.testTag("playlist.edit"))
             DetailDownloadButton(downloaded, onToggle = { client.dispatch(Commands.runAction(if (it) ActionIds.DOWNLOAD else ActionIds.UNPIN, target)) })
@@ -1022,7 +1055,7 @@ fun PlaylistDetailScreen(nav: NavHostController, id: String, embedded: Boolean =
                     modifier = Modifier.segmentItem(i),
                     trailing = if (editable) ({
                         Icon(HocketIcons.Filled.DragHandle, stringResource(R.string.playlist_reorder_handle), tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 12.dp).draggableHandle(
+                            modifier = Modifier.dragSelectIgnored().padding(horizontal = 12.dp).draggableHandle(
                                 onDragStarted = {
                                     dragKey = e.key
                                     dragFrom = entries?.indexOfFirst { it.key == e.key } ?: -1

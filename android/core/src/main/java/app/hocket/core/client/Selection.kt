@@ -22,6 +22,8 @@ data class Selection(
 
     fun toggle(id: String): Selection = copy(ids = if (id in ids) ids - id else ids + id)
     fun add(ids: Collection<String>): Selection = if (inverted) copy(ids = this.ids - ids.toSet()) else copy(ids = this.ids + ids)
+    fun remove(ids: Collection<String>): Selection = if (inverted) copy(ids = this.ids + ids) else copy(ids = this.ids - ids.toSet())
+    fun setSelected(ids: Collection<String>, selected: Boolean): Selection = if (selected) add(ids) else remove(ids)
     fun selectAll(total: Int): Selection = Selection(inverted = true, ids = emptySet(), total = total)
     fun clear(): Selection = Selection(total = total)
     fun withTotal(total: Int): Selection = copy(total = total)
