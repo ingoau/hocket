@@ -1,10 +1,15 @@
-import { completeSetup, expect, test } from "./fixtures";
+import { completeSetup, expect, openPlace, test } from "./fixtures";
 
 test.describe("panels", () => {
-  test("the side panel's width and view are remembered across restarts", async ({ hocket }) => {
+  test("the side panel shows once something plays, and its width, view and closing are remembered across restarts", async ({ hocket }) => {
     const { page } = hocket;
     await completeSetup(page);
     const panel = page.getByTestId("right-panel");
+    // Nothing playing: no side panel, the content has the width.
+    await expect(panel).toHaveCount(0);
+    await openPlace(page, "albums");
+    await page.getByTestId("grid-tile").first().dblclick();
+    await page.getByTestId("album-play").click();
     await expect(panel).toHaveAttribute("data-view", "overview");
     // Drag its left edge to widen it.
     const handle = page.getByTestId("side-panel-resize");

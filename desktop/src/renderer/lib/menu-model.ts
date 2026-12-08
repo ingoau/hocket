@@ -104,7 +104,11 @@ export function layoutActions(layout: readonly LayoutItem[]): ActionDescriptor[]
 /** The app-handled rows the app can offer for a target (Query.Menu's `app_items`): judged from the
  * target alone, so the menu and its facts can be fetched together. */
 export function appItemsFor(target: ActionTarget): string[] {
-  const shape = targetShape(target);
+  return appItemsForShape(targetShape(target));
+}
+
+/** As [appItemsFor], from what a target is and how many items it names. */
+export function appItemsForShape(shape: MenuFacts | undefined): string[] {
   if (!shape) return [];
   const out: string[] = [];
   if (shareApplies(shape)) out.push("share");

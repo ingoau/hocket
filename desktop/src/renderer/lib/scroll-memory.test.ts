@@ -13,7 +13,7 @@ describe("scroll memory", () => {
   });
 
   it("keeps each scroller of a visit apart", () => {
-    const visit: Route = { view: "library" };
+    const visit: Route = { view: "recentlyAdded" };
     rememberScroll(visit, "a", 10);
     rememberScroll(visit, "b", 20);
     rememberScroll(visit, "a", 30);

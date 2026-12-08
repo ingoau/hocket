@@ -1,25 +1,20 @@
 package app.hocket.ui.nav
 
 import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.graphicsLayer
 import app.hocket.ui.a11y.LocalReducedMotion
 import java.util.UUID
 
 /**
- * Shared-element keys for artwork that travels between a list/grid and its detail page (Navic),
- * and for the Library's Albums tile fan into that list's Recent row.
+ * Shared-element keys for artwork that travels between a list/grid and its detail page (Navic).
  *
  * Keys are per destination so two different albums never collide; a [SharedArtworkSession] then
  * picks the source instance that was actually opened, so a pin and a grid cell of the same album
@@ -29,20 +24,16 @@ internal object ArtworkShare {
     fun album(id: String) = "album:$id"
     fun artist(id: String) = "artist:$id"
     fun playlist(id: String) = "playlist:$id"
-    /** The Albums browse-tile fan cover that lands on the albums page's matching Recent card. */
-    fun albumsTile(id: String) = "albums-tile:$id"
 }
 
 /**
  * One artwork taking part in a flight: the matching key, the source instance, the cover to show
- * while the other side loads, and the source's pose (its tilt, and its place in the overlay) that
- * the destination eases out of on the way in and back into on the way back.
+ * while the other side loads, and the source's place in the overlay.
  */
 internal data class SharedArtworkEntry(
     val key: String,
     val sourceId: Any,
     val coverArt: String?,
-    val rotation: Float = 0f,
     val zIndex: Float = 1f,
 )
 
@@ -112,26 +103,21 @@ internal class ArtworkShareSource(
     internal val entry: SharedArtworkEntry?,
 )
 
-/**
- * A list/grid artwork that can fly to the page it opens. [rotation] is its resting tilt (the
- * Albums tile fan): the modifier applies it, and eases it to and from the destination's upright
- * pose during a flight instead of snapping.
- */
+/** A list/grid artwork that can fly to the page it opens. */
 @Composable
 internal fun rememberArtworkShareSource(
     key: String?,
     coverArt: String? = null,
     zIndex: Float = 1f,
-    rotation: Float = 0f,
 ): ArtworkShareSource {
     val session = LocalSharedArtwork.current
     // Survives the source page leaving composition while the destination is on screen, so a pop
     // can pair the same instance again and fly the art back (NavHost disposes covered entries).
-    // Not keyed on [key]: a key that fills in after load (the Albums tile's fan) must keep the id
-    // the pending flight was prepared with, or the flight back finds no source.
+    // Not keyed on [key]: a key that fills in after load must keep the id the pending flight was
+    // prepared with, or the flight back finds no source.
     val sourceId = rememberSaveable { UUID.randomUUID().toString() }
-    val modifier = sharedArtworkModifier(key, sourceId = sourceId, zIndex = zIndex, rotation = rotation)
-    val entry = key?.let { SharedArtworkEntry(it, sourceId, coverArt, rotation, zIndex) }
+    val modifier = sharedArtworkModifier(key, sourceId = sourceId, zIndex = zIndex)
+    val entry = key?.let { SharedArtworkEntry(it, sourceId, coverArt, zIndex) }
     return ArtworkShareSource(
         modifier = modifier,
         prepare = { if (entry != null) session?.prepareAll(listOf(entry)) },
@@ -141,7 +127,7 @@ internal fun rememberArtworkShareSource(
 
 @Composable
 internal fun Modifier.sharedArtworkDestination(key: String?, zIndex: Float = 1f): Modifier =
-    then(sharedArtworkModifier(key, sourceId = null, zIndex = zIndex, rotation = 0f))
+    then(sharedArtworkModifier(key, sourceId = null, zIndex = zIndex))
 
 /** Matches the active page pan's duration and curve (predictive back vs programmatic push/pop). */
 private fun <T> flightSpec(motion: PageMotion?) = when (motion) {
@@ -165,38 +151,20 @@ private fun sharedArtworkModifier(
     key: String?,
     sourceId: Any?,
     zIndex: Float,
-    rotation: Float,
 ): Modifier {
-    val tilt = if (rotation != 0f) Modifier.graphicsLayer { rotationZ = rotation } else Modifier
     val session = LocalSharedArtwork.current
     val visibility = LocalNavAnimatedVisibilityScope.current
     val scope = LocalSharedTransitionScope.current
     val pageId = LocalNavPageId.current
     val reduced = LocalReducedMotion.current
-    if (session == null || visibility == null || scope == null) return tilt
-    // Keep remember order stable when [key] is still null (the Albums tile's fan fills in after load).
+    if (session == null || visibility == null || scope == null) return Modifier
+    // Keep remember order stable when [key] is still null (a key that fills in after load).
     val state = with(scope) { rememberSharedContentState(key = key ?: "artwork.idle") }
     val source = sourceId != null
     val entry = if (key == null || source) null else session.entryFor(pageId, key)
     val enabled = key != null && !reduced && if (source) session.matchesSource(key, sourceId!!) else entry != null
-    if (!enabled) return tilt
-    // Only the target side draws during a flight, so each side eases the tilt itself: a tilted
-    // source leans in from upright as its page returns; a destination straightens out of the
-    // source's tilt as it arrives. Upright art (nearly all of it) skips the extra animation.
-    // Guard with `state.isMatchFound` so a destination that also acts as a source for a deeper
-    // push (e.g. an Albums Recent card opening AlbumDetailScreen) stays upright when its own
-    // source (the Library fan) is not part of the active transition.
+    if (!enabled) return Modifier
     val transitions = LocalShellTransitions.current
-    val lean = if (source) rotation else entry?.rotation ?: 0f
-    val pose = if (lean == 0f) Modifier else {
-        // 1 while this page is shown, 0 while it is off screen: how far into its own pose the art is.
-        val shown by visibility.transition.animateFloat(transitionSpec = { flightSpec(transitions?.motion) }, label = "artworkPose") {
-            if (it == EnterExitState.Visible) 1f else 0f
-        }
-        Modifier.graphicsLayer {
-            rotationZ = artworkPoseRotation(lean, source = source, isMatchFound = state.isMatchFound, shown = shown)
-        }
-    }
     // The arriving side's spec drives a flight. Opening a page (a destination arriving) lands the
     // art on a crisp spring, a touch past its slot and back, as the answer to the tap; going back
     // (a source arriving, via back button or predictive back) stays on the page's own pan curve.
@@ -206,22 +174,10 @@ private fun sharedArtworkModifier(
             state,
             animatedVisibilityScope = visibility,
             boundsTransform = bounds,
-            // A destination stacks like the source it pairs with, so the fan's covers keep their order in flight.
+            // A destination stacks like the source it pairs with.
             zIndexInOverlay = entry?.zIndex ?: zIndex,
         )
-    }.then(pose)
-}
-
-/**
- * Resting and in-flight tilt for a shared artwork element. A source (e.g. a cover in the Library
- * Albums fan) holds its resting [lean] whenever it isn't matched in the active flight; a
- * destination (e.g. an Albums Recent card) holds 0° unless its own source is matched, so pushing
- * deeper from Albums to an Album detail page never resurrects the fan's tilt.
- */
-internal fun artworkPoseRotation(lean: Float, source: Boolean, isMatchFound: Boolean, shown: Float): Float = when {
-    isMatchFound -> lean * if (source) shown else 1f - shown
-    source -> lean
-    else -> 0f
+    }
 }
 
 /** The cover the source showed, for a destination page to draw while its own data loads. */

@@ -49,6 +49,9 @@ export function playlistAccepts(p: DragPayload, playlistId: string, readOnlyIds:
       return true;
     case "playlists":
       return !p.target.data.ids.includes(playlistId);
+    case "rows":
+      // Songs or albums of a list; an artist list is whole discographies.
+      return p.target.data.list.type !== "artists" && !(p.target.data.list.type === "playlistTracks" && p.target.data.list.data.id === playlistId);
     default:
       // An artist is a whole discography: the menu doesn't offer it either.
       return false;

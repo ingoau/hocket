@@ -19,7 +19,7 @@ import { SK } from "@shared/settings-keys";
 import type { MenuFacts } from "../lib/menu-model";
 import { LEAVE_OFFLINE_MODE_GRACE_MS, leavingOfflineMode, offlineReason, ownsPlayback, type OfflineReason } from "../lib/offline";
 
-export type ViewName = "home" | "library" | "albums" | "artists" | "playlists" | "songs" | "genres" | "downloads" | "filters" | "stats" | "settings" | "developer" | "album" | "artist" | "playlist" | "genre" | "filter" | "search";
+export type ViewName = "home" | "recentlyAdded" | "albums" | "artists" | "playlists" | "songs" | "genres" | "downloads" | "filters" | "stats" | "settings" | "developer" | "album" | "artist" | "playlist" | "genre" | "filter" | "search";
 
 export interface Route {
   view: ViewName;
@@ -54,6 +54,8 @@ export interface MenuItem {
   enabled: boolean;
   /** A choice among siblings (radio): shown with a check, announced as checked. */
   checked?: boolean;
+  /** With `checked`: an on/off item (a check), not a choice among siblings. */
+  checkbox?: boolean;
   destructive?: boolean;
   /** A heading over a group of items; not selectable. */
   heading?: boolean;
@@ -85,7 +87,7 @@ export type DialogState =
   | { kind: "connect" }
   | { kind: "trackInfo"; track: TrackRef }
   /** Name a new playlist (it goes to the account). */
-  | { kind: "newPlaylist"; tracks: TrackRef[]; initial?: string; /** The playlist folder to make it in (shared/playlist-folders.ts). */ folder?: string[] }
+  | { kind: "newPlaylist"; tracks: TrackRef[]; initial?: string; /** The playlist folder to make it in (shared/playlist-folders.ts). */ folder?: string[]; /** New folder: a folder (in [folder]) named first, with the playlist in it. */ newFolder?: boolean }
   /** A playlist's name (its own, the folder kept), description and public flag (Command.RenamePlaylist). */
   | { kind: "editPlaylist"; playlistId: string }
   /** Choose or remove a playlist's custom cover (Command.SetPlaylistCover). */
@@ -134,8 +136,11 @@ export interface UiState {
   selectionScope: string;
   /** What the selected ids are (track ids, album ids, queue keys…), for shortcuts that act on it. */
   selectionKind: SelectionKind | undefined;
-  /** A song selection's references (the list knows each row's account), when it is one. */
-  selectionRefs: TrackRef[] | undefined;
+  /**
+   * The selection as an action target (songs by reference, or list rows by query for a select-all
+   * or a shift-range in a paged list), when the list can name it: what shortcuts act on.
+   */
+  selectionTarget: ActionTarget | undefined;
   searchQuery: string;
   searchFocusNonce: number;
   accent: string | undefined;
@@ -157,6 +162,11 @@ export interface UiState {
    * when the drag ends.
    */
   queueDropReveal: boolean;
+  /**
+   * The side panel was opened by hand (its button, the lyrics or queue button) since it last
+   * closed: it shows even with nothing playing. Not remembered across restarts.
+   */
+  sidePanelAsked: boolean;
   /**
    * Offline mode was just turned off and the core's NetworkChanged hasn't come yet (or the grace
    * ran out): an offline network is offline mode's, not "no connection" (`lib/offline`).
@@ -184,7 +194,7 @@ export interface AppStore extends CoreState, UiState {
   openDialog(dialog: DialogState): void;
   closeDialog(): void;
   setPendingCoordinatorJoin(link: CoordinatorJoinLink | undefined): void;
-  setSelection(selection: Selection, scope: string, kind?: SelectionKind, refs?: TrackRef[]): void;
+  setSelection(selection: Selection, scope: string, kind?: SelectionKind, target?: ActionTarget): void;
   clearSelection(): void;
   setSearchQuery(q: string): void;
   focusSearch(): void;
@@ -243,7 +253,7 @@ export const useApp = create<AppStore>((set, get) => ({
   selection: EMPTY_SELECTION,
   selectionScope: "",
   selectionKind: undefined,
-  selectionRefs: undefined,
+  selectionTarget: undefined,
   searchQuery: "",
   searchFocusNonce: 0,
   accent: undefined,
@@ -255,6 +265,7 @@ export const useApp = create<AppStore>((set, get) => ({
   editingPins: false,
   editPinsFrom: undefined,
   queueDropReveal: false,
+  sidePanelAsked: false,
   leavingOfflineMode: false,
 
   dispatch(command) {
@@ -276,7 +287,7 @@ export const useApp = create<AppStore>((set, get) => ({
       if (get().paletteOpen) set({ paletteOpen: false, contextMenu: undefined, playlistPicker: undefined });
       return;
     }
-    set((s) => ({ route, history: replace ? s.history : [...s.history, s.route].slice(-50), future: [], selection: EMPTY_SELECTION, selectionScope: "", selectionKind: undefined, selectionRefs: undefined, contextMenu: undefined, playlistPicker: undefined, paletteOpen: false }));
+    set((s) => ({ route, history: replace ? s.history : [...s.history, s.route].slice(-50), future: [], selection: EMPTY_SELECTION, selectionScope: "", selectionKind: undefined, selectionTarget: undefined, contextMenu: undefined, playlistPicker: undefined, paletteOpen: false }));
   },
   back() {
     const { history, route } = get();
@@ -330,8 +341,8 @@ export const useApp = create<AppStore>((set, get) => ({
   setPendingCoordinatorJoin(pendingCoordinatorJoin) {
     set({ pendingCoordinatorJoin });
   },
-  setSelection(selection, scope, kind, refs) {
-    set({ selection, selectionScope: scope, selectionKind: kind, selectionRefs: refs });
+  setSelection(selection, scope, kind, target) {
+    set({ selection, selectionScope: scope, selectionKind: kind, selectionTarget: target });
   },
   clearSelection() {
     set({ selection: EMPTY_SELECTION });
@@ -402,16 +413,30 @@ export function isNarrow(): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 900px)").matches;
 }
 
-/** Whether the side panel is showing: the in-flow panel normally, the drawer when narrow. */
+/** Whether the side panel is showing: the in-flow panel normally, the drawer when narrow (sidePanelShown). */
 export function sidePanelOpen(): boolean {
-  const app = useApp.getState();
-  return isNarrow() ? app.drawerOpen : app.panels.rightOpen;
+  return sidePanelShown(useApp.getState(), isNarrow());
 }
 
 function setSidePanelOpen(open: boolean): void {
   const app = useApp.getState();
+  // Asked for (or closed) by hand: an explicit open shows the panel even with nothing playing.
+  if (app.sidePanelAsked !== open) useApp.setState({ sidePanelAsked: open });
   if (isNarrow()) app.setDrawerOpen(open);
   else if (app.panels.rightOpen !== open) app.setPanels({ rightOpen: open });
+}
+
+/**
+ * Whether the side panel shows: open (the docked panel, or the drawer when narrow) and with
+ * something to show. With nothing playing it stays out of the way by default, unless it was opened
+ * by hand (sidePanelAsked: then it shows its empty state), is on the queue or the recent queues
+ * (where something can be started), or a drag is revealing the queue. Closing it is remembered
+ * (panels.rightOpen, device-local), across restarts too.
+ */
+export function sidePanelShown(s: Pick<AppStore, "panels" | "drawerOpen" | "queueDropReveal" | "nowPlaying" | "sidePanelAsked">, narrow: boolean): boolean {
+  if (s.queueDropReveal) return true;
+  if (!(narrow ? s.drawerOpen : s.panels.rightOpen)) return false;
+  return !!s.nowPlaying || s.sidePanelAsked || s.panels.rightView === "queue" || s.panels.rightView === "recent";
 }
 
 /** Show or hide the side panel; showing it starts on the overview. */

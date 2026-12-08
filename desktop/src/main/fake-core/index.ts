@@ -12,7 +12,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { join } from "node:path";
 import type {
   TrackRef, HomeShelf,
-  ActionTarget, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PlaylistSort, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, ShareLink, ShareService, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
+  ActionTarget, ListSource, RowSelection, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PlaylistSort, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, ShareLink, ShareService, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
 } from "@core/api";
 import type { CoreHandle } from "@shared/core-handle";
 import { accountIdFor } from "../account-id";
@@ -85,6 +85,11 @@ interface FakeOptions {
   timeScale?: number;
   seed?: number;
   trackCount?: number;
+}
+
+/** A list's rows as the core gives them: its pins first, in order, then the rest without them. */
+function pinsThen(pinned: string[] | undefined, rest: string[]): string[] {
+  return [...new Set([...(pinned ?? []), ...rest])];
 }
 
 /** The track credits the artist: as its artist or one of its artists. */
@@ -456,6 +461,27 @@ export class FakeCore implements CoreHandle {
         this.emitSavedQueues();
         this.emitQueue();
         return;
+      case "playList": {
+        const list = cmd.data.list;
+        if (list.type === "playlistTracks") {
+          const name = this.lib?.playlists.find((p) => p.playlist.id === list.data.id)?.playlist.name ?? "";
+          this.handle({ type: "playContext", data: { args: { context: { source: this.lib?.serverId ?? "", kind: { type: "playlist", data: { id: list.data.id } }, label: name, sort: "default", tracks: [] }, startIndex: cmd.data.start_index, shuffle: cmd.data.shuffle ?? false, saveOutgoing: true } } });
+          return;
+        }
+        const tracks = this.targetTrackIds(this.resolveRows({ type: "rows", data: { list, rows: { all: true } } })).map((id) => ({ source: this.lib?.serverId ?? "", id }));
+        if (!tracks.length) return;
+        const label = list.type === "albums" ? "Albums" : list.type === "artists" ? "Artists" : "Songs";
+        // A row of an album or artist list starts at its first song, after the songs of the rows ahead.
+        const row = cmd.data.start_index ?? undefined;
+        const start =
+          row === undefined ? undefined
+          : list.type === "tracks" ? row
+          : row === 0 ? 0
+          : this.targetTrackIds(this.resolveRows({ type: "rows", data: { list, rows: { ranges: [{ start: 0, end: row }] } } })).length;
+        // No row chosen: a shuffle starts anywhere in the list, as the core does.
+        this.playContext({ source: tracks[0]?.source ?? "", kind: { type: "adHoc", data: { label } }, label, sort: "default", tracks }, start === undefined ? undefined : Math.min(start, tracks.length - 1), cmd.data.shuffle ?? false, true);
+        return;
+      }
       case "playTracks":
         this.playContext({ source: cmd.data.tracks[0]?.source ?? "", kind: { type: "adHoc", data: { label: cmd.data.label } }, label: cmd.data.label, sort: "default", tracks: cmd.data.tracks }, cmd.data.start_index, cmd.data.shuffle, true);
         if (cmd.data.start_position_ms) this.seek(cmd.data.start_position_ms);
@@ -680,6 +706,26 @@ export class FakeCore implements CoreHandle {
       case "playlistMove":
         this.playlistMove(cmd.data.playlist_id, cmd.data.from_index, cmd.data.to_index);
         return;
+      case "playlistMoveRows": {
+        // As the core: one row is a move, several reorder the playlist together.
+        const p = this.lib?.playlists.find((x) => x.playlist.id === cmd.data.playlist_id);
+        if (!p) return;
+        const order = p.trackIds;
+        const moving = new Set(cmd.data.indices.filter((i) => i >= 0 && i < order.length));
+        const before = Math.min(cmd.data.before, order.length);
+        if (moving.size === 1) {
+          const from = [...moving][0] as number;
+          const to = [...Array(before).keys()].filter((i) => i !== from).length;
+          if (to !== from) this.playlistMove(cmd.data.playlist_id, from, to);
+          return;
+        }
+        if (!moving.size) return;
+        const at = [...Array(before).keys()].filter((i) => !moving.has(i)).length;
+        const rest = order.filter((_, i) => !moving.has(i));
+        rest.splice(at, 0, ...[...moving].sort((a, b) => a - b).map((i) => order[i] as string));
+        this.reorderPlaylist(cmd.data.playlist_id, rest, "Reorder playlist");
+        return;
+      }
       case "scrobble":
         return;
       case "pin":
@@ -913,7 +959,7 @@ export class FakeCore implements CoreHandle {
         this.mediaSessionCommand(cmd.data.action, cmd.data.value);
         return;
       case "runAction":
-        this.runAction(cmd.data.action_id, cmd.data.target);
+        this.runAction(cmd.data.action_id, this.resolveRows(cmd.data.target));
         return;
       case "setShortcut":
         this.shortcutOverrides.set(cmd.data.action_id, cmd.data.shortcut);
@@ -3100,6 +3146,12 @@ export class FakeCore implements CoreHandle {
         else this.setLoved(ratingTargets, loved);
         return;
       }
+      case "unpin":
+        // As the core (the renderer confirms first): every item of the target.
+        if (target.type === "albums") for (const id of target.data.ids) this.unpin({ type: "album", data: { id } });
+        else if (target.type === "playlists") for (const id of target.data.ids) this.unpin({ type: "playlist", data: { id } });
+        else for (const id of trackIds) this.unpin({ type: "track", data: { id } });
+        return;
       case "download":
         if (target.type === "albums") for (const id of target.data.ids) this.pin({ type: "album", data: { id } }, false);
         else if (target.type === "playlists") for (const id of target.data.ids) this.pin({ type: "playlist", data: { id } }, false);
@@ -3198,8 +3250,38 @@ export class FakeCore implements CoreHandle {
           if (targets.length) this.setRating(targets, r);
           return;
         }
-        if (actionId.startsWith("ui.") || actionId.startsWith("navigate") || ["selectAll", "remove", "findInList", "openCommandPalette", "toggleQueuePanel", "toggleLyrics", "toggleFullscreen", "toggleMiniPlayer", "handoff", "sleepTimer", "copyDiagnostics", "goToAlbum", "goToArtist", "addToPlaylist", "removeFromPlaylist", "deletePlaylist", "unpin", "saveQueueAsPlaylist"].includes(actionId)) return;
+        if (actionId.startsWith("ui.") || actionId.startsWith("navigate") || ["selectAll", "remove", "findInList", "openCommandPalette", "toggleQueuePanel", "toggleLyrics", "toggleFullscreen", "toggleMiniPlayer", "handoff", "sleepTimer", "copyDiagnostics", "goToAlbum", "goToArtist", "addToPlaylist", "removeFromPlaylist", "deletePlaylist", "saveQueueAsPlaylist"].includes(actionId)) return;
         this.emit({ type: "error", data: { kind: "internal", message: `Unknown action ${actionId}`, detail: undefined } });
+    }
+  }
+
+  /** As the core's `resolve_target`: list rows named by query, as the concrete target (in list order). */
+  private resolveRows(target: ActionTarget): ActionTarget {
+    if (target.type !== "rows") return target;
+    const rows: RowSelection = target.data.rows;
+    const exclude = new Set(rows.exclude ?? []);
+    const include = new Set(rows.include ?? []);
+    const keep = (i: number, id: string) => !exclude.has(id) && (!!rows.all || (rows.ranges ?? []).some((r) => r.start <= i && i < r.end) || include.has(id));
+    const pick = <T>(items: T[], id: (x: T) => string) => items.filter((x, i) => keep(i, id(x)));
+    const lib = this.lib;
+    const list: ListSource = target.data.list;
+    switch (list.type) {
+      case "tracks": {
+        const all = this.sortTracks(list.data.filter ? this.evaluateNode(list.data.filter) : (lib?.tracks ?? []), list.data.sort, list.data.descending);
+        return { type: "tracks", data: { tracks: pick(all, (x) => x.id).map((x) => ({ source: x.serverId, id: x.id })) } };
+      }
+      case "playlistTracks": {
+        const ids = lib?.playlists.find((p) => p.playlist.id === list.data.id)?.trackIds ?? [];
+        return { type: "tracks", data: { tracks: pick(ids, (x) => x).map((id) => ({ source: lib?.serverId ?? "", id })) } };
+      }
+      case "albums": {
+        let items = lib?.albums ?? [];
+        if (list.data.artist_id) items = items.filter((a) => a.artistId === list.data.artist_id);
+        if (list.data.genre) items = items.filter((a) => a.genre === list.data.genre);
+        return { type: "albums", data: { ids: pick(pinsThen(list.data.pinned, this.sortAlbums(items, list.data.sort, list.data.descending).map((a) => a.id)), (id) => id) } };
+      }
+      case "artists":
+        return { type: "artists", data: { ids: pick(pinsThen(list.data.pinned, this.sortArtists(lib?.artists ?? [], list.data.sort, list.data.descending).map((a) => a.id)), (id) => id) } };
     }
   }
 
@@ -3220,6 +3302,7 @@ export class FakeCore implements CoreHandle {
       }
       case "savedQueue":
       case "none":
+      case "rows":
         return [];
     }
   }
@@ -3406,7 +3489,8 @@ export class FakeCore implements CoreHandle {
         let items = lib?.albums ?? [];
         if (q.data.artist_id) items = items.filter((a) => a.artistId === q.data.artist_id);
         if (q.data.genre) items = items.filter((a) => a.genre === q.data.genre);
-        items = this.sortAlbums(items, q.data.sort, q.data.descending);
+        const exclude = new Set(q.data.exclude ?? []);
+        items = this.sortAlbums(items.filter((a) => !exclude.has(a.id)), q.data.sort, q.data.descending);
         return { type: "albums", data: { items: items.slice(q.data.page.offset, q.data.page.offset + q.data.page.limit), offset: q.data.page.offset, total: items.length } };
       }
       case "albumCount": {
@@ -3425,7 +3509,8 @@ export class FakeCore implements CoreHandle {
       case "albumTracks":
         return { type: "trackList", data: (lib?.albumTracks.get(q.data.id) ?? []).map((id) => lib?.tracksById.get(id)).filter((t): t is Track => !!t) };
       case "artists": {
-        const items = this.sortArtists(lib?.artists ?? [], q.data.sort ?? "default", q.data.descending ?? false);
+        const exclude = new Set(q.data.exclude ?? []);
+        const items = this.sortArtists((lib?.artists ?? []).filter((a) => !exclude.has(a.id)), q.data.sort ?? "default", q.data.descending ?? false);
         return { type: "artists", data: { items: items.slice(q.data.page.offset, q.data.page.offset + q.data.page.limit), offset: q.data.page.offset, total: items.length } };
       }
       case "artist": {
@@ -3545,19 +3630,38 @@ export class FakeCore implements CoreHandle {
       case "undoState":
         return { type: "undo", data: this.undoState() };
       case "actions":
-        return { type: "actions", data: this.actions(q.data.surface, q.data.target) };
-      case "menu":
+        return { type: "actions", data: this.actions(q.data.surface, this.resolveRows(q.data.target)) };
+      case "resolveTarget":
+        return { type: "target", data: this.resolveRows(q.data.target) };
+      case "targetCount": {
+        const t = this.resolveRows(q.data.target);
+        const n = t.type === "tracks" ? t.data.tracks.length : t.type === "queueItems" ? t.data.keys.length : t.type === "albums" || t.type === "artists" || t.type === "playlists" ? t.data.ids.length : t.type === "savedQueue" ? 1 : 0;
+        return { type: "count", data: n };
+      }
+      case "rowIndices": {
+        // The list's rows in order, then the picked ones' positions (as `resolveRows` picks them).
+        const every = this.resolveRows({ type: "rows", data: { list: q.data.list, rows: { all: true } } });
+        const ids = every.type === "tracks" ? every.data.tracks.map((x) => x.id) : every.type === "albums" || every.type === "artists" ? every.data.ids : [];
+        const rows = q.data.rows;
+        const exclude = new Set(rows.exclude ?? []);
+        const include = new Set(rows.include ?? []);
+        const keep = (i: number, id: string) => !exclude.has(id) && (!!rows.all || (rows.ranges ?? []).some((r) => r.start <= i && i < r.end) || include.has(id));
+        return { type: "indices", data: ids.flatMap((id, i) => (keep(i, id) ? [i] : [])) };
+      }
+      case "menu": {
+        const target = this.resolveRows(q.data.target);
         return {
           type: "menu",
           data: menuLayout({
-            target: q.data.target,
+            target,
             screen: q.data.screen ?? "list",
             appItems: q.data.app_items ?? [],
             extras: q.data.extras ?? 0,
             overrides: parseOverrides(this.settings.get("menu.overrides")?.value),
-            descriptors: this.actions("contextMenu", q.data.target),
+            descriptors: this.actions("contextMenu", target),
           }),
         };
+      }
       case "menuItems":
         return { type: "menuItems", data: menuItemsInfo(parseOverrides(this.settings.get("menu.overrides")?.value)) };
       case "shortcuts":
@@ -3577,7 +3681,7 @@ export class FakeCore implements CoreHandle {
       case "configDocument":
         return { type: "text", data: JSON.stringify(this.configDocument(q.data.include_secrets), null, 2) };
       case "shareLinks":
-        return { type: "shareLinks", data: this.shareLinks(q.data.target, q.data.whole_albums, q.data.service) };
+        return { type: "shareLinks", data: this.shareLinks(this.resolveRows(q.data.target), q.data.whole_albums, q.data.service) };
       case "exportAudio":
         return { type: "audioFile", data: undefined };
       case "reportUpload":

@@ -678,17 +678,22 @@ class FakeCore(
     }
 
     /** Playing something new replaces the whole list (group and history included). */
-    private fun setContext(ctx: QueueContext, tracks: List<TrackId>, startIndex: Int, shuffled: Boolean) {
+    /** [startIndex] null: no song chosen, so a shuffle starts anywhere (as the core does). */
+    private fun setContext(ctx: QueueContext, tracks: List<TrackId>, startIndex: Int?, shuffled: Boolean) {
         context = ctx.copy(tracks = tracks.map(::ref))
         contextTracks = tracks
         list.clear()
         tracks.forEachIndexed { i, id -> list += QueueItem(newKey(), ref(id), QueueSource.Context(QueueSourceContextInner(i.toUInt())), false, ordinal = i.toUInt()) }
-        val start = startIndex.coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
+        val start = (startIndex ?: 0).coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
         shuffle = shuffled
         ptr = if (shuffled && list.isNotEmpty()) {
-            val first = list.removeAt(start)
-            list.shuffle(rng)
-            list.add(0, first)
+            if (startIndex == null) {
+                list.shuffle(rng)
+            } else {
+                val first = list.removeAt(start)
+                list.shuffle(rng)
+                list.add(0, first)
+            }
             0
         } else start
         playedMs = 0
@@ -989,7 +994,7 @@ class FakeCore(
                 val before = captureSession()
                 if (a.saveOutgoing != false) saveOutgoingQueue()
                 val resolved = resolveContext(a.context)
-                setContext(a.context, resolved, a.startIndex?.toInt() ?: 0, a.shuffle)
+                setContext(a.context, resolved, a.startIndex?.toInt(), a.shuffle)
                 startPlayback(handedOverAt(a.startPositionMs?.toLong() ?: 0), true)
                 pushUndo("Play ${a.context.label}") { restoreSession(before) }
                 emitQueue(); emitTransport()
@@ -1142,6 +1147,37 @@ class FakeCore(
                 if (from in list.indices && to in list.indices) { val item = list.removeAt(from); list.add(to, item) }
                 pushUndo("Reorder playlist") { list.clear(); list.addAll(prior); emitLibrary(listOf(c.data.playlist_id), "playlists") }
                 emitLibrary(listOf(c.data.playlist_id), "playlists")
+            }
+            is Command.PlaylistMoveRows -> {
+                val list = library.playlistTracks[c.data.playlist_id] ?: return
+                val prior = list.toList()
+                val moving = c.data.indices.map { it.toInt() }.filter { it in prior.indices }.toSortedSet()
+                val at = (0 until c.data.before.toInt().coerceAtMost(prior.size)).count { it !in moving }
+                val rest = prior.filterIndexed { i, _ -> i !in moving }.toMutableList()
+                rest.addAll(at, moving.map { prior[it] })
+                list.clear(); list.addAll(rest)
+                pushUndo("Reorder playlist") { list.clear(); list.addAll(prior); emitLibrary(listOf(c.data.playlist_id), "playlists") }
+                emitLibrary(listOf(c.data.playlist_id), "playlists")
+            }
+            is Command.PlayList -> {
+                val list = c.data.list
+                if (list is ListSource.PlaylistTracks) {
+                    val name = library.playlist(list.data.id)?.name.orEmpty()
+                    handle(Commands.playContext(QueueContext(serverId, ContextKind.Playlist(ContextKindPlaylistInner(list.data.id)), name, SortOrder.Default, emptyList()), c.data.start_index?.toInt(), c.data.shuffle ?: false))
+                    return
+                }
+                val tracks = trackRefsOf(resolveRows(ActionTarget.Rows(ActionTargetRowsInner(list, RowSelection(all = true)))))
+                if (tracks.isEmpty()) return
+                val label = when (list) { is ListSource.Albums -> "Albums"; is ListSource.Artists -> "Artists"; else -> "Songs" }
+                // A row of an album or artist list starts at its first song, after the rows ahead's songs.
+                val row = c.data.start_index?.toInt()
+                val start = when {
+                    row == null -> null
+                    list is ListSource.Tracks || row == 0 -> row
+                    else -> trackRefsOf(resolveRows(ActionTarget.Rows(ActionTargetRowsInner(list, RowSelection(ranges = listOf(RowRange(0u, row.toUInt()))))))).size
+                }
+                // No row chosen: a shuffle starts anywhere in the list, as the core does.
+                handle(Commands.playContext(QueueContext(serverId, ContextKind.AdHoc(ContextKindAdHocInner(label)), label, SortOrder.Default, tracks), start?.coerceIn(0, tracks.size - 1), c.data.shuffle ?: false))
             }
             is Command.ReorderPlaylist -> {
                 val list = library.playlistTracks[c.data.playlist_id] ?: return
@@ -1351,7 +1387,7 @@ class FakeCore(
                     if (listed.isEmpty()) stashAdd(listOf(t.id)) else handle(Command.StashRemove(CommandStashRemoveInner(listed)))
                 }
             }
-            is Command.RunAction -> runAction(c.data.action_id, c.data.target)
+            is Command.RunAction -> runAction(c.data.action_id, resolveRows(c.data.target))
             is Command.SetShortcut -> Unit
             // Item menus are customised per row (SetMenuItem), not ordered.
             is Command.SetActionOrder -> if (c.data.surface == "contextMenu") emit(Event.Error(EventErrorInner(ErrorKind.Internal, "the item menus are customised with SetMenuItem", null))) else {
@@ -2002,9 +2038,43 @@ class FakeCore(
                     else ShareLink(ShareKind.Song, id, track?.let { titled(it.title, it.artist) }.orEmpty(), url(ShareKind.Song, id))
                 }
             }
-            is ActionTarget.SavedQueue, ActionTarget.None -> emptyList()
+            is ActionTarget.SavedQueue, ActionTarget.None, is ActionTarget.Rows -> emptyList()
         }
         return items.filter { it.id.isNotEmpty() }.distinctBy { it.kind to it.id }
+    }
+
+    /** As the core's `resolve_target`: list rows named by query, as the concrete target. */
+    private fun resolveRows(target: ActionTarget): ActionTarget {
+        if (target !is ActionTarget.Rows) return target
+        val rows = target.data.rows
+        fun keep(i: Int, id: String) = rows.exclude.orEmpty().none { it == id } &&
+            (rows.all == true || rows.ranges.orEmpty().any { i.toUInt() >= it.start && i.toUInt() < it.end } || rows.include.orEmpty().any { it == id })
+        return when (val list = target.data.list) {
+            is ListSource.Tracks -> {
+                val all = list.data.filter?.let { f -> library.tracks.filter { matches(it, f) } } ?: library.tracks
+                ActionTarget.Tracks(ActionTargetTracksInner(library.sorted(all, list.data.sort, list.data.descending)
+                    .filterIndexed { i, t -> keep(i, t.id) }.map { TrackRef(it.serverId, it.id) }))
+            }
+            is ListSource.PlaylistTracks -> ActionTarget.Tracks(ActionTargetTracksInner((library.playlistTracks[list.data.id] ?: emptyList())
+                .filterIndexed { i, id -> keep(i, id) }.map { TrackRef(serverId, it) }))
+            is ListSource.Albums -> {
+                val all = library.albums.filter { (list.data.artist_id == null || it.artistId == list.data.artist_id) && (list.data.genre == null || it.genre == list.data.genre) }
+                // As the core: the pins first, in order, then the rest without them.
+                val ids = (list.data.pinned.orEmpty() + library.sortedAlbums(all, list.data.sort, list.data.descending).map { it.id }).distinct()
+                ActionTarget.Albums(ActionTargetAlbumsInner(ids.filterIndexed { i, id -> keep(i, id) }))
+            }
+            is ListSource.Artists -> {
+                val ids = (list.data.pinned.orEmpty() + library.sortedArtists(library.artists, list.data.sort, list.data.descending).map { it.id }).distinct()
+                ActionTarget.Artists(ActionTargetArtistsInner(ids.filterIndexed { i, id -> keep(i, id) }))
+            }
+        }
+    }
+
+    private fun trackRefsOf(target: ActionTarget): List<TrackRef> = when (target) {
+        is ActionTarget.Tracks -> target.data.tracks
+        is ActionTarget.Albums -> target.data.ids.flatMap { library.albumTracks(it) }.map { TrackRef(it.serverId, it.id) }
+        is ActionTarget.Artists -> target.data.ids.flatMap { a -> library.artistAlbums(a).flatMap { library.albumTracks(it.id) } }.map { TrackRef(it.serverId, it.id) }
+        else -> emptyList()
     }
 
     private fun runAction(actionId: String, target: ActionTarget) {
@@ -2016,7 +2086,7 @@ class FakeCore(
             is ActionTarget.Artists -> target.data.ids.flatMap { a -> library.artistAlbums(a).flatMap { library.albumTracks(it.id) } }.map { it.id }
             is ActionTarget.Playlists -> target.data.ids.flatMap { library.playlistTracks[it] ?: emptyList() }
             is ActionTarget.QueueItems -> target.data.keys.mapNotNull { k -> list.firstOrNull { it.key == k }?.trackId }
-            is ActionTarget.SavedQueue -> emptyList()
+            is ActionTarget.SavedQueue, is ActionTarget.Rows -> emptyList()
             ActionTarget.None -> emptyList()
         }
         val label = when (target) { is ActionTarget.Albums -> library.album(target.data.ids.first())?.name; is ActionTarget.Artists -> library.artist(target.data.ids.first())?.name; is ActionTarget.Playlists -> library.playlist(target.data.ids.first())?.name; else -> null } ?: "${trackIds.size} tracks"
@@ -2175,7 +2245,7 @@ class FakeCore(
                 d(ActionIds.GO_TO_ALBUM, "Go to album", "album", "navigation", undoable = false), d(ActionIds.GO_TO_ARTIST, "Go to artist", "artist", "navigation", undoable = false))
             is ActionTarget.SavedQueue -> listOf(d(ActionIds.RESTORE_SAVED_QUEUE, "Restore", "history", "queue"), d(ActionIds.PIN_SAVED_QUEUE, "Pin", "push_pin", "queue"), d(ActionIds.UNPIN_SAVED_QUEUE, "Unpin", "keep_off", "queue"),
                 d(ActionIds.SAVE_QUEUE_AS_PLAYLIST, "Save as playlist", "playlist_add_check", "queue", undoable = false), d(ActionIds.DELETE_SAVED_QUEUE, "Delete", "delete_forever", "queue", undoable = false, destructive = true))
-            ActionTarget.None -> emptyList()
+            ActionTarget.None, is ActionTarget.Rows -> emptyList()
         }
         val order = actionOrders[surface]?.takeIf { it.isNotEmpty() } ?: return base
         return base.sortedBy { order.indexOf(it.id).let { i -> if (i < 0) Int.MAX_VALUE else i } }
@@ -2199,7 +2269,8 @@ class FakeCore(
         Query.HomeShelves -> QueryResult.HomeShelves(homeShelves())
         is Query.TracksByIds -> QueryResult.TrackList(q.data.tracks.mapNotNull { library.track(it.id) })
         is Query.Albums -> {
-            val all = library.albums.filter { (q.data.artist_id == null || it.artistId == q.data.artist_id) && (q.data.genre == null || it.genre == q.data.genre) }
+            val exclude = q.data.exclude.orEmpty().toSet()
+            val all = library.albums.filter { (q.data.artist_id == null || it.artistId == q.data.artist_id) && (q.data.genre == null || it.genre == q.data.genre) && it.id !in exclude }
             val sorted = library.sortedAlbums(all, q.data.sort, q.data.descending)
             val off = q.data.page.offset.toInt()
             QueryResult.Albums(AlbumPage(sorted.drop(off).take(q.data.page.limit.toInt()), off.toUInt(), sorted.size.toUInt()))
@@ -2213,7 +2284,8 @@ class FakeCore(
             QueryResult.Albums(AlbumPage(albums.take(q.data.limit.toInt()), 0u, albums.size.toUInt()))
         }
         is Query.Artists -> {
-            val sorted = library.sortedArtists(library.artists, q.data.sort ?: SortOrder.Default, q.data.descending ?: false)
+            val exclude = q.data.exclude.orEmpty().toSet()
+            val sorted = library.sortedArtists(library.artists.filter { it.id !in exclude }, q.data.sort ?: SortOrder.Default, q.data.descending ?: false)
             val off = q.data.page.offset.toInt()
             QueryResult.Artists(ArtistPage(sorted.drop(off).take(q.data.page.limit.toInt()), off.toUInt(), sorted.size.toUInt()))
         }
@@ -2275,8 +2347,31 @@ class FakeCore(
         Query.Connection -> QueryResult.Connection(connection)
         Query.Devices -> QueryResult.Devices(devices.toList())
         Query.UndoState -> QueryResult.Undo(undoState())
-        is Query.Actions -> QueryResult.Actions(actionsFor(q.data.surface, q.data.target))
-        is Query.Menu -> QueryResult.Menu(FakeMenu.layout(actionsFor("contextMenu", q.data.target), q.data.target, q.data.screen ?: MenuScreen.List,
+        is Query.Actions -> QueryResult.Actions(actionsFor(q.data.surface, resolveRows(q.data.target)))
+        is Query.ResolveTarget -> QueryResult.Target(resolveRows(q.data.target))
+        is Query.TargetCount -> QueryResult.Count(when (val t = resolveRows(q.data.target)) {
+            is ActionTarget.Tracks -> t.data.tracks.size
+            is ActionTarget.QueueItems -> t.data.keys.size
+            is ActionTarget.Albums -> t.data.ids.size
+            is ActionTarget.Artists -> t.data.ids.size
+            is ActionTarget.Playlists -> t.data.ids.size
+            is ActionTarget.SavedQueue -> 1
+            else -> 0
+        }.toUInt())
+        is Query.RowIndices -> {
+            // The list's rows in order, then the picked ones' positions (as resolveRows picks them).
+            val ids = when (val every = resolveRows(ActionTarget.Rows(ActionTargetRowsInner(q.data.list, RowSelection(all = true))))) {
+                is ActionTarget.Tracks -> every.data.tracks.map { it.id }
+                is ActionTarget.Albums -> every.data.ids
+                is ActionTarget.Artists -> every.data.ids
+                else -> emptyList()
+            }
+            val rows = q.data.rows
+            fun keep(i: Int, id: String) = rows.exclude.orEmpty().none { it == id } &&
+                (rows.all == true || rows.ranges.orEmpty().any { i.toUInt() >= it.start && i.toUInt() < it.end } || rows.include.orEmpty().any { it == id })
+            QueryResult.Indices(ids.indices.filter { keep(it, ids[it]) }.map { it.toUInt() })
+        }
+        is Query.Menu -> QueryResult.Menu(FakeMenu.layout(actionsFor("contextMenu", resolveRows(q.data.target)), resolveRows(q.data.target), q.data.screen ?: MenuScreen.List,
             q.data.app_items.orEmpty(), q.data.extras?.toInt() ?: 0, FakeMenu.parseOverrides(FakeMenu.parse(settings[SettingKeys.MENU_OVERRIDES]?.value))))
         Query.MenuItems -> QueryResult.MenuItems(FakeMenu.itemsInfo(FakeMenu.parseOverrides(FakeMenu.parse(settings[SettingKeys.MENU_OVERRIDES]?.value))))
         Query.Shortcuts -> QueryResult.Shortcuts(emptyList())
@@ -2287,7 +2382,7 @@ class FakeCore(
         Query.ReportUpload -> QueryResult.ReportUpload(reportUpload)
         is Query.ConfigDocument -> QueryResult.Text(configDocument(q.data.include_secrets))
         Query.SetupSettings -> QueryResult.Text(setupSettings())
-        is Query.ShareLinks -> QueryResult.ShareLinks(shareLinks(q.data.target, q.data.whole_albums, q.data.service))
+        is Query.ShareLinks -> QueryResult.ShareLinks(shareLinks(resolveRows(q.data.target), q.data.whole_albums, q.data.service))
         is Query.ExportAudio -> QueryResult.AudioFile(null)
     }
 

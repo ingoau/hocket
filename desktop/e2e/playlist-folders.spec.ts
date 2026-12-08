@@ -1,5 +1,7 @@
 // Playlist folders (library.playlistFolders): off, names show whole; on, Playlists shows folders to
-// open, each playlist goes by its last segment (detail, sidebar, toasts), Add to playlist opens a
+// open (a trail back up inside one), each playlist goes by its last segment (detail, sidebar, toasts),
+// the sidebar's Your library is a tree of folders that open in place, a playlist dragged onto a
+// folder moves into it, New folder makes one with a first playlist, and Add to playlist opens a
 // folder as a submenu and searches flat. The screenshots run only with HOCKET_SCREENSHOT_DIR:
 //
 //   pnpm build && HOCKET_SCREENSHOT_DIR=/tmp/shots xvfb-run -a pnpm exec playwright test e2e/playlist-folders.spec.ts
@@ -7,7 +9,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { completeSetup, expect, launchFake, openPlace, resizeWindow, test } from "./fixtures";
+import { completeSetup, expect, html5DragEnd, html5DragOver, html5DragStart, html5Drop, launchFake, openPlace, resizeWindow, test } from "./fixtures";
 
 const NAMES = ["Rock/90s/Grunge", "Rock/90s/Britpop", "Rock/Classics", "Chill/Late night", "AC\\/DC essentials"];
 
@@ -65,11 +67,18 @@ test("playlist folders: the list, the detail, the sidebar and Add to playlist", 
   await expect(page.getByTestId("playlists-title")).toHaveText("Rock");
   await expect(folder(page, "90s")).toBeVisible();
   await expect(tile(page, "Classics")).toBeVisible();
-  await expect(page.getByTestId("playlists-pinned")).toHaveCount(0);
   await folder(page, "90s").dblclick();
   await expect(page.getByTestId("playlists-title")).toHaveText("90s");
   await expect(tile(page, "Britpop")).toBeVisible();
   await expect(tile(page, "Grunge")).toBeVisible();
+  // The trail back up: Playlists › Rock › 90s, each folder above a link.
+  const trail = page.getByTestId("playlists-breadcrumb");
+  await expect(trail.getByRole("listitem")).toHaveText(["Playlists", "Rock", "90s"]);
+  await expect(trail.getByRole("link")).toHaveText(["Playlists", "Rock"]);
+  await trail.getByRole("link", { name: "Rock" }).click();
+  await expect(page.getByTestId("playlists-title")).toHaveText("Rock");
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page.getByTestId("playlists-title")).toHaveText("90s");
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(page.getByTestId("playlists-title")).toHaveText("Rock");
   await page.getByRole("button", { name: "Back", exact: true }).click();
@@ -86,15 +95,37 @@ test("playlist folders: the list, the detail, the sidebar and Add to playlist", 
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(folder(page, "Rock")).toContainText("4 playlists");
 
-  // A playlist in a folder: its own name in the header and the sidebar, its folders beside it there.
+  // A playlist in a folder: its own name in the header.
   await folder(page, "Rock").dblclick();
   await folder(page, "90s").dblclick();
   await tile(page, "Grunge").dblclick();
   await expect(page.getByTestId("view-playlist").locator("h1")).toHaveText("Grunge");
-  const side = page.getByTestId("sidebar-library-item").filter({ hasText: "Grunge" });
-  await expect(side).toContainText("Rock › 90s");
-  await expect(page.getByTestId("sidebar-library-item").filter({ hasText: "Rock/90s" })).toHaveCount(0);
 
+  // The sidebar: folders in Your library, closed; the chevron opens one in place, remembered.
+  const sideFolder = (name: string) => page.getByTestId("sidebar-folder").filter({ has: page.locator(".lib-title", { hasText: new RegExp(`^${name}$`) }) });
+  const sideItem = (name: string) => page.getByTestId("sidebar-library-item").filter({ has: page.locator(".lib-title", { hasText: new RegExp(`^${name}$`) }) });
+  await expect(sideFolder("Rock")).toHaveAttribute("aria-expanded", "false");
+  await expect(sideItem("Grunge")).toHaveCount(0);
+  await expect(page.getByTestId("sidebar-library-item").filter({ hasText: "Rock/90s" })).toHaveCount(0);
+  await sideFolder("Rock").getByTestId("sidebar-folder-toggle").click();
+  await expect(sideFolder("Rock")).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByTestId("view-playlist")).toBeVisible();
+  await expect(sideFolder("90s")).toHaveAttribute("aria-level", "2");
+  await sideFolder("90s").getByTestId("sidebar-folder-toggle").click();
+  await expect(sideItem("Grunge")).toHaveAttribute("aria-level", "3");
+  // Its row in the folder doesn't repeat the folders; the open playlist is the highlighted row.
+  await expect(sideItem("Grunge")).not.toContainText("Rock › 90s");
+  await expect(sideItem("Grunge")).toHaveAttribute("aria-current", "page");
+  // From the keyboard: Left steps out to the folder, Left again closes it, Right opens it, Right steps in.
+  await sideItem("Grunge").focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(sideFolder("90s")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(sideFolder("90s")).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("ArrowRight");
+  await expect(sideFolder("90s")).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator(":focus .lib-title")).toHaveText(/Britpop|Grunge/);
   // The palette's Add to playlist page starts in the open playlist's folder, on its row; Escape climbs out.
   await page.keyboard.press("Control+k");
   await page.getByTestId("palette-input").fill("s");
@@ -155,6 +186,39 @@ test("playlist folders: the list, the detail, the sidebar and Add to playlist", 
   await expect(sub.getByTestId("playlist-folder-row")).toHaveCount(0);
   await expect(sub.getByTestId("playlist-row")).toHaveCount(2);
   await expect(sub.getByTestId("playlist-row").filter({ hasText: "Grunge" })).toContainText("Rock › 90s");
+  for (let k = 0; k < 3 && await page.getByTestId("context-menu").count(); k++) await page.keyboard.press("Escape");
+  await expect(page.getByTestId("context-menu")).toHaveCount(0);
+
+  // Remembered on the device.
+  await page.reload();
+  await expect(sideFolder("90s")).toHaveAttribute("aria-expanded", "true");
+  // Typing in the filter flattens it, each playlist naming its folders.
+  await page.getByTestId("side-lib-search").click();
+  await page.getByTestId("side-lib-filter").fill("grunge");
+  await expect(page.getByTestId("sidebar-folder")).toHaveCount(0);
+  await expect(sideItem("Grunge")).toContainText("Rock › 90s");
+  await page.keyboard.press("Escape");
+  // A folder's name opens its page.
+  await sideFolder("Chill").click();
+  await expect(page.getByTestId("playlists-title")).toHaveText("Chill");
+  await expect(sideFolder("Chill")).toHaveAttribute("aria-current", "page");
+
+  // Dragging a playlist onto a folder moves it in (renamed on the server).
+  await html5DragStart(page, sideItem("AC/DC essentials"));
+  await html5DragOver(page, sideFolder("Chill"));
+  await html5Drop(page, sideFolder("Chill"));
+  await html5DragEnd(page);
+  await expect(tile(page, "AC/DC essentials")).toBeVisible();
+  await expect(sideItem("AC/DC essentials")).toHaveCount(0);
+
+  // New folder: its name and a first playlist's.
+  await openPlace(page, "playlists");
+  await page.getByTestId("new-folder").click();
+  await page.getByTestId("new-folder-name").fill("Jazz");
+  await page.getByTestId("prompt-input").fill("Blue notes");
+  await page.getByTestId("new-playlist-ok").click();
+  await expect(folder(page, "Jazz")).toContainText("1 playlist");
+  await expect(sideFolder("Jazz")).toBeVisible();
 });
 
 const out = process.env.HOCKET_SCREENSHOT_DIR;
@@ -188,8 +252,9 @@ test("playlist folders screenshots", async () => {
 
       await openPlace(page, "playlists");
       await expect(folder(page, "Rock")).toBeVisible();
-      // All playlists (the folders first) at the top, Recent above it scrolled away.
-      await page.locator("#playlists-all").evaluate((el) => el.scrollIntoView({ block: "start" }));
+      // The folders first; in the sidebar, Rock and 90s open.
+      await page.getByTestId("sidebar-folder").filter({ hasText: "Rock" }).getByTestId("sidebar-folder-toggle").click();
+      await page.getByTestId("sidebar-folder").filter({ hasText: "90s" }).getByTestId("sidebar-folder-toggle").click();
       await shot("root");
 
       await folder(page, "Rock").dblclick();
@@ -197,6 +262,8 @@ test("playlist folders screenshots", async () => {
       await shot("rock");
 
       await folder(page, "90s").dblclick();
+      await expect(page.getByTestId("playlists-breadcrumb")).toBeVisible();
+      await shot("90s");
       await tile(page, "Grunge").dblclick();
       await expect(page.getByTestId("view-playlist").locator("h1")).toHaveText("Grunge");
       await shot("detail");

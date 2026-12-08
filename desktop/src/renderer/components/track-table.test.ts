@@ -43,3 +43,12 @@ describe("disc headings", () => {
     expect([...discStarts([disc(1), undefined, disc(2)])]).toEqual([[0, 1], [2, 2]]);
   });
 });
+
+describe("track table columns the user sized", () => {
+  it("counts a dragged width as the column's whole width when fitting", () => {
+    const cols: ColumnId[] = ["title", "artist", "album", "duration"];
+    expect(fitColumns(cols, 500)).toEqual(cols);
+    // A wide album column no longer fits beside the rest: the lowest priority goes first.
+    expect(fitColumns(cols, 500, { album: 400 })).toEqual(["title", "artist", "duration"]);
+  });
+});

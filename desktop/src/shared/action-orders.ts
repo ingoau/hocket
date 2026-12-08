@@ -16,9 +16,15 @@ export const DEFAULT_ORDER: Record<string, readonly string[]> = {
 };
 
 // Never listed, even when a stored order names them, because their switch would
-// do nothing: Settings isn't a sidebar place (it's always in the sidebar's
-// footer), and play/pause is always on every media session.
-export const NOT_LISTED: Record<string, readonly string[]> = { sidebar: ["navigateSettings"], mediaSession: ["togglePlay"] };
+// do nothing here: Settings isn't a sidebar place (it's always in the sidebar's
+// footer), the desktop sidebar always lists Home, Recently added and the lists
+// itself (shared/keymap.ts SIDEBAR_PLACES) and has no Library page, and
+// play/pause is always on every media session. mergeOrder keeps them where a
+// stored order has them, for the phone.
+export const NOT_LISTED: Record<string, readonly string[]> = {
+  sidebar: ["navigateSettings", "navigateHome", "navigateLibrary", "navigateTracks", "navigateAlbums", "navigateArtists", "navigatePlaylists", "navigateGenres"],
+  mediaSession: ["togglePlay"],
+};
 
 /**
  * A surface's new stored order after Settings' list changed: `shown` (the list's switched-on ids, in

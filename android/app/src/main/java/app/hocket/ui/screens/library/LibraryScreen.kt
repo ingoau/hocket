@@ -37,14 +37,18 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MediumFlexibleTopAppBar
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.res.pluralStringResource
+import kotlin.math.roundToInt
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,6 +57,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
@@ -104,7 +112,6 @@ import app.hocket.ui.components.ShimmerHost
 import app.hocket.ui.components.TrackRowSkeleton
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.unit.Dp
-import app.hocket.ui.nav.ArtworkShare
 import app.hocket.ui.nav.Route
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
@@ -123,12 +130,11 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope
 import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.runtime.produceState
 import app.hocket.core.api.Album
 import app.hocket.core.api.Artist
 import app.hocket.core.api.Track
-import app.hocket.core.api.TrackSummary
-import app.hocket.core.api.OfflineState
 import app.hocket.ui.components.ArtistCard
 import app.hocket.ui.components.ArtistCardSkeleton
 
@@ -181,42 +187,37 @@ private val GRID_EDGE = 10.dp
 /** Grid padding: 10 dp at the edges plus each card's 6 dp inner padding is Navic's 16 dp margin; 12 dp between covers. */
 internal fun albumGridPadding(top: Dp, bottom: Dp) = PaddingValues(start = GRID_EDGE, end = GRID_EDGE, top = top + 8.dp, bottom = bottom)
 
-/** A card in a grid list's Pinned or Recent row (album covers a little smaller than the grid's, artists smaller still). */
-private val ALBUM_ROW_CELL = 128.dp
-private val ARTIST_ROW_CELL = 112.dp
-
 private val fullSpan: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
 
 /**
- * A grid list's top: Pinned and Recent as rows of cards (each hidden when empty), then the full
- * list's header with its sort chip. Grid headers sit 6 dp in, to line up with the cards' art.
+ * A list's top line: how many it holds (blank until known) and its sort chip. Tag `library.sortBar`.
+ * [start] lines the count up with the rows under it (grids have their own edge padding).
  */
-private fun <T> LazyGridScope.gridGroups(
-    groups: ListGroups<T>,
-    allTitle: Int,
-    control: SortControl,
-    key: (T) -> String,
-    cellWidth: Dp,
-    recentCard: @Composable ((T, Modifier) -> Unit)? = null,
-    card: @Composable (T, Modifier) -> Unit,
-) {
-    if (groups.pinned.isNotEmpty()) {
-        item(key = "pinned.h", span = fullSpan, contentType = "header") { ListHeader(stringResource(R.string.library_group_pinned), Modifier.testTag("library.group.pinned"), start = 6.dp) }
-        item(key = "pinned", span = fullSpan, contentType = "row") { CardRow(groups.pinned, key, cellWidth, GRID_EDGE, card = card) }
-    }
-    if (groups.recent.isNotEmpty()) {
-        item(key = "recent.h", span = fullSpan, contentType = "header") { ListHeader(stringResource(R.string.library_group_recent), Modifier.testTag("library.group.recent"), start = 6.dp) }
-        item(key = "recent", span = fullSpan, contentType = "row") { CardRow(groups.recent, key, cellWidth, GRID_EDGE, card = recentCard ?: card) }
-    }
-    item(key = "all.h", span = fullSpan, contentType = "header") {
-        ListHeader(stringResource(allTitle), Modifier.testTag("library.group.all"), start = 6.dp) { SortChip(control.sort, control.options, control.onSort) }
+@Composable
+private fun ListSortBar(count: String?, control: SortControl, start: Dp = 16.dp) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = start, end = 12.dp, top = 4.dp).testTag("library.sortBar"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(count.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f))
+        SortChip(control.sort, control.options, control.onSort)
     }
 }
 
 /**
- * A row list's top: Pinned and Recent as rows (each hidden when empty, at most a few), then the full
- * list's header with its sort chip. Group rows are keyed apart from the full list's, which may hold
- * the same items.
+ * A grid list's top: its count and sort chip, then its pins as the first cards (each marked; the
+ * full list, which follows, leaves them out). The bar sits 6 dp in, to line up with the cards' art.
+ */
+private fun <T> LazyGridScope.gridTop(count: String?, control: SortControl, pinned: List<T>, key: (T) -> String, card: @Composable (T) -> Unit) {
+    item(key = "sort", span = fullSpan, contentType = "header") { ListSortBar(count, control, start = 6.dp) }
+    gridItems(pinned, key = { "pinned." + key(it) }, contentType = { "pinned" }) { card(it) }
+}
+
+/**
+ * The Genres list's top: Pinned and Recent as rows (each hidden when empty, at most a few), then the
+ * full list's header with its sort chip. Group rows are keyed apart from the full list's, which may
+ * hold the same items.
  */
 private fun <T> LazyListScope.listGroups(groups: ListGroups<T>, allTitle: Int, control: SortControl, key: (T) -> String, row: @Composable (T, List<T>) -> Unit) {
     if (groups.pinned.isNotEmpty()) {
@@ -232,74 +233,102 @@ private fun <T> LazyListScope.listGroups(groups: ListGroups<T>, allTitle: Int, c
     }
 }
 
+/**
+ * [fresh], or while it isn't [known] yet the last value that was: a list whose query changes keeps
+ * showing the previous rows until the new ones arrive.
+ */
+@Composable
+private fun <S : Any> carryOver(fresh: S, known: (S) -> Boolean): S {
+    val last = remember { arrayOfNulls<Any>(1) }
+    val isKnown = known(fresh)
+    SideEffect { if (isKnown) last[0] = fresh }
+    @Suppress("UNCHECKED_CAST")
+    return if (isKnown) fresh else (last[0] as S?) ?: fresh
+}
+
 @Composable
 internal fun AlbumsTab(serverId: String, control: SortControl, open: (DetailTarget) -> Unit, topPadding: Dp = 0.dp) {
     val client = LocalCoreClient.current
     val sort = control.sort
-    val key = remember(serverId, sort) { AlbumListKey(serverId, sort.order, sort.coreDescending) }
-    val state by client.albumPages.state(key).collectAsStateWithLifecycle()
+    // The pins lead and the paged list leaves them out, so none shows twice.
+    val pinnedIds = rememberPinnedIds(PinKind.Album)
+    val pinned = rememberPinnedItems(PinKind.Album) { id -> (client.query(Queries.album(id)) as? QueryResult.AlbumDetail)?.data }
+    // The query leaves out the pins shown (not the ids alone, which change before their items
+    // arrive: a just-pinned item would drop out of the list before it shows at the top).
+    val shownPins = remember(pinned) { pinned.map { it.id } }
+    val key = remember(serverId, sort, shownPins) { AlbumListKey(serverId, sort.order, sort.coreDescending, exclude = shownPins) }
+    val fresh by client.albumPages.state(key).collectAsStateWithLifecycle()
+    // A pin added or removed is a new query: the grid keeps the last one until it has its rows,
+    // rather than going back to skeletons (and losing its place).
+    val state = carryOver(fresh) { it.known }
     val selection by client.selection.collectAsStateWithLifecycle()
     val kind by client.selectionKind.collectAsStateWithLifecycle()
     val selecting = selection.active && kind == SelectionKind.Albums
-    // Opened from the Albums tile, the fan's covers are the first Recent cards: start from them so
-    // they are there to fly into on the first frame.
-    val groups = rememberGroups(PinKind.Album, { history, pinned -> recentAlbumIds(history, RECENT_CARDS, pinned) }, cachedRecentAlbums(ALBUMS_TILE_COVERS)) { id -> (client.query(Queries.album(id)) as? QueryResult.AlbumDetail)?.data }
-    LaunchedEffect(key, state.generation) { client.albumPages.ensure(key, 0) }
-    LaunchedEffect(state.total) { if (state.total >= 0 && kind == SelectionKind.Albums) client.setSelectionTotal(state.total) }
-    if (state.known && state.total == 0) { EmptyLibrary(R.string.empty_albums_title, R.string.empty_albums_body, Modifier.padding(top = topPadding)); return }
+    LaunchedEffect(key, fresh.generation) { client.albumPages.ensure(key, 0) }
+    val listed = remember(serverId, sort, shownPins) { Commands.albumsList(sort.order, sort.coreDescending, shownPins, serverId) }
+    SelectableList(SelectionKind.Albums, listed, if (fresh.known) fresh.total + shownPins.size else -1)
+    if (state.known && state.total == 0 && pinnedIds.isEmpty()) { EmptyLibrary(R.string.empty_albums_title, R.string.empty_albums_body, Modifier.padding(top = topPadding)); return }
     val grid = rememberLazyGridState()
     ScrollToTopOnReselect(grid)
-    KeepTopForGroups(groups, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }) { grid.requestScrollToItem(0) }
-    @Composable fun Card(album: Album, modifier: Modifier, titleLines: Int = 2, fromTile: Boolean = false) = AlbumCard(
-        album, onClick = { open(DetailTarget.Album(album.id)) }, modifier = modifier.testTag("library.album"),
-        selected = selecting && selection.contains(album.id), selectionActive = selecting, onToggleSelect = { client.toggleSelected(SelectionKind.Albums, album.id) }, titleLines = titleLines,
-        destinationShareKey = if (fromTile) ArtworkShare.albumsTile(album.id) else null,
+    KeepTopAsItemsArrive(pinned.size, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }) { grid.requestScrollToItem(0) }
+    @Composable fun Card(album: Album, pin: Boolean = false) = AlbumCard(
+        album, onClick = { open(DetailTarget.Album(album.id)) }, modifier = Modifier.testTag("library.album"),
+        selected = selecting && selection.contains(album.id), selectionActive = selecting, onToggleSelect = { client.toggleSelected(SelectionKind.Albums, album.id) }, pinned = pin,
     )
+    val count = if (state.known) (state.total + pinned.size).let { pluralStringResource(R.plurals.library_count_albums, it, it) } else null
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(columns = AlbumGridCells, state = grid, contentPadding = albumGridPadding(topPadding, BottomContentInset), modifier = Modifier.fillMaxSize()) {
-            gridGroups(
-                groups, R.string.library_all_albums, control, { it.id }, ALBUM_ROW_CELL,
-                recentCard = { album, modifier -> Card(album, modifier, titleLines = 1, fromTile = true) },
-            ) { album, modifier -> Card(album, modifier, titleLines = 1) }
+            gridTop(count, control, pinned, { it.id }) { Card(it, pin = true) }
             // Until the total is known, a screenful of skeletons; items are keyed by position so a
             // skeleton turns into its card in place (no remove and insert as pages arrive).
-            val count = if (state.known) state.total else SKELETON_COUNT
-            items(count, contentType = { i -> if (state.item(i, client.albumPages.pageSize) == null) "skeleton" else "album" }) { i ->
+            val total = if (state.known) state.total else SKELETON_COUNT
+            items(total, contentType = { i -> if (state.item(i, client.albumPages.pageSize) == null) "skeleton" else "album" }) { i ->
                 val album = state.item(i, client.albumPages.pageSize)
                 if (state.known) SideEffect { client.albumPages.ensure(key, i) }
-                if (album == null) AlbumCardSkeleton() else Card(album, Modifier)
+                if (album == null) AlbumCardSkeleton() else Card(album)
             }
         }
         FastScrollbar(grid, Modifier.align(Alignment.TopEnd), top = topPadding, bottom = BottomContentInset)
     }
 }
 
-/** Artists as a grid of round images, in the core's order (name, album or song count, plays, date added, shuffle). */
+/** Artists as a grid of round images, in the core's order (name, album or song count, plays, date added, shuffle), the pinned ones first. */
 @Composable
 internal fun ArtistsTab(serverId: String, control: SortControl, open: (DetailTarget) -> Unit, topPadding: Dp = 0.dp) {
     val client = LocalCoreClient.current
     val sort = control.sort
-    val key = remember(serverId, sort) { ArtistListKey(serverId, sort.order, sort.coreDescending) }
-    val state by client.artistPages.state(key).collectAsStateWithLifecycle()
+    // The pins lead and the paged list leaves them out, so none shows twice.
+    val pinnedIds = rememberPinnedIds(PinKind.Artist)
+    val pinned = rememberPinnedItems(PinKind.Artist) { id -> (client.query(Queries.artist(id)) as? QueryResult.ArtistDetail)?.data }
+    // The query leaves out the pins shown (not the ids alone, which change before their items
+    // arrive: a just-pinned item would drop out of the list before it shows at the top).
+    val shownPins = remember(pinned) { pinned.map { it.id } }
+    val key = remember(serverId, sort, shownPins) { ArtistListKey(serverId, sort.order, sort.coreDescending, exclude = shownPins) }
+    val fresh by client.artistPages.state(key).collectAsStateWithLifecycle()
+    // A pin added or removed is a new query: the grid keeps the last one until it has its rows,
+    // rather than going back to skeletons (and losing its place).
+    val state = carryOver(fresh) { it.known }
     val selection by client.selection.collectAsStateWithLifecycle()
     val kind by client.selectionKind.collectAsStateWithLifecycle()
     val selecting = selection.active && kind == SelectionKind.Artists
-    val groups = rememberGroups(PinKind.Artist, { history, pinned -> recentArtistIds(history, RECENT_CARDS, pinned) }) { id -> (client.query(Queries.artist(id)) as? QueryResult.ArtistDetail)?.data }
-    LaunchedEffect(key, state.generation) { client.artistPages.ensure(key, 0) }
-    if (state.known && state.total == 0) { EmptyLibrary(R.string.empty_artists_title, R.string.empty_artists_body, Modifier.padding(top = topPadding)); return }
+    LaunchedEffect(key, fresh.generation) { client.artistPages.ensure(key, 0) }
+    val listed = remember(serverId, sort, shownPins) { Commands.artistsList(sort.order, sort.coreDescending, shownPins, serverId) }
+    SelectableList(SelectionKind.Artists, listed, if (fresh.known) fresh.total + shownPins.size else -1)
+    if (state.known && state.total == 0 && pinnedIds.isEmpty()) { EmptyLibrary(R.string.empty_artists_title, R.string.empty_artists_body, Modifier.padding(top = topPadding)); return }
     val grid = rememberLazyGridState()
     ScrollToTopOnReselect(grid)
-    KeepTopForGroups(groups, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }) { grid.requestScrollToItem(0) }
-    @Composable fun Card(artist: Artist, modifier: Modifier) = ArtistCard(artist, onClick = { open(DetailTarget.Artist(artist.id)) }, modifier = modifier.testTag("library.artist"),
-        selected = selecting && selection.contains(artist.id), selectionActive = selecting, onToggleSelect = { client.toggleSelected(SelectionKind.Artists, artist.id) })
+    KeepTopAsItemsArrive(pinned.size, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }) { grid.requestScrollToItem(0) }
+    @Composable fun Card(artist: Artist, pin: Boolean = false) = ArtistCard(artist, onClick = { open(DetailTarget.Artist(artist.id)) }, modifier = Modifier.testTag("library.artist"),
+        selected = selecting && selection.contains(artist.id), selectionActive = selecting, onToggleSelect = { client.toggleSelected(SelectionKind.Artists, artist.id) }, pinned = pin)
+    val count = if (state.known) (state.total + pinned.size).let { pluralStringResource(R.plurals.library_count_artists, it, it) } else null
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(columns = AlbumGridCells, state = grid, contentPadding = albumGridPadding(topPadding, BottomContentInset), modifier = Modifier.fillMaxSize().testTag("library.artists")) {
-            gridGroups(groups, R.string.library_all_artists, control, { it.id }, ARTIST_ROW_CELL) { artist, modifier -> Card(artist, modifier) }
-            val count = if (state.known) state.total else SKELETON_COUNT
-            items(count, contentType = { i -> if (state.item(i, client.artistPages.pageSize) == null) "skeleton" else "artist" }) { i ->
+            gridTop(count, control, pinned, { it.id }) { Card(it, pin = true) }
+            val total = if (state.known) state.total else SKELETON_COUNT
+            items(total, contentType = { i -> if (state.item(i, client.artistPages.pageSize) == null) "skeleton" else "artist" }) { i ->
                 val artist = state.item(i, client.artistPages.pageSize)
                 if (state.known) SideEffect { client.artistPages.ensure(key, i) }
-                if (artist == null) ArtistCardSkeleton() else Card(artist, Modifier)
+                if (artist == null) ArtistCardSkeleton() else Card(artist)
             }
         }
         FastScrollbar(grid, Modifier.align(Alignment.TopEnd), top = topPadding, bottom = BottomContentInset)
@@ -307,9 +336,10 @@ internal fun ArtistsTab(serverId: String, control: SortControl, open: (DetailTar
 }
 
 /**
- * Playlists (one whole list, sorted here), the pinned ones first, then the ones changed last. With
- * playlist folders on ([rememberPlaylistNamer]) the list is one [folder] of the tree: its folders
- * (opened with [openFolder]), then its playlists in the list's sort; Pinned and Recent only at the root.
+ * Playlists (one whole list, sorted here), the pinned ones first. With playlist folders on
+ * ([rememberPlaylistNamer]) the list is one [folder] of the tree: its folders (opened with
+ * [openFolder]), then its playlists in the list's sort; pins lead only at the root, wherever their
+ * folder (which their row names), and aren't listed again below.
  */
 @Composable
 internal fun PlaylistsTab(serverId: String, control: SortControl, open: (DetailTarget) -> Unit, topPadding: Dp = 0.dp, folder: List<String> = emptyList(), openFolder: (List<String>) -> Unit = {}) {
@@ -331,11 +361,12 @@ internal fun PlaylistsTab(serverId: String, control: SortControl, open: (DetailT
     val sorted = remember(list, control.sort, namer) { list?.let { sortPlaylists(it, control.sort, namer) } }
     // With folders on: this folder of the tree (null once nothing is left in it).
     val level = remember(sorted, folders, folder) { if (folders && sorted != null) PlaylistFolders.tree(sorted) { it.name }.find(folder) else null }
-    val groups = remember(list, pinnedIds, atRoot) {
+    val pinned = remember(list, pinnedIds, atRoot) {
         val byId = list.orEmpty().associateBy { it.id }
-        if (!atRoot) ListGroups(emptyList(), emptyList())
-        else ListGroups(pinnedIds.take(PINNED_LIMIT).mapNotNull { byId[it] }, recentPlaylists(list.orEmpty(), RECENT_ROWS, pinnedIds))
+        if (atRoot) pinnedIds.mapNotNull { byId[it] } else emptyList()
     }
+    // The playlists listed after the folders: the pins aren't listed twice.
+    val rest = remember(sorted, level, pinned) { pinned.mapTo(HashSet()) { it.id }.let { ids -> (level?.items ?: sorted)?.filter { it.id !in ids } } }
     // New playlist (inside a folder, in it; the folder it goes in, fixed when it opens) and a folder's
     // menu (a long press on its row).
     var creating by remember { mutableStateOf<List<String>?>(null) }
@@ -350,22 +381,23 @@ internal fun PlaylistsTab(serverId: String, control: SortControl, open: (DetailT
     }
     val listState = rememberLazyListState()
     ScrollToTopOnReselect(listState)
-    KeepTopForGroups(groups, { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }) { listState.requestScrollToItem(0) }
-    @Composable fun Item(p: Playlist, modifier: Modifier, showFolder: Boolean = false) = PlaylistRow(p, onClick = { open(DetailTarget.Playlist(p.id)) }, modifier = modifier, selected = selecting && selection.contains(p.id),
-        selectionActive = selecting, onToggleSelect = { client.toggleSelected(SelectionKind.Playlists, p.id) }, showFolder = showFolder)
+    KeepTopAsItemsArrive(pinned.size, { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }) { listState.requestScrollToItem(0) }
+    @Composable fun Item(p: Playlist, modifier: Modifier, pin: Boolean = false) = PlaylistRow(p, onClick = { open(DetailTarget.Playlist(p.id)) }, modifier = modifier, selected = selecting && selection.contains(p.id),
+        selectionActive = selecting, onToggleSelect = { client.toggleSelected(SelectionKind.Playlists, p.id) }, showFolder = pin, pinned = pin)
+    val count = (level?.count ?: sorted?.size)?.let { pluralStringResource(R.plurals.library_count_playlists, it, it) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         LazyColumn(state = listState, contentPadding = maxWidthListPadding(maxWidth, topPadding, BottomContentInset), modifier = Modifier.fillMaxSize().testTag("library.playlists")) {
-            // Pinned and Recent mix folders: each row says which it is in.
-            listGroups(groups, if (atRoot) R.string.library_all_playlists else R.string.library_playlists, control, { it.id }) { p, _ -> Item(p, Modifier, showFolder = true) }
+            item(key = "sort", contentType = "header") { ListSortBar(count, control) }
+            // Pinned: each row names the folder it is in.
+            items(pinned, key = { "pinned." + it.id }, contentType = { "playlist" }) { p -> Item(p, Modifier.animateItem().testTag("library.playlist"), pin = true) }
             if (sorted != null) item(key = "new", contentType = "new") { NewPlaylistRow(onClick = { creating = if (folders) folder else emptyList() }, modifier = Modifier.testTag("library.newPlaylist")) }
             if (sorted == null) items(SKELETON_COUNT, contentType = { "skeleton" }) { TrackRowSkeleton() }
             else if (level != null) {
                 items(level.folders, key = { "folder." + PlaylistFolders.encodePath(it.path) }, contentType = { "folder" }) { f ->
                     PlaylistFolderRow(f.name, f.count, onClick = { openFolder(f.path) }, modifier = Modifier.animateItem().testTag("library.playlistFolder"), onMenu = { folderMenu = f })
                 }
-                items(level.items, key = { it.id }, contentType = { "playlist" }) { p -> Item(p, Modifier.animateItem().testTag("library.playlist")) }
             }
-            else items(sorted, key = { it.id }, contentType = { "playlist" }) { p -> Item(p, Modifier.animateItem().testTag("library.playlist")) }
+            if (rest != null) items(rest, key = { it.id }, contentType = { "playlist" }) { p -> Item(p, Modifier.animateItem().testTag("library.playlist")) }
         }
         FastScrollbar(listState, Modifier.align(Alignment.TopEnd), top = topPadding, bottom = BottomContentInset)
     }
@@ -378,18 +410,28 @@ fun availableOfflineFilter(filters: List<Filter>): Filter = filters.firstOrNull 
 const val BUILTIN_AVAILABLE_OFFLINE = "builtin:available-offline"
 
 /**
- * The songs list over the track page cache. [offlineOnly] narrows it to the built-in "Available
- * offline" filter; with [onOfflineOnlyChange] the list starts with the chip that toggles it. With a
- * [control] (the Songs list) it opens with the pinned and recently played songs and its sort chip;
- * without one (Available offline) it is the bare list in [sort] order.
+ * The songs list over the track page cache, in [sort] order. [offlineOnly] narrows it to the
+ * built-in "Available offline" filter (the Available offline page: the bare list). With a [control]
+ * (the Songs page) it opens with the [SongsToolbar] (Play, Shuffle, Filter, sort, and a chip per
+ * filter of [filters] on), which leaves as the list scrolls down and comes back as it scrolls up.
  */
 @Composable
-internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, nav: NavHostController, offlineOnly: Boolean = false, onOfflineOnlyChange: ((Boolean) -> Unit)? = null, topPadding: Dp = 0.dp, control: SortControl? = null, bottomOverlayInset: Dp = 0.dp) {
+internal fun SongsTab(
+    serverId: String,
+    sort: SortOrder,
+    descending: Boolean,
+    nav: NavHostController,
+    offlineOnly: Boolean = false,
+    topPadding: Dp = 0.dp,
+    control: SortControl? = null,
+    filters: SongFilters = SongFilters(),
+    onFiltersChange: (SongFilters) -> Unit = {},
+    bottomOverlayInset: Dp = 0.dp,
+) {
     val client = LocalCoreClient.current
-    val filters by client.filters.collectAsStateWithLifecycle()
+    val coreFilters by client.filters.collectAsStateWithLifecycle()
     val effectiveSort = if (sort == SortOrder.Default) SortOrder.Title else sort
-    val offlineFilter = availableOfflineFilter(filters)
-    val filterRoot = if (offlineOnly) offlineFilter.root else null
+    val filterRoot = if (offlineOnly) availableOfflineFilter(coreFilters).root else if (control != null) remember(filters) { filters.toFilterNode() } else null
     val key = remember(serverId, effectiveSort, descending, filterRoot) { TrackListKey(serverId, effectiveSort, descending, filterRoot) }
     val state by client.trackPages.state(key).collectAsStateWithLifecycle()
     val selection by client.selection.collectAsStateWithLifecycle()
@@ -397,33 +439,12 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
     val nowPlaying by client.nowPlaying.collectAsStateWithLifecycle()
     val selecting = selection.active && kind == SelectionKind.Tracks
     val songMenu = app.hocket.ui.components.rememberSongMenu()
-    val listLabel = stringResource(if (offlineOnly) R.string.available_offline else R.string.library_songs)
-    val groups = if (control == null) ListGroups(emptyList(), emptyList()) else {
-        val pinnedIds = rememberPinnedIds(PinKind.Track)
-        val history = rememberRecentHistory()
-        val generation = rememberSettledGeneration(
-            tables = setOf("tracks"),
-            ids = pinnedIds.toSet(),
-            ignoreTrackRowEdits = true,
-        )
-        val pinned by produceState(emptyList<TrackSummary>(), pinnedIds, generation) {
-            if (generation < 0) return@produceState
-            // One batch lookup, back in pin order.
-            val ids = pinnedIds.take(PINNED_LIMIT)
-            val source = client.account.value?.id.orEmpty()
-            val refs = LibraryPins.parse(client.settings.value[app.hocket.core.SettingKeys.LIBRARY_PINS]?.value)
-                .filter { it.pinKind == PinKind.Track && it.id in ids }.map { it.trackRef(source) }
-            val byId = (client.query(Queries.tracksByIds(refs)) as? QueryResult.TrackList)?.data.orEmpty().associateBy { it.id }
-            value = ids.mapNotNull { byId[it]?.toSummary() }
-        }
-        // With the Available offline chip on, the groups too keep only what plays offline.
-        fun List<TrackSummary>.shown() = if (offlineOnly) filter { it.offline == OfflineState.Downloaded || it.offline == OfflineState.Cached } else this
-        ListGroups(pinned.shown(), remember(history, pinnedIds) { recentTracks(history.orEmpty(), RECENT_ROWS, pinnedIds) }.shown())
-    }
     LaunchedEffect(key, state.generation) { client.trackPages.ensure(key, 0) }
-    LaunchedEffect(state.total) { if (state.total >= 0 && kind == SelectionKind.Tracks) client.setSelectionTotal(state.total) }
+    // The list as shown (filter and sort): rows play and select-all act on by query, loaded or not.
+    val listed = remember(serverId, effectiveSort, descending, filterRoot) { Commands.songsList(effectiveSort, descending, filterRoot, serverId) }
+    SelectableList(SelectionKind.Tracks, listed, if (state.known) state.total else -1)
     val empty = state.known && state.total == 0
-    if (empty && onOfflineOnlyChange == null) {
+    if (empty && control == null) {
         if (offlineOnly) EmptyState(stringResource(R.string.available_offline_empty_title), stringResource(R.string.available_offline_empty_body), Modifier.padding(top = topPadding))
         else EmptyLibrary(R.string.empty_songs_title, R.string.empty_songs_body, Modifier.padding(top = topPadding))
         return
@@ -431,38 +452,19 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
     val listState = rememberLazyListState()
     val dragHost = remember { DragSelectHost() }
     ScrollToTopOnReselect(listState)
-    KeepTopForGroups(groups, { !dragHost.active && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }) { listState.requestScrollToItem(0) }
-    val recentLabel = stringResource(R.string.library_group_recent)
-    val pinnedLabel = stringResource(R.string.library_group_pinned)
-    fun pageIndexOf(lazyIndex: Int): Int {
-        var cursor = 0
-        if (control != null) {
-            if (groups.pinned.isNotEmpty()) cursor += 1 + groups.pinned.size
-            if (groups.recent.isNotEmpty()) cursor += 1 + groups.recent.size
-            cursor += 1 // all.h
-        }
-        if (onOfflineOnlyChange != null) cursor += 1
-        if (empty) cursor += 1
-        return lazyIndex - cursor
+    val toolbar = remember { EnterAlwaysBar() }
+    toolbar.KeepShownAtTop(listState)
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val toolbarHeight = if (control != null) with(density) { toolbar.height.toDp() } else 0.dp
+    // The part of the toolbar still on screen (it scrolls away): what covers the list's top edge.
+    val toolbarShown by remember(toolbar, density, control != null) {
+        derivedStateOf { if (control == null) 0.dp else with(density) { (toolbar.height + toolbar.offset).coerceAtLeast(0f).toDp() } }
     }
+    // The list's own rows come after the empty state (the only row before them).
+    val lead = if (empty) 1 else 0
+    fun pageIndexOf(lazyIndex: Int): Int = lazyIndex - lead
     fun trackRefAt(lazyIndex: Int): app.hocket.core.api.TrackRef? {
-        var cursor = 0
-        if (control != null) {
-            if (groups.pinned.isNotEmpty()) {
-                cursor += 1
-                if (lazyIndex in cursor until cursor + groups.pinned.size) return groups.pinned[lazyIndex - cursor].ref
-                cursor += groups.pinned.size
-            }
-            if (groups.recent.isNotEmpty()) {
-                cursor += 1
-                if (lazyIndex in cursor until cursor + groups.recent.size) return groups.recent[lazyIndex - cursor].ref
-                cursor += groups.recent.size
-            }
-            cursor += 1
-        }
-        if (onOfflineOnlyChange != null) cursor += 1
-        if (empty) cursor += 1
-        val pageIdx = lazyIndex - cursor
+        val pageIdx = pageIndexOf(lazyIndex)
         if (pageIdx < 0 || !state.known || pageIdx >= state.total) return null
         return state.item(pageIdx, client.trackPages.pageSize)?.ref
     }
@@ -472,26 +474,10 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
         return state.known && pageIdx in 0 until state.total
     }
     fun indexOfTrackId(id: String): Int? {
-        var cursor = 0
-        if (control != null) {
-            if (groups.pinned.isNotEmpty()) {
-                cursor += 1
-                groups.pinned.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let { return cursor + it }
-                cursor += groups.pinned.size
-            }
-            if (groups.recent.isNotEmpty()) {
-                cursor += 1
-                groups.recent.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let { return cursor + it }
-                cursor += groups.recent.size
-            }
-            cursor += 1
-        }
-        if (onOfflineOnlyChange != null) cursor += 1
-        if (empty) cursor += 1
         val pageSize = client.trackPages.pageSize
         for ((page, items) in state.pages) {
             val offset = items.indexOfFirst { it.id == id }
-            if (offset >= 0) return cursor + page * pageSize + offset
+            if (offset >= 0) return lead + page * pageSize + offset
         }
         return null
     }
@@ -522,38 +508,22 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
         if (dragHost.active) dragSelect.reapply()
     }
     val effectiveBottomInset = maxOf(BottomContentInset, bottomOverlayInset)
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().nestedScroll(toolbar.connection)) {
         ProvideDragSelectHost(host = dragHost) {
             LazyColumn(
                 state = listState,
-                contentPadding = maxWidthListPadding(maxWidth, topPadding, BottomContentInset),
+                contentPadding = maxWidthListPadding(maxWidth, topPadding + toolbarHeight, BottomContentInset),
                 modifier = Modifier.fillMaxSize().lazyListDragSelect(
                     listState = listState,
                     host = dragHost,
                     callbacks = dragSelect,
-                    topEdgeInset = topPadding,
+                    topEdgeInset = topPadding + toolbarShown,
                     bottomEdgeInset = effectiveBottomInset,
                 ).testTag("library.songs"),
             ) {
-            if (control != null) listGroups(groups, R.string.library_all_songs, control, { it.id }) { track, group ->
-                // A pinned or recent song plays its group from there.
-                TrackRow(track, onClick = {
-                    client.dispatch(Commands.playTracks(group.map { it.ref }, group.indexOf(track).coerceAtLeast(0), if (group === groups.pinned) pinnedLabel else recentLabel))
-                }, onMore = { songMenu.open(track) }, selected = selecting && selection.contains(track.id), selectionActive = selecting,
-                    onToggleSelect = { client.toggleSelected(track.ref) }, nowPlaying = nowPlaying?.track?.id == track.id)
-            }
-            if (onOfflineOnlyChange != null) item(key = "chips") {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    FilterChip(
-                        selected = offlineOnly, onClick = { onOfflineOnlyChange(!offlineOnly) },
-                        label = { Text(stringResource(R.string.available_offline)) },
-                        leadingIcon = { Icon(if (offlineOnly) HocketIcons.Filled.Check else HocketIcons.Outlined.OfflineBolt, null, Modifier.size(FilterChipDefaults.IconSize)) },
-                        modifier = Modifier.testTag("library.availableOffline"),
-                    )
-                }
-            }
             if (empty) item(key = "empty") {
-                if (offlineOnly) EmptyState(stringResource(R.string.available_offline_empty_title), stringResource(R.string.available_offline_empty_body))
+                if (!filters.isEmpty) EmptyState(stringResource(R.string.songs_filtered_empty_title), stringResource(R.string.songs_filtered_empty_body),
+                    actionLabel = stringResource(R.string.songs_filter_clear_all), onAction = { onFiltersChange(SongFilters()) })
                 else EmptyLibrary(R.string.empty_songs_title, R.string.empty_songs_body)
             }
             val count = if (state.known) state.total else SKELETON_COUNT
@@ -562,18 +532,49 @@ internal fun SongsTab(serverId: String, sort: SortOrder, descending: Boolean, na
                 if (state.known) SideEffect { client.trackPages.ensure(key, i) }
                 if (track != null) {
                     TrackRow(track.toSummary(), onClick = {
-                        // Play the sorted list as an ad-hoc context starting here: the visible page's ids are known, the rest resolve in the core.
-                        val loaded = state.pages.toSortedMap().values.flatten()
-                        val ctx = Commands.adHocContext(serverId, listLabel, loaded.map { it.ref }, effectiveSort)
-                        client.dispatch(Commands.playContext(ctx, startIndex = loaded.indexOfFirst { it.id == track.id }.coerceAtLeast(0)))
+                        // The whole list (filter and sort) from this row, resolved by the core: not just the loaded pages.
+                        client.dispatch(Commands.playList(listed, startIndex = i))
                     }, onMore = { songMenu.open(track.toSummary()) }, selected = selecting && selection.contains(track.id), selectionActive = selecting,
                         onToggleSelect = { client.toggleSelected(track.ref) }, nowPlaying = nowPlaying?.track?.id == track.id)
                 } else TrackRowSkeleton()
             }
             }
         }
+        if (control != null) {
+            val scrolled by remember { derivedStateOf { listState.canScrollBackward } }
+            fun play(shuffle: Boolean) {
+                val command = songsToolbarPlay(listed, client.selection.value, client.selectionKind.value, client::selectionTarget, shuffle)
+                client.dispatch(command)
+                if (command !is app.hocket.core.api.Command.PlayList) client.clearSelection()
+            }
+            SongsToolbar(
+                control, filters, onFiltersChange, toolbarSelectionCount(selection, kind),
+                onPlay = { play(false) }, onShuffle = { play(true) }, scrolled = scrolled,
+                modifier = Modifier
+                    .padding(maxWidthListPadding(maxWidth, 0.dp, 0.dp))
+                    .onSizeChanged { toolbar.height = it.height }
+                    .offset { androidx.compose.ui.unit.IntOffset(0, topPadding.roundToPx() + toolbar.offset.roundToInt()) }
+                    // Taps and long-presses on the bar's empty parts are the bar's, not the row's under it;
+                    // a vertical drag on it still scrolls the list (through the bar's nested scroll, so it hides).
+                    .pointerInput(Unit) { detectTapGestures(onTap = {}, onLongPress = {}) }
+                    .scrollable(listState, Orientation.Vertical, reverseDirection = true),
+            )
+        }
         FastScrollbar(listState, Modifier.align(Alignment.TopEnd), top = topPadding, bottom = BottomContentInset)
     }
+}
+
+/**
+ * Names [list] (what the screen shows, by query) to the client for [kind]'s selection, with its
+ * [total] rows (-1 until known): select all then covers every row of it, loaded or not.
+ */
+@Composable
+private fun SelectableList(kind: SelectionKind, list: app.hocket.core.api.ListSource, total: Int) {
+    val client = LocalCoreClient.current
+    val selectionKind by client.selectionKind.collectAsStateWithLifecycle()
+    DisposableEffect(client, list) { onDispose { client.clearSelectionList(list) } }
+    LaunchedEffect(client, list, total) { if (total >= 0) client.setSelectionList(kind, list, total) }
+    LaunchedEffect(total, selectionKind) { if (total >= 0 && selectionKind == kind) client.setSelectionTotal(total) }
 }
 
 /** Genres (one whole list, sorted here), the pinned ones first, then those of the songs played last. */
@@ -605,7 +606,7 @@ internal fun GenresTab(serverId: String, control: SortControl, open: (DetailTarg
     if (list != null && list.isEmpty()) { EmptyLibrary(R.string.empty_genres_title, R.string.empty_genres_body, Modifier.padding(top = topPadding)); return }
     val listState = rememberLazyListState()
     ScrollToTopOnReselect(listState)
-    KeepTopForGroups(groups, { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }) { listState.requestScrollToItem(0) }
+    KeepTopAsItemsArrive(groups.pinned.size + groups.recent.size, { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }) { listState.requestScrollToItem(0) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         LazyColumn(state = listState, contentPadding = maxWidthListPadding(maxWidth, topPadding, BottomContentInset), modifier = Modifier.fillMaxSize().testTag("library.genres")) {
             listGroups(groups, R.string.library_all_genres, control, { it.name }) { g, _ -> GenreRow(g, onClick = { open(DetailTarget.Genre(g.name)) }) }
@@ -626,7 +627,7 @@ enum class LibraryList(@StringRes val title: Int) {
 
 /**
  * One library list on its own screen (a bottom-bar place): its top app bar (the title in the word
- * mark, the account button), then the list: Pinned, Recent and the full list under its sort chip.
+ * mark, the account button), then the list: its count and sort chip (Songs: its toolbar), its pins, then the rest.
  * The sort is this device's last for the list ([rememberListSort]). [folder]: a playlist folder's
  * page (Playlists only), titled with the folder's name.
  */
@@ -719,8 +720,9 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList, folder: List<St
                             LibraryList.Artists -> ArtistsTab(source, control, ::open, top)
                             LibraryList.Playlists -> PlaylistsTab(source, control, ::open, top, folder.orEmpty()) { path -> nav.navigate(Route.PlaylistFolder(PlaylistFolders.encodePath(path))) }
                             LibraryList.Songs -> {
-                                var offlineOnly by rememberSaveable { mutableStateOf(false) }
-                                SongsTab(source, sort.order, sort.coreDescending, nav, offlineOnly, onOfflineOnlyChange = { offlineOnly = it }, topPadding = top, control = control, bottomOverlayInset = drawerPeekDp)
+                                var filters by rememberSaveable(stateSaver = SongFiltersSaver) { mutableStateOf(SongFilters()) }
+                                SongsTab(source, sort.order, sort.coreDescending, nav, topPadding = top, control = control, filters = filters, onFiltersChange = { filters = it },
+                                    bottomOverlayInset = drawerPeekDp)
                             }
                             LibraryList.Genres -> GenresTab(serverId, control, ::open, top)
                         }
@@ -728,6 +730,8 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList, folder: List<St
                     // Beside the pane this toolbar is for the list's own picks; the pane's page has its own for songs.
                     SelectionDrawer(Modifier.matchParentSize(),
                         kinds = if (twoPane) setOf(SelectionKind.Albums, SelectionKind.Artists, SelectionKind.Playlists) else null,
+                        // Songs, Albums and Artists select all by query (the core resolves the rows).
+                        onSelectAll = if (list == LibraryList.Songs || list == LibraryList.Albums || list == LibraryList.Artists) ({ client.selectAllListed(); Unit }) else null,
                         onPeekHeight = { drawerPeekPx = it })
                 }
             }

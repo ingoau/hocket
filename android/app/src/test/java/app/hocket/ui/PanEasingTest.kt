@@ -1,12 +1,11 @@
 package app.hocket.ui
 
 import app.hocket.ui.nav.PanPredictiveEasing
-import app.hocket.ui.nav.artworkPoseRotation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Predictive-back camera-pan curve and shared-artwork pose rotation invariants. */
+/** Predictive-back camera-pan curve invariants. */
 class PanEasingTest {
     @Test
     fun startsAtZeroEndsAtOneIsMonotoneAndResponsiveEarly() {
@@ -22,24 +21,5 @@ class PanEasingTest {
         }
         val fifth = e.transform(0.2f)
         assertTrue("responsive early scrub (~36% at t=0.2): $fifth", fifth in 0.30f..0.45f)
-    }
-
-    @Test
-    fun destinationArtworkStaysUprightWhenItsOwnSourceIsNotInTheTransition() {
-        val lean = -10f
-        // Albums Recent card transitioning to/from AlbumDetailScreen: Library fan is not matched.
-        assertEquals(0f, artworkPoseRotation(lean, source = false, isMatchFound = false, shown = 0f), 1e-5f)
-        assertEquals(0f, artworkPoseRotation(lean, source = false, isMatchFound = false, shown = 0.5f), 1e-5f)
-        assertEquals(0f, artworkPoseRotation(lean, source = false, isMatchFound = false, shown = 1f), 1e-5f)
-        // Matched Library -> Albums flight: straightens from lean to 0 as Albums becomes visible.
-        assertEquals(lean, artworkPoseRotation(lean, source = false, isMatchFound = true, shown = 0f), 1e-5f)
-        assertEquals(lean * 0.5f, artworkPoseRotation(lean, source = false, isMatchFound = true, shown = 0.5f), 1e-5f)
-        assertEquals(0f, artworkPoseRotation(lean, source = false, isMatchFound = true, shown = 1f), 1e-5f)
-        // Library fan source: keeps its resting tilt when unmatched (e.g. tab switch or other push).
-        assertEquals(lean, artworkPoseRotation(lean, source = true, isMatchFound = false, shown = 0f), 1e-5f)
-        assertEquals(lean, artworkPoseRotation(lean, source = true, isMatchFound = false, shown = 1f), 1e-5f)
-        // Matched Albums -> Library return: leans from upright back into the fan as Library arrives.
-        assertEquals(0f, artworkPoseRotation(lean, source = true, isMatchFound = true, shown = 0f), 1e-5f)
-        assertEquals(lean, artworkPoseRotation(lean, source = true, isMatchFound = true, shown = 1f), 1e-5f)
     }
 }

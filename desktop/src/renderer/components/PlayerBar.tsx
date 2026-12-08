@@ -10,7 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { RepeatMode } from "@core/api";
 import { t } from "@shared/strings";
 import { SK } from "@shared/settings-keys";
-import { toggleSidePanel, useApp, useSetting } from "../store/app";
+import { sidePanelShown, toggleSidePanel, useApp, useSetting } from "../store/app";
 import { saverEngaged } from "../store/reducer";
 import { extrapolate, ticker } from "../store/position";
 import { bridge } from "../core/bridge";
@@ -44,10 +44,9 @@ export function PlayerBar({ inert = false }: { inert?: boolean }) {
   // The offline notices get the app-wide banner (App.tsx) instead.
   const notice = useApp((s) => (isOfflineNotice(s.playerNotice) ? undefined : noticeText(s.playerNotice)));
   const panels = useApp((s) => s.panels);
-  const drawerOpen = useApp((s) => s.drawerOpen);
   const narrow = useMediaQuery(NARROW);
   const reveal = useApp((s) => s.queueDropReveal);
-  const sideOpen = (narrow ? drawerOpen : panels.rightOpen) || reveal;
+  const sideOpen = useApp((s) => sidePanelShown(s, narrow));
   const fullscreen = useApp((s) => s.fullscreen);
   const setFullscreen = useApp((s) => s.setFullscreen);
   const navigate = useApp((s) => s.navigate);

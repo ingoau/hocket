@@ -127,7 +127,19 @@ export function Artwork({ id, size = ARTWORK_SIZES.grid, className = "art", alt 
   const cls = `${className}${round ? " round" : ""}`;
   if (!url) return <div className={`${cls} placeholder`} aria-hidden="true"><Icon name="music" size={size > 100 ? 28 : 14} /></div>;
   // A new element per url: one handed a new src keeps showing the old image until it decodes.
-  return <img key={url} className={cls} src={url} alt={alt} loading="lazy" draggable={false} onError={onError} />;
+  return <FadeInImg key={url} className={cls} src={url} alt={alt} onError={onError} />;
+}
+
+/**
+ * A cover that fades in (panes.css `art-in`) once it has loaded, over the placeholder's colour
+ * while it loads, instead of popping in. One already decoded (the browser's cache) shows at once.
+ */
+function FadeInImg({ className, src, alt, onError }: { className: string; src: string; alt: string; onError: () => void }) {
+  const [state, setState] = useState<"loading" | "in" | "shown">("loading");
+  const ref = useCallback((img: HTMLImageElement | null) => {
+    if (img?.complete && img.naturalWidth > 0) setState("shown");
+  }, []);
+  return <img ref={ref} className={className} src={src} alt={alt} loading="lazy" draggable={false} data-art={state === "shown" ? undefined : state} onLoad={() => setState((s) => (s === "loading" ? "in" : s))} onError={onError} />;
 }
 
 /**

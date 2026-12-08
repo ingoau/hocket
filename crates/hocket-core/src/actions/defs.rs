@@ -3,7 +3,7 @@
 //! Adding an action: one entry in [`ALL`], optionally a place in the default
 //! orders. Icons are Material Symbols names.
 
-use crate::api::{ActionTarget, Command, MediaSessionAction, RepeatMode, SleepTimer};
+use crate::api::{ActionTarget, Command, ListSource, MediaSessionAction, RepeatMode, SleepTimer};
 
 use crate::api::TrackRef;
 use crate::session::QueuePlacement;
@@ -62,6 +62,12 @@ impl TargetKind {
             ActionTarget::Playlists { .. } => TargetKind::Playlists,
             ActionTarget::QueueItems { .. } => TargetKind::QueueItems,
             ActionTarget::SavedQueue { .. } => TargetKind::SavedQueue,
+            // Rows count as what they resolve to (the actor resolves them before running).
+            ActionTarget::Rows { list, .. } => match list {
+                ListSource::Tracks { .. } | ListSource::PlaylistTracks { .. } => TargetKind::Tracks,
+                ListSource::Albums { .. } => TargetKind::Albums,
+                ListSource::Artists { .. } => TargetKind::Artists,
+            },
         }
     }
 }

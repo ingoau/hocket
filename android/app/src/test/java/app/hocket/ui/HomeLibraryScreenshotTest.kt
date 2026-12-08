@@ -142,7 +142,7 @@ class HomeLibraryScreenshotTest {
             compose.onNodeWithTag("library.pins.editor.cancel").performClick()
             settle()
         }
-        // The lists, each opened from the Library's Browse: Pinned, Recent, then the sorted full list.
+        // The lists, each opened from the Library's Browse: count and sort (Songs: its toolbar), the pins, then the rest.
         listOf("albums", "artists", "playlists", "songs", "genres").forEachIndexed { i, list ->
             step {
                 compose.onNodeWithTag("library.grid").performScrollToNode(hasTestTag("library.browse.$list"))
@@ -152,7 +152,6 @@ class HomeLibraryScreenshotTest {
                 shot(dir, "$prefix-${10 + i * 2}-list-$list")
                 if (list == "artists") {
                     // Further down: the full list as a grid of round images.
-                    compose.onNodeWithTag("library.artists").performScrollToNode(hasTestTag("library.group.all"))
                     compose.onNodeWithTag("library.artists").performTouchInput { swipeUp(startY = centerY, endY = top) }
                     settle()
                     shot(dir, "$prefix-${11 + i * 2}-list-artists-grid")

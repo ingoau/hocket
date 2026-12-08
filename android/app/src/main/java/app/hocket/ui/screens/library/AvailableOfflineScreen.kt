@@ -32,7 +32,7 @@ import app.hocket.ui.screens.detail.PlayShuffleRow
 /**
  * Everything that plays with no network: the core's built-in "Available offline" filter
  * (downloads and complete stream-cache entries), with play and shuffle. Opened from Downloads; the
- * Library's songs tab has the same view as a chip.
+ * Songs list has the same view as one of its filters.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable

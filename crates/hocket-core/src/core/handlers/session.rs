@@ -1225,6 +1225,22 @@ impl Actor {
             self.toast("Nothing to play", None);
             return;
         }
+        // A shuffle with no chosen start over a list longer than the queue holds plays a random
+        // sample of all of it (in list order; the reducer shuffles it), not the window at its top.
+        if args.shuffle
+            && args.start_index.is_none()
+            && args.context.tracks.len() > crate::session::MAX_QUEUE_LEN
+        {
+            let seed = self.entropy.next_seed();
+            let mut picked = crate::session::shuffle::seeded_order(seed, args.context.tracks.len());
+            picked.truncate(crate::session::MAX_QUEUE_LEN);
+            picked.sort_unstable();
+            let tracks = std::mem::take(&mut args.context.tracks);
+            args.context.tracks = picked
+                .into_iter()
+                .map(|i| tracks[i as usize].clone())
+                .collect();
+        }
         let label = format!("Play {}", args.context.label);
         self.undoable_op(SessionOp::PlayContext { args }, &label, "playContext");
     }

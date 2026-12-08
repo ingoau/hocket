@@ -5,7 +5,7 @@ import type { Command } from "@core/api";
 import { parseDeepLink, type CoordinatorJoinLink } from "@shared/deep-link";
 import { t } from "@shared/strings";
 import { showToast } from "./lib/ui-toast";
-import { SIDEBAR_RAIL, useApp, useOfflineReason } from "./store/app";
+import { SIDEBAR_RAIL, sidePanelShown, useApp, useOfflineReason } from "./store/app";
 import { SK } from "@shared/settings-keys";
 import { useGlobalKeyboard } from "./store/keyboard";
 import { bridge } from "./core/bridge";
@@ -49,13 +49,13 @@ export function App() {
   const setupSummary = useSetupSummary();
   const coreKind = useApp((s) => s.meta?.coreKind);
   const panels = useApp((s) => s.panels);
-  const queueDropReveal = useApp((s) => s.queueDropReveal);
   // A modal (dialog, palette, fullscreen player) makes the rest of the window inert:
   // no focus, no pointer, hidden from assistive tech.
   const fullscreen = useApp((s) => s.fullscreen);
   // A palette stepped aside for a drag out of it (paletteHidden) leaves the window live for the drop.
   const modal = useApp((s) => !!s.dialog || (s.paletteOpen && !s.paletteHidden) || s.fullscreen);
   const narrow = useMediaQuery(NARROW);
+  const sideShown = useApp((s) => sidePanelShown(s, narrow));
   const loadedFs = useFullscreenChunk(ready, fullscreen);
   useLyricPlayerPreload();
   useHeadphoneWatch();
@@ -96,7 +96,7 @@ export function App() {
         <ReportUploadBar />
         <TopBar />
       </header>
-        <div className="app-body" inert={modal} style={{ "--sidebar-w": `${panels.sidebarCollapsed ? SIDEBAR_RAIL : panels.sidebarWidth}px`, "--right-w": (panels.rightOpen || queueDropReveal) && !narrow ? `${panels.rightWidth}px` : "0px" } as CSSProperties} data-testid="app-body">
+        <div className="app-body" inert={modal} style={{ "--sidebar-w": `${panels.sidebarCollapsed ? SIDEBAR_RAIL : panels.sidebarWidth}px`, "--right-w": sideShown && !narrow ? `${panels.rightWidth}px` : "0px" } as CSSProperties} data-testid="app-body">
         <Sidebar />
         <main ref={main} className="content" id="main" tabIndex={-1} data-testid="content">
           <PageSwipe target={main} />

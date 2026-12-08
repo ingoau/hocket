@@ -14,7 +14,7 @@ import { t } from "@shared/strings";
 
 export const DRAG_MIME = "application/x-hocket-library";
 
-export const DRAG_KINDS = ["tracks", "albums", "artists", "playlists", "queueItems"] as const;
+export const DRAG_KINDS = ["tracks", "albums", "artists", "playlists", "queueItems", "rows"] as const;
 export type DragKind = (typeof DRAG_KINDS)[number];
 export type DragTarget = Extract<ActionTarget, { type: DragKind }>;
 
@@ -22,20 +22,35 @@ export interface DragPayload {
   target: DragTarget;
   /** What the drag image says (a title); a count is used when absent. */
   label?: string;
+  /** How many items it names, where the target can't say (list rows by query). */
+  count?: number;
   /** The list it was dragged out of (a TrackTable scope like `playlist:<id>`), so that list can reorder instead of add. */
   origin?: string;
 }
 
-/** How many items a target names. */
+/** How many items a target names (list rows by query: unknown here, 0). */
 export function targetCount(target: DragTarget): number {
   switch (target.type) {
     case "tracks":
       return target.data.tracks.length;
     case "queueItems":
       return target.data.keys.length;
+    case "rows":
+      return 0;
     default:
       return target.data.ids.length;
   }
+}
+
+/** How many items a payload names. */
+export function payloadCount(p: DragPayload): number {
+  return p.target.type === "rows" ? (p.count ?? 0) : targetCount(p.target);
+}
+
+/** What kind of item list rows are: songs, albums or artists. */
+export function rowsKind(target: Extract<ActionTarget, { type: "rows" }>): "tracks" | "albums" | "artists" {
+  const list = target.data.list.type;
+  return list === "albums" || list === "artists" ? list : "tracks";
 }
 
 function cleanIds(v: unknown): string[] {
@@ -62,6 +77,14 @@ export function toDragTarget(v: unknown): DragTarget | undefined {
     const tracks = cleanRefs(o.data?.tracks);
     return tracks.length ? { type: "tracks", data: { tracks } } : undefined;
   }
+  if (o.type === "rows") {
+    // Resolved by the core, which checks it again; here only its shape.
+    const r = o.data as { list?: { type?: unknown; data?: unknown }; rows?: unknown } | undefined;
+    const list = r?.list;
+    if (!list || typeof list.type !== "string" || !["tracks", "playlistTracks", "albums", "artists"].includes(list.type) || !list.data || typeof list.data !== "object") return undefined;
+    if (!r.rows || typeof r.rows !== "object") return undefined;
+    return { type: "rows", data: { list, rows: r.rows } } as DragTarget;
+  }
   const ids = cleanIds(o.data?.ids);
   return ids.length ? ({ type: o.type, data: { ids } } as DragTarget) : undefined;
 }
@@ -80,15 +103,16 @@ export function parsePayload(raw: string): DragPayload | undefined {
   if (!target) return undefined;
   const p: DragPayload = { target };
   if (typeof o.label === "string" && o.label) p.label = o.label;
+  if (typeof (o as { count?: unknown }).count === "number") p.count = (o as { count: number }).count;
   if (typeof o.origin === "string" && o.origin) p.origin = o.origin;
   return p;
 }
 
 /** What the drag image reads: the label for one item, else a count of what is dragged. */
 export function dragLabel(p: DragPayload): string {
-  const n = targetCount(p.target);
+  const n = payloadCount(p);
   if (p.label && n <= 1) return p.label;
-  switch (p.target.type) {
+  switch (p.target.type === "rows" ? rowsKind(p.target) : p.target.type) {
     case "albums":
       return n === 1 ? t("drag.album") : t("drag.albums", { count: n });
     case "artists":
@@ -166,7 +190,7 @@ export function dragChip(p: DragPayload): HTMLElement {
   const chip = document.createElement("div");
   chip.className = "drag-chip";
   chip.textContent = dragLabel(p);
-  const n = targetCount(p.target);
+  const n = payloadCount(p);
   if (n > 1) {
     const badge = document.createElement("span");
     badge.className = "drag-chip-count";

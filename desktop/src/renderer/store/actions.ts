@@ -37,7 +37,8 @@ const RENDERER_HANDLED = new Set([
   "newPlaylist", "editPlaylist", "changePlaylistCover", "moveToFolder", "sortPlaylist",
 ]);
 
-export async function executeAction(rawId: string, target: ActionTarget = { type: "none" }, ctx: ActionContext = {}): Promise<void> {
+export async function executeAction(rawId: string, given: ActionTarget = { type: "none" }, ctx: ActionContext = {}): Promise<void> {
+  let target = given;
   const actionId = canonicalActionId(rawId);
   const app = useApp.getState();
   const b = bridge();
@@ -47,9 +48,12 @@ export async function executeAction(rawId: string, target: ActionTarget = { type
     return;
   }
   if (!RENDERER_HANDLED.has(actionId)) {
+    // List rows by query go as they are: the core resolves them.
     app.runAction(actionId, target);
     return;
   }
+  // What the renderer does itself needs the items: list rows by query, resolved by the core.
+  if (target.type === "rows") target = await resolveTarget(target);
   switch (actionId) {
     case "openCommandPalette":
       app.setPaletteOpen(!app.paletteOpen);
@@ -204,9 +208,13 @@ export async function executeAction(rawId: string, target: ActionTarget = { type
       return;
     }
     case "unpin": {
-      const pinTarget = target.type === "albums" && target.data.ids[0] ? { type: "album" as const, data: { id: target.data.ids[0] } } : target.type === "playlists" && target.data.ids[0] ? { type: "playlist" as const, data: { id: target.data.ids[0] } } : target.type === "tracks" && target.data.tracks[0] ? { type: "track" as const, data: { id: target.data.tracks[0].id } } : undefined;
-      if (!pinTarget) return;
-      app.openDialog({ kind: "confirm", title: t("action.removeDownload"), message: t("dialog.deleteDownload", { name: pinTarget.data.id }), confirmLabel: t("dialog.delete"), destructive: true, onConfirm: () => b.dispatch({ type: "unpin", data: { target: pinTarget } }) });
+      // One confirm for everything selected; the core's unpin then removes each one's download.
+      const n = target.type === "albums" || target.type === "playlists" || target.type === "artists" ? target.data.ids.length : target.type === "tracks" ? target.data.tracks.length : 0;
+      if (!n) return;
+      const name = n === 1 ? await itemName(target) : "";
+      const message = n === 1 ? t("dialog.deleteDownload", { name }) : t("dialog.deleteDownloads", { n });
+      const what = target;
+      app.openDialog({ kind: "confirm", title: t("action.removeDownload"), message, confirmLabel: t("dialog.delete"), destructive: true, onConfirm: () => useApp.getState().runAction("unpin", what) });
       return;
     }
     case "saveQueueAsPlaylist": {
@@ -230,10 +238,41 @@ export async function resolveTrackIds(target: ActionTarget): Promise<string[]> {
   return (await resolveTrackRefs(target)).map((r) => r.id);
 }
 
-/** The songs a target stands for (an album's, a playlist's, the queue items'). */
+/** The concrete target list rows by query stand for (songs, albums or artists, in list order); any other target as it is. */
+export async function resolveTarget(target: ActionTarget): Promise<ActionTarget> {
+  if (target.type !== "rows") return target;
+  const r = await bridge().query({ type: "resolveTarget", data: { target } });
+  return r.type === "target" ? r.data : { type: "none" };
+}
+
+/** A one-item target's name for a dialog: the song's, album's or playlist's title (its id when unknown). */
+async function itemName(target: ActionTarget): Promise<string> {
+  const b = bridge();
+  try {
+    if (target.type === "tracks" && target.data.tracks[0]) {
+      const r = await b.query({ type: "track", data: { track: target.data.tracks[0] } });
+      return (r.type === "trackDetail" && r.data?.title) || target.data.tracks[0].id;
+    }
+    if (target.type === "albums" && target.data.ids[0]) {
+      const r = await b.query({ type: "album", data: { id: target.data.ids[0] } });
+      return (r.type === "albumDetail" && r.data?.name) || target.data.ids[0];
+    }
+    if (target.type === "playlists" && target.data.ids[0]) {
+      const r = await b.query({ type: "playlist", data: { id: target.data.ids[0] } });
+      return r.type === "playlistDetail" && r.data ? playlistNamer().name(r.data.name) : target.data.ids[0];
+    }
+  } catch {
+    // The id below.
+  }
+  return target.type === "tracks" ? (target.data.tracks[0]?.id ?? "") : target.type === "albums" || target.type === "playlists" ? (target.data.ids[0] ?? "") : "";
+}
+
+/** The songs a target stands for (an album's, a playlist's, the queue items', list rows'). */
 export async function resolveTrackRefs(target: ActionTarget): Promise<TrackRef[]> {
   const b = bridge();
   switch (target.type) {
+    case "rows":
+      return resolveTrackRefs(await resolveTarget(target));
     case "tracks":
       return target.data.tracks;
     case "albums": {

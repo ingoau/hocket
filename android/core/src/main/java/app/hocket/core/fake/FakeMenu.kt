@@ -115,7 +115,7 @@ internal object FakeMenu {
         is ActionTarget.Playlists -> target.data.ids.size
         is ActionTarget.QueueItems -> target.data.keys.size
         is ActionTarget.SavedQueue -> 1
-        ActionTarget.None -> 0
+        ActionTarget.None, is ActionTarget.Rows -> 0
     }
 
     /** As `menu_layout`: [available] are the actions the target is offered. */

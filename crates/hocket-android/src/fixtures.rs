@@ -304,7 +304,8 @@ mod tests {
                 page: Page {
                     offset: 0,
                     limit: 60
-                }
+                },
+                exclude: vec![]
             }),
         );
         push(

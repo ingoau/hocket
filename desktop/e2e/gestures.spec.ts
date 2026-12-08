@@ -140,7 +140,7 @@ test.describe("trackpad swipes", () => {
     const header = page.getByTestId("view-albums").locator(".view-header");
     const { width } = await pointAt(page, header);
     await swipeOver(page, header, width * 0.3);
-    await expect(page.getByTestId("view-library")).toBeVisible();
+    await expect(page.getByTestId("view-home")).toBeVisible();
 
     // Off in Settings → Gestures: the same swipe stays put.
     await page.getByTestId("nav-settings").click();
@@ -156,8 +156,7 @@ test.describe("trackpad swipes", () => {
     const { page } = hocket;
     // An album to resume and another playing: a Spotlight with more than one slide, and history to go back to.
     await playFirstAlbum(page);
-    await page.getByTestId("nav-library").click();
-    await page.getByTestId("library-albums").click();
+    await page.getByTestId("nav-albums").click();
     const tiles = page.getByTestId("grid-tile");
     await tiles.nth(1).dblclick();
     await page.getByTestId("album-play").click();

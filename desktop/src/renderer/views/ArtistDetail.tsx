@@ -147,7 +147,7 @@ export function ArtistDetail({ id }: { id: string }) {
             {about ? (
               <section className="detail-section artist-about" aria-labelledby="artist-about" data-testid="artist-about">
                 <div className="detail-section-head"><h2 id="artist-about">{t("artist.about")}</h2></div>
-                <p>{about}</p>
+                <p className="selectable">{about}</p>
                 {info.data?.lastFmUrl ? <a className="plain-link small" href={info.data.lastFmUrl} target="_blank" rel="noreferrer">{t("artist.readOnLastFm")}</a> : null}
               </section>
             ) : null}
