@@ -46,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -605,8 +606,11 @@ private fun HoldSwipeMenuCard(
 
     Layout(
         content = {
+            // Always solid: a translucent container (the light player's tonal chips are 12% dark)
+            // would let the controls under the menu, and its own shadow, show through it.
+            val container = spec.containerColor.let { if (it.alpha < 1f) it.compositeOver(MaterialTheme.colorScheme.surface).copy(alpha = 1f) else it }
             Surface(
-                color = spec.containerColor,
+                color = container,
                 contentColor = spec.contentColor,
                 shape = RoundedCornerShape(MENU_CORNER),
                 shadowElevation = MENU_ELEVATION,
