@@ -176,6 +176,14 @@ function YearInput({ value, onApply, parse, testId }: { value: number | undefine
     if (next !== value) onApply(next);
     else setDraft(value === undefined ? "" : String(value));
   };
+  // Closing the popover by clicking outside unmounts the field before it blurs: apply what was typed then.
+  const latest = useRef({ draft, value, onApply, parse });
+  latest.current = { draft, value, onApply, parse };
+  useEffect(() => () => {
+    const { draft: d, value: v, onApply: a, parse: p } = latest.current;
+    const next = p(d);
+    if (next !== v) a(next);
+  }, []);
   return (
     <input type="number" inputMode="numeric" min={0} max={9999} value={draft} onChange={(e) => setDraft(e.target.value)}
       onBlur={apply} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); apply(); } }} data-testid={testId} />

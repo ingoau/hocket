@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EMPTY_SELECTION, explicitIds, hasRanges, isSelected, navigate, rowSelection, selectAll, selectOnly, selectRange, selectRangeAt, selectionCount, toggle, typeAhead } from "./selection";
+import { EMPTY_SELECTION, explicitIds, hasRanges, isSelected, navigate, rowSelection, relocateAnchor, selectAll, selectOnly, selectRange, selectRangeAt, selectionCount, toggle, typeAhead } from "./selection";
 
 const order = ["a", "b", "c", "d", "e"];
 
@@ -108,5 +108,20 @@ describe("selection model", () => {
     const all = toggle(selectAll(100), "b");
     expect(rowSelection(all)).toEqual({ all: true, exclude: ["b"] });
     expect(isSelected(all, "b", 5)).toBe(false);
+  });
+});
+
+describe("a pick whose row was forgotten (the list changed under it)", () => {
+  it("is found again by id before a range starts from it", () => {
+    const stale = { ...selectOnly("x", 50), anchorIndex: undefined, at: undefined };
+    const sel = selectRangeAt(relocateAnchor(stale, (id) => (id === "x" ? 3 : -1)), "y", 6, false);
+    expect(sel.ranges).toEqual([[3, 6]]);
+    expect(sel.anchor).toBe("x");
+  });
+  it("starts the range at the clicked row when it can't be found", () => {
+    const stale = { ...selectOnly("x", 50), anchorIndex: undefined, at: undefined };
+    const sel = selectRangeAt(relocateAnchor(stale, () => -1), "y", 6, false);
+    expect(sel.ranges).toEqual([[6, 6]]);
+    expect(sel.anchor).toBe("y");
   });
 });

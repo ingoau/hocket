@@ -4,7 +4,7 @@ import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/rea
 import type { ActionTarget, ListSource } from "@core/api";
 import { t } from "@shared/strings";
 import { useApp } from "../store/app";
-import { EMPTY_SELECTION, clearSelection, hasRanges, isSelected, rowSelection, selectAll, selectOnly, selectRangeAt, selectionCount, toggle, typeAhead, type Selection } from "../store/selection";
+import { EMPTY_SELECTION, clearSelection, hasRanges, isSelected, rowSelection, relocateAnchor, selectAll, selectOnly, selectRangeAt, selectionCount, toggle, typeAhead, type Selection } from "../store/selection";
 import { openContextMenu } from "./ContextMenu";
 import { Artwork } from "./Artwork";
 import { Icon } from "./Icon";
@@ -167,20 +167,27 @@ export function AlbumGrid({ items, total, scope, targetKind, list, onOpen, onPla
     const next = folderIds.size && !sel.all ? { ...sel, ids: new Set([...sel.ids].filter((id) => !folderIds.has(id))) } : sel;
     setSelection(next, scope, targetKind, selectionCount(next) ? selectionTarget(next) : undefined);
   }, [setSelection, scope, targetKind, folderIds, selectionTarget]);
-  // A range or select-all names items by index: when the grid's list changes under it (its query, pins
-  // or length) the same positions would hold other items, so it is dropped. Picks are by id and stay.
-  const listKey = `${JSON.stringify(list ?? null)}|${total}`;
+  // When the grid's list changes under a selection (its query, pins or length): a range names items by
+  // index, so it is dropped; a select-all follows a new length but not a new query; picks are by id and
+  // stay, with their stale positions forgotten.
+  const queryKey = JSON.stringify(list ?? null);
+  const listKey = `${queryKey}|${total}`;
   const shownKey = useRef(listKey);
+  const shownQuery = useRef(queryKey);
   useEffect(() => {
     if (shownKey.current === listKey) return;
+    const sameQuery = shownQuery.current === queryKey;
     shownKey.current = listKey;
-    if (selection.all || hasRanges(selection)) publish(clearSelection());
+    shownQuery.current = queryKey;
+    if (hasRanges(selection) || (selection.all && !sameQuery)) publish(clearSelection());
+    else if (selection.all) publish({ ...selection, total });
+    else if (selection.anchorIndex !== undefined || selection.at) publish({ ...selection, anchorIndex: undefined, at: undefined });
   }, [listKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const click = (e: React.MouseEvent, i: number, it: GridItem) => {
     setFocusIdx(i);
     if (it.folder) { publish(clearSelection()); return; }
     // By index: the anchor may be an item the grid has let go of (or never loaded).
-    if (e.shiftKey) publish(selectRangeAt(selection, it.id, i, e.ctrlKey || e.metaKey));
+    if (e.shiftKey) publish(selectRangeAt(relocateAnchor(selection, (a) => items.findIndex((x) => x?.id === a)), it.id, i, e.ctrlKey || e.metaKey));
     else if (e.ctrlKey || e.metaKey) publish(toggle(selection, it.id, i));
     else publish(selectOnly(it.id, i));
   };
@@ -208,7 +215,7 @@ export function AlbumGrid({ items, total, scope, targetKind, list, onOpen, onPla
       pendingFocus.current = next;
       virt.scrollToIndex(Math.floor(next / cols), { align: "auto" });
       const it = items[next];
-      if (it) publish(e.shiftKey ? selectRangeAt(selection, it.id, next, false) : selectOnly(it.id, next));
+      if (it) publish(e.shiftKey ? selectRangeAt(relocateAnchor(selection, (a) => items.findIndex((x) => x?.id === a)), it.id, next, false) : selectOnly(it.id, next));
       return;
     }
     if (e.key === "Enter") { const it = items[focusIdx]; if (it) { e.stopPropagation(); onOpen(it); } return; }

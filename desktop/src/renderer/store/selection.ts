@@ -112,6 +112,13 @@ export function selectRange(sel: Selection, id: string, order: readonly string[]
  * scrolled out of memory (or never loaded) are in it too. `additive` (Ctrl+Shift) keeps what was
  * selected: picks and exclusions the new range covers become part of it (selected).
  */
+/** [sel] with its anchor's row found again by [indexOf] when the list forgot it (a sort or length change). */
+export function relocateAnchor(sel: Selection, indexOf: (id: string) => number): Selection {
+  if (sel.anchorIndex !== undefined || !sel.anchor) return sel;
+  const i = indexOf(sel.anchor);
+  return i < 0 ? sel : { ...sel, anchorIndex: i };
+}
+
 export function selectRangeAt(sel: Selection, id: string, index: number, additive: boolean): Selection {
   const from = sel.anchorIndex ?? index;
   const range = [Math.min(from, index), Math.max(from, index)] as const;
@@ -124,7 +131,8 @@ export function selectRangeAt(sel: Selection, id: string, index: number, additiv
     ids: keep ? new Set([...sel.ids].filter((x) => !covered(x))) : new Set(),
     all: false,
     total: sel.total,
-    anchor: sel.anchor ?? id,
+    // An anchor whose row isn't known (forgotten when the list changed) can't start a range: this row does.
+    anchor: sel.anchorIndex === undefined ? id : (sel.anchor ?? id),
     anchorIndex: from,
     focus: id,
     ranges: keep ? [...(sel.ranges ?? []), range] : [range],

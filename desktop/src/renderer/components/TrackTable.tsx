@@ -13,7 +13,7 @@ import { useSettle, useSwipe } from "../lib/swipe-hook";
 import { isRtl, rowSwipeAction, runRowSwipe, SWIPE_DEFAULTS, SWIPE_KEYS, type RowSwipeAction } from "../lib/swipe-actions";
 import { usePrefersReducedMotion } from "../lib/media";
 import { SwipeReveal } from "./SwipeReveal";
-import { EMPTY_SELECTION, clearSelection, hasRanges, isSelected, navigate, rowSelection, selectAll, selectOnly, selectRangeAt, selectionCount, toggle, typeAhead, type Selection } from "../store/selection";
+import { EMPTY_SELECTION, clearSelection, hasRanges, isSelected, navigate, rowSelection, relocateAnchor, selectAll, selectOnly, selectRangeAt, selectionCount, toggle, typeAhead, type Selection } from "../store/selection";
 import { bridge } from "../core/bridge";
 import { openContextMenu, openItemsMenu } from "./ContextMenu";
 import { executeAction, type ActionContext } from "../store/actions";
@@ -410,16 +410,23 @@ export function TrackTable(props: TrackTableProps) {
     return { type: "tracks", data: { tracks: refsFor(sel.ids) } };
   }, [list, loadedSelected, refsFor]);
 
-  // A range or select-all names rows by index (and select-all counts the list): when the list changes
-  // under it (its query, sort or length) the same row numbers would hold other songs, so it is dropped.
-  // Picks are by id and stay.
-  const listKey = `${JSON.stringify(list ?? null)}|${total}|${sort ?? ""}|${descending ? 1 : 0}`;
+  // When the list changes under a selection (its query, sort or length): a range names rows by index,
+  // so the same row numbers would hold other songs, and it is dropped. A select-all (every row but its
+  // exclusions, by id) only follows a new length; a new query or sort is another list and drops it.
+  // Picks are by id and stay, but their remembered row numbers are stale, so they are forgotten.
+  const queryKey = `${JSON.stringify(list ?? null)}|${sort ?? ""}|${descending ? 1 : 0}`;
+  const listKey = `${queryKey}|${total}`;
   const shownKey = useRef(listKey);
+  const shownQuery = useRef(queryKey);
   const publishRef = useRef<(sel: Selection) => void>(() => {});
   useEffect(() => {
     if (shownKey.current === listKey) return;
+    const sameQuery = shownQuery.current === queryKey;
     shownKey.current = listKey;
-    if (selection.all || hasRanges(selection)) publishRef.current(clearSelection());
+    shownQuery.current = queryKey;
+    if (hasRanges(selection) || (selection.all && !sameQuery)) publishRef.current(clearSelection());
+    else if (selection.all) publishRef.current({ ...selection, total });
+    else if (selection.anchorIndex !== undefined || selection.at) publishRef.current({ ...selection, anchorIndex: undefined, at: undefined });
   }, [listKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // And when the list kept its length but its rows moved (a library change): the anchor's row no longer holds the anchor.
   useEffect(() => {
@@ -469,7 +476,7 @@ export function TrackTable(props: TrackTableProps) {
     if (!id) return;
     setFocusIdx(i);
     // By row index: the anchor's row may have been let go of (or never loaded) in a paged list.
-    if (e.shiftKey) publish(selectRangeAt(selection, id, i, e.ctrlKey || e.metaKey));
+    if (e.shiftKey) publish(selectRangeAt(relocateAnchor(selection, (a) => tracks.findIndex((x) => x?.id === a)), id, i, e.ctrlKey || e.metaKey));
     else if (e.ctrlKey || e.metaKey) publish(toggle(selection.all ? { ...clearSelection(), total } : selection, id, i));
     else publish(selectOnly(id, i));
   };
@@ -525,7 +532,7 @@ export function TrackTable(props: TrackTableProps) {
       moveFocus(next);
       rowVirtualizer.scrollToIndex(next, { align: "auto" });
       const id = idAt(next);
-      if (id) publish(e.shiftKey ? selectRangeAt(selection, id, next, false) : selectOnly(id, next));
+      if (id) publish(e.shiftKey ? selectRangeAt(relocateAnchor(selection, (a) => tracks.findIndex((x) => x?.id === a)), id, next, false) : selectOnly(id, next));
       return;
     }
     if (e.key === "Enter") {
