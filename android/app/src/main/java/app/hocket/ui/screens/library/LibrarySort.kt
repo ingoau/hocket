@@ -162,17 +162,16 @@ fun sortGenres(list: List<Genre>, sort: ListSort): List<Genre> = sortedByKey(lis
     else -> null
 })
 
-/** How many items a list's Pinned group shows, at most. */
+/** How many items the Genres list's Pinned group shows, at most. */
 const val PINNED_LIMIT = 6
 
-/** How many items a row list's Recent group shows (grids show a row of [RECENT_CARDS]). */
+/** How many items the Genres list's Recent group shows. */
 const val RECENT_ROWS = 3
-const val RECENT_CARDS = 6
 
-/** How many Recent covers the Library's Albums browse tile fans out (the first of that page's Recent row). */
+/** How many recent covers the Library's Albums browse tile fans out. */
 const val ALBUMS_TILE_COVERS = 3
 
-/** How much play history the Recent groups look through. */
+/** How much play history the Recent groups (and the Albums tile's fan) look through. */
 const val RECENT_HISTORY = 200
 
 /** The pinned ids of [kind], in pin order. */
@@ -182,13 +181,9 @@ fun pinnedIds(pins: List<PinEntry>, kind: PinKind): List<String> = pins.filter {
 fun recentAlbumIds(history: List<PlayHistoryEntry>, limit: Int, exclude: Collection<String> = emptySet()): List<String> =
     history.filterNot { it.isGone() }.mapNotNull { it.track.albumId }.distinct().filter { it !in exclude }.take(limit)
 
-/** The artists of the songs played last (a song's own artist, else its first credited one), each once. */
-fun recentArtistIds(history: List<PlayHistoryEntry>, limit: Int, exclude: Collection<String> = emptySet()): List<String> =
-    history.filterNot { it.isGone() }.mapNotNull { e -> e.track.artistId ?: e.track.artists?.firstNotNullOfOrNull { it.id } }.distinct().filter { it !in exclude }.take(limit)
-
 /**
  * A history entry whose song is gone from the library: the core still lists the play, with a
- * placeholder summary (the id for a title, no album). Left out of the Recent groups.
+ * placeholder summary (the id for a title, no album). Left out of what the history picks.
  */
 fun PlayHistoryEntry.isGone(): Boolean = track.title == track.id && track.album == null
 
@@ -201,7 +196,3 @@ fun recentGenres(played: List<Track>, genres: List<Genre>, limit: Int, exclude: 
     val byName = genres.associateBy { it.name }
     return played.mapNotNull { it.genre }.distinct().filter { it !in exclude }.mapNotNull { byName[it] }.take(limit)
 }
-
-/** The playlists changed last (as the add-to-playlist picker's Recent), pinned ones left out. */
-fun recentPlaylists(playlists: List<Playlist>, limit: Int, exclude: Collection<String> = emptySet()): List<Playlist> =
-    playlists.filter { it.changed != null && it.id !in exclude }.sortedByDescending { it.changed }.take(limit)

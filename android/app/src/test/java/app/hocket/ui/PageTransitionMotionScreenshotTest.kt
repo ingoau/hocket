@@ -68,7 +68,7 @@ class PageTransitionMotionScreenshotTest {
         capturePush(dir, "albums-from-tile") {
             compose.onNodeWithTag("library.browse.albums").performSemanticsAction(SemanticsActions.OnClick)
         }
-        compose.waitUntil(5_000) { exists("libraryList.albums") || exists("library.group.recent") }
+        compose.waitUntil(5_000) { exists("libraryList.albums") }
 
         capturePush(dir, "albums-tile-pop") {
             compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }

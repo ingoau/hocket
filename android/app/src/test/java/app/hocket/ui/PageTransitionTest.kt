@@ -132,14 +132,14 @@ class PageTransitionTest {
         compose.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
         compose.mainClock.advanceTimeBy(120)
         assertTrue("fan still composed on the library", exists("library.browse.albums.fan", unmerged = true) || exists("library.browse.albums.fan.0", unmerged = true))
-        assertTrue("albums page is entering", exists("libraryList.albums") || exists("library.group.recent"))
+        assertTrue("albums page is entering", exists("libraryList.albums"))
         shot("page-push-albums-tile-mid")
         compose.mainClock.autoAdvance = true
-        compose.waitUntil(5_000) { exists("libraryList.albums") || exists("library.group.recent") }
+        compose.waitUntil(5_000) { exists("libraryList.albums") }
     }
 
     @Test
-    fun poppingAlbumsFliesTheFanBackOntoTheTile() {
+    fun poppingAlbumsKeepsTheFanOnTheWayBack() {
         val core = TestCore(startPlaying = false)
         compose.setThemedContent(core) { CompositionLocalProvider(LocalFakeCoreBanner provides false) { AppRoot(core.client) } }
         core.start()
@@ -149,7 +149,7 @@ class PageTransitionTest {
         compose.onNodeWithTag("library.grid").performScrollToNode(hasTestTag("library.browse.albums"))
         compose.waitUntil(5_000) { exists("library.browse.albums.fan.0", unmerged = true) }
         compose.onNodeWithTag("library.browse.albums").performSemanticsAction(SemanticsActions.OnClick)
-        compose.waitUntil(5_000) { exists("libraryList.albums") || exists("library.group.recent") }
+        compose.waitUntil(5_000) { exists("libraryList.albums") }
         compose.mainClock.advanceTimeBy(600)
         compose.waitForIdle()
         compose.mainClock.autoAdvance = false
@@ -157,7 +157,7 @@ class PageTransitionTest {
         compose.runOnUiThread { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
         compose.mainClock.advanceTimeBy(120)
         assertTrue("fan still composed on the library", exists("library.browse.albums.fan", unmerged = true) || exists("library.browse.albums.fan.0", unmerged = true))
-        assertTrue("albums page is still leaving", exists("libraryList.albums") || exists("library.group.recent"))
+        assertTrue("albums page is still leaving", exists("libraryList.albums"))
         shot("page-pop-albums-tile-mid")
         compose.mainClock.autoAdvance = true
         compose.waitUntil(5_000) { exists("library.browse.albums") }

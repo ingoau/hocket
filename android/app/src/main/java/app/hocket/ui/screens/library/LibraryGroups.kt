@@ -1,14 +1,10 @@
 package app.hocket.ui.screens.library
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,15 +15,12 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.offset
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.async
@@ -41,10 +34,9 @@ import app.hocket.core.api.Album
 import app.hocket.core.api.PlayHistoryEntry
 import app.hocket.core.api.QueryResult
 import app.hocket.ui.LocalCoreClient
-import app.hocket.ui.LocalScreenCache
 import app.hocket.ui.rememberCachedState
 
-/** What a library list shows above its full list: its pins of that kind (pin order), then its recent items. */
+/** What the Genres list shows above its full list: its pins (pin order), then the genres played last. */
 data class ListGroups<T>(val pinned: List<T>, val recent: List<T>)
 
 /** A list's sort and the orders it offers, for its "All …" header. */
@@ -128,48 +120,27 @@ internal fun rememberRecentHistory(): List<PlayHistoryEntry>? {
 }
 
 /**
- * A paged list's groups: its pins of [kind] (at most [PINNED_LIMIT]) and the ids [recentIds] picks
- * from the play history (pinned ones excluded), each resolved by [resolve] (all at once; there is
- * no batch query for albums or artists); gone items are left out. Loaded once the history is, and
- * again only when it or the pins change.
- *
- * Starts from the last answer for this list; on a first visit with no pins, from [recentStart] (the
- * leading Recent items already known elsewhere, e.g. the Albums tile's fan), so those cards are in
- * place on the first frame and the rest join after them.
+ * The pins of [kind] (pin order), each resolved by [resolve] (all at once; there is no batch query
+ * for albums or artists); gone items are left out. The lists show them first. Starts from the last
+ * answer for this list, and loads again when the pins change.
  */
 @Composable
-internal fun <T : Any> rememberGroups(
-    kind: PinKind,
-    recentIds: (List<PlayHistoryEntry>, Collection<String>) -> List<String>,
-    recentStart: List<T>? = null,
-    resolve: suspend (String) -> T?,
-): ListGroups<T> {
+internal fun <T : Any> rememberPinnedItems(kind: PinKind, resolve: suspend (String) -> T?): List<T> {
     val pinned = rememberPinnedIds(kind)
-    val history = rememberRecentHistory()
-    var groups by rememberCachedState(listOf("library.groups", rememberServerId(), kind)) {
-        ListGroups(emptyList(), if (pinned.isEmpty()) recentStart.orEmpty() else emptyList())
+    var items by rememberCachedState(listOf("library.pinned", rememberServerId(), kind)) { emptyList<T>() }
+    LaunchedEffect(pinned) {
+        items = coroutineScope { pinned.map { async { resolve(it) } }.awaitAll().filterNotNull() }
     }
-    LaunchedEffect(pinned, history) {
-        if (history == null) return@LaunchedEffect
-        groups = coroutineScope {
-            val pins = pinned.take(PINNED_LIMIT).map { async { resolve(it) } }
-            val recent = recentIds(history, pinned).map { async { resolve(it) } }
-            ListGroups(pins.awaitAll().filterNotNull(), recent.awaitAll().filterNotNull())
-        }
-    }
-    return groups
+    return items
 }
 
-/**
- * The albums the Library's Albums tile fans out, matching the first [limit] of the albums page's
- * Recent group (latest plays, pinned albums left out).
- */
+/** The albums the Library's Albums tile fans out: those of the latest plays, pinned albums left out. */
 @Composable
 internal fun rememberRecentAlbums(limit: Int): List<Album> {
     val client = LocalCoreClient.current
     val pinned = rememberPinnedIds(PinKind.Album)
     val history = rememberRecentHistory()
-    var albums by rememberCachedState(recentAlbumsKey(rememberServerId(), limit)) { emptyList<Album>() }
+    var albums by rememberCachedState(listOf("library.recentAlbums", rememberServerId(), limit)) { emptyList<Album>() }
     LaunchedEffect(pinned, history, limit) {
         if (history == null) return@LaunchedEffect
         albums = coroutineScope {
@@ -181,15 +152,8 @@ internal fun rememberRecentAlbums(limit: Int): List<Album> {
     return albums
 }
 
-private fun recentAlbumsKey(serverId: String?, limit: Int) = listOf("library.recentAlbums", serverId, limit)
-
-/** What [rememberRecentAlbums] last showed for [limit], without loading anything (null if never loaded). */
-@Composable
-internal fun cachedRecentAlbums(limit: Int): List<Album>? =
-    LocalScreenCache.current?.get<List<Album>>(recentAlbumsKey(rememberServerId(), limit))
-
 /**
- * A group's header in a library list ("Pinned", "Recent", "All albums"), a heading, with an
+ * A group's header in a library list ("Pinned", "Recent", "All genres"), a heading, with an
  * optional [action] at its end (the full list's sort chip). [start] lines the title up with the
  * rows under it (grids have their own edge padding).
  */
@@ -207,39 +171,16 @@ internal fun ListHeader(title: String, modifier: Modifier = Modifier, start: Dp 
 }
 
 /**
- * A grid list's group as one horizontal row of cards ([cellWidth] each), reaching past the grid's
- * [edge] padding to the screen's edges so it scrolls edge to edge while its first card lines up
- * with the grid's.
+ * Items arriving above a list that has started showing (the pins, a list's groups): while the list
+ * is still at its very top, it stays there, so they appear in view (a lazy list would otherwise keep
+ * its first visible item in place and push the new ones off the top). Call in composition, before
+ * those items are emitted; [shown] is how many there are, [atTop] whether the list is at its top.
  */
 @Composable
-internal fun <T> CardRow(items: List<T>, key: (T) -> String, cellWidth: Dp, edge: Dp, modifier: Modifier = Modifier, card: @Composable (T, Modifier) -> Unit) {
-    LazyRow(
-        modifier.bleed(edge).testTag("library.group.row"),
-        contentPadding = PaddingValues(horizontal = edge),
-    ) {
-        items(items, key = key) { card(it, Modifier.width(cellWidth)) }
-    }
-}
-
-/** Lays the content out [by] wider on each side than it was given, so it reaches past its parent's padding. */
-private fun Modifier.bleed(by: Dp): Modifier = layout { measurable, constraints ->
-    val extra = (by * 2).roundToPx()
-    val placeable = measurable.measure(constraints.offset(horizontal = extra))
-    layout((placeable.width - extra).coerceAtLeast(0), placeable.height) { placeable.place(-extra / 2, 0) }
-}
-
-/**
- * The groups arrive after the full list has started showing: while the list is still at its top,
- * it stays there, so the groups appear in view (a lazy list would otherwise keep its first visible
- * item, the full list's header, in place and push the new groups off the top). Call in composition,
- * before the groups' items are emitted; [atTop] says whether the list is at its very top.
- */
-@Composable
-internal fun KeepTopForGroups(groups: ListGroups<*>, atTop: () -> Boolean, requestTop: () -> Unit) {
-    val shown = groups.pinned.size + groups.recent.size
+internal fun KeepTopAsItemsArrive(shown: Int, atTop: () -> Boolean, requestTop: () -> Unit) {
     val last = remember { intArrayOf(0) }
     if (shown != last[0]) {
-        // Read only when the groups change, so scrolling never recomposes the list for it.
+        // Read only when the count changes, so scrolling never recomposes the list for it.
         if (atTop()) requestTop()
         last[0] = shown
     }
