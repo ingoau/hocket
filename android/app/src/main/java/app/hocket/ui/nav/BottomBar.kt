@@ -89,7 +89,7 @@ import sh.calvin.reorderable.ReorderableColumn
 
 /*
  * The phone's bottom bar: which places it holds (a device-local preference), what is selected, and
- * the editor itself (Settings > Customise > Bottom bar). Holding the bar does nothing special: a
+ * the editor itself (Settings > Appearance > Bottom bar). Holding the bar does nothing special: a
  * long press is not an editor shortcut.
  */
 
@@ -287,9 +287,9 @@ fun NavHostController.goToPlace(item: NavItem): String? {
 
 /** Settings and its sub-screens: opened over a place from the account button, closed when switching places. */
 fun NavDestination.isSettings(): Boolean = listOf(
-    Route.Settings::class, Route.AudioSettings::class, Route.TranscodingSettings::class, Route.ConnectSettings::class,
-    Route.CustomiseSettings::class, Route.About::class, Route.SettingsAccount::class, Route.SettingsAppearance::class,
-    Route.SettingsPlayback::class, Route.SettingsDownloads::class, Route.SettingsLyrics::class, Route.SettingsLibrary::class,
+    Route.Settings::class, Route.AudioSettings::class, Route.SettingsData::class, Route.ConnectSettings::class,
+    Route.SettingsControls::class, Route.About::class, Route.SettingsAccount::class, Route.SettingsAppearance::class,
+    Route.SettingsPlayback::class, Route.SettingsStorage::class, Route.SettingsLyrics::class, Route.SettingsLibrary::class,
     Route.SettingsBattery::class, Route.SettingsBackup::class, Route.SettingsPebble::class,
 ).any { hasRoute(it) }
 

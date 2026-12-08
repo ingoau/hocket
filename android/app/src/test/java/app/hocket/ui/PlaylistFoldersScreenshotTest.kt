@@ -127,11 +127,11 @@ class PlaylistFoldersScreenshotTest {
         }
         step {
             compose.openSettingsFromAccount()
-            compose.onNodeWithTag("settings.category.library").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithTag("settings.category.appearance").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
             awaitTag("setting.library.playlistFolders")
             compose.onNodeWithTag("setting.library.playlistFolders").performScrollTo()
             settle()
-            shot(dir, "$prefix-05-library-settings")
+            shot(dir, "$prefix-05-appearance-settings")
         }
     }
 

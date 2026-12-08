@@ -163,7 +163,7 @@ fun DownloadsScreen(nav: NavHostController) {
                         SegmentedListItem(onClick = { clearing = true }, shapes = ListItemDefaults.segmentedShapes(0, 2), colors = segmentedListColors(),
                             leadingContent = { Icon(HocketIcons.Outlined.Delete, null) }, trailingContent = { Text(formatBytes(storage.cacheBytes)) }, modifier = Modifier.testTag("downloads.clearCache"),
                         ) { Text(stringResource(R.string.downloads_clear_cache)) }
-                        SegmentedListItem(onClick = { nav.navigate(Route.SettingsDownloads) }, shapes = ListItemDefaults.segmentedShapes(1, 2), colors = segmentedListColors(),
+                        SegmentedListItem(onClick = { nav.navigate(Route.SettingsStorage) }, shapes = ListItemDefaults.segmentedShapes(1, 2), colors = segmentedListColors(),
                             leadingContent = { Icon(HocketIcons.Outlined.Warning, null) }, trailingContent = { Text(warn?.let { formatBytes(it) } ?: stringResource(R.string.downloads_threshold_none)) },
                         ) { Text(stringResource(R.string.downloads_threshold)) }
                     }

@@ -58,15 +58,15 @@ import app.hocket.ui.nav.Route
 enum class SettingsCategory(val id: String, val route: Route) {
     Account("account", Route.SettingsAccount),
     Appearance("appearance", Route.SettingsAppearance),
+    Controls("controls", Route.SettingsControls),
     Playback("playback", Route.SettingsPlayback),
     Audio("audio", Route.AudioSettings),
-    Streaming("streaming", Route.TranscodingSettings),
-    Downloads("downloads", Route.SettingsDownloads),
     Lyrics("lyrics", Route.SettingsLyrics),
     Library("library", Route.SettingsLibrary),
+    Data("data", Route.SettingsData),
+    Storage("storage", Route.SettingsStorage),
     Battery("battery", Route.SettingsBattery),
     Connect("connect", Route.ConnectSettings),
-    Customise("customise", Route.CustomiseSettings),
     Backup("backup", Route.SettingsBackup),
     Advanced("advanced", Route.SettingsAdvanced),
     About("about", Route.About);
@@ -74,9 +74,10 @@ enum class SettingsCategory(val id: String, val route: Route) {
     companion object {
         /** How the list is grouped under its headings (Android system-settings style: related categories share a card). Account is a standalone row on top. */
         val GROUPS: List<Pair<Int, List<SettingsCategory>>> = listOf(
-            R.string.settings_group_look_and_sound to listOf(Appearance, Playback, Audio, Streaming),
-            R.string.settings_group_library_and_storage to listOf(Downloads, Lyrics, Library, Battery),
-            R.string.settings_group_devices_and_controls to listOf(Connect, Customise),
+            R.string.settings_group_look_and_feel to listOf(Appearance, Controls),
+            R.string.settings_group_listening to listOf(Playback, Audio, Lyrics),
+            R.string.settings_group_library_and_data to listOf(Library, Data, Storage, Battery),
+            R.string.settings_group_devices to listOf(Connect),
             R.string.settings_group_app to listOf(Backup, Advanced, About),
         )
     }
@@ -180,15 +181,15 @@ private fun SettingsList(nav: NavHostController, selected: SettingsCategory?, on
 private fun SettingsCategory.Screen(nav: NavHostController) = when (this) {
     SettingsCategory.Account -> AccountSettingsScreen(nav)
     SettingsCategory.Appearance -> AppearanceSettingsScreen(nav)
+    SettingsCategory.Controls -> ControlsSettingsScreen(nav)
     SettingsCategory.Playback -> PlaybackSettingsScreen(nav)
     SettingsCategory.Audio -> AudioSettingsScreen(nav)
-    SettingsCategory.Streaming -> TranscodingSettingsScreen(nav)
-    SettingsCategory.Downloads -> DownloadsSettingsScreen(nav)
     SettingsCategory.Lyrics -> LyricsSettingsScreen(nav)
     SettingsCategory.Library -> LibrarySettingsScreen(nav)
+    SettingsCategory.Data -> DataSettingsScreen(nav)
+    SettingsCategory.Storage -> StorageSettingsScreen(nav)
     SettingsCategory.Battery -> BatterySettingsScreen(nav)
     SettingsCategory.Connect -> ConnectSettingsScreen(nav)
-    SettingsCategory.Customise -> CustomiseSettingsScreen(nav)
     SettingsCategory.Backup -> BackupSettingsScreen(nav)
     SettingsCategory.Advanced -> AdvancedSettingsScreen(nav)
     SettingsCategory.About -> AboutScreen(nav)
@@ -214,15 +215,15 @@ private fun CategoryRow(category: SettingsCategory, index: Int, count: Int, sele
 private fun SettingsCategory.icon(): ImageVector = when (this) {
     SettingsCategory.Account -> HocketIcons.Outlined.Person
     SettingsCategory.Appearance -> HocketIcons.Outlined.Palette
+    SettingsCategory.Controls -> HocketIcons.Outlined.Tune
     SettingsCategory.Playback -> HocketIcons.AutoMirrored.Filled.QueueMusic
     SettingsCategory.Audio -> HocketIcons.Filled.GraphicEq
-    SettingsCategory.Streaming -> HocketIcons.Filled.NetworkCheck
-    SettingsCategory.Downloads -> HocketIcons.Outlined.Download
     SettingsCategory.Lyrics -> HocketIcons.Outlined.Lyrics
     SettingsCategory.Library -> HocketIcons.Outlined.LibraryMusic
+    SettingsCategory.Data -> HocketIcons.Filled.NetworkCheck
+    SettingsCategory.Storage -> HocketIcons.Outlined.Download
     SettingsCategory.Battery -> HocketIcons.Outlined.BatterySaver
     SettingsCategory.Connect -> HocketIcons.Outlined.Devices
-    SettingsCategory.Customise -> HocketIcons.Outlined.Tune
     SettingsCategory.Backup -> HocketIcons.Filled.SettingsBackupRestore
     SettingsCategory.Advanced -> HocketIcons.Filled.Code
     SettingsCategory.About -> HocketIcons.Outlined.Info
@@ -233,15 +234,15 @@ fun SettingsCategory.title(): String = stringResource(
     when (this) {
         SettingsCategory.Account -> R.string.settings_category_account
         SettingsCategory.Appearance -> R.string.settings_section_appearance
+        SettingsCategory.Controls -> R.string.settings_category_controls
         SettingsCategory.Playback -> R.string.settings_category_playback
         SettingsCategory.Audio -> R.string.settings_section_audio
-        SettingsCategory.Streaming -> R.string.settings_category_streaming
-        SettingsCategory.Downloads -> R.string.settings_category_downloads
         SettingsCategory.Lyrics -> R.string.settings_section_lyrics
         SettingsCategory.Library -> R.string.settings_category_library
+        SettingsCategory.Data -> R.string.settings_category_data
+        SettingsCategory.Storage -> R.string.settings_category_storage
         SettingsCategory.Battery -> R.string.settings_section_battery
         SettingsCategory.Connect -> R.string.settings_category_connect
-        SettingsCategory.Customise -> R.string.settings_section_customise
         SettingsCategory.Backup -> R.string.settings_category_backup
         SettingsCategory.Advanced -> R.string.settings_category_advanced
         SettingsCategory.About -> R.string.settings_section_about

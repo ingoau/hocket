@@ -39,11 +39,11 @@ class SettingsSearchTest {
     private val context = ApplicationProvider.getApplicationContext<android.content.Context>()
     private val titles = mapOf(
         SettingsCategory.Account to R.string.settings_category_account, SettingsCategory.Appearance to R.string.settings_section_appearance,
+        SettingsCategory.Controls to R.string.settings_category_controls,
         SettingsCategory.Playback to R.string.settings_category_playback, SettingsCategory.Audio to R.string.settings_section_audio,
-        SettingsCategory.Streaming to R.string.settings_category_streaming, SettingsCategory.Downloads to R.string.settings_category_downloads,
         SettingsCategory.Lyrics to R.string.settings_section_lyrics, SettingsCategory.Library to R.string.settings_category_library,
+        SettingsCategory.Data to R.string.settings_category_data, SettingsCategory.Storage to R.string.settings_category_storage,
         SettingsCategory.Battery to R.string.settings_section_battery, SettingsCategory.Connect to R.string.settings_category_connect,
-        SettingsCategory.Customise to R.string.settings_section_customise,
         SettingsCategory.Backup to R.string.settings_category_backup, SettingsCategory.Advanced to R.string.settings_category_advanced,
         SettingsCategory.About to R.string.settings_section_about,
     )
@@ -82,7 +82,7 @@ class SettingsSearchTest {
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
         val title = compose.onNodeWithTag("settings.title").fetchSemanticsNode().config[SemanticsProperties.Text].joinToString("") { it.text }
-        assertEquals(context.getString(R.string.settings_category_downloads), title)
+        assertEquals(context.getString(R.string.settings_category_storage), title)
         compose.onNodeWithTag("setting.storage.cacheMaxBytes").assertIsDisplayed()
         // Back returns to the results, the query kept.
         compose.onNodeWithTag("settings.back").performClick()

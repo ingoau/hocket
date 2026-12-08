@@ -127,7 +127,7 @@ import app.hocket.ui.screens.settings.AppearanceSettingsScreen
 import app.hocket.ui.screens.settings.BackupSettingsScreen
 import app.hocket.ui.screens.settings.BatterySettingsScreen
 import app.hocket.ui.screens.settings.DeveloperDiagnosticsScreen
-import app.hocket.ui.screens.settings.DownloadsSettingsScreen
+import app.hocket.ui.screens.settings.StorageSettingsScreen
 import app.hocket.ui.screens.settings.LibrarySettingsScreen
 import app.hocket.ui.screens.settings.LyricsSettingsScreen
 import app.hocket.ui.screens.settings.PebbleSettingsScreen
@@ -135,9 +135,9 @@ import app.hocket.ui.screens.settings.PlaybackSettingsScreen
 import app.hocket.ui.screens.settings.AudioSettingsScreen
 import app.hocket.ui.screens.settings.ConnectSettingsScreen
 import app.hocket.ui.screens.settings.CoordinatorLinkCollector
-import app.hocket.ui.screens.settings.CustomiseSettingsScreen
+import app.hocket.ui.screens.settings.ControlsSettingsScreen
 import app.hocket.ui.screens.settings.SettingsScreen
-import app.hocket.ui.screens.settings.TranscodingSettingsScreen
+import app.hocket.ui.screens.settings.DataSettingsScreen
 import app.hocket.ui.screens.setup.ServerSetupScreen
 import app.hocket.ui.screens.stats.StatsScreen
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -911,7 +911,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
                 // Drawn above the sheet so the collapsed sheet body never covers it; slides out as the
                 // sheet expands and the full player takes the screen (read in the placement phase, so
                 // dragging the sheet does not recompose the bar). Holding it does nothing special: the
-                // editor lives in Settings > Customise and the account sheet.
+                // editor lives in Settings > Appearance and the account sheet.
                 MaterialTheme(colorScheme = LocalPageChrome.current.chromeScheme(backStack.lastOrNull()?.id, MaterialTheme.colorScheme)) {
                 // In the bar row: at the bottom start, beside the mini player, centred on the row.
                 val barModifier = Modifier
@@ -1119,15 +1119,15 @@ private fun AppNavHost(nav: NavHostController, transitions: ShellTransitionInfo,
         screen<Route.Playlist>(transitions) { entry -> PlaylistDetailScreen(nav, entry.toRoute<Route.Playlist>().id) }
         screen<Route.Genre>(transitions) { entry -> GenreDetailScreen(nav, entry.toRoute<Route.Genre>().name) }
         screen<Route.AudioSettings>(transitions) { AudioSettingsScreen(nav) }
-        screen<Route.TranscodingSettings>(transitions) { TranscodingSettingsScreen(nav) }
+        screen<Route.SettingsData>(transitions) { DataSettingsScreen(nav) }
         screen<Route.ConnectSettings>(transitions) { ConnectSettingsScreen(nav) }
-        screen<Route.CustomiseSettings>(transitions) { CustomiseSettingsScreen(nav) }
+        screen<Route.SettingsControls>(transitions) { ControlsSettingsScreen(nav) }
         screen<Route.SettingsPage>(transitions) { entry -> app.hocket.ui.screens.settings.SettingsPageScreen(nav, entry.toRoute<Route.SettingsPage>().page) }
         screen<Route.About>(transitions) { AboutScreen(nav) }
         screen<Route.SettingsAccount>(transitions) { AccountSettingsScreen(nav) }
         screen<Route.SettingsAppearance>(transitions) { AppearanceSettingsScreen(nav) }
         screen<Route.SettingsPlayback>(transitions) { PlaybackSettingsScreen(nav) }
-        screen<Route.SettingsDownloads>(transitions) { DownloadsSettingsScreen(nav) }
+        screen<Route.SettingsStorage>(transitions) { StorageSettingsScreen(nav) }
         screen<Route.SettingsLyrics>(transitions) { LyricsSettingsScreen(nav) }
         screen<Route.SettingsPebble>(transitions) { PebbleSettingsScreen(nav) }
         screen<Route.SettingsLibrary>(transitions) { LibrarySettingsScreen(nav) }

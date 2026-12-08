@@ -171,7 +171,7 @@ class SettingsScreenshotTest {
         compose.setThemedContent(core) { CompositionLocalProvider(LocalFakeCoreBanner provides false) { AppRoot(core.client) } }
         core.start()
         compose.openSettingsFromAccount()
-        compose.onNodeWithTag("settings.category.customise").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        compose.onNodeWithTag("settings.category.controls").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         awaitTag("setting.customise.mediaSessionSection")
         compose.onNodeWithTag("setting.customise.mediaSessionSection").performClick()
         awaitTag("customise.mediaSession")
@@ -229,8 +229,12 @@ class SettingsScreenshotTest {
             compose.onNodeWithTag("choice.cancel").performClick()
             compose.waitForIdle()
         }
-        category("customise")
+        category("appearance")
         page("customise.bottomBar", "bottom-bar")
+        compose.onNodeWithTag("settings.back").performClick()
+        awaitTag("settings.categories")
+        scrollToTop()
+        category("controls")
         page("customise.itemMenuSection", "item-menus")
         page("customise.mediaSessionSection", "media-buttons")
         compose.onNodeWithTag("setting.customise.swipe").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
@@ -242,7 +246,7 @@ class SettingsScreenshotTest {
         compose.onNodeWithTag("settings.back").performClick()
         awaitTag("settings.categories")
         scrollToTop()
-        category("streaming")
+        category("data")
         page("transcoding.default", "streaming-wifi")
         compose.onNodeWithTag("settings.back").performClick()
         awaitTag("settings.categories")
@@ -257,7 +261,7 @@ class SettingsScreenshotTest {
         compose.onNodeWithTag("settings.back").performClick()
         awaitTag("settings.categories")
         scrollToTop()
-        category("downloads")
+        category("storage")
         dialog("storage.cacheMaxBytes", "cache-budget")
     }
 

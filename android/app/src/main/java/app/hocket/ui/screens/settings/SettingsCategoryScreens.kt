@@ -79,6 +79,7 @@ import app.hocket.ui.components.formatAgoPhrase
 import app.hocket.ui.components.formatBytes
 import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.nav.Route
+import app.hocket.ui.nav.label
 import kotlinx.coroutines.launch
 import app.hocket.AppShortcut
 import app.hocket.AppShortcuts
@@ -86,8 +87,8 @@ import app.hocket.HocketApp
 import kotlin.math.roundToInt
 
 /*
- * The settings categories that are not an older sub-screen of their own (Audio, Streaming &
- * transcoding, Connect, Customise and About live in SubSettingsScreens.kt). Every row carries a
+ * The settings categories that are not an older sub-screen of their own (Audio, Data & streaming,
+ * Connect, Gestures & controls and About live in SubSettingsScreens.kt). Every row carries a
  * stable `tag` (test tag `setting.<tag>`): SettingsCategoriesTest walks every category and checks
  * that each setting is in exactly one of them.
  */
@@ -96,15 +97,21 @@ import kotlin.math.roundToInt
 internal fun Chevron() = Icon(HocketIcons.Filled.ChevronRight, null)
 
 /**
- * Account: the one account this install is signed in to (its server, sync now / full sync, Log
- * out), then the settings-sync master switch. Logging out asks first ([LogOutDialog]); once the
- * core has no account the app is back at setup.
+ * Account & sync: the one account this install is signed in to (its server, sync now / full sync,
+ * Log out), the settings-sync master switch, then library sync (how often to check the server for
+ * changes, how often to run the full check that catches deletions) and whether search asks the
+ * server too. Logging out asks first ([LogOutDialog]); once the core has no account the app is back
+ * at setup.
  */
 @Composable
 fun AccountSettingsScreen(nav: NavHostController) {
     val client = LocalCoreClient.current
     val account by client.account.collectAsStateWithLifecycle()
     val sync = setting(SettingKeys.SYNC_ENABLED)
+    val syncInterval = setting(SettingKeys.LIBRARY_SYNC_INTERVAL_MINUTES)
+    val reconcileDays = setting(SettingKeys.LIBRARY_FULL_RECONCILE_DAYS)
+    val searchServer = setting(SettingKeys.SEARCH_INCLUDE_SERVER)
+    val resources = androidx.compose.ui.platform.LocalResources.current
     var loggingOut by remember { mutableStateOf<AccountInfo?>(null) }
     SubScreen(nav, stringResource(R.string.settings_category_account)) {
         account?.let { s ->
@@ -125,6 +132,29 @@ fun AccountSettingsScreen(nav: NavHostController) {
         }
         SettingsGroup {
             item { SwitchRow(stringResource(R.string.settings_sync_master), sync.bool ?: true, { client.dispatch(Commands.setSettingsSync(it)) }, stringResource(R.string.settings_sync_master_body), scope = sync.scope ?: SettingScope.DeviceLocal, tag = "sync.master") }
+        }
+
+        SettingsGroup(stringResource(R.string.settings_section_library_sync)) {
+            // library.syncIntervalMinutes (5..1440, default 60) and library.fullReconcileDays (1..90, default 7).
+            item {
+                val minutes = syncInterval.int ?: 60
+                ChoiceDialogRow(
+                    stringResource(R.string.settings_sync_interval),
+                    SYNC_INTERVAL_CHOICES.map { m -> DialogOption(m, if (m < 60) resources.getQuantityString(R.plurals.a11y_minutes, m, m) else resources.getQuantityString(R.plurals.a11y_hours, m / 60, m / 60)) },
+                    selected = minutes, onSelect = { syncInterval.setInt(it) }, scope = syncInterval.scope, tag = "library.syncIntervalMinutes",
+                    valueText = stringResource(R.string.settings_sync_interval_value, intervalLabel(minutes)),
+                )
+            }
+            item {
+                val days = reconcileDays.int ?: 7
+                ChoiceDialogRow(
+                    stringResource(R.string.settings_full_reconcile),
+                    RECONCILE_DAY_CHOICES.map { d -> DialogOption(d, resources.getQuantityString(R.plurals.a11y_days, d, d)) },
+                    selected = days, onSelect = { reconcileDays.setInt(it) }, scope = reconcileDays.scope, tag = "library.fullReconcileDays",
+                    valueText = pluralStringResource(R.plurals.settings_full_reconcile_value, days, days),
+                )
+            }
+            item { SwitchRow(stringResource(R.string.settings_search_include_server), searchServer.bool ?: true, { searchServer.setBool(it) }, scope = searchServer.scope, tag = "search.includeServer") }
         }
     }
     loggingOut?.let { s -> LogOutDialog(s, onDismiss = { loggingOut = null }) }
@@ -184,7 +214,11 @@ internal fun LogOutDialog(account: AccountInfo, onDismiss: () -> Unit, onLoggedO
     )
 }
 
-/** Appearance: theme, accent colour, colour from the artwork, animated background, immersive artwork. */
+/**
+ * Appearance: how the app looks, colour and layout together. Colour (theme, accent, colour from the
+ * artwork), the player (immersive artwork, animated background, rating), navigation (the bottom
+ * bar's editor, floating or standard bar) and lists (track artists, playlist folders).
+ */
 @Composable
 fun AppearanceSettingsScreen(nav: NavHostController) {
     val theme = setting(SettingKeys.DISPLAY_THEME)
@@ -197,7 +231,7 @@ fun AppearanceSettingsScreen(nav: NavHostController) {
         // display.accent: null = follow the wallpaper (dynamic) / the artwork; a #RRGGBB overrides it.
         val accentValue = accent.string
         val dynamicLabel = stringResource(R.string.settings_accent_dynamic)
-        SettingsGroup {
+        SettingsGroup(stringResource(R.string.settings_appearance_colour)) {
             item {
                 Column {
                     SettingRow(stringResource(R.string.settings_theme), scope = theme.scope, tag = "display.theme")
@@ -225,7 +259,9 @@ fun AppearanceSettingsScreen(nav: NavHostController) {
         val playerRating = setting(SettingKeys.DISPLAY_PLAYER_RATING)
         val floatingBar = setting(SettingKeys.DISPLAY_FLOATING_NAV_BAR)
         val albumArtists = setting(SettingKeys.DISPLAY_ALBUM_TRACK_ARTISTS)
-        SettingsGroup {
+        val playlistFolders = setting(SettingKeys.LIBRARY_PLAYLIST_FOLDERS)
+        val bar = app.hocket.ui.nav.navItems()
+        SettingsGroup(stringResource(R.string.settings_appearance_player)) {
             item {
                 Column {
                     SettingRow(stringResource(R.string.settings_immersive), scope = immersive.scope, tag = "display.immersiveArtwork")
@@ -234,8 +270,15 @@ fun AppearanceSettingsScreen(nav: NavHostController) {
             }
             item { SwitchRow(stringResource(R.string.settings_animated_background), animated.bool ?: true, { animated.setBool(it) }, scope = animated.scope, tag = "display.animatedBackground") }
             item { SwitchRow(stringResource(R.string.settings_player_rating), playerRating.bool ?: false, { playerRating.setBool(it) }, scope = playerRating.scope, tag = "display.playerRating") }
+        }
+        SettingsGroup(stringResource(R.string.settings_appearance_navigation)) {
+            item { NavRow(stringResource(R.string.settings_bottom_bar), bar.map { it.label() }.joinToString(", "), tag = "customise.bottomBar") { nav.navigate(Route.SettingsPage(PAGE_BOTTOM_BAR)) } }
             item { SwitchRow(stringResource(R.string.settings_floating_nav_bar), floatingBar.bool ?: true, { floatingBar.setBool(it) }, scope = floatingBar.scope, tag = "display.floatingNavBar") }
+        }
+        SettingsGroup(stringResource(R.string.settings_appearance_lists)) {
             item { SwitchRow(stringResource(R.string.settings_album_track_artists), albumArtists.bool ?: false, { albumArtists.setBool(it) }, scope = albumArtists.scope, tag = "display.albumTrackArtists") }
+            // library.playlistFolders: "Rock/90s" is the playlist 90s in the folder Rock.
+            item { SwitchRow(stringResource(R.string.settings_playlist_folders), playlistFolders.bool ?: false, { playlistFolders.setBool(it) }, subtitle = stringResource(R.string.settings_playlist_folders_body), scope = playlistFolders.scope, tag = "library.playlistFolders") }
         }
     }
 }
@@ -283,20 +326,18 @@ private fun Swatch(name: String, isSelected: Boolean, fill: Modifier, tag: Strin
     }
 }
 
-/**
- * Playback & queue: the Queue section, how many recent queues to keep, autoplay, sleep-timer defaults, and
- * whether other apps (media browsers, Android Auto) may browse and control playback.
- */
+/** Playback & queue: autoplay, resuming albums, the Queue section, how many recent queues to keep. */
 @Composable
 fun PlaybackSettingsScreen(nav: NavHostController) {
     val client = LocalCoreClient.current
     val queue by client.queue.collectAsStateWithLifecycle()
     val savedCap = setting(SettingKeys.QUEUE_SAVED_CAP)
     val section = setting(SettingKeys.QUEUE_SECTION)
-    val externalControl = setting(SettingKeys.MEDIA_EXTERNAL_CONTROL)
     val resumeAlbums = setting(SettingKeys.PLAYBACK_RESUME_ALBUMS)
     SubScreen(nav, stringResource(R.string.settings_category_playback)) {
         SettingsGroup {
+            item { SwitchRow(stringResource(R.string.settings_autoplay), queue.autoplay, { client.dispatch(Commands.setAutoplay(it)) }, tag = "queue.autoplay") }
+            item { SwitchRow(stringResource(R.string.settings_resume_albums), resumeAlbums.bool ?: true, { resumeAlbums.setBool(it) }, scope = resumeAlbums.scope, tag = "playback.resumeAlbums") }
             item {
                 SwitchRow(stringResource(R.string.settings_queue_section), section.bool ?: true, { section.setBool(it) },
                     subtitle = stringResource(R.string.settings_queue_section_desc), scope = section.scope, tag = "queue.section")
@@ -318,14 +359,7 @@ fun PlaybackSettingsScreen(nav: NavHostController) {
                     )
                 }
             }
-            item { SwitchRow(stringResource(R.string.settings_autoplay), queue.autoplay, { client.dispatch(Commands.setAutoplay(it)) }, tag = "queue.autoplay") }
-            item { SwitchRow(stringResource(R.string.settings_resume_albums), resumeAlbums.bool ?: true, { resumeAlbums.setBool(it) }, scope = resumeAlbums.scope, tag = "playback.resumeAlbums") }
-            item {
-                SwitchRow(stringResource(R.string.settings_external_control), externalControl.bool ?: false, { externalControl.setBool(it) },
-                    subtitle = stringResource(R.string.settings_external_control_summary), scope = externalControl.scope, tag = "media.externalControl")
-            }
         }
-        HomeScreenSection()
     }
 }
 
@@ -335,7 +369,7 @@ fun PlaybackSettingsScreen(nav: NavHostController) {
  * (previews, tests on a bare Application).
  */
 @Composable
-private fun HomeScreenSection() {
+internal fun HomeScreenSection() {
     val hocket = androidx.compose.ui.platform.LocalContext.current.applicationContext as? HocketApp ?: return
     val chosen by hocket.prefs.shortcuts.collectAsStateWithLifecycle(initialValue = null)
     val current = chosen ?: return
@@ -384,21 +418,16 @@ private fun budgetChoiceLabel(bytes: Double): String =
     if (bytes < 1e9) stringResource(R.string.size_mb_whole, (bytes / 1e6).toInt()) else stringResource(R.string.size_gb_whole, (bytes / 1e9).toInt())
 
 /**
- * Downloads & storage: the downloads screen and the storage warning; the connection (offline mode,
- * data saver, Wi-Fi only downloads, prefetch on metered connections); the stream cache (usage,
- * budget, data saved).
+ * Storage: the downloads screen and the storage warning; the stream cache (usage, budget, data
+ * saved, clearing it and the lyrics cache).
  */
 @Composable
-fun DownloadsSettingsScreen(nav: NavHostController) {
+fun StorageSettingsScreen(nav: NavHostController) {
     val client = LocalCoreClient.current
     val storage by client.storage.collectAsStateWithLifecycle()
-    val wifiOnly = setting(SettingKeys.DOWNLOADS_WIFI_ONLY)
     val cacheMax = setting(SettingKeys.STORAGE_CACHE_MAX_BYTES)
-    val prefetchMobile = setting(SettingKeys.STORAGE_PREFETCH_ON_MOBILE_DATA)
-    val offlineMode = setting(SettingKeys.NETWORK_OFFLINE_MODE)
-    val dataSaver = setting(SettingKeys.NETWORK_DATA_SAVER)
     val dot = stringResource(R.string.dot_separator)
-    SubScreen(nav, stringResource(R.string.settings_category_downloads)) {
+    SubScreen(nav, stringResource(R.string.settings_category_storage)) {
         SettingsGroup {
             item {
                 SettingRow(stringResource(R.string.nav_downloads), formatBytes(storage.downloadsBytes) + dot + stringResource(R.string.settings_cache_images, formatBytes(storage.imagesBytes)), onClick = { nav.navigate(Route.Downloads) }, tag = "open.downloads") { Chevron() }
@@ -413,14 +442,6 @@ fun DownloadsSettingsScreen(nav: NavHostController) {
                     tag = "storage.warnThreshold", valueText = warn?.let { formatBytes(it) } ?: noLimit,
                 )
             }
-        }
-
-        // Metered = mobile data, a hotspot or metered Wi-Fi, as the system reports it.
-        SettingsGroup(stringResource(R.string.settings_section_connection)) {
-            item { SwitchRow(stringResource(R.string.settings_offline_mode), offlineMode.bool ?: false, { offlineMode.setBool(it) }, stringResource(R.string.settings_offline_mode_body), offlineMode.scope, tag = "network.offlineMode") }
-            item { SwitchRow(stringResource(R.string.settings_data_saver), dataSaver.bool ?: true, { dataSaver.setBool(it) }, scope = dataSaver.scope, tag = "network.dataSaver") }
-            item { SwitchRow(stringResource(R.string.settings_downloads_wifi_only), wifiOnly.bool ?: true, { wifiOnly.setBool(it) }, scope = wifiOnly.scope, tag = "downloads.wifiOnly") }
-            item { SwitchRow(stringResource(R.string.settings_prefetch_mobile), prefetchMobile.bool ?: false, { prefetchMobile.setBool(it) }, scope = prefetchMobile.scope, tag = "storage.prefetchOnMobileData") }
         }
 
         SettingsGroup(stringResource(R.string.settings_cache_usage)) {
@@ -498,20 +519,11 @@ fun LyricsSettingsScreen(nav: NavHostController) {
     }
 }
 
-/**
- * Library & ratings: the love bridge, smart filters, listening stats, playlist folders; then library sync (how often
- * to check the server for changes, how often to run the full check that catches deletions) and
- * whether search asks the server too.
- */
+/** Library & ratings: the love bridge, smart filters, listening stats. */
 @Composable
 fun LibrarySettingsScreen(nav: NavHostController) {
     val loveBridge = setting(SettingKeys.RATINGS_LOVE_BRIDGE_ENABLED)
     val loveThreshold = setting(SettingKeys.RATINGS_LOVE_BRIDGE_THRESHOLD)
-    val syncInterval = setting(SettingKeys.LIBRARY_SYNC_INTERVAL_MINUTES)
-    val reconcileDays = setting(SettingKeys.LIBRARY_FULL_RECONCILE_DAYS)
-    val searchServer = setting(SettingKeys.SEARCH_INCLUDE_SERVER)
-    val playlistFolders = setting(SettingKeys.LIBRARY_PLAYLIST_FOLDERS)
-    val resources = androidx.compose.ui.platform.LocalResources.current
     SubScreen(nav, stringResource(R.string.settings_category_library)) {
         SettingsGroup {
             // ratings.loveBridge.enabled + threshold (1..5): "off" is the bridge disabled.
@@ -526,31 +538,6 @@ fun LibrarySettingsScreen(nav: NavHostController) {
             }
             item { SettingRow(stringResource(R.string.nav_filters), onClick = { nav.navigate(Route.Filters) }, tag = "open.filters") { Chevron() } }
             item { SettingRow(stringResource(R.string.nav_stats), onClick = { nav.navigate(Route.Stats) }, tag = "open.stats") { Chevron() } }
-            // library.playlistFolders: "Rock/90s" is the playlist 90s in the folder Rock.
-            item { SwitchRow(stringResource(R.string.settings_playlist_folders), playlistFolders.bool ?: false, { playlistFolders.setBool(it) }, subtitle = stringResource(R.string.settings_playlist_folders_body), scope = playlistFolders.scope, tag = "library.playlistFolders") }
-        }
-
-        SettingsGroup(stringResource(R.string.settings_section_library_sync)) {
-            // library.syncIntervalMinutes (5..1440, default 60) and library.fullReconcileDays (1..90, default 7).
-            item {
-                val minutes = syncInterval.int ?: 60
-                ChoiceDialogRow(
-                    stringResource(R.string.settings_sync_interval),
-                    SYNC_INTERVAL_CHOICES.map { m -> DialogOption(m, if (m < 60) resources.getQuantityString(R.plurals.a11y_minutes, m, m) else resources.getQuantityString(R.plurals.a11y_hours, m / 60, m / 60)) },
-                    selected = minutes, onSelect = { syncInterval.setInt(it) }, scope = syncInterval.scope, tag = "library.syncIntervalMinutes",
-                    valueText = stringResource(R.string.settings_sync_interval_value, intervalLabel(minutes)),
-                )
-            }
-            item {
-                val days = reconcileDays.int ?: 7
-                ChoiceDialogRow(
-                    stringResource(R.string.settings_full_reconcile),
-                    RECONCILE_DAY_CHOICES.map { d -> DialogOption(d, resources.getQuantityString(R.plurals.a11y_days, d, d)) },
-                    selected = days, onSelect = { reconcileDays.setInt(it) }, scope = reconcileDays.scope, tag = "library.fullReconcileDays",
-                    valueText = pluralStringResource(R.plurals.settings_full_reconcile_value, days, days),
-                )
-            }
-            item { SwitchRow(stringResource(R.string.settings_search_include_server), searchServer.bool ?: true, { searchServer.setBool(it) }, scope = searchServer.scope, tag = "search.includeServer") }
         }
     }
 }
