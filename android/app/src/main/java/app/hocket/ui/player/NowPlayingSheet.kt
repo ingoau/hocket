@@ -62,10 +62,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.RectangleShape
@@ -413,24 +410,25 @@ internal class HeroGeometry {
         /** Sheet progress above which an immersive artwork in flight keeps its full size ([flightRect]). */
         const val SHRINK_FROM = 0.6f
 
-        /** The immersive continuation's and top strip's opacity when not in flight (in flight they are wiped: [continuationReveal]). */
+        /** The immersive continuation's and top strip's opacity when not in flight (in flight: [continuationFade]). */
         fun continuationAlpha(p: Float): Float = ((p - 0.45f) / 0.45f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
 
         /**
-         * How much of the immersive continuation below the artwork shows while the sheet moves (1
-         * all of it, 0 none): it stays opaque and is wiped up from the bottom of the screen to the
-         * seam (from fully open to [SHRINK_FROM]), so it never turns see-through over the backdrop
-         * behind the title; and it has gone by the time the artwork starts shrinking.
+         * The immersive continuation's (and top strip's) opacity while the sheet moves: it fades in
+         * as soon as the artwork has grown edge to edge ([SHRINK_FROM]) and is whole by [FADE_FULL],
+         * over the blurred copy of the same artwork behind it; on the way down it has gone by the
+         * time the artwork starts shrinking.
          */
-        fun continuationReveal(p: Float): Float = ((p - SHRINK_FROM) / (REVEAL_FULL - SHRINK_FROM)).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
-        private const val REVEAL_FULL = 0.9f
+        fun continuationFade(p: Float): Float = ((p - SHRINK_FROM) / (FADE_FULL - SHRINK_FROM)).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+        private const val FADE_FULL = 0.8f
 
         /**
-         * The immersive artwork's seam fade in flight: the landed one while the continuation is
-         * under it, easing off as the wipe's last [SEAM_OFF] reaches the seam, so once it has gone
-         * the artwork shrinking into the thumbnail is a crisp card, not one with a faded bottom.
+         * The immersive artwork's seam fade in flight: the landed one while any of the continuation
+         * shows (so the backdrop never shows through a step at the seam), easing off over the
+         * fade's last [SEAM_OFF], so the artwork shrinking into the thumbnail is a crisp card, not
+         * one with a faded bottom.
          */
-        fun seamFraction(p: Float): Float = (continuationReveal(p) / SEAM_OFF).coerceIn(0f, 1f)
+        fun seamFraction(p: Float): Float = (continuationFade(p) / SEAM_OFF).coerceIn(0f, 1f)
         private const val SEAM_OFF = 0.15f
 
         /** The handle (and the immersive header scrim) fade out first, so nothing hangs over the art. */
@@ -916,14 +914,9 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                                 Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
-                                        alpha = controlsAlpha(state.progress)
-                                        // Over an immersive artwork in flight the controls are wiped with its
-                                        // continuation (below), so they never sit on the bare backdrop.
-                                        compositingStrategy = if (artworkLayout != null && flying) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-                                    }
-                                    .drawWithContent {
-                                        drawContent()
-                                        if (artworkLayout != null && flying) wipeBelow(hero.bigSlot().bottom, HeroGeometry.continuationReveal(state.progress))
+                                        // Dark controls over a light continuation would sit on the dark
+                                        // backdrop until it fades in: they fade in with it instead.
+                                        alpha = controlsAlpha(state.progress) * (if (lightPlayer && flying) HeroGeometry.continuationFade(state.progress) else 1f)
                                     }
                                     .then(if (fullPlayerAccessible) Modifier else Modifier.clearAndSetSemantics { }),
                             ) {
@@ -1137,7 +1130,7 @@ private fun fallbackThumb(density: Density): Rect = with(density) {
  * [HeroGeometry.immersiveSlot]): at rest it follows the full player's skip swipe, [offsetSpans]
  * pages ([span]) along (a neighbour's continuation: -1 the previous, 1 the next); while the sheet moves it takes
  * the artwork in flight's transform ([HeroGeometry.flightRect]), so the two stay one unit, and
- * is wiped towards the artwork ([HeroGeometry.continuationReveal]) before the artwork shrinks. It
+ * fades ([HeroGeometry.continuationFade]), gone before the artwork shrinks. It
  * fades with the mode too (lyrics / queue). [below] is the continuation under the artwork, as
  * opposed to the strip above it.
  */
@@ -1154,14 +1147,10 @@ private fun Modifier.continuationLayer(
 ): Modifier = graphicsLayer {
     val p = state.progress
     val big = hero.bigSlot()
-    // In flight both the continuation below the artwork and the strip above it stay opaque and
-    // are wiped instead ([HeroGeometry.continuationReveal], below), so neither turns see-through.
-    val wiping = flying()
-    alpha = (if (wiping) (if (HeroGeometry.continuationReveal(p) > 0f) 1f else 0f) else HeroGeometry.continuationAlpha(p)) * (1f - modeFraction())
+    // In flight both the continuation below the artwork and the strip above it fade with the
+    // artwork's flight ([HeroGeometry.continuationFade]).
+    alpha = (if (flying()) HeroGeometry.continuationFade(p) else HeroGeometry.continuationAlpha(p)) * (1f - modeFraction())
     transformOrigin = TransformOrigin(0f, 0f)
-    // Offscreen only while the wipe is masked (below). Swiped pages meet edge to edge with no
-    // feather, so nothing behind them shows through at the seam.
-    compositingStrategy = if (wiping) CompositingStrategy.Offscreen else CompositingStrategy.Auto
     if (flying() && big.width > 0f) {
         val t = hero.flightTransform(p, modeFraction(), scale(), fallbackThumb(density))
         scaleX = t.scale
@@ -1181,42 +1170,7 @@ private fun Modifier.continuationLayer(
             scaleY = (size.height - seam + lift) / (size.height - seam)
         }
     }
-}.drawWithContent {
-    drawContent()
-    // In flight, wiped softly (over [WIPE_FEATHER]) towards the artwork: the continuation from the
-    // bottom of the screen up to the seam (the artwork's bottom edge), the top strip from the top
-    // of the sheet down to the artwork's top edge.
-    if (flying()) {
-        val reveal = HeroGeometry.continuationReveal(state.progress)
-        val art = hero.bigSlot()
-        if (reveal < 1f && art.width > 0f) {
-            val soft = WIPE_FEATHER.toPx()
-            if (below) {
-                wipeBelow(art.bottom, reveal)
-            } else {
-                val edge = lerpF(art.top, -soft, reveal)
-                drawRect(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, startY = edge, endY = edge + soft), topLeft = Offset(0f, edge), size = size.copy(height = soft), blendMode = BlendMode.DstIn)
-                if (edge > 0f) drawRect(Color.Transparent, topLeft = Offset.Zero, size = size.copy(height = edge), blendMode = BlendMode.Clear)
-            }
-        }
-    }
 }
-
-/**
- * Masks what is drawn below the wipe's edge, which runs from [seamY] (at [reveal] 0) to past the
- * bottom (at 1), softly over [WIPE_FEATHER]: the immersive continuation and the controls over it,
- * wiped as one while the sheet moves. Needs an offscreen layer.
- */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.wipeBelow(seamY: Float, reveal: Float) {
-    if (reveal >= 1f || seamY <= 0f) return
-    val soft = WIPE_FEATHER.toPx()
-    val edge = lerpF(seamY, size.height + soft, reveal)
-    drawRect(Brush.verticalGradient(0f to Color.Black, 1f to Color.Transparent, startY = edge - soft, endY = edge), topLeft = Offset(0f, edge - soft), size = size.copy(height = soft), blendMode = BlendMode.DstIn)
-    if (edge < size.height) drawRect(Color.Transparent, topLeft = Offset(0f, edge), size = size.copy(height = size.height - edge), blendMode = BlendMode.Clear)
-}
-
-/** How soft the edge of the continuation's wipe is while the sheet moves. */
-private val WIPE_FEATHER = 96.dp
 
 /**
  * The artwork in flight: laid out at the big artwork's size and moved/scaled in a graphics layer
@@ -1300,7 +1254,7 @@ private fun FlyingArtwork(
                 evenFlat = flat,
                 fraction = {
                     val p = progress()
-                    if (flat) 0f else HeroGeometry.seamFraction(p)
+                    if (flat) (1f - HeroGeometry.continuationFade(p)) * HeroGeometry.seamFraction(p) else HeroGeometry.seamFraction(p)
                 },
                 top = layout?.top,
                 topFraction = { HeroGeometry.seamFraction(progress()) },

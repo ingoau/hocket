@@ -506,10 +506,12 @@ class NowPlayingSheetTest {
         assertEquals(0f, app.hocket.ui.player.HeroGeometry.continuationAlpha(shrinkFrom - 0.15f), 1e-4f)
         assertEquals(1f, app.hocket.ui.player.HeroGeometry.continuationAlpha(0.9f), 1e-4f)
         assertEquals(1f, app.hocket.ui.player.HeroGeometry.seamFraction(0.9f), 1e-4f)
-        // The continuation is wiped (opaque, never see-through) from fully open to where the
-        // artwork starts shrinking; once it has gone, the shrinking artwork has no faded edge.
-        assertEquals(1f, app.hocket.ui.player.HeroGeometry.continuationReveal(0.9f), 1e-4f)
-        assertEquals(0f, app.hocket.ui.player.HeroGeometry.continuationReveal(shrinkFrom), 1e-4f)
+        // The continuation fades from fully open to where the artwork starts shrinking; once it
+        // has gone, the shrinking artwork has no faded edge.
+        assertEquals(1f, app.hocket.ui.player.HeroGeometry.continuationFade(0.8f), 1e-4f)
+        assertEquals(0f, app.hocket.ui.player.HeroGeometry.continuationFade(shrinkFrom), 1e-4f)
+        // The seam stays fully faded while the continuation is half there (no step at the seam).
+        assertEquals(1f, app.hocket.ui.player.HeroGeometry.seamFraction(0.7f), 1e-4f)
         assertEquals(0f, app.hocket.ui.player.HeroGeometry.seamFraction(shrinkFrom), 1e-4f)
         assertEquals(0f, app.hocket.ui.player.HeroGeometry.seamFraction(0.45f), 1e-4f)
         assertEquals(0f, app.hocket.ui.player.HeroGeometry.headerAlpha(0.85f), 1e-4f)
