@@ -1076,8 +1076,8 @@ private fun SeekStatus() {
  * in it. The thumbnail is 48 dp with the title and artist centred on it (or, where they span more,
  * from the title's cap height to the artist's baseline). The stars show in artwork mode only,
  * folding away with the mode change ([HeroGeometry.titleFold]: the mode area takes the room, so
- * nothing below moves). While the artwork is swiped, the neighbour's title and artist crossfade in
- * with the swipe.
+ * nothing below moves). While the artwork is swiped, the neighbour's title, artist and rating
+ * crossfade in with the swipe.
  */
 @Composable
 private fun TitleRow(track: TrackSummary, compact: Boolean, hero: HeroGeometry, showRating: Boolean, carousel: SkipCarousel, neighbours: Neighbours, thumbInRow: Boolean, onInfo: () -> Unit, onAddTo: () -> Unit, addToModifier: Modifier = Modifier, shown: () -> Boolean) {
@@ -1137,19 +1137,42 @@ private fun TitleRow(track: TrackSummary, compact: Boolean, hero: HeroGeometry, 
             },
             {
                 if (showRating && (!compact || starsLeft)) {
-                    RatingStars(
-                        track.rating.toInt(),
-                        onRate = { client.dispatch(Commands.rateTrack(track.ref, it)) },
-                        starSize = STAR_SIZE,
-                        spacing = 8.dp,
-                        tint = MaterialTheme.colorScheme.primary,
-                        emptyTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        // The stars at the top of their 48 dp touch row, which hangs below them.
-                        verticalAlignment = Alignment.Top,
-                        modifier = Modifier
-                            .then(if (compact) Modifier.clearAndSetSemantics { } else Modifier)
-                            .graphicsLayer { alpha = outgoingAlpha(carousel.fraction()) * (1f - 2f * hero.modeFraction()).coerceIn(0f, 1f) },
-                    )
+                    val tint = MaterialTheme.colorScheme.primary
+                    val emptyTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    // Folding away with the mode change.
+                    Box(Modifier.graphicsLayer { alpha = (1f - 2f * hero.modeFraction()).coerceIn(0f, 1f) }) {
+                        // The neighbours' ratings, handing over with their title and artist as the
+                        // artwork is swiped, so the new rating is already showing when the skip lands.
+                        // Under the current stars, which keep the touches.
+                        for ((neighbour, sign) in listOf(previous to 1f, neighbours.next?.track to -1f)) {
+                            if (neighbour == null || neighbour === track) continue
+                            RatingStars(
+                                neighbour.rating.toInt(),
+                                onRate = {},
+                                starSize = STAR_SIZE,
+                                spacing = 8.dp,
+                                tint = tint,
+                                emptyTint = emptyTint,
+                                verticalAlignment = Alignment.Top,
+                                modifier = Modifier
+                                    .clearAndSetSemantics { }
+                                    .graphicsLayer { alpha = incomingAlpha(carousel.fraction() * sign) },
+                            )
+                        }
+                        RatingStars(
+                            track.rating.toInt(),
+                            onRate = { client.dispatch(Commands.rateTrack(track.ref, it)) },
+                            starSize = STAR_SIZE,
+                            spacing = 8.dp,
+                            tint = tint,
+                            emptyTint = emptyTint,
+                            // The stars at the top of their 48 dp touch row, which hangs below them.
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier
+                                .then(if (compact) Modifier.clearAndSetSemantics { } else Modifier)
+                                .graphicsLayer { alpha = outgoingAlpha(carousel.fraction()) },
+                        )
+                    }
                 }
             },
             {
@@ -1741,6 +1764,11 @@ private fun NeighbourCover(cover: PeekCover, hero: HeroGeometry, scale: () -> Fl
             .graphicsLayer {
                 shape = RoundedCornerShape(if (immersive != null) 0f else cardCorner)
                 clip = true
+                // Drawn only while the artwork is swiped. At rest it waits a page away (composed, so
+                // its cover is loaded), but when the artwork flies to the thumbnail (a mode change)
+                // or with the sheet, that page shrinks with the artwork's transform and its edge
+                // would show at the side of the screen.
+                alpha = if (hero.swipe() != 0f) 1f else 0f
             }
             .testTag(tag)
             .clearAndSetSemantics { },

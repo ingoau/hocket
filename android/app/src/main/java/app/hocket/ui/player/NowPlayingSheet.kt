@@ -115,6 +115,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.math.abs
+import kotlin.math.sign
 
 enum class SheetValue { Collapsed, Expanded }
 
@@ -700,9 +701,10 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         val mixFromLayout = rememberArtworkLayout(if (sheetOpen) mixTransition?.fromCoverArt else null, preference, dark = appDark).value?.layout.immersiveOrNull()
         val mixToLayout = rememberArtworkLayout(if (sheetOpen) mixTransition?.toCoverArt else null, preference, dark = appDark).value?.layout.immersiveOrNull()
         val swiping by remember(carousel) { derivedStateOf { carousel.offset != 0f } }
-        // The swipe's fraction towards a neighbour in steps (1 = previous, -1 = next): the backdrop
-        // and the colours follow it, recomposing a few times a swipe, not every frame.
-        val towards by remember(carousel) { derivedStateOf { (carousel.fraction() * SCHEME_STEPS).roundToInt() / SCHEME_STEPS.toFloat() } }
+        // Which neighbour a swipe heads for (1 = previous, -1 = next, 0 = none), and how far: the
+        // colours blend towards the neighbour's continuously with the swipe.
+        val towards by remember(carousel) { derivedStateOf { sign(carousel.fraction()) } }
+        val towardsAmount by remember(carousel) { derivedStateOf { abs(carousel.fraction()).coerceIn(0f, 1f) } }
         val previousShown = Triple(previousCover, previousLayout, previousSeed)
         // The full player is dark (it sits on darkened artwork), themed from the artwork, except in
         // artwork mode over a light immersive continuation (a white cover carried on in white): dark
@@ -722,8 +724,8 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         val neighbourLight = neighbourShown?.second?.bottom?.light == true && artworkMode
         val neighbourSeed = neighbourShown?.first
         val neighbourScheme = remember(neighbourShown != null, neighbourSeed, neighbourLight) { if (neighbourShown != null) playerSchemeFor(neighbourSeed, neighbourLight) else null }
-        val playerScheme = if (neighbourScheme != null) lerpScheme(playerScheme0, neighbourScheme, abs(towards)) else playerScheme0
-        val lightShown = if (neighbourShown != null && abs(towards) >= 0.5f) neighbourLight else lightPlayer
+        val playerScheme = if (neighbourScheme != null) lerpScheme(playerScheme0, neighbourScheme, towardsAmount) else playerScheme0
+        val lightShown = if (neighbourShown != null && towardsAmount >= 0.5f) neighbourLight else lightPlayer
         // The open player is dark (its backdrop, the queue, the lyrics): light icons over it, on a
         // light system theme too; over an immersive artwork's top strip they follow the strip.
         StatusBarOver(if (scrimTappable) (if (artworkMode) artworkLayout?.let { stripLight(it) } ?: false else false) else null)
@@ -874,13 +876,13 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                 // Each with its top strip (the room under the status bar and the handle).
                 @Composable
                 fun Scene(cover: String?, layout: ArtworkLayout, offsetSpans: Float, mixAlpha: (() -> Float)? = null) {
-                    fun layer(feather: Boolean): Modifier {
-                        val base = Modifier.fillMaxSize().continuationLayer(hero, state, { flying }, { modeAnim.value }, { artScale.value }, density, offsetSpans, span, feather)
+                    fun layer(below: Boolean): Modifier {
+                        val base = Modifier.fillMaxSize().continuationLayer(hero, state, { flying }, { modeAnim.value }, { artScale.value }, density, offsetSpans, span, below)
                         return if (mixAlpha != null) base.graphicsLayer { alpha = mixAlpha() } else base
                     }
-                    ImmersiveContinuation(cover, layout.bottom, hero, modifier = layer(feather = true))
-                    // Part of the artwork (it looks taller): crisp at a swipe's seam, as the artwork is.
-                    ImmersiveTopStrip(cover, layout, hero, modifier = layer(feather = false))
+                    ImmersiveContinuation(cover, layout.bottom, hero, modifier = layer(below = true))
+                    // Part of the artwork (it looks taller).
+                    ImmersiveTopStrip(cover, layout, hero, modifier = layer(below = false))
                 }
                 if (mixTransition != null) {
                     if (mixFromLayout != null) {
@@ -1029,9 +1031,6 @@ internal fun sceneShown(current: Scene, ready: Boolean, held: Scene?, holding: B
 /** How long a new cover's scene waits for its layout and colours before showing as a card. */
 private const val SCENE_HOLD_MS = 400L
 
-/** The steps the colours take across a skip swipe (one recomposition each). */
-private const val SCHEME_STEPS = 12
-
 /**
  * The full player's scheme for a seed: dark, themed from the artwork, or over a light immersive
  * continuation ([light]) dark text on the cover's colour: the one dark the core checked 4.5:1 for,
@@ -1135,7 +1134,8 @@ private fun fallbackThumb(density: Density): Rect = with(density) {
  * pages ([span]) along (a neighbour's continuation: -1 the previous, 1 the next); while the sheet moves it takes
  * the artwork in flight's transform ([HeroGeometry.flightRect]), so the two stay one unit, and
  * is wiped towards the artwork ([HeroGeometry.continuationReveal]) before the artwork shrinks. It
- * fades with the mode too (lyrics / queue).
+ * fades with the mode too (lyrics / queue). [below] is the continuation under the artwork, as
+ * opposed to the strip above it.
  */
 private fun Modifier.continuationLayer(
     hero: HeroGeometry,
@@ -1146,7 +1146,7 @@ private fun Modifier.continuationLayer(
     density: Density,
     offsetSpans: Float,
     span: () -> Float,
-    feather: Boolean = true,
+    below: Boolean = true,
 ): Modifier = graphicsLayer {
     val p = state.progress
     val big = hero.bigSlot()
@@ -1155,8 +1155,9 @@ private fun Modifier.continuationLayer(
     val wiping = flying()
     alpha = (if (wiping) (if (HeroGeometry.continuationReveal(p) > 0f) 1f else 0f) else HeroGeometry.continuationAlpha(p)) * (1f - modeFraction())
     transformOrigin = TransformOrigin(0f, 0f)
-    // Offscreen only while a seam is feathered or the wipe is masked (below).
-    compositingStrategy = if (wiping || (feather && seamFeather(hero, offsetSpans, flying()) != 0f)) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+    // Offscreen only while the wipe is masked (below). Swiped pages meet edge to edge with no
+    // feather, so nothing behind them shows through at the seam.
+    compositingStrategy = if (wiping) CompositingStrategy.Offscreen else CompositingStrategy.Auto
     if (flying() && big.width > 0f) {
         val t = hero.flightTransform(p, modeFraction(), scale(), fallbackThumb(density))
         scaleX = t.scale
@@ -1171,7 +1172,7 @@ private fun Modifier.continuationLayer(
         val lift = hero.lift()
         translationY = -lift
         val seam = big.bottom
-        if (feather && lift > 0f && seam > 0f && seam < size.height) {
+        if (below && lift > 0f && seam > 0f && seam < size.height) {
             transformOrigin = TransformOrigin(0f, seam / size.height)
             scaleY = (size.height - seam + lift) / (size.height - seam)
         }
@@ -1186,7 +1187,7 @@ private fun Modifier.continuationLayer(
         val art = hero.bigSlot()
         if (reveal < 1f && art.width > 0f) {
             val soft = WIPE_FEATHER.toPx()
-            if (feather) {
+            if (below) {
                 wipeBelow(art.bottom, reveal)
             } else {
                 val edge = lerpF(art.top, -soft, reveal)
@@ -1194,21 +1195,6 @@ private fun Modifier.continuationLayer(
                 if (edge > 0f) drawRect(Color.Transparent, topLeft = Offset.Zero, size = size.copy(height = edge), blendMode = BlendMode.Clear)
             }
         }
-        return@drawWithContent
-    }
-    // While the artwork is swiped, the edge facing the other page fades out over [SEAM_FEATHER], so
-    // the two pages' continuations and backdrops blend across the seam instead of meeting in a
-    // hard line (the artwork above stays crisp). It eases in with the first [SEAM_FEATHER] of the
-    // swipe, so nothing shows at the screen's edge as a swipe starts.
-    val f = if (feather) seamFeather(hero, offsetSpans, flying()) else 0f
-    if (f == 0f) return@drawWithContent
-    val w = SEAM_FEATHER.toPx()
-    val strength = (abs(hero.swipe()) / w).coerceIn(0f, 1f)
-    val faded = Color.Black.copy(alpha = 1f - strength)
-    if (f < 0f) {
-        drawRect(Brush.horizontalGradient(0f to faded, 1f to Color.Black, startX = 0f, endX = w), size = size.copy(width = w), blendMode = BlendMode.DstIn)
-    } else {
-        drawRect(Brush.horizontalGradient(0f to Color.Black, 1f to faded, startX = size.width - w, endX = size.width), topLeft = Offset(size.width - w, 0f), size = size.copy(width = w), blendMode = BlendMode.DstIn)
     }
 }
 
@@ -1227,25 +1213,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.wipeBelow(seamY: Fl
 
 /** How soft the edge of the continuation's wipe is while the sheet moves. */
 private val WIPE_FEATHER = 96.dp
-
-/** How wide the soft edge between two swiped pages' continuations is. */
-private val SEAM_FEATHER = 56.dp
-
-/**
- * Which edge of a continuation [offsetSpans] pages along faces the other page while the artwork is
- * swiped: -1 its left (the next page's, or the current one moving right), 1 its right, 0 none (at
- * rest, or in flight with the sheet).
- */
-private fun seamFeather(hero: HeroGeometry, offsetSpans: Float, flying: Boolean): Float {
-    val swipe = hero.swipe()
-    if (flying || swipe == 0f) return 0f
-    return when {
-        offsetSpans > 0f -> -1f
-        offsetSpans < 0f -> 1f
-        swipe < 0f -> 1f
-        else -> -1f
-    }
-}
 
 /**
  * The artwork in flight: laid out at the big artwork's size and moved/scaled in a graphics layer
