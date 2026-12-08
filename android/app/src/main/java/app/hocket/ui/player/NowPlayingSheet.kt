@@ -701,10 +701,11 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         val mixFromLayout = rememberArtworkLayout(if (sheetOpen) mixTransition?.fromCoverArt else null, preference, dark = appDark).value?.layout.immersiveOrNull()
         val mixToLayout = rememberArtworkLayout(if (sheetOpen) mixTransition?.toCoverArt else null, preference, dark = appDark).value?.layout.immersiveOrNull()
         val swiping by remember(carousel) { derivedStateOf { carousel.offset != 0f } }
-        // Which neighbour a swipe heads for (1 = previous, -1 = next, 0 = none), and how far: the
-        // colours blend towards the neighbour's continuously with the swipe.
+        // Which neighbour a swipe heads for (1 = previous, -1 = next, 0 = none), and how far, in
+        // [SCHEME_STEPS] fine steps: the colours blend towards the neighbour's with the swipe. Each
+        // step recomposes the themed player, so not every frame.
         val towards by remember(carousel) { derivedStateOf { sign(carousel.fraction()) } }
-        val towardsAmount by remember(carousel) { derivedStateOf { abs(carousel.fraction()).coerceIn(0f, 1f) } }
+        val towardsAmount by remember(carousel) { derivedStateOf { (abs(carousel.fraction()).coerceIn(0f, 1f) * SCHEME_STEPS).roundToInt() / SCHEME_STEPS.toFloat() } }
         val previousShown = Triple(previousCover, previousLayout, previousSeed)
         // The full player is dark (it sits on darkened artwork), themed from the artwork, except in
         // artwork mode over a light immersive continuation (a white cover carried on in white): dark
@@ -1030,6 +1031,9 @@ internal fun sceneShown(current: Scene, ready: Boolean, held: Scene?, holding: B
 
 /** How long a new cover's scene waits for its layout and colours before showing as a card. */
 private const val SCENE_HOLD_MS = 400L
+
+/** The steps the colours take across a skip swipe (one recomposition of the themed player each). */
+private const val SCHEME_STEPS = 32
 
 /**
  * The full player's scheme for a seed: dark, themed from the artwork, or over a light immersive
