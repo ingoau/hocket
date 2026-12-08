@@ -89,6 +89,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import app.hocket.core.SettingKeys
+import app.hocket.core.ref
+import app.hocket.ui.components.holdSwipeMenuAnchor
 import app.hocket.diagnostics.DeveloperTriggerEffect
 import app.hocket.ui.screens.settings.setting
 import app.hocket.BuildConfig
@@ -695,7 +697,9 @@ private fun MainShell(snackbar: SnackbarHostState) {
                 app.hocket.AppLinks.search.collect { link ->
                     if (link == null) return@collect
                     launch { sheet.collapse() }
-                    if (NavItem.Search in currentItems) { if (currentSelected != NavItem.Search) go(NavItem.Search) }
+                    // Already in the Search tab but on a page opened from it: pop back to the search
+                    // page so the query shows (without a reselect's scroll-up at the root).
+                    if (NavItem.Search in currentItems) { if (currentSelected != NavItem.Search) go(NavItem.Search) else nav.reselectPlace(NavItem.Search) }
                     else nav.navigate(Route.Search) { launchSingleTop = true }
                 }
             }
@@ -722,6 +726,29 @@ private fun MainShell(snackbar: SnackbarHostState) {
             }
             // The bar's pins, looked up once for the bar, the rail, the editor and the preview.
             val barPins = rememberBarPins(remember(items) { items.filterIsInstance<NavItem.Pinned>() })
+            val quickMenusEnabled = setting(SettingKeys.SWIPE_QUICK_MENUS).bool ?: true
+            val shellQuickMenu = app.hocket.ui.components.rememberHoldSwipeMenuState()
+            val shellQuickData = rememberShellQuickMenuData(
+                items,
+                enabled = quickMenusEnabled && !wide,
+                devicesMenuOpen = shellQuickMenu.isOpen(ShellQuickMenu.Nav(NavItem.Devices)),
+            )
+            // The stash songs the picker adds, captured when it opens (null = closed): the live stash
+            // can change while the picker is up (another device, the stash sheet).
+            var stashAddToPlaylistRefs by remember { mutableStateOf<List<app.hocket.core.api.TrackRef>?>(null) }
+            val stashAddToPlaylist = stashAddToPlaylistRefs != null
+            val resources = androidx.compose.ui.platform.LocalResources.current
+            LaunchedEffect(quickMenusEnabled, wide, covered, stashOpen, devicesOpen, queuesOpen, accountOpen, stashAddToPlaylist, selecting) {
+                if (!quickMenusEnabled || wide || covered || stashOpen || devicesOpen || queuesOpen || accountOpen || stashAddToPlaylist || selecting) {
+                    shellQuickMenu.close()
+                }
+            }
+            val stashChipQuickModifier = Modifier.holdSwipeMenuAnchor(
+                shellQuickMenu,
+                ShellQuickMenu.Stash,
+                enabled = quickMenusEnabled && stash.isNotEmpty() && !covered && !stashOpen && !selecting,
+                allowLongPress = false,
+            )
             CompositionLocalProvider(LocalShellNavigator provides shell, LocalTabReselected provides reselected, LocalBottomBarInset provides bottomInset, LocalBarPins provides barPins) {
             // As the full player rises, the page behind it recedes: it shrinks a little into rounded
             // corners over black, as a card pushed back under the sheet (read in the draw phase, so
@@ -933,7 +960,25 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     .blockTouchesBehind()
                     .then(hiddenWhenCovered)
                 if (floatingBar) {
-                    FloatingNavBar(items = items, selected = selected, onSelect = tap, modifier = barModifier, stash = if (stashAlone) emptyList() else stash, onOpenStash = { stashOpen = true }, alignment = if (barRow) Alignment.CenterStart else Alignment.Center)
+                    FloatingNavBar(
+                        items = items,
+                        selected = selected,
+                        onSelect = tap,
+                        modifier = barModifier,
+                        stash = if (stashAlone) emptyList() else stash,
+                        onOpenStash = { stashOpen = true },
+                        alignment = if (barRow) Alignment.CenterStart else Alignment.Center,
+                        itemModifier = { item ->
+                            Modifier.navItemQuickMenuAnchor(
+                                state = shellQuickMenu,
+                                item = item,
+                                navItems = items,
+                                data = shellQuickData,
+                                enabled = quickMenusEnabled && !covered && !stashOpen && !selecting,
+                            )
+                        },
+                        stashChipModifier = stashChipQuickModifier,
+                    )
                 } else {
                     // Transparent over the scrim, along the bottom edge.
                     ShortNavigationBar(containerColor = Color.Transparent, modifier = barModifier) {
@@ -941,7 +986,15 @@ private fun MainShell(snackbar: SnackbarHostState) {
                             val isSelected = item == selected
                             ShortNavigationBarItem(
                                 selected = isSelected, onClick = { tap(item) }, icon = { NavItemIcon(item, isSelected) }, label = { Text(item.barLabel(), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
-                                modifier = Modifier.testTag("navBar." + item.id),
+                                modifier = Modifier
+                                    .navItemQuickMenuAnchor(
+                                        state = shellQuickMenu,
+                                        item = item,
+                                        navItems = items,
+                                        data = shellQuickData,
+                                        enabled = quickMenusEnabled && !covered && !stashOpen && !selecting,
+                                    )
+                                    .testTag("navBar." + item.id),
                             )
                         }
                     }
@@ -975,26 +1028,60 @@ private fun MainShell(snackbar: SnackbarHostState) {
                         .graphicsLayer { alpha = (1f - sheet.progress * 3f).coerceIn(0f, 1f) * entrancePart(entrance(), ShellEntrance.BAR_START_MS, ShellEntrance.BAR_END_MS) }
                         .then(hiddenWhenCovered),
                 ) {
-                    app.hocket.ui.stash.StashChip(held[0], onClick = { stashOpen = true })
+                    app.hocket.ui.stash.StashChip(held[0], onClick = { stashOpen = true }, modifier = stashChipQuickModifier)
                 }
+            }
+            // Hold-or-swipe-up quick menus anchored to bottom bar items and the stash chip,
+            // floating above the nav bar and mini player (z 25, below snackbars at 30 and stash at 31).
+            app.hocket.ui.components.HoldSwipeMenuOverlay(
+                state = shellQuickMenu,
+                modifier = Modifier.matchParentSize().zIndex(25f),
+                scrimTestTag = "shell.quickMenu.scrim",
+            ) { menuId ->
+                shellQuickMenuSpec(
+                    menu = menuId as ShellQuickMenu,
+                    nav = nav,
+                    navItems = items,
+                    data = shellQuickData,
+                    stash = stash,
+                    onTapNav = tap,
+                    onOpenAvailableOffline = shell.openAvailableOffline,
+                    onStashPlayNext = { count ->
+                        scope.launch {
+                            snackbar.showSnackbar(resources.getQuantityString(R.plurals.stash_queued_next, count, count))
+                        }
+                    },
+                    onStashAddToPlaylist = { stashAddToPlaylistRefs = stash.map { it.track.ref }.ifEmpty { null } },
+                )
+            }
+            stashAddToPlaylistRefs?.let { refs ->
+                app.hocket.ui.components.PlaylistPicker(
+                    app.hocket.core.Commands.tracks(refs),
+                    onDismiss = { stashAddToPlaylistRefs = null },
+                )
             }
             // Over everything in the shell (the bar, the players, the side panel, its snackbars).
             if (stashOpen) app.hocket.ui.stash.StashSheet(onDismiss = { stashOpen = false }, modifier = Modifier.zIndex(31f), navigator = navigator)
             // Snackbars sit just above the mini player (or the bar when nothing plays), centred on
-            // the content beside the rail on wide layouts; as the full player opens they ease down
-            // to the bottom of the screen instead of floating over its controls.
+            // the content beside the rail on wide layouts. Once the full player covers the screen they
+            // move to the top, below the status bar: the player's controls and device/queue buttons
+            // fill the bottom, and a snackbar there would block them (e.g. the "Now playing on …"
+            // toast right after a handoff sat over the device switcher).
             val miniPx = if (playerVisible && !barRow) with(density) { (app.hocket.ui.player.miniPlayerHeight() + MiniPlayerGap).roundToPx() } else 0
             val marginPx = with(density) { 8.dp.roundToPx() }
             val collapsedBottomPx = bottomInsetPx + miniPx + marginPx + with(density) { stashRoom.roundToPx() }
-            val expandedBottomPx = systemBottomPx + marginPx
             val railPx = if (wide) (if (railWidthPx >= 0) railWidthPx else with(density) { CollapsedRailWidth.roundToPx() }) else 0
+            val snackbarOnTop by remember { derivedStateOf { sheet.coverProgress > 0.5f } }
             SnackbarHost(
                 snackbar,
                 Modifier
-                    .align(Alignment.BottomCenter)
+                    .align(if (snackbarOnTop) Alignment.TopCenter else Alignment.BottomCenter)
                     .zIndex(30f)
-                    .padding(start = with(density) { railPx.toDp() }, bottom = with(density) { collapsedBottomPx.toDp() })
-                    .offset { IntOffset(0, (sheet.coverProgress * (collapsedBottomPx - expandedBottomPx)).roundToInt()) },
+                    .then(
+                        if (snackbarOnTop) Modifier.statusBarsPadding().padding(top = 8.dp)
+                        else Modifier.padding(start = with(density) { railPx.toDp() }, bottom = with(density) { collapsedBottomPx.toDp() }),
+                    )
+                    .testTag("shell.snackbar"),
             ) { data -> Snackbar(data) }
             if (accountOpen) {
                 fun navigateFromSheet(route: Route) {

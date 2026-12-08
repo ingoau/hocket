@@ -1,6 +1,7 @@
 package app.hocket
 
 import android.content.Context
+import android.content.SharedPreferences
 import app.hocket.core.Commands
 import app.hocket.core.HocketJson
 import app.hocket.core.SettingKeys
@@ -10,8 +11,10 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -116,6 +119,16 @@ class RecentSearchPrefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("hocket-recent-searches", Context.MODE_PRIVATE)
 
     fun list(): List<String> = prefs.getString(KEY, null)?.split('\n')?.filter { it.isNotBlank() }?.take(MAX) ?: emptyList()
+
+    /** Emits the current recent search list and every update written to preferences. */
+    fun observe(): Flow<List<String>> = callbackFlow {
+        trySend(list())
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == KEY) trySend(list())
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 
     fun remember(query: String): List<String> {
         val q = query.trim()
