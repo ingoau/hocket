@@ -110,8 +110,8 @@ fun ReportHeaderScroll(canScrollBackward: () -> Boolean) {
 @Composable
 fun clearTopBarColors(): TopAppBarColors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent)
 
-/** How far above the bottom of a top bar its scrim starts to fade (part of the empty space under its icons). */
-private val HeaderScrimFadeStart = 12.dp
+/** How far above the bottom of a top bar its scrim starts to fade (the lower half of its title row). */
+private val HeaderScrimFadeStart = 28.dp
 
-/** How long a top bar's scrim takes to fade out. */
-private val HeaderScrimFade = 52.dp
+/** How long a top bar's scrim takes to fade out: long enough to read as a gradient over bright art, not a band. */
+private val HeaderScrimFade = 88.dp

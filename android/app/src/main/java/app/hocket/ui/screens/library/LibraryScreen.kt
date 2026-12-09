@@ -56,6 +56,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.Orientation
@@ -552,6 +554,9 @@ internal fun SongsTab(
                     .padding(maxWidthListPadding(maxWidth, 0.dp, 0.dp))
                     .onSizeChanged { toolbar.height = it.height }
                     .offset { androidx.compose.ui.unit.IntOffset(0, topPadding.roundToPx() + toolbar.offset.roundToInt()) }
+                    // It scrolls away under the page's header: cut it off at the header's bottom edge, so its
+                    // controls don't show through the header's scrim.
+                    .drawWithContent { clipRect(top = -toolbar.offset) { this@drawWithContent.drawContent() } }
                     // Taps and long-presses on the bar's empty parts are the bar's, not the row's under it;
                     // a vertical drag on it still scrolls the list (and the bar with it).
                     .pointerInput(Unit) { detectTapGestures(onTap = {}, onLongPress = {}) }
