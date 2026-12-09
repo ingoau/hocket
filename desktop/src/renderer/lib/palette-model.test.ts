@@ -3,7 +3,7 @@ import { parseChord, type Chord } from "../store/shortcuts";
 import { buildMenu, layoutActions, type MenuFacts } from "./menu-model";
 import { songLayout } from "./menu-model.fixture";
 import {
-  actionForChord, ariaShortcut, entryId, filterActions, flatRows, isPaletteChord, keycaps, paletteActions, paletteGroups,
+  actionForChord, ariaShortcut, artistIdsOf, entryId, filterActions, flatRows, isPaletteChord, keycaps, paletteActions, paletteGroups,
   pushRecent, rawId, sanitizeRecents, targetOf, type PaletteAction, type PaletteEntry, type PaletteSources,
 } from "./palette-model";
 
@@ -25,11 +25,70 @@ const src = (over: Partial<PaletteSources> = {}): PaletteSources => ({
 });
 
 describe("palette groups", () => {
-  it("with a query: Songs, Albums, Artists, Playlists, Commands, in that order, empty groups dropped", () => {
-    expect(paletteGroups("sun", src()).map((g) => g.id)).toEqual(["track", "album", "artist", "playlist"]);
+  const labels = (groups: ReturnType<typeof paletteGroups>, id = "results") => groups.find((g) => g.id === id)?.rows.map((r) => r.item.label);
+
+  it("with a query: one ranked list of Results, then Commands, empty groups dropped", () => {
+    expect(paletteGroups("sun", src()).map((g) => g.id)).toEqual(["results"]);
     const all = paletteGroups("s", src());
-    expect(all.map((g) => g.id)).toEqual(["track", "album", "artist", "playlist", "action"]);
-    expect(all.find((g) => g.id === "action")?.rows.map((r) => r.item.label)).toEqual(["Shuffle", "Settings", "Play / pause"]);
+    expect(all.map((g) => g.id)).toEqual(["results", "action"]);
+    expect(labels(all, "action")).toEqual(["Shuffle", "Settings", "Play / pause"]);
+  });
+
+  it("ranks every kind together by how well its own name matches", () => {
+    const groups = paletteGroups("madeon", src({
+      tracks: [e("track", "t1", "911 (Madeon remix)"), e("track", "t2", "Shelter", { sub: "Madeon · Good Faith" })],
+      albums: [],
+      artists: [e("artist", "r1", "Madeon")],
+      playlists: [],
+    }));
+    // The exact name first, then a word in a name, then a match only through the secondary text.
+    expect(labels(groups)).toEqual(["Madeon", "911 (Madeon remix)", "Shelter"]);
+    expect(groups[0]?.rows.map((r) => r.item.kind)).toEqual(["artist", "track", "track"]);
+  });
+
+  it("puts an album above a song with the same name", () => {
+    const groups = paletteGroups("make it right", src({
+      tracks: [e("track", "t1", "MAKE IT RIGHT", { albumId: "a1" })],
+      albums: [e("album", "a1", "MAKE IT RIGHT")],
+      artists: [],
+      playlists: [],
+    }));
+    expect(groups[0]?.rows.map((r) => r.item.kind)).toEqual(["album", "track"]);
+  });
+
+  it("leaves out songs that match only through an album listed by name", () => {
+    const groups = paletteGroups("anywhere here", src({
+      tracks: [
+        e("track", "t1", "CLOUDS", { sub: "Band · ANYWHERE HERE IS PERFECT", albumId: "a1" }),
+        e("track", "t2", "Anywhere here is perfect", { sub: "Band · ANYWHERE HERE IS PERFECT", albumId: "a1" }),
+        e("track", "t3", "Elsewhere", { sub: "Band · Anywhere here (live)", albumId: "a9" }),
+      ],
+      albums: [e("album", "a1", "ANYWHERE HERE IS PERFECT")],
+      artists: [],
+      playlists: [],
+    }));
+    // The title track still matches by its own name; a song from an album that isn't listed stays.
+    expect(labels(groups)).toEqual(["ANYWHERE HERE IS PERFECT", "Anywhere here is perfect", "Elsewhere"]);
+  });
+
+  it("leaves out songs that match only through an artist listed by name", () => {
+    const groups = paletteGroups("flume", src({
+      tracks: [
+        e("track", "t1", "Never Be Like You", { sub: "Flume · Skin", artistIds: ["r1"] }),
+        e("track", "t2", "Say It", { sub: "Flume, Tove Lo · Skin", artistIds: ["r2", "r1"] }),
+        e("track", "t3", "Flume Theme", { artistIds: ["r1"] }),
+      ],
+      albums: [e("album", "a1", "Skin", { sub: "Flume" })],
+      artists: [e("artist", "r1", "Flume")],
+      playlists: [],
+    }));
+    // Albums by the artist stay: only songs are left out.
+    expect(labels(groups)).toEqual(["Flume", "Flume Theme", "Skin"]);
+  });
+
+  it("collects a song's artist ids once each", () => {
+    expect(artistIdsOf({ artistId: "r1", artists: [{ id: "r1" }, { id: "r2" }, { id: null }] })).toEqual(["r1", "r2"]);
+    expect(artistIdsOf({})).toEqual([]);
   });
 
   it("without a query: recent picks as Suggestions, then every other command", () => {
@@ -46,16 +105,20 @@ describe("palette groups", () => {
     expect(groups.map((g) => g.id)).toEqual(["action"]);
   });
 
-  it("lists lyric hits under Songs, unranked, leaving out songs already listed", () => {
+  it("lists lyric hits after Results, unranked, leaving out songs already listed or left out", () => {
     const hit = (id: string, title: string) => ({ ...e("track", id, title), id: `ly:${id}`, lyric: { line: "the sun is up", start: 4, end: 7 } });
-    const groups = paletteGroups("sun", src({ lyrics: [hit("t1", "Sunrise"), hit("t8", "Morning")] }));
-    expect(groups.map((g) => g.id).slice(0, 2)).toEqual(["track", "lyrics"]);
-    expect(groups[1]?.rows.map((r) => r.item.label)).toEqual(["Morning"]);
+    const groups = paletteGroups("sun", src({
+      tracks: [e("track", "t1", "Sunrise"), e("track", "t2", "Morning glory", { sub: "Band · Sun", albumId: "a1" })],
+      albums: [e("album", "a1", "Sun")],
+      lyrics: [hit("t1", "Sunrise"), hit("t2", "Morning glory"), hit("t8", "Morning")],
+    }));
+    expect(groups.map((g) => g.id).slice(0, 2)).toEqual(["results", "lyrics"]);
+    expect(labels(groups, "lyrics")).toEqual(["Morning"]);
   });
 
-  it("limits each kind while searching", () => {
+  it("limits the results while searching", () => {
     const tracks = Array.from({ length: 20 }, (_, i) => e("track", `t${i}`, `Song ${i}`));
-    expect(paletteGroups("song", src({ tracks })).find((g) => g.id === "track")?.rows).toHaveLength(6);
+    expect(paletteGroups("song", src({ tracks })).find((g) => g.id === "results")?.rows).toHaveLength(12);
   });
 });
 

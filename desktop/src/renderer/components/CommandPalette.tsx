@@ -1,7 +1,8 @@
 // Ctrl/Cmd+K: the command palette, Raycast-style. One search over the library (the core's local
-// search, so it answers at once) and the app's commands, in groups: Suggestions (recent picks, with
-// no query), Songs, Albums, Artists, Playlists, Commands. ↑↓ move, Enter runs the row's primary
-// action (play a song, open an album, artist or playlist, run a command). Ctrl/Cmd+K again opens
+// search, so it answers at once) and the app's commands: Suggestions (recent picks) with no query;
+// with one, a single ranked list of Results (songs, albums, artists, playlists), then Lyrics and
+// Commands. ↑↓ move, Enter runs the row's primary action (play a song, open an album, artist or
+// playlist, run a command). Ctrl/Cmd+K again opens
 // the actions menu for the row, anchored bottom-right: the context menu's actions (lib/palette-model
 // over lib/menu-model), each with its chord as keycaps and its own filter field. Those chords also
 // work straight from the search field. Escape closes the menu, then the palette.
@@ -38,7 +39,7 @@ import { PlaylistSubmenu } from "./PlaylistSubmenu";
 import { usePlaylistNamer } from "../lib/playlist-names";
 import { SLOW_SEARCH_MS, recordPaletteEvent, telemetryEnabled, type PickVia } from "../lib/palette-telemetry";
 import {
-  actionForChord, ariaShortcut, entryId, filterActions, flatRows, groupLabel, isPaletteChord, keycaps, paletteActions,
+  actionForChord, ariaShortcut, artistIdsOf, entryId, filterActions, flatRows, groupLabel, isPaletteChord, keycaps, paletteActions,
   paletteGroups, pushRecent, rawId, sanitizeRecents, targetOf, typeLabel, type PaletteAction, type PaletteEntry,
 } from "../lib/palette-model";
 
@@ -199,7 +200,7 @@ export function CommandPalette() {
     return paletteGroups(query, {
     recents,
     commands,
-    tracks: (found?.tracks ?? []).map((x) => ({ id: entryId("track", x.id), label: x.title, sub: [x.artist, x.album].filter(Boolean).join(" · "), kind: "track", coverArt: x.coverArt, ref: refOf(x) })),
+    tracks: (found?.tracks ?? []).map((x) => ({ id: entryId("track", x.id), label: x.title, sub: [x.artist, x.album].filter(Boolean).join(" · "), kind: "track", coverArt: x.coverArt, ref: refOf(x), albumId: x.albumId ?? undefined, artistIds: artistIdsOf(x) })),
     lyrics: (found?.lyrics ?? []).map((h) => ({ id: `ly:${h.track.id}`, label: h.track.title, sub: h.line.split("\n").join(" "), kind: "track", coverArt: h.track.coverArt, ref: refOf(h.track), lyric: { line: h.line, start: h.matchStart, end: h.matchEnd, startMs: h.startMs ?? undefined } })),
     albums: (found?.albums ?? []).map((x) => ({ id: entryId("album", x.id), label: x.name, sub: x.artist, kind: "album", coverArt: x.coverArt })),
     artists: (found?.artists ?? []).map((x) => ({ id: entryId("artist", x.id), label: x.name, kind: "artist", coverArt: x.coverArt })),

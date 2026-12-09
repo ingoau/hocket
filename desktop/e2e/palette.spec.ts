@@ -1,4 +1,4 @@
-// The command palette (Ctrl/Cmd+K): grouped library results and commands, Enter running the row's
+// The command palette (Ctrl/Cmd+K): one ranked list of library results, then commands, Enter running the row's
 // primary action, recent picks as Suggestions, and the actions menu (Ctrl/Cmd+K again) with its
 // keycaps, filter and Escape order; the menu's chords also work straight from the search field.
 // Add to playlist opens the playlist submenu off the actions menu, and a library row drags out of
@@ -20,25 +20,31 @@ async function playlistTrackIds(page: Page, id: string): Promise<string[]> {
 }
 
 test.describe("command palette", () => {
-  test("groups results by kind, runs a command on Enter and suggests it next time", async ({ hocket }) => {
+  test("ranks the library in one list, runs a command on Enter and suggests it next time", async ({ hocket }) => {
     const { page } = hocket;
     await completeSetup(page);
     await page.getByTestId("content").click();
     await page.keyboard.press("Control+k");
     const palette = page.getByTestId("palette");
     await expect(palette).toBeVisible();
-    // No query: the commands, no library groups.
+    // No query: the commands, no results.
     await expect(palette.getByTestId("palette-group-action")).toBeVisible();
-    await expect(palette.getByTestId("palette-group-track")).toHaveCount(0);
+    await expect(palette.getByTestId("palette-group-results")).toHaveCount(0);
     await page.getByTestId("palette-input").fill("s");
-    await expect(palette.getByTestId("palette-group-track").getByTestId("palette-item").first()).toBeVisible();
-    // Groups in their fixed order, each row with its type on the right.
+    await expect(palette.getByTestId("palette-group-results").getByTestId("palette-item").first()).toBeVisible();
+    // Results, then commands, each row with its type on the right.
     const order = await palette.locator("[data-testid^=palette-group-]").evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")));
-    const at = (id: string) => order.indexOf(`palette-group-${id}`);
-    expect(at("track")).toBe(0);
-    for (const [a, b] of [["track", "album"], ["album", "artist"], ["artist", "action"]] as const) if (at(b) >= 0) expect(at(a)).toBeLessThan(at(b));
-    await expect(palette.getByTestId("palette-group-track").locator(".pi-type").first()).toHaveText("Song");
+    expect(order[0]).toBe("palette-group-results");
+    expect(order.indexOf("palette-group-action")).toBeGreaterThan(0);
     await expect(palette.getByTestId("palette-group-action").locator(".pi-type").first()).toHaveText("Command");
+    await page.getByTestId("palette-input").fill("word by word");
+    await expect(palette.getByTestId("palette-group-results").locator(".pi-type").first()).toHaveText("Song");
+    // An album's name lists the album first, and not the songs that match only through it.
+    await page.getByTestId("palette-input").fill("quiet cities (edit)");
+    const results = palette.getByTestId("palette-group-results").getByTestId("palette-item");
+    await expect(results.first()).toHaveAttribute("data-kind", "album");
+    await expect(results.first()).toContainText("Quiet Cities (Edit)");
+    await expect(results.and(page.locator('[data-kind="track"]'))).toHaveCount(0);
     await page.getByTestId("palette-input").fill("settings");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("view-settings")).toBeVisible();
@@ -59,8 +65,8 @@ test.describe("command palette", () => {
     await page.keyboard.press("Control+k");
     const palette = page.getByTestId("palette");
     const input = page.getByTestId("palette-input");
-    await input.fill("s");
-    const firstSong = palette.getByTestId("palette-group-track").getByTestId("palette-item").first();
+    await input.fill("word by word");
+    const firstSong = palette.locator('[data-testid="palette-item"][data-kind="track"]').first();
     await expect(firstSong).toBeVisible();
     // The first row is a song and active: the footer names its primary action.
     await expect(input).toHaveAttribute("aria-activedescendant", "pal-opt-0");
@@ -96,7 +102,7 @@ test.describe("command palette", () => {
     await expect(menu).toHaveCount(0);
     await expect(palette).toBeVisible();
     await expect(input).toBeFocused();
-    await expect(input).toHaveValue("s");
+    await expect(input).toHaveValue("word by word");
     // Ctrl+K toggles it, and the footer's Actions button does too.
     await page.keyboard.press("Control+k");
     await expect(menu).toBeVisible();
@@ -127,8 +133,8 @@ test.describe("command palette", () => {
     // No entrance animation on the sheet or its scrim.
     expect(await palette.evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
     expect(await palette.evaluate((el) => getComputedStyle(el.parentElement!).animationName)).toBe("none");
-    await page.getByTestId("palette-input").fill("s");
-    await expect(palette.getByTestId("palette-group-track").getByTestId("palette-item").first()).toBeVisible();
+    await page.getByTestId("palette-input").fill("word by word");
+    await expect(palette.locator('[data-testid="palette-item"][data-kind="track"]').first()).toBeVisible();
     await page.keyboard.press("Control+k");
     const actions = page.getByTestId("palette-action");
     await expect(actions.first()).toBeVisible();
@@ -170,7 +176,7 @@ test.describe("command palette", () => {
     await page.keyboard.press("Control+k");
     const palette = page.getByTestId("palette");
     await page.getByTestId("palette-input").fill("s");
-    await expect(palette.getByTestId("palette-group-track").getByTestId("palette-item").nth(1)).toBeVisible();
+    await expect(palette.getByTestId("palette-item").nth(1)).toBeVisible();
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await expect(palette).toHaveCount(0);
@@ -197,8 +203,8 @@ test.describe("command palette", () => {
     // A song: Ctrl+Enter plays it next, without opening the menu.
     await page.getByTestId("content").click();
     await page.keyboard.press("Control+k");
-    await input.fill("s");
-    await expect(palette.getByTestId("palette-group-track").getByTestId("palette-item").first()).toBeVisible();
+    await input.fill("word by word");
+    await expect(palette.locator('[data-testid="palette-item"][data-kind="track"]').first()).toBeVisible();
     await page.keyboard.press("Control+k");
     const title = (await page.getByTestId("palette-actions").locator(".pa-title").textContent()) ?? "";
     expect(title).not.toBe("");
@@ -212,8 +218,8 @@ test.describe("command palette", () => {
     // An album: Ctrl+P opens the playlist picker for it.
     await page.getByTestId("content").click();
     await page.keyboard.press("Control+k");
-    await input.fill("a");
-    const album = palette.getByTestId("palette-group-album").getByTestId("palette-item").first();
+    await input.fill("harbour");
+    const album = palette.locator('[data-testid="palette-item"][data-kind="album"]').first();
     await expect(album).toBeVisible();
     // Pointing at a row makes it the active one, as ↑↓ would.
     await album.hover({ position: { x: 40, y: 10 } });
@@ -233,7 +239,7 @@ test.describe("command palette", () => {
     // Enter on an album opens it.
     await page.getByTestId("content").click();
     await page.keyboard.press("Control+k");
-    await input.fill("a");
+    await input.fill("harbour");
     await expect(album).toBeVisible();
     await album.click();
     await expect(page.getByTestId("view-album")).toBeVisible();
@@ -248,7 +254,7 @@ test.describe("command palette", () => {
     await page.keyboard.press("Control+k");
     const palette = page.getByTestId("palette");
     const input = page.getByTestId("palette-input");
-    await input.fill("s");
+    await input.fill("word by word");
     const results = palette.locator('[data-testid="palette-item"]', { has: page.locator(".art") });
     await expect(results.first()).toBeVisible();
     const menu = page.getByTestId("context-menu");
@@ -274,7 +280,7 @@ test.describe("command palette", () => {
     await expect(palette).toHaveCount(0);
     // Going where the view already is closes the palette too.
     await page.keyboard.press("Control+k");
-    await input.fill("s");
+    await input.fill("word by word");
     await palette.locator('[data-testid="palette-item"]', { has: page.locator(".art") }).first().click({ button: "right" });
     await menu.getByRole("menuitem", { name: where ?? "", exact: true }).click();
     await expect(palette).toHaveCount(0);
@@ -287,8 +293,8 @@ test.describe("command palette", () => {
     const palette = page.getByTestId("palette");
     const input = page.getByTestId("palette-input");
     await page.keyboard.press("Control+k");
-    await input.fill("s");
-    const song = palette.getByTestId("palette-group-track").getByTestId("palette-item").first();
+    await input.fill("word by word");
+    const song = palette.locator('[data-testid="palette-item"][data-kind="track"]').first();
     await expect(song).toBeVisible();
     await page.keyboard.press("Control+k");
     const actions = page.getByTestId("palette-actions");
@@ -352,8 +358,8 @@ test.describe("command palette", () => {
 
     // No drop: the palette comes back as it was.
     await page.keyboard.press("Control+k");
-    await input.fill("s");
-    const song = palette.getByTestId("palette-group-track").getByTestId("palette-item").first();
+    await input.fill("word by word");
+    const song = palette.locator('[data-testid="palette-item"][data-kind="track"]').first();
     await expect(song).toBeVisible();
     await expect(song).toHaveAttribute("draggable", "true");
     await html5DragStart(page, song);
@@ -362,7 +368,7 @@ test.describe("command palette", () => {
     await expect(page.getByTestId("app-body")).not.toHaveAttribute("inert", "");
     await html5DragEnd(page);
     await expect(overlay).not.toHaveClass(/drag-aside/);
-    await expect(input).toHaveValue("s");
+    await expect(input).toHaveValue("word by word");
     await expect(input).toBeFocused();
 
     // Dropped on a playlist's pin: added there, and the palette closes.
