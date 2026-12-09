@@ -143,7 +143,7 @@ jobs:
           # The default also asks for the legacy `tools` package, which the
           # SDK repository no longer serves.
           packages: platform-tools
-      - run: yes | sdkmanager --licenses >/dev/null && sdkmanager "platforms;android-37.1" "build-tools;36.0.0" "ndk;27.2.12479018"
+      - run: yes | sdkmanager --licenses >/dev/null && sdkmanager "platforms;android-37.2" "build-tools;36.0.0" "ndk;27.2.12479018"
       - uses: gradle/actions/setup-gradle@v6
       - run: cargo install typeshare-cli
       - run: scripts/gen-bindings.sh
@@ -179,7 +179,7 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
-      - run: yes | sdkmanager --licenses >/dev/null && sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
+      - run: yes | sdkmanager --licenses >/dev/null && sdkmanager "platforms;android-37.2" "build-tools;36.0.0"
       - uses: gradle/actions/setup-gradle@v6
       - run: cargo install typeshare-cli
       - run: scripts/gen-bindings.sh
@@ -213,7 +213,7 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
-      - run: yes | sdkmanager --licenses >/dev/null && sdkmanager "platforms;android-37.1" "build-tools;36.0.0" "ndk;27.2.12479018"
+      - run: yes | sdkmanager --licenses >/dev/null && sdkmanager "platforms;android-37.2" "build-tools;36.0.0" "ndk;27.2.12479018"
       - uses: gradle/actions/setup-gradle@v6
       - run: cargo install typeshare-cli
       - run: scripts/gen-bindings.sh

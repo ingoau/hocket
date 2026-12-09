@@ -148,7 +148,7 @@ pnpm typecheck && pnpm lint && pnpm test
 xvfb-run -a pnpm test:e2e                        # Playwright Electron e2e (fake core and native core + fake Navidrome)
 pnpm dist:dir                                    # electron-builder unpacked build
 
-# Android (Gradle 9, AGP 9, Kotlin 2.4, compileSdk 37.1, Material 3 Expressive)
+# Android (Gradle 9, AGP 9, Kotlin 2.5, compileSdk 37.2, Material 3 Expressive)
 scripts/build-android-core.sh release            # one multi-target cargo build -> android/core/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64}
 cd android && ./gradlew testDebugUnitTest assembleDebug :app:lintDebug   # ANDROID_HOME=/opt/android-sdk
 
