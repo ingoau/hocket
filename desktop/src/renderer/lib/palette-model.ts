@@ -1,12 +1,12 @@
-// The command palette's model, pure: the rows it lists (grouped Suggestions, Songs, Albums,
-// Artists, Playlists, Commands), the recent picks behind Suggestions, and the actions menu for the
+// The command palette's model, pure: the rows it lists (Suggestions or one ranked list of Results,
+// then Lyrics and Commands), the recent picks behind Suggestions, and the actions menu for the
 // selected row. The menu is built from the context menu's own layout (lib/menu-model buildMenu over
 // the core's item-menu layout, Query.Menu), so Play next, Play later, Add to playlist, Love and the
 // rest are the same actions run the same way; only the shape differs (a flat list with a shortcut
 // on each row). The component (components/CommandPalette) fetches, draws and runs.
 import type { ActionDescriptor, ActionTarget, TrackRef } from "@core/api";
 import { t } from "@shared/strings";
-import { rank, type Rankable, type Ranked } from "../store/palette-rank";
+import { rank, scoreLabel, type Rankable, type Ranked } from "../store/palette-rank";
 import { parseChord, chordsEqual, chordToString, foldPrimary, type Chord } from "../store/shortcuts";
 import type { MenuRow } from "./menu-model";
 
@@ -22,9 +22,12 @@ export interface PaletteEntry extends Rankable {
   ref?: TrackRef;
   /** A lyric hit: the line, the matched phrase in it, and where it is sung (synced lyrics). */
   lyric?: { line: string; start: number; end: number; startMs?: number };
+  /** A song's album and artists: it is left out when it matches only through one of them and that one is listed. */
+  albumId?: string;
+  artistIds?: readonly string[];
 }
 
-export type GroupId = "suggestions" | "track" | "lyrics" | "album" | "artist" | "playlist" | "action";
+export type GroupId = "suggestions" | "results" | "lyrics" | "action";
 
 export interface PaletteGroup {
   id: GroupId;
@@ -43,12 +46,13 @@ export interface PaletteSources {
 }
 
 /** How many rows each group shows while searching. */
-export const GROUP_LIMITS: Record<Exclude<GroupId, "suggestions">, number> = { track: 6, lyrics: 4, album: 4, artist: 4, playlist: 4, action: 6 };
+export const GROUP_LIMITS: Record<Exclude<GroupId, "suggestions">, number> = { results: 12, lyrics: 4, action: 6 };
 export const MAX_RECENTS = 6;
 
 /**
- * The palette's groups, in their fixed order, empty ones left out. With no query: the recent picks
- * as Suggestions, then every command. With one: each kind ranked on its own.
+ * The palette's groups, empty ones left out. With no query: the recent picks as Suggestions, then
+ * every command. With one: songs, albums, artists and playlists in one list ranked by how well each
+ * one's own name matches, then lyric hits, then commands.
  */
 export function paletteGroups(query: string, src: PaletteSources): PaletteGroup[] {
   const q = query.trim();
@@ -63,11 +67,11 @@ export function paletteGroups(query: string, src: PaletteSources): PaletteGroup[
     add("action", src.commands.filter((c) => !shown.has(c.id)).map((c) => ({ item: c, score: 1, matches: [] })));
     return groups;
   }
-  const songs = rank(q, [...src.tracks], GROUP_LIMITS.track);
-  add("track", songs);
+  const { rows, hidden } = libraryResults(q, src);
+  add("results", rows);
   // Not ranked here (the palette's ranker can't see the match the core found); a song already
-  // listed under Songs isn't listed again.
-  const listed = new Set(songs.map((r) => rawId(r.item)));
+  // listed, or left out above, isn't listed again.
+  const listed = new Set([...rows.filter((r) => r.item.kind === "track").map((r) => rawId(r.item)), ...hidden]);
   const lyrics: Ranked<PaletteEntry>[] = [];
   for (const hit of src.lyrics ?? []) {
     const id = rawId(hit);
@@ -76,11 +80,54 @@ export function paletteGroups(query: string, src: PaletteSources): PaletteGroup[
     lyrics.push({ item: hit, score: 0, matches: [] });
   }
   add("lyrics", lyrics);
-  add("album", rank(q, [...src.albums], GROUP_LIMITS.album));
-  add("artist", rank(q, [...src.artists], GROUP_LIMITS.artist));
-  add("playlist", rank(q, [...src.playlists], GROUP_LIMITS.playlist));
   add("action", rank(q, [...src.commands], GROUP_LIMITS.action));
   return groups;
+}
+
+/** A song's artist ids (the main one and each credited artist), for [`PaletteEntry.artistIds`]. */
+export function artistIdsOf(track: { artistId?: string | null; artists?: readonly { id?: string | null }[] }): string[] {
+  const ids = [track.artistId, ...(track.artists ?? []).map((a) => a.id)].filter((id): id is string => !!id);
+  return [...new Set(ids)];
+}
+
+/** Lowercase, accents dropped, punctuation and spaces as one space: "Rock 'n' Roll" and "rock n roll" match, as the core's search does. */
+function folded(s: string): string {
+  return s.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+// On equal scores the artist, album or playlist goes before a song: an album and its title track
+// share a name, and the album is what's usually meant.
+const TIE_ORDER: Record<EntryKind, number> = { artist: 0, album: 1, playlist: 2, track: 3, action: 4 };
+
+/**
+ * Songs, albums, artists and playlists in one list. Whatever matches the query in its own name
+ * goes above whatever matches only through its secondary text (a song's artist or album), then by
+ * score. A song that matches only through an album or artist that is itself listed is left out
+ * (searching an album's name lists the album, not its songs); `hidden` holds those songs' ids.
+ */
+function libraryResults(q: string, src: PaletteSources): { rows: Ranked<PaletteEntry>[]; hidden: string[] } {
+  const needle = folded(q);
+  const scored: (Ranked<PaletteEntry> & { byName: boolean })[] = [];
+  for (const item of [...src.tracks, ...src.albums, ...src.artists, ...src.playlists]) {
+    const name = scoreLabel(q, item.label);
+    const other = item.sub ? scoreLabel(q, item.sub) : undefined;
+    const score = Math.max(name?.score ?? 0, (other?.score ?? 0) * 0.6);
+    if (score <= 0) continue;
+    scored.push({ item, score, matches: name?.matches ?? [], byName: !!needle && folded(item.label).includes(needle) });
+  }
+  const named = (kind: EntryKind) => new Set(scored.filter((r) => r.byName && r.item.kind === kind).map((r) => rawId(r.item)));
+  const albums = named("album");
+  const artists = named("artist");
+  const hidden: string[] = [];
+  const kept = scored.filter((r) => {
+    const it = r.item;
+    if (it.kind !== "track" || r.byName) return true;
+    const through = (it.albumId !== undefined && albums.has(it.albumId)) || (it.artistIds ?? []).some((id) => artists.has(id));
+    if (through) hidden.push(rawId(it));
+    return !through;
+  });
+  kept.sort((a, b) => Number(b.byName) - Number(a.byName) || b.score - a.score || TIE_ORDER[a.item.kind] - TIE_ORDER[b.item.kind] || a.item.label.localeCompare(b.item.label));
+  return { rows: kept.slice(0, GROUP_LIMITS.results).map(({ item, score, matches }) => ({ item, score, matches })), hidden };
 }
 
 /** The groups' rows in order: what ↑↓ move through. */
@@ -91,11 +138,8 @@ export function flatRows(groups: readonly PaletteGroup[]): Ranked<PaletteEntry>[
 export function groupLabel(id: GroupId): string {
   switch (id) {
     case "suggestions": return t("palette.suggestions");
-    case "track": return t("palette.songs");
+    case "results": return t("palette.results");
     case "lyrics": return t("palette.lyrics");
-    case "album": return t("palette.albums");
-    case "artist": return t("palette.artists");
-    case "playlist": return t("palette.playlists");
     case "action": return t("palette.commands");
   }
 }

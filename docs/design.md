@@ -583,7 +583,7 @@ Apple Music's full-bleed artwork, without its animated covers (which we don't ha
 
 | Key | Action |
 |---|---|
-| Ctrl/Cmd+K | Command palette — library results and actions in one list, results first, indexed from the action registry |
+| Ctrl/Cmd+K | Command palette — library results (songs, albums, artists and playlists ranked together by how well their own names match) then actions, indexed from the action registry |
 | Ctrl/Cmd+F | Search within the current list or playlist |
 | Space | Play / pause |
 | ← → | Seek |
