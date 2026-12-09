@@ -2,6 +2,7 @@ package app.hocket.ui.components
 
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -12,13 +13,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Size
@@ -37,7 +39,10 @@ fun HeaderScrim(scrolled: () -> Boolean, modifier: Modifier = Modifier, color: C
     // Recomposes only when the answer changes, not on every scroll frame.
     val read by rememberUpdatedState(scrolled)
     val shown by remember { derivedStateOf { read() } }
-    val alpha by animateFloatAsState(if (shown) 1f else 0f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "headerScrim")
+    // Coming back to a scrolled page, its list says so a frame or two late: snap to that, don't fade in over it.
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { repeat(2) { withFrameNanos { } }; settled = true }
+    val alpha by animateFloatAsState(if (shown) 1f else 0f, if (settled) MaterialTheme.motionScheme.defaultEffectsSpec() else snap(), label = "headerScrim")
     Box(modifier.headerScrim(color) { alpha }) { content() }
 }
 
