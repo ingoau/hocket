@@ -40,6 +40,8 @@ const SORT_LABEL: Record<LibrarySort, "library.sort.recents" | "library.sort.add
 const ROW_H = 56;
 const RAIL_ROW_H = 52;
 const NARROW_RAIL_ROW_H = 46;
+/** The fade from the list into the foot (Settings): `.sidebar-foot::before` in panes.css. */
+const FOOT_FADE = 28;
 /** How long a drag rests on a closed folder before it opens. */
 const SPRING_OPEN_MS = 600;
 
@@ -213,17 +215,23 @@ export function SidebarLibrary({ rail, rows, pins, folders, lib, scroller, toggl
   const field = useRef<HTMLInputElement>(null);
   const searchBtn = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
+  const head = useRef<HTMLDivElement>(null);
   const rowH = rail ? (narrow ? NARROW_RAIL_ROW_H : RAIL_ROW_H) : ROW_H;
   const places = useMemo(() => siblingPlaces(rows), [rows]);
 
   // Where the list starts in the scroller's content: the places and this header sit above it.
   const [margin, setMargin] = useState(0);
+  const [headPad, setHeadPad] = useState(0);
   const measure = useCallback(() => {
     const el = scroller;
     const ul = list.current;
     if (!el || !ul) return;
     const m = Math.max(0, Math.round(ul.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop));
     setMargin((cur) => (cur === m ? cur : m));
+    // What the stuck header covers at the scroller's top (its height and bottom margin).
+    const h = head.current;
+    const p = h ? h.offsetHeight + 4 : 0;
+    setHeadPad((cur) => (cur === p ? cur : p));
   }, [scroller]);
   useLayoutEffect(measure);
   // The places and this section resizing (the filter opening, the chips wrapping) move the list.
@@ -236,7 +244,6 @@ export function SidebarLibrary({ rail, rows, pins, folders, lib, scroller, toggl
   }, [scroller, measure]);
   // The header is stuck once the scroller has passed its place (the list's start less its height):
   // then the rows pass under a fade below it.
-  const head = useRef<HTMLDivElement>(null);
   const [stuck, setStuck] = useState(false);
   useEffect(() => {
     const el = scroller;
@@ -262,7 +269,14 @@ export function SidebarLibrary({ rail, rows, pins, folders, lib, scroller, toggl
     const f = activeRef.current;
     return f < range.count && !base.includes(f) ? [...base, f].sort((a, b) => a - b) : base;
   }, []);
-  const virt = useVirtualizer({ count: rows.length, getScrollElement: () => scroller, estimateSize: () => rowH, overscan: 8, scrollMargin: margin, rangeExtractor });
+  // A row scrolled to (the arrows, Home and End; Tab onto it) lands clear of the stuck header at
+  // the top and of the fade into the foot (Settings) at the bottom.
+  const virt = useVirtualizer({ count: rows.length, getScrollElement: () => scroller, estimateSize: () => rowH, overscan: 8, scrollMargin: margin, scrollPaddingStart: headPad, scrollPaddingEnd: FOOT_FADE, rangeExtractor });
+  useEffect(() => {
+    if (!scroller) return;
+    scroller.style.scrollPaddingTop = `${headPad}px`;
+    scroller.style.scrollPaddingBottom = `${FOOT_FADE}px`;
+  }, [scroller, headPad]);
   useEffect(() => virt.measure(), [rowH, virt]);
   const pendingFocus = useRef<number | undefined>(undefined);
   useEffect(() => {
