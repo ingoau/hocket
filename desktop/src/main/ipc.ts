@@ -334,7 +334,7 @@ export function installIpc(deps: IpcDeps): void {
       }
     } catch (err) {
       console.error("[ipc] config export: not a config document", err);
-      throw new Error("rejected");
+      throw new Error("rejected", { cause: err });
     }
     const r = await showSaveDialog(win, { title: t("dialog.exportConfig"), defaultPath: "hocket-config.json", filters: [{ name: "JSON", extensions: ["json"] }] });
     if (r.canceled || !r.filePath) return undefined;
@@ -473,7 +473,7 @@ function installDiagnosticsIpc(deps: IpcDeps): void {
     } catch (err) {
       coreDiagnostics = `(the core didn't answer: ${String(err)})`;
     }
-    let extra: Record<string, string> = {};
+    let extra: Record<string, string>;
     try {
       extra = deps.diagnosticsExtra();
     } catch (err) {

@@ -15,10 +15,9 @@
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "types": ["node"],
-    "baseUrl": ".",
     "paths": {
-      "@core/*": ["src/core/*"],
-      "@shared/*": ["src/shared/*"]
+      "@core/*": ["./src/core/*"],
+      "@shared/*": ["./src/shared/*"]
     }
   },
   "include": ["src/main", "src/preload", "src/core", "src/shared", "e2e", "playwright.config.ts", "vite.config.ts"]
