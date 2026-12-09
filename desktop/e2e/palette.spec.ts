@@ -175,8 +175,9 @@ test.describe("command palette", () => {
     await page.getByTestId("content").click();
     await page.keyboard.press("Control+k");
     const palette = page.getByTestId("palette");
-    await page.getByTestId("palette-input").fill("s");
-    await expect(palette.getByTestId("palette-item").nth(1)).toBeVisible();
+    // Only songs match this name, so the first two rows are songs once the results are in.
+    await page.getByTestId("palette-input").fill("they left bridges");
+    await expect(palette.getByTestId("palette-group-results").locator('[data-testid="palette-item"][data-kind="track"]').nth(1)).toBeVisible();
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await expect(palette).toHaveCount(0);

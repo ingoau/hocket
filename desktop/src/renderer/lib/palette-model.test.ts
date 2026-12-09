@@ -71,6 +71,18 @@ describe("palette groups", () => {
     expect(labels(groups)).toEqual(["ANYWHERE HERE IS PERFECT", "Anywhere here is perfect", "Elsewhere"]);
   });
 
+  it("counts a name that matches but for punctuation or accents as a name match", () => {
+    const groups = paletteGroups("rock n roll", src({
+      tracks: [e("track", "t1", "Rock 'n' Roll", { sub: "Band · Rock n Roll", albumId: "a1" }), e("track", "t2", "Café Rock N Roll", { sub: "Band · Rock n Roll", albumId: "a1" })],
+      albums: [e("album", "a1", "Rock n Roll")],
+      artists: [],
+      playlists: [],
+    }));
+    // Neither song is left out as matching only through its album.
+    expect(labels(groups)?.[0]).toBe("Rock n Roll");
+    expect(labels(groups)?.slice(1).sort()).toEqual(["Café Rock N Roll", "Rock 'n' Roll"]);
+  });
+
   it("leaves out songs that match only through an artist listed by name", () => {
     const groups = paletteGroups("flume", src({
       tracks: [

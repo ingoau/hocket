@@ -90,6 +90,11 @@ export function artistIdsOf(track: { artistId?: string | null; artists?: readonl
   return [...new Set(ids)];
 }
 
+/** Lowercase, accents dropped, punctuation and spaces as one space: "Rock 'n' Roll" and "rock n roll" match, as the core's search does. */
+function folded(s: string): string {
+  return s.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
 // On equal scores the artist, album or playlist goes before a song: an album and its title track
 // share a name, and the album is what's usually meant.
 const TIE_ORDER: Record<EntryKind, number> = { artist: 0, album: 1, playlist: 2, track: 3, action: 4 };
@@ -101,14 +106,14 @@ const TIE_ORDER: Record<EntryKind, number> = { artist: 0, album: 1, playlist: 2,
  * (searching an album's name lists the album, not its songs); `hidden` holds those songs' ids.
  */
 function libraryResults(q: string, src: PaletteSources): { rows: Ranked<PaletteEntry>[]; hidden: string[] } {
-  const needle = q.toLowerCase();
+  const needle = folded(q);
   const scored: (Ranked<PaletteEntry> & { byName: boolean })[] = [];
   for (const item of [...src.tracks, ...src.albums, ...src.artists, ...src.playlists]) {
     const name = scoreLabel(q, item.label);
     const other = item.sub ? scoreLabel(q, item.sub) : undefined;
     const score = Math.max(name?.score ?? 0, (other?.score ?? 0) * 0.6);
     if (score <= 0) continue;
-    scored.push({ item, score, matches: name?.matches ?? [], byName: item.label.toLowerCase().includes(needle) });
+    scored.push({ item, score, matches: name?.matches ?? [], byName: !!needle && folded(item.label).includes(needle) });
   }
   const named = (kind: EntryKind) => new Set(scored.filter((r) => r.byName && r.item.kind === kind).map((r) => rawId(r.item)));
   const albums = named("album");
