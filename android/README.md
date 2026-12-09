@@ -31,8 +31,8 @@ which compiles `app/src/foss` instead of `app/src/gms` (`CastSetup`): no Cast pr
 and the UI offers no Cast devices. A property rather than product flavours, so task names and APK
 paths stay the same.
 
-The generated Kotlin and the `.so` are gitignored; the build scripts produce them. Gradle 9.7 /
-AGP 9.4 with the Kotlin Gradle plugin kept on (`android.builtInKotlin=false`) because the
+The generated Kotlin and the `.so` are gitignored; the build scripts produce them. Gradle 9.9 /
+AGP 9.5 with the Kotlin Gradle plugin kept on (`android.builtInKotlin=false`) because the
 serialization and Compose compiler plugins ride on it.
 
 Without the native library (no `jniLibs` for the running ABI) a debuggable build runs against
