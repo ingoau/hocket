@@ -25,40 +25,42 @@ thiserror = "2"
 anyhow = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros", "fs", "io-util"] }
 tokio-util = "0.7"
-tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 futures = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-rusqlite = { version = "0.34", features = ["bundled", "hooks", "serde_json"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2", "stream", "gzip", "brotli"] }
-# What reqwest's rustls-tls builds on, for one TLS config (and session cache) its clients share.
+rusqlite = { version = "0.43", features = ["bundled", "hooks", "serde_json"] }
+# rustls without reqwest's aws-lc provider: every client is handed the shared ring-backed
+# config below (`subsonic::transport::shared_tls`), so the platform verifier is never built.
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider", "http2", "stream", "gzip", "brotli"] }
+# What reqwest's rustls builds on, for one TLS config (and session cache) its clients share.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
 webpki-roots = "1"
-rand = "0.9"
-rand_chacha = "0.9"
+rand = "0.10"
+rand_chacha = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
-md-5 = "0.10"
-hmac = "0.12"
-# `compress`: the bare block function, for the Navidrome LAN key's PBKDF2
-# loop (`connect/auth.rs`). SHA-NI / ARMv8 SHA2 are picked at run time.
-sha2 = { version = "0.10", features = ["compress"] }
-sha1 = "0.10"
+md-5 = "0.11"
+hmac = "0.13"
+# `block_api::compress256`: the bare block function, for the Navidrome LAN key's
+# PBKDF2 loop (`connect/auth.rs`). SHA-NI / ARMv8 SHA2 are picked at run time.
+sha2 = "0.11"
+sha1 = "0.11"
 hex = "0.4"
 # Connect: the LAN channel's key agreement and sealed frames.
-x25519-dalek = { version = "2", features = ["static_secrets"] }
-chacha20poly1305 = "0.10"
-hkdf = "0.12"
-qrcode = { version = "0.14", default-features = false }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+chacha20poly1305 = "0.11"
+hkdf = "0.13"
+qrcode = { version = "0.15", default-features = false }
 url = "2"
-parking_lot = "0.12"
+parking_lot = "0.13"
 indexmap = { version = "2", features = ["serde"] }
 bytes = "1"
-base64 = "0.22"
+base64 = "0.23"
 unicode-normalization = "0.1"
-mdns-sd = "0.13"
-symphonia = { version = "0.5", features = ["all"] }
-cpal = "0.15"
-rubato = "0.16"
+mdns-sd = "0.22"
+symphonia = { version = "0.6", features = ["all"] }
+cpal = "0.18"
+rubato = "5.1"
 # FFT for the AutoMix voice detector's log-mel front end (already in the tree through rubato).
 realfft = "3.5"
 # AutoMix beat tracking (Beat This!, pure-Rust rten inference). Pinned exactly: the
@@ -67,16 +69,16 @@ beat-this = { version = "=1.1.0", default-features = false }
 rten = { version = "=0.24.0", default-features = false }
 rten-tensor = "=0.24.0"
 axum = { version = "0.8", features = ["ws"] }
-tower-http = { version = "0.6", features = ["trace"] }
+tower-http = { version = "0.7", features = ["trace"] }
 clap = { version = "4", features = ["derive"] }
 proptest = "1"
 tempfile = "3"
-criterion = "0.5"
-uniffi = { version = "0.29", features = ["tokio"] }
+criterion = "0.8"
+uniffi = { version = "0.33", features = ["tokio"] }
 napi = { version = "3", default-features = false, features = ["napi9", "async", "tokio_rt"] }
 napi-derive = "3"
 napi-build = "2"
-playwire = "1.0.0"
+playwire = "2.1"
 
 [profile.release]
 lto = "thin"

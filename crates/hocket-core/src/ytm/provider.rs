@@ -314,7 +314,7 @@ impl YtmProvider {
             ));
         };
         let cpn: String = {
-            use rand::Rng;
+            use rand::RngExt;
             const ALPHABET: &[u8] =
                 b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
             let mut rng = rand::rng();

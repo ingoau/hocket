@@ -183,7 +183,7 @@ pub use mdns_impl::MdnsDiscovery;
 #[cfg(feature = "mdns")]
 mod mdns_impl {
     use super::*;
-    use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+    use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo};
 
     /// mDNS over `mdns-sd`. Browses on a background thread that forwards
     /// resolved/removed services onto the tokio channel.
@@ -311,12 +311,16 @@ mod mdns_impl {
         }
     }
 
-    fn advert_from(info: &ServiceInfo) -> Option<PeerAdvert> {
+    fn advert_from(info: &ResolvedService) -> Option<PeerAdvert> {
         let mut txt = HashMap::new();
         for p in info.get_properties().iter() {
             txt.insert(p.key().to_string(), p.val_str().to_string());
         }
-        let mut addrs: Vec<String> = info.get_addresses().iter().map(|a| a.to_string()).collect();
+        let mut addrs: Vec<String> = info
+            .get_addresses()
+            .iter()
+            .map(|a| a.to_ip_addr().to_string())
+            .collect();
         addrs.sort();
         // Prefer IPv4 first: link-local v6 needs a zone id in URLs.
         addrs.sort_by_key(|a| a.contains(':'));

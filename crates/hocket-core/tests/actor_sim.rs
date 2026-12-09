@@ -12,7 +12,7 @@ use hocket_core::core::io::memory::MemoryNet;
 use hocket_core::core::test_support::{seeded_server, TestCore};
 use hocket_core::sim::SimTime;
 use rand::seq::IndexedRandom;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 struct CoreWorld {
@@ -135,10 +135,7 @@ async fn random_scenario(seed: u64, steps: usize) {
         let action = rng.random_range(0..7u32);
         let cmd = match action {
             0 => Command::PlayTracks {
-                tracks: TrackRef::list(
-                    &w.cores[i].server_id,
-                    tracks.choose_multiple(&mut rng, 3).cloned(),
-                ),
+                tracks: TrackRef::list(&w.cores[i].server_id, tracks.sample(&mut rng, 3).cloned()),
                 start_index: 0,
                 label: "Sel".into(),
                 shuffle: rng.random_bool(0.3),

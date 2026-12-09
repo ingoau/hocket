@@ -374,6 +374,7 @@ pub fn http_client() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .timeout(VERIFY_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
+        .tls_backend_preconfigured(hocket_core::subsonic::transport::shared_tls(false))
         .build()?)
 }
 

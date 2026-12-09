@@ -239,7 +239,7 @@ impl ReqwestUpstream {
             // HTTP/1.1 only: each read of a track has a connection to
             // itself, never an HTTP/2 stream sharing one (and its stalls).
             .http1_only()
-            .use_preconfigured_tls(crate::subsonic::transport::shared_tls(true))
+            .tls_backend_preconfigured(crate::subsonic::transport::shared_tls(true))
             // Audio bytes as the server has them: lengths and ranges count those.
             .no_gzip()
             .no_brotli()
@@ -950,7 +950,7 @@ impl StreamMinter for StreamReader {
 
 /// 128 random bits from the OS-seeded CSPRNG, hex.
 fn new_token() -> String {
-    use rand::Rng;
+    use rand::RngExt;
     let bytes: [u8; 16] = rand::rng().random();
     hex::encode(bytes)
 }

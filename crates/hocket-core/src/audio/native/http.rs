@@ -90,6 +90,7 @@ impl Default for ReqwestFetcher {
                 .no_brotli()
                 .connect_timeout(std::time::Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())
+                .tls_backend_preconfigured(crate::subsonic::transport::shared_tls(true))
                 .build()
                 .unwrap_or_default(),
         )

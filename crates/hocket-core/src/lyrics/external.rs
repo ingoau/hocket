@@ -158,6 +158,7 @@ impl ReqwestLyricsHttp {
                 "Hocket/{app_version} (https://github.com/ingoau/hocket)"
             ))
             .timeout(std::time::Duration::from_secs(15))
+            .tls_backend_preconfigured(crate::subsonic::transport::shared_tls(false))
             .build()
             .map_err(|e| LyricsError::Network(e.to_string()))?;
         Ok(Self { client })

@@ -6,8 +6,10 @@
 //! interleaved frames again. [`Resampler::flush`] pads the last partial chunk
 //! so the tail of a track isn't lost at a transition.
 
+use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
 use rubato::{
-    Resampler as _, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+    Async, FixedAsync, Indexing, Resampler as _, SincInterpolationParameters,
+    SincInterpolationType, WindowFunction,
 };
 
 /// Input chunk in frames.
@@ -18,7 +20,7 @@ pub const CHUNK_FRAMES: usize = 1024;
 pub struct ResampleError(String);
 
 pub struct Resampler {
-    inner: SincFixedIn<f32>,
+    inner: Async<f32>,
     channels: usize,
     in_rate: u32,
     out_rate: u32,
@@ -52,15 +54,22 @@ impl Resampler {
         let channels = channels.max(1);
         let params = SincInterpolationParameters {
             sinc_len: 128,
-            f_cutoff: 0.95,
+            f_cutoff: Some(0.95),
             oversampling_factor: 128,
             interpolation: SincInterpolationType::Linear,
             window: WindowFunction::BlackmanHarris2,
         };
         let ratio = f64::from(out_rate) / f64::from(in_rate);
-        let inner = SincFixedIn::<f32>::new(ratio, 1.0, params, CHUNK_FRAMES, channels)
-            .map_err(|e| ResampleError(e.to_string()))?;
-        let out_planar = inner.output_buffer_allocate(true);
+        let inner = Async::<f32>::new_sinc(
+            ratio,
+            1.0,
+            &params,
+            CHUNK_FRAMES,
+            channels,
+            FixedAsync::Input,
+        )
+        .map_err(|e| ResampleError(e.to_string()))?;
+        let out_planar = vec![vec![0.0; inner.output_frames_max()]; channels];
         let delay_out = inner.output_delay();
         Ok(Self {
             inner,
@@ -121,10 +130,7 @@ impl Resampler {
     }
 
     fn run_chunk(&mut self, out: &mut Vec<f32>) -> Result<(), ResampleError> {
-        let (used, produced) = self
-            .inner
-            .process_into_buffer(&self.pending, &mut self.out_planar, None)
-            .map_err(|e| ResampleError(e.to_string()))?;
+        let (used, produced) = self.convert(CHUNK_FRAMES, None)?;
         debug_assert_eq!(used, CHUNK_FRAMES);
         self.latency_in_frames = (self.delay_out as f64 / self.ratio()) as usize;
         self.interleave(produced, out);
@@ -133,6 +139,25 @@ impl Resampler {
         }
         self.pending_frames = 0;
         Ok(())
+    }
+
+    /// Convert the first `frames` pending frames into `out_planar`: (input
+    /// frames used, output frames produced).
+    fn convert(
+        &mut self,
+        frames: usize,
+        indexing: Option<&Indexing>,
+    ) -> Result<(usize, usize), ResampleError> {
+        let err = |e: &dyn std::fmt::Display| ResampleError(e.to_string());
+        let input = SequentialSliceOfVecs::new(&self.pending, self.channels, frames)
+            .map_err(|e| err(&e))?;
+        let out_frames = self.out_planar[0].len();
+        let mut output =
+            SequentialSliceOfVecs::new_mut(&mut self.out_planar, self.channels, out_frames)
+                .map_err(|e| err(&e))?;
+        self.inner
+            .process_into_buffer(&input, &mut output, indexing)
+            .map_err(|e| err(&e))
     }
 
     /// Append `frames` converted frames, dropping the filter's start-up
@@ -157,10 +182,8 @@ impl Resampler {
         let target = (self.in_frames as f64 * self.ratio()).round() as u64;
         let mut remaining = target.saturating_sub(self.out_frames) as usize;
         if self.pending_frames > 0 {
-            let (_, produced) = self
-                .inner
-                .process_partial_into_buffer(Some(&self.pending), &mut self.out_planar, None)
-                .map_err(|e| ResampleError(e.to_string()))?;
+            let partial = Indexing::new().partial_len(self.pending_frames);
+            let (_, produced) = self.convert(self.pending_frames, Some(&partial))?;
             let keep = produced.min(remaining);
             self.interleave(keep, out);
             remaining -= keep;
@@ -170,10 +193,9 @@ impl Resampler {
             self.pending_frames = 0;
         }
         while remaining > 0 {
-            let (_, produced) = self
-                .inner
-                .process_partial_into_buffer(None::<&[Vec<f32>]>, &mut self.out_planar, None)
-                .map_err(|e| ResampleError(e.to_string()))?;
+            // A chunk of pure silence drains the filter.
+            let silence = Indexing::new().partial_len(0);
+            let (_, produced) = self.convert(0, Some(&silence))?;
             if produced == 0 {
                 break;
             }

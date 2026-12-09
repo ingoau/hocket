@@ -7,7 +7,7 @@
 use std::fmt;
 
 use md5::{Digest, Md5};
-use rand::RngCore;
+use rand::Rng;
 
 /// A secret held in memory (password or API key). Its bytes are overwritten
 /// with zeros when dropped so a password from the platform keystore does not

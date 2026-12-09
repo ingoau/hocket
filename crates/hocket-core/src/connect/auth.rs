@@ -42,7 +42,7 @@
 //! ever sent over `wss://` (or `ws://` to loopback, [`credential_url_ok`]).
 
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit as _, Mac};
 use sha2::Sha256;
 
 use crate::connect::crypto::{self, Canon};
@@ -153,16 +153,15 @@ pub fn join_psk(key: &JoinKey, scope: &str) -> Psk {
 /// PBKDF2 with HMAC-SHA256, one 32-byte block. Rounds after the first
 /// HMAC a 32-byte value, which is always one padded block on top of the
 /// keyed inner and outer states: those are computed once, and each round is
-/// two bare SHA-256 compressions ([`sha2::compress256`], optimised even in
+/// two bare SHA-256 compressions ([`sha2::block_api::compress256`], optimised even in
 /// debug builds; see the root `Cargo.toml`).
 fn pbkdf2_sha256(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
-    use sha2::digest::generic_array::GenericArray;
     const IV: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
     ];
     fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
-        sha2::compress256(state, std::slice::from_ref(GenericArray::from_slice(block)));
+        sha2::block_api::compress256(state, std::slice::from_ref(block));
     }
     // HMAC's key block: the password, or its hash when longer than a block.
     let mut key = [0u8; 64];

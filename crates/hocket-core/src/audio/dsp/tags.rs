@@ -133,42 +133,38 @@ pub fn has_any(rg: &ReplayGain) -> bool {
 pub fn read_replaygain(
     path: &std::path::Path,
 ) -> Result<Option<ReplayGain>, crate::audio::decoder::DecodeError> {
-    use symphonia::core::meta::{StandardTagKey, Value};
+    use symphonia::core::meta::{RawValue, StandardTag};
 
     let mut rg = ReplayGain::default();
     let mut opened = crate::audio::decoder::open_file(path)?;
     let mut apply_revision = |tags: &[symphonia::core::meta::Tag]| {
         for tag in tags {
-            let value = match &tag.value {
-                Value::String(s) => s.clone(),
-                Value::Float(f) => f.to_string(),
-                Value::SignedInt(i) => i.to_string(),
-                Value::UnsignedInt(u) => u.to_string(),
-                Value::Binary(b) => String::from_utf8_lossy(b).into_owned(),
+            let value = match &tag.raw.value {
+                RawValue::String(s) => s.to_string(),
+                RawValue::Float(f) => f.to_string(),
+                RawValue::SignedInt(i) => i.to_string(),
+                RawValue::UnsignedInt(u) => u.to_string(),
+                RawValue::Binary(b) => String::from_utf8_lossy(b).into_owned(),
                 _ => continue,
             };
-            let key = match tag.std_key {
-                Some(StandardTagKey::ReplayGainTrackGain) => "REPLAYGAIN_TRACK_GAIN",
-                Some(StandardTagKey::ReplayGainTrackPeak) => "REPLAYGAIN_TRACK_PEAK",
-                Some(StandardTagKey::ReplayGainAlbumGain) => "REPLAYGAIN_ALBUM_GAIN",
-                Some(StandardTagKey::ReplayGainAlbumPeak) => "REPLAYGAIN_ALBUM_PEAK",
-                _ => tag.key.as_str(),
+            let key = match tag.std {
+                Some(StandardTag::ReplayGainTrackGain(_)) => "REPLAYGAIN_TRACK_GAIN",
+                Some(StandardTag::ReplayGainTrackPeak(_)) => "REPLAYGAIN_TRACK_PEAK",
+                Some(StandardTag::ReplayGainAlbumGain(_)) => "REPLAYGAIN_ALBUM_GAIN",
+                Some(StandardTag::ReplayGainAlbumPeak(_)) => "REPLAYGAIN_ALBUM_PEAK",
+                _ => tag.raw.key.as_str(),
             };
             apply_tag(&mut rg, key, &value);
         }
     };
-    if let Some(mut m) = opened.probed_metadata.get() {
-        while let Some(rev) = m.current() {
-            apply_revision(rev.tags());
-            if m.pop().is_none() {
-                break;
-            }
-        }
-    }
+    // Oldest revision first (the tags found while probing, ahead of the
+    // container's), so later ones win.
     let mut m = opened.format.metadata();
-    m.skip_to_latest();
-    if let Some(rev) = m.current() {
-        apply_revision(rev.tags());
+    while let Some(rev) = m.current() {
+        apply_revision(&rev.media.tags);
+        if m.pop().is_none() {
+            break;
+        }
     }
     if !has_any(&rg) {
         if let Some(lame) = opened.lame {

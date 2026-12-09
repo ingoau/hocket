@@ -2,9 +2,9 @@
 //! padding trims, and the per-source decode thread that fills a PCM queue
 //! the engine drains.
 //!
-//! Gapless trimming: for MP3, Symphonia applies the LAME delay/padding
-//! itself when `enable_gapless` is set (it adds the 529-sample decoder delay
-//! and honours the trims per packet). For AAC in MP4, Symphonia does not
+//! Gapless trimming: for MP3, Symphonia's decoder applies the LAME
+//! delay/padding itself when its `gapless` option is set (it adds the
+//! 529-sample decoder delay and honours the trims per packet). For AAC in MP4, Symphonia does not
 //! read `iTunSMPB`, so the priming/padding is parsed here
 //! ([`crate::audio::padding::parse_itunsmpb`]) and applied as frame trims.
 //! Lossless formats carry exact frame counts and need nothing.
@@ -17,15 +17,15 @@ use std::thread;
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{
-    Decoder, DecoderOptions, CODEC_TYPE_AAC, CODEC_TYPE_MP3, CODEC_TYPE_NULL,
-};
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_MP3};
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions, CODEC_ID_NULL_AUDIO};
+use symphonia::core::codecs::CodecParameters;
 use symphonia::core::errors::Error as SymError;
+use symphonia::core::formats::probe::{Hint, Probe};
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
-use symphonia::core::meta::{MetadataOptions, Value};
-use symphonia::core::probe::{Hint, ProbedMetadata};
+use symphonia::core::meta::{MetadataOptions, RawValue};
+use symphonia::core::packet::Packet;
 use symphonia::core::units::{Time, TimeBase};
 
 use crate::audio::padding::{
@@ -73,7 +73,7 @@ pub struct Spec {
 /// An opened, probed source ready to decode.
 pub struct Opened {
     pub format: Box<dyn FormatReader>,
-    pub decoder: Box<dyn Decoder>,
+    pub decoder: Box<dyn AudioDecoder>,
     pub track_id: u32,
     pub spec: Spec,
     pub time_base: TimeBase,
@@ -84,7 +84,11 @@ pub struct Opened {
     pub trim: Trim,
     /// LAME header of an MP3, for its ReplayGain fields.
     pub lame: Option<LameInfo>,
-    pub probed_metadata: ProbedMetadata,
+    /// Whether the decoder trims the packets' delay/padding (gapless MP3).
+    gapless: bool,
+    /// Raw frame index of presentation frame 0: the encoder delay when it
+    /// is played (gapless off), else 0.
+    origin: u64,
 }
 
 impl std::fmt::Debug for Opened {
@@ -143,46 +147,59 @@ pub fn open_media_source(
         hint.mime_type(mime);
     }
     let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
-    let fmt_opts = FormatOptions {
-        enable_gapless: gapless,
-        ..Default::default()
-    };
-    let probed = symphonia::default::get_probe().format(
+    let mut format = probe().probe(
         &hint,
         mss,
-        &fmt_opts,
-        &MetadataOptions::default(),
+        FormatOptions::default(),
+        MetadataOptions::default(),
     )?;
-    let mut format = probed.format;
     let track = format
         .tracks()
         .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .find(|t| {
+            matches!(&t.codec_params, Some(CodecParameters::Audio(p)) if p.codec != CODEC_ID_NULL_AUDIO)
+        })
         .ok_or(DecodeError::NoAudio)?;
     let track_id = track.id;
-    let params = track.codec_params.clone();
+    let Some(CodecParameters::Audio(params)) = track.codec_params.clone() else {
+        return Err(DecodeError::NoAudio);
+    };
     let sample_rate = params
         .sample_rate
         .ok_or_else(|| DecodeError::Unsupported("unknown sample rate".into()))?;
-    let channels = params
-        .channels
-        .map(|c| c.count())
-        .or_else(|| params.channel_layout.map(|l| l.into_channels().count()))
-        .unwrap_or(2);
-    let time_base = params
+    let channels = params.channels.as_ref().map(|c| c.count()).unwrap_or(2);
+    let time_base = track
         .time_base
-        .unwrap_or_else(|| TimeBase::new(1, sample_rate));
-    let decoder = symphonia::default::get_codecs().make(&params, &DecoderOptions::default())?;
+        .or_else(|| TimeBase::try_from_recip(sample_rate))
+        .ok_or_else(|| DecodeError::Unsupported("zero sample rate".into()))?;
+    let (delay, padding) = (track.delay, track.padding);
+    // Symphonia timestamps the encoder delay (MP3, Ogg, CAF) before
+    // presentation 0; it is played when the decoder doesn't trim it.
+    let origin = if gapless {
+        0
+    } else {
+        u64::from(delay.unwrap_or(0))
+    };
+    // Symphonia counts only the playable frames.
+    let raw_frames = track.num_frames.map(|n| {
+        if gapless {
+            n
+        } else {
+            n + u64::from(delay.unwrap_or(0)) + u64::from(padding.unwrap_or(0))
+        }
+    });
+    let decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(gapless))?;
     // AAC priming/padding from iTunSMPB.
     let mut trim = Trim::default();
     let mut elst_frames: Option<u64> = None;
-    if gapless && params.codec == CODEC_TYPE_AAC {
+    if gapless && params.codec == CODEC_ID_AAC {
         let mut meta = format.metadata();
         meta.skip_to_latest();
         if let Some(rev) = meta.current() {
-            for tag in rev.tags() {
-                if tag.key.to_ascii_lowercase().ends_with("itunsmpb") {
-                    if let Value::String(s) = &tag.value {
+            for tag in &rev.media.tags {
+                if tag.raw.key.to_ascii_lowercase().ends_with("itunsmpb") {
+                    if let RawValue::String(s) = &tag.raw.value {
                         if let Some(p) = parse_itunsmpb(s) {
                             trim = p.trim_for_aac();
                         }
@@ -201,19 +218,18 @@ pub fn open_media_source(
         }
         // Without either, trim at least the codec's known priming.
         if trim == Trim::default() {
-            if let Some(d) = params.delay {
+            if let Some(d) = delay {
                 trim.skip_start = d;
             }
         }
     }
-    let raw_frames = params.n_frames;
     let duration_frames = elst_frames.or_else(|| {
         raw_frames.map(|n| {
             n.saturating_sub(u64::from(trim.skip_start))
                 .saturating_sub(u64::from(trim.skip_end))
         })
     });
-    let _ = CODEC_TYPE_MP3; // MP3 trims are Symphonia's job (see module docs).
+    let _ = CODEC_ID_MP3; // MP3 trims are Symphonia's job (see module docs).
     Ok(Opened {
         format,
         decoder,
@@ -226,19 +242,46 @@ pub fn open_media_source(
         duration_frames,
         trim,
         lame,
-        probed_metadata: probed.metadata,
+        gapless,
+        origin,
     })
 }
 
-fn ts_to_frames(tb: TimeBase, ts: u64, rate: u32) -> u64 {
-    let t = tb.calc_time(ts);
-    t.seconds * u64::from(rate) + (t.frac * f64::from(rate)).round() as u64
+/// Symphonia's default probe without its trailing-tag readers (ID3v1,
+/// APE): with those, every open of a seekable source first seeks to its end,
+/// for a stream an extra range request before the first byte plays.
+/// Leading ID3v2 tags are read as before.
+fn probe() -> &'static Probe {
+    use symphonia::default::{formats, meta};
+    static PROBE: std::sync::LazyLock<Probe> = std::sync::LazyLock::new(|| {
+        let mut probe = Probe::new();
+        probe.register_format::<formats::AdtsReader<'_>>();
+        probe.register_format::<formats::CafReader<'_>>();
+        probe.register_format::<formats::FlacReader<'_>>();
+        probe.register_format::<formats::IsoMp4Reader<'_>>();
+        probe.register_format::<formats::MpaReader<'_>>();
+        probe.register_format::<formats::AiffReader<'_>>();
+        probe.register_format::<formats::WavReader<'_>>();
+        probe.register_format::<formats::OggReader<'_>>();
+        probe.register_format::<formats::MkvReader<'_>>();
+        probe.register_metadata::<meta::Id3v2Reader<'_>>();
+        probe
+    });
+    &PROBE
 }
 
-fn frames_to_time(frames: u64, rate: u32) -> Time {
-    let secs = frames / u64::from(rate);
-    let frac = (frames % u64::from(rate)) as f64 / f64::from(rate);
-    Time::new(secs, frac)
+/// `ticks` of `tb` (a timestamp or a duration) as frames at `rate`, rounded.
+fn ts_to_frames(tb: TimeBase, ticks: i64, rate: u32) -> i64 {
+    let num = i128::from(ticks) * i128::from(tb.numer.get()) * i128::from(rate);
+    let den = i128::from(tb.denom.get());
+    ((num + num.signum() * den / 2) / den) as i64
+}
+
+/// The time of signed presentation frame `frame` at `rate`, rounded down
+/// (an accurate seek then lands at or before it).
+fn frames_to_time(frame: i64, rate: u32) -> Time {
+    let nanos = (i128::from(frame) * 1_000_000_000).div_euclid(i128::from(rate));
+    Time::try_from_nanos_i128(nanos).unwrap_or(Time::ZERO)
 }
 
 /// Decode a whole file, handing interleaved `f32` chunks to `sink`.
@@ -260,9 +303,16 @@ pub fn decode_file(path: &Path, mut sink: impl FnMut(Spec, &[f32])) -> Result<Sp
 
 /// Pulls trimmed, sample-accurate PCM out of an [`Opened`] source.
 struct PcmReader {
-    sample_buf: Option<SampleBuffer<f32>>,
+    /// Interleaved samples of the last decoded packet.
+    samples: Vec<f32>,
+    /// Whether a packet has been read since opening.
+    started: bool,
     /// Raw stream frame index of the next decoded frame.
     raw_pos: u64,
+    /// The raw frame a seek aims at.
+    target: u64,
+    /// Take `raw_pos` from the next packet's timestamp (after a seek).
+    resync: bool,
     /// Frames still to drop for sample-accurate seeking.
     skip: u64,
     raw_end: Option<u64>,
@@ -273,8 +323,11 @@ impl PcmReader {
     /// Position `frame` is in trimmed frames.
     fn new(opened: &mut Opened, frame: u64) -> Result<Self, DecodeError> {
         let mut r = Self {
-            sample_buf: None,
+            samples: Vec::new(),
+            started: false,
             raw_pos: 0,
+            target: 0,
+            resync: true,
             skip: 0,
             raw_end: None,
             eof: false,
@@ -290,52 +343,49 @@ impl PcmReader {
         let rate = opened.spec.sample_rate;
         let raw_target = frame + u64::from(opened.trim.skip_start);
         self.eof = false;
-        if raw_target == 0 {
-            // Fresh start: no seek needed unless we've already read.
-            if self.raw_pos != 0 || self.sample_buf.is_some() {
-                let seeked = opened.format.seek(
-                    SeekMode::Accurate,
-                    SeekTo::Time {
-                        time: Time::new(0, 0.0),
-                        track_id: Some(opened.track_id),
-                    },
-                )?;
-                opened.decoder.reset();
-                self.raw_pos = ts_to_frames(opened.time_base, seeked.actual_ts, rate);
-            }
-            self.skip = raw_target.saturating_sub(self.raw_pos);
+        self.target = raw_target;
+        // Where the next packet starts is read off its timestamp.
+        self.resync = true;
+        // Symphonia's timeline: presentation frame 0 is raw frame `origin`.
+        let at = |raw: u64| frames_to_time(raw as i64 - opened.origin as i64, rate);
+        if raw_target == 0 && !self.started {
+            // Fresh start: no seek needed.
             return Ok(());
         }
-        let time = frames_to_time(raw_target, rate);
         match opened.format.seek(
             SeekMode::Accurate,
             SeekTo::Time {
-                time,
+                time: at(raw_target),
                 track_id: Some(opened.track_id),
             },
         ) {
-            Ok(seeked) => {
-                opened.decoder.reset();
-                self.raw_pos = ts_to_frames(opened.time_base, seeked.actual_ts, rate);
-                self.skip = raw_target.saturating_sub(self.raw_pos);
-            }
+            Ok(_) => opened.decoder.reset(),
             Err(SymError::SeekError(k)) => {
                 // Unseekable (unknown length): restart and skip forward.
                 tracing::debug!(target: "hocket::audio::decoder", kind = ?k, "accurate seek unsupported, decoding forward");
-                let seeked = opened.format.seek(
+                opened.format.seek(
                     SeekMode::Coarse,
                     SeekTo::Time {
-                        time: Time::new(0, 0.0),
+                        time: at(0),
                         track_id: Some(opened.track_id),
                     },
                 )?;
                 opened.decoder.reset();
-                self.raw_pos = ts_to_frames(opened.time_base, seeked.actual_ts, rate);
-                self.skip = raw_target.saturating_sub(self.raw_pos);
             }
             Err(e) => return Err(e.into()),
         }
         Ok(())
+    }
+
+    /// Where `packet`'s decoded frames start, as a raw frame index.
+    fn packet_start(opened: &Opened, packet: &Packet) -> u64 {
+        let rate = opened.spec.sample_rate;
+        let mut pts = ts_to_frames(opened.time_base, packet.pts.get(), rate);
+        if opened.gapless {
+            // The decoder drops the trimmed head itself.
+            pts += ts_to_frames(opened.time_base, packet.trim_start.get() as i64, rate);
+        }
+        (pts + opened.origin as i64).max(0) as u64
     }
 
     /// Append the next chunk of interleaved frames to `out`; returns frames
@@ -350,7 +400,11 @@ impl PcmReader {
                 return Ok(0);
             }
             let packet = match opened.format.next_packet() {
-                Ok(p) => p,
+                Ok(Some(p)) => p,
+                Ok(None) => {
+                    self.eof = true;
+                    return Ok(0);
+                }
                 Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                     self.eof = true;
                     return Ok(0);
@@ -361,9 +415,10 @@ impl PcmReader {
                 }
                 Err(e) => return Err(e.into()),
             };
-            if packet.track_id() != opened.track_id {
+            if packet.track_id != opened.track_id {
                 continue;
             }
+            self.started = true;
             let decoded = match opened.decoder.decode(&packet) {
                 Ok(d) => d,
                 Err(SymError::DecodeError(msg)) => {
@@ -380,16 +435,16 @@ impl PcmReader {
             if frames == 0 {
                 continue;
             }
-            let spec = *decoded.spec();
-            let channels = spec.channels.count();
-            let buf = self
-                .sample_buf
-                .get_or_insert_with(|| SampleBuffer::new(frames as u64 * 2, spec));
-            if buf.capacity() < frames * channels {
-                *buf = SampleBuffer::new(frames as u64 * 2, spec);
+            let channels = decoded.spec().channels().count();
+            decoded.copy_to_vec_interleaved(&mut self.samples);
+            // After a seek, and wherever the decoder trimmed a packet's head
+            // (gapless), the packet's timestamp says where its frames start.
+            if self.resync || (opened.gapless && !packet.trim_start.is_zero()) {
+                self.raw_pos = Self::packet_start(opened, &packet);
+                self.skip = self.target.saturating_sub(self.raw_pos);
+                self.resync = false;
             }
-            buf.copy_interleaved_ref(decoded);
-            let mut samples = buf.samples();
+            let mut samples = &self.samples[..];
             let mut start_frame = self.raw_pos;
             self.raw_pos += frames as u64;
             // Sample-accurate seek: drop what precedes the target.
