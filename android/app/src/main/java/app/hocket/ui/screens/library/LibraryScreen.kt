@@ -695,9 +695,12 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList, folder: List<St
             }
         }
         Row(Modifier.fillMaxSize()) {
+            // The list is in a tab of its own: it says whether it's scrolled (for the header's scrim).
+            val headerScroll = remember { app.hocket.ui.components.HeaderScroll() }
+            androidx.compose.runtime.CompositionLocalProvider(app.hocket.ui.components.LocalHeaderScroll provides headerScroll) {
             Scaffold(
                 modifier = (if (twoPane) Modifier.width(ListPaneWidth).fillMaxHeight() else Modifier.fillMaxSize()).nestedScroll(scroll.nestedScrollConnection).testTag("libraryList.${list.name.lowercase()}"),
-                topBar = { app.hocket.ui.components.HeaderScrim(scroll) {
+                topBar = { app.hocket.ui.components.HeaderScrim(scroll, scrolled = { headerScroll.scrolled }, expandOnReselect = true) {
                     app.hocket.ui.components.ContentWidthTopBar { insets -> MediumFlexibleTopAppBar(windowInsets = insets, colors = app.hocket.ui.components.clearTopBarColors(),
                         title = { Text(folder?.lastOrNull() ?: stringResource(list.title), style = app.hocket.ui.brand.brandTitleStyle(), maxLines = 1, modifier = Modifier.semantics { heading() }) },
                         navigationIcon = { if (fromLibrary) IconButton(onClick = { nav.popBackStack() }) { Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
@@ -732,6 +735,7 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList, folder: List<St
                         onSelectAll = if (list == LibraryList.Songs || list == LibraryList.Albums || list == LibraryList.Artists) ({ client.selectAllListed(); Unit }) else null,
                         onPeekHeight = { drawerPeekPx = it })
                 }
+            }
             }
             if (twoPane) app.hocket.ui.screens.detail.DetailPane(nav, paneTarget, Modifier.weight(1f).fillMaxHeight())
         }

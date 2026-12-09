@@ -10,6 +10,14 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -26,7 +34,10 @@ import app.hocket.ui.nav.easedScrim
  */
 @Composable
 fun HeaderScrim(scrolled: () -> Boolean, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.surface, content: @Composable () -> Unit) {
-    val alpha by animateFloatAsState(if (scrolled()) 1f else 0f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "headerScrim")
+    // Recomposes only when the answer changes, not on every scroll frame.
+    val read by rememberUpdatedState(scrolled)
+    val shown by remember { derivedStateOf { read() } }
+    val alpha by animateFloatAsState(if (shown) 1f else 0f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "headerScrim")
     Box(modifier.headerScrim(color) { alpha }) { content() }
 }
 
@@ -39,22 +50,21 @@ fun Modifier.headerScrim(color: Color, alpha: () -> Float): Modifier = drawWithC
 }
 
 /**
- * [HeaderScrim] around a Material top app bar driven by [scroll]: the scrim shows once the page has
- * scrolled under the bar (what would otherwise switch it to its scrolled colour), or [also] says so:
- * a programmatic scroll (a settings search's jump) moves the page without the bar seeing it.
+ * [HeaderScrim] around a Material top app bar driven by [scroll]. The scrim shows once the page is
+ * scrolled from its top: [scrolled] when the page can say so from its own scroll state (a programmatic
+ * scroll, a fast-scroll thumb or a drag-select's edge scroll moves the page without the bar seeing
+ * it), else once the bar has seen the page scroll under it. [expandOnReselect]: for a page whose list
+ * goes back to the top when its bar item is tapped again ([app.hocket.ui.nav.ScrollToTopOnReselect]),
+ * the bar comes back out with it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HeaderScrim(scroll: TopAppBarScrollBehavior, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.surface, also: () -> Boolean = { false }, content: @Composable () -> Unit) {
-    ExpandOnReselect(scroll)
-    HeaderScrim(scrolled = { scroll.state.overlappedFraction > 0.01f || also() }, modifier, color, content)
+fun HeaderScrim(scroll: TopAppBarScrollBehavior, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.surface, scrolled: (() -> Boolean)? = null, expandOnReselect: Boolean = false, content: @Composable () -> Unit) {
+    if (expandOnReselect) ExpandOnReselect(scroll)
+    HeaderScrim(scrolled = scrolled ?: { scroll.state.overlappedFraction > 0.01f }, modifier, color, content)
 }
 
-/**
- * Tapping the current place's bar item scrolls its list to the top without a nested scroll
- * ([app.hocket.ui.nav.ScrollToTopOnReselect]), which a collapsing bar wouldn't see: this brings the
- * bar back out with it and forgets the content offset (the scrim's cue).
- */
+/** Brings [scroll]'s bar back out when the current place's bar item is tapped again (its list scrolls to the top without a nested scroll the bar would see). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ExpandOnReselect(scroll: TopAppBarScrollBehavior) {
@@ -64,6 +74,29 @@ private fun ExpandOnReselect(scroll: TopAppBarScrollBehavior) {
             scroll.state.contentOffset = 0f
             animate(scroll.state.heightOffset, 0f) { v, _ -> scroll.state.heightOffset = v }
         }
+    }
+}
+
+/**
+ * Whether the main list on a page is scrolled from its top, for a header that can't see the list's
+ * state (it's in the page's content, a tab of its own): the page provides one ([LocalHeaderScroll]),
+ * the list reports into it ([app.hocket.ui.nav.ScrollToTopOnReselect] does, for the page's main list).
+ */
+@Stable
+class HeaderScroll {
+    var scrolled by mutableStateOf(false)
+}
+
+/** The page's [HeaderScroll], if its header listens; null elsewhere. */
+val LocalHeaderScroll = staticCompositionLocalOf<HeaderScroll?> { null }
+
+/** Reports whether [canScrollBackward] (the list is off its top) to the page's [LocalHeaderScroll]. */
+@Composable
+fun ReportHeaderScroll(canScrollBackward: () -> Boolean) {
+    val sink = LocalHeaderScroll.current ?: return
+    val read by rememberUpdatedState(canScrollBackward)
+    LaunchedEffect(sink) {
+        try { snapshotFlow { read() }.collect { sink.scrolled = it } } finally { sink.scrolled = false }
     }
 }
 

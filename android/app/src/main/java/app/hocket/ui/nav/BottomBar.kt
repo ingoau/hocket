@@ -145,10 +145,14 @@ val LocalShellNavigator = staticCompositionLocalOf<ShellNavigator?> { null }
  */
 val LocalTabReselected = staticCompositionLocalOf<SharedFlow<Unit>> { MutableSharedFlow() }
 
-/** Scrolls [state] back to the top when the current place's bar item is tapped again. */
+/**
+ * Scrolls [state] back to the top when the current place's bar item is tapped again. As the page's
+ * main list, it also tells a header listening for it whether it's scrolled ([app.hocket.ui.components.LocalHeaderScroll]).
+ */
 @Composable
 fun ScrollToTopOnReselect(state: LazyListState) {
     val events = LocalTabReselected.current
+    app.hocket.ui.components.ReportHeaderScroll { state.canScrollBackward }
     LaunchedEffect(events, state) { events.collect { if (state.firstVisibleItemIndex > 12) state.scrollToItem(8); state.animateScrollToItem(0) } }
 }
 
@@ -156,6 +160,7 @@ fun ScrollToTopOnReselect(state: LazyListState) {
 @Composable
 fun ScrollToTopOnReselect(state: LazyGridState) {
     val events = LocalTabReselected.current
+    app.hocket.ui.components.ReportHeaderScroll { state.canScrollBackward }
     LaunchedEffect(events, state) { events.collect { if (state.firstVisibleItemIndex > 24) state.scrollToItem(16); state.animateScrollToItem(0) } }
 }
 
@@ -163,6 +168,7 @@ fun ScrollToTopOnReselect(state: LazyGridState) {
 @Composable
 fun ScrollToTopOnReselect(state: ScrollState) {
     val events = LocalTabReselected.current
+    app.hocket.ui.components.ReportHeaderScroll { state.value > 0 }
     LaunchedEffect(events, state) { events.collect { state.animateScrollTo(0) } }
 }
 

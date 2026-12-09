@@ -240,7 +240,7 @@ fun SubScreen(nav: NavHostController, title: String, content: @Composable Column
     JumpEffect(jump, scrollState)
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection).testTag("settings.screen"),
-        topBar = { app.hocket.ui.components.HeaderScrim(scroll, also = { scrollState.value > 0 }) {
+        topBar = { app.hocket.ui.components.HeaderScrim(scroll, scrolled = { scrollState.value > 0 }) {
             app.hocket.ui.components.ContentWidthTopBar { insets -> LargeFlexibleTopAppBar(windowInsets = insets, colors = app.hocket.ui.components.clearTopBarColors(),
                 title = { Text(title, style = app.hocket.ui.brand.brandTitleStyle(), modifier = Modifier.semantics { heading() }.testTag("settings.title")) },
                 navigationIcon = { if (!LocalSettingsPane.current) IconButton(onClick = { nav.popBackStack() }, modifier = Modifier.testTag("settings.back")) { Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },

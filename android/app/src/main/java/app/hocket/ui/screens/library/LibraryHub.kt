@@ -123,9 +123,10 @@ fun LibraryScreen(nav: NavHostController) {
     val recent by client.albumPages.state(key).collectAsStateWithLifecycle()
     LaunchedEffect(key, recent.generation) { client.albumPages.ensure(key, 0) }
     val refresh = rememberSyncRefresh()
+    val grid = rememberLazyGridState()
     Scaffold(
         modifier = Modifier.syncRefresh(refresh).nestedScroll(scroll.nestedScrollConnection).testTag("library.screen"),
-        topBar = { app.hocket.ui.components.HeaderScrim(scroll) {
+        topBar = { app.hocket.ui.components.HeaderScrim(scroll, scrolled = { grid.canScrollBackward }, expandOnReselect = true) {
             MediumFlexibleTopAppBar(colors = app.hocket.ui.components.clearTopBarColors(),
                 title = { Text(stringResource(R.string.nav_library), style = app.hocket.ui.brand.brandTitleStyle(), maxLines = 1, modifier = Modifier.semantics { heading() }) },
                 actions = {
@@ -140,7 +141,6 @@ fun LibraryScreen(nav: NavHostController) {
         } },
         snackbarHost = { SnackbarHost(snackbar, Modifier.padding(bottom = app.hocket.ui.nav.BottomOverlayInset)) },
     ) { padding ->
-        val grid = rememberLazyGridState()
         ScrollToTopOnReselect(grid)
         ShimmerHost {
             SyncRefreshBox(refresh, topInset = padding.calculateTopPadding()) {
