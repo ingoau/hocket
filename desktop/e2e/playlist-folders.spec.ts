@@ -128,8 +128,8 @@ test("playlist folders: the list, the detail, the sidebar and Add to playlist", 
   await expect(page.locator(":focus .lib-title")).toHaveText(/Britpop|Grunge/);
   // The palette's Add to playlist page starts in the open playlist's folder, on its row; Escape climbs out.
   await page.keyboard.press("Control+k");
-  await page.getByTestId("palette-input").fill("s");
-  await expect(page.getByTestId("palette").getByTestId("palette-group-track").getByTestId("palette-item").first()).toBeVisible();
+  await page.getByTestId("palette-input").fill("word by word");
+  await expect(page.getByTestId("palette").locator('[data-testid="palette-item"][data-kind="track"]').first()).toBeVisible();
   await page.keyboard.press("Control+k");
   const actions = page.getByTestId("palette-actions");
   await page.getByTestId("palette-actions-filter").fill("pl");

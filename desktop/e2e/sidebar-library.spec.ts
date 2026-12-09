@@ -106,6 +106,40 @@ test.describe("Your library in the sidebar", () => {
     await expect(page.getByRole("menu")).toBeVisible();
     await page.keyboard.press("Escape");
   });
+
+  test("one scrolling column: the places scroll away and Your library's header sticks at the top", async ({ hocket }) => {
+    const { app, page } = hocket;
+    await completeSetup(page);
+    // The shortest window (its minimum height), so the column overflows.
+    await resizeWindow(app, page, 1200, 600);
+    const scroller = page.locator(".sidebar-scroll");
+    const head = page.locator(".side-lib-head");
+    const rows = page.getByTestId("sidebar-library-item");
+    await expect(rows.first()).toBeVisible();
+    await expect(page.locator(".sidebar-scroll .sidebar-places")).toHaveCount(1);
+    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+    await expect(head).not.toHaveClass(/stuck/);
+    await expect.poll(() => scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; return el.querySelector(".side-lib-head")!.classList.contains("stuck"); })).toBe(true);
+    const box = () => scroller.evaluate((el) => ({
+      top: el.getBoundingClientRect().top,
+      head: document.querySelector(".side-lib-head")!.getBoundingClientRect(),
+      lastPlace: document.querySelector('[data-testid="nav-playlists"]')!.getBoundingClientRect().bottom,
+      focused: document.activeElement?.getBoundingClientRect().top ?? -1,
+    }));
+    const end = await box();
+    // The places have gone up out of view; the header holds flush at the top.
+    expect(end.lastPlace).toBeLessThanOrEqual(end.top);
+    expect(Math.abs(end.head.top - end.top)).toBeLessThan(2);
+    // Home from the keyboard brings the first row back into view below the stuck header, not under it.
+    await rows.last().focus();
+    await page.keyboard.press("Home");
+    await expect.poll(async () => (await page.evaluate(() => document.activeElement?.getAttribute("aria-posinset")))).toBe("1");
+    const home = await box();
+    expect(home.focused).toBeGreaterThanOrEqual(home.head.bottom - 1);
+    await scroller.evaluate((el) => { el.scrollTop = 0; });
+    await expect(head).not.toHaveClass(/stuck/);
+    await expect(page.getByTestId("nav-home")).toBeInViewport();
+  });
 });
 
 test.describe("Your library from the keyboard", () => {
