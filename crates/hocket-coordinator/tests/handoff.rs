@@ -190,7 +190,12 @@ async fn two_engines_hand_off_through_the_coordinator() {
     };
 
     // health
-    let health: serde_json::Value = reqwest::get(format!("http://{addr}/health"))
+    let health: serde_json::Value = reqwest::Client::builder()
+        .tls_backend_preconfigured(hocket_core::subsonic::transport::shared_tls(false))
+        .build()
+        .unwrap()
+        .get(format!("http://{addr}/health"))
+        .send()
         .await
         .unwrap()
         .json()

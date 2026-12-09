@@ -7,7 +7,7 @@ plugins {
 android {
     namespace = "app.hocket.core"
     compileSdk = 37
-    compileSdkMinor = 1
+    compileSdkMinor = 2
 
     defaultConfig {
         minSdk = 26

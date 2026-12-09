@@ -500,7 +500,7 @@ pub fn http_client(user_agent: &str) -> reqwest::Result<reqwest::Client> {
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(300))
         .redirect(reqwest::redirect::Policy::none())
-        .use_rustls_tls()
+        .tls_backend_preconfigured(crate::subsonic::transport::shared_tls(false))
         .build()
 }
 

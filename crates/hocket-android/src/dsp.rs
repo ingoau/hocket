@@ -265,17 +265,37 @@ mod jni_shims {
     use super::*;
     use jni::objects::{JByteBuffer, JObject, JString};
     use jni::sys::{jboolean, jdouble, jint, jlong, JNI_FALSE, JNI_TRUE};
-    use jni::JNIEnv;
+    use jni::{Env, EnvUnowned, Outcome};
 
     fn guarded<T>(fallback: T, f: impl FnOnce() -> T) -> T {
         catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
     }
 
+    /// `f` with the call's [`Env`]: `None` when it fails (or panics).
+    fn with_env<'local, T>(
+        env: &mut EnvUnowned<'local>,
+        f: impl FnOnce(&mut Env<'local>) -> jni::errors::Result<T>,
+    ) -> Option<T> {
+        match env.with_env(f).into_outcome() {
+            Outcome::Ok(t) => Some(t),
+            Outcome::Err(_) | Outcome::Panic(_) => None,
+        }
+    }
+
+    /// A direct buffer's address and capacity in bytes.
+    fn direct(env: &mut EnvUnowned, buf: &JByteBuffer) -> Option<(*mut u8, usize)> {
+        with_env(env, |env| {
+            Ok((
+                env.get_direct_buffer_address(buf)?,
+                env.get_direct_buffer_capacity(buf)?,
+            ))
+        })
+    }
+
     /// The first `samples` floats of a direct buffer, when it holds them and is aligned.
-    fn floats<'a>(env: &JNIEnv, buf: &JByteBuffer, samples: jint) -> Option<&'a mut [f32]> {
+    fn floats<'a>(env: &mut EnvUnowned, buf: &JByteBuffer, samples: jint) -> Option<&'a mut [f32]> {
         let n = usize::try_from(samples).ok()?;
-        let ptr = env.get_direct_buffer_address(buf).ok()?;
-        let cap = env.get_direct_buffer_capacity(buf).ok()?;
+        let (ptr, cap) = direct(env, buf)?;
         if ptr.is_null() || n.checked_mul(4)? > cap || !(ptr as usize).is_multiple_of(4) {
             return None;
         }
@@ -284,8 +304,8 @@ mod jni_shims {
         Some(unsafe { std::slice::from_raw_parts_mut(ptr.cast::<f32>(), n) })
     }
 
-    fn string(env: &mut JNIEnv, s: &JString) -> Option<String> {
-        env.get_string(s).ok().map(Into::into)
+    fn string(env: &mut EnvUnowned, s: &JString) -> Option<String> {
+        with_env(env, |env| s.try_to_string(env))
     }
 
     fn chain<'a>(h: jlong) -> Option<&'a mut Chain> {
@@ -305,7 +325,7 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_chainNew(
-        _env: JNIEnv,
+        _env: EnvUnowned,
         _this: JObject,
         rate: jint,
         channels: jint,
@@ -320,7 +340,7 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_chainFree(
-        _env: JNIEnv,
+        _env: EnvUnowned,
         _this: JObject,
         h: jlong,
     ) {
@@ -332,7 +352,7 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_chainSetFormat(
-        _env: JNIEnv,
+        _env: EnvUnowned,
         _this: JObject,
         h: jlong,
         rate: jint,
@@ -347,7 +367,7 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_chainSetAudioSettings(
-        mut env: JNIEnv,
+        mut env: EnvUnowned,
         _this: JObject,
         h: jlong,
         json: JString,
@@ -368,7 +388,7 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_chainSetTrackGain(
-        _env: JNIEnv,
+        _env: EnvUnowned,
         _this: JObject,
         h: jlong,
         gain_db: jdouble,
@@ -382,7 +402,7 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_chainReset(
-        _env: JNIEnv,
+        _env: EnvUnowned,
         _this: JObject,
         h: jlong,
     ) {
@@ -395,7 +415,7 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_chainIsBypassed(
-        _env: JNIEnv,
+        _env: EnvUnowned,
         _this: JObject,
         h: jlong,
     ) -> jboolean {
@@ -407,13 +427,13 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_chainProcess(
-        env: JNIEnv,
+        mut env: EnvUnowned,
         _this: JObject,
         h: jlong,
         buf: JByteBuffer,
         samples: jint,
     ) {
-        let Some(s) = floats(&env, &buf, samples) else {
+        let Some(s) = floats(&mut env, &buf, samples) else {
             return;
         };
         guarded((), || {
@@ -425,7 +445,7 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_shaperNew(
-        mut env: JNIEnv,
+        mut env: EnvUnowned,
         _this: JObject,
         plan_json: JString,
         channels: jint,
@@ -449,7 +469,7 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_shaperFree(
-        _env: JNIEnv,
+        _env: EnvUnowned,
         _this: JObject,
         h: jlong,
     ) {
@@ -461,13 +481,13 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_shaperProcess(
-        env: JNIEnv,
+        mut env: EnvUnowned,
         _this: JObject,
         h: jlong,
         buf: JByteBuffer,
         samples: jint,
     ) {
-        let Some(s) = floats(&env, &buf, samples) else {
+        let Some(s) = floats(&mut env, &buf, samples) else {
             return;
         };
         guarded((), || {
@@ -479,7 +499,7 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_resamplerNew(
-        _env: JNIEnv,
+        _env: EnvUnowned,
         _this: JObject,
         in_rate: jint,
         out_rate: jint,
@@ -496,7 +516,7 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_resamplerFree(
-        _env: JNIEnv,
+        _env: EnvUnowned,
         _this: JObject,
         h: jlong,
     ) {
@@ -508,13 +528,13 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_resamplerPrime(
-        env: JNIEnv,
+        mut env: EnvUnowned,
         _this: JObject,
         h: jlong,
         buf: JByteBuffer,
         samples: jint,
     ) {
-        let Some(s) = floats(&env, &buf, samples) else {
+        let Some(s) = floats(&mut env, &buf, samples) else {
             return;
         };
         guarded((), || {
@@ -526,13 +546,13 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_resamplerFinish(
-        env: JNIEnv,
+        mut env: EnvUnowned,
         _this: JObject,
         h: jlong,
         buf: JByteBuffer,
         samples: jint,
     ) {
-        let Some(s) = floats(&env, &buf, samples) else {
+        let Some(s) = floats(&mut env, &buf, samples) else {
             return;
         };
         guarded((), || {
@@ -544,7 +564,7 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_resamplerProcess(
-        env: JNIEnv,
+        mut env: EnvUnowned,
         _this: JObject,
         h: jlong,
         input: JByteBuffer,
@@ -554,14 +574,13 @@ mod jni_shims {
         out_capacity: jint,
     ) -> jint {
         // Two views of one buffer would be aliasing `&mut` slices.
-        if env.get_direct_buffer_address(&input).ok() == env.get_direct_buffer_address(&output).ok()
-        {
+        if direct(&mut env, &input).map(|(p, _)| p) == direct(&mut env, &output).map(|(p, _)| p) {
             return 0;
         }
-        let Some(inp) = floats(&env, &input, in_samples) else {
+        let Some(inp) = floats(&mut env, &input, in_samples) else {
             return 0;
         };
-        let Some(out) = floats(&env, &output, out_capacity) else {
+        let Some(out) = floats(&mut env, &output, out_capacity) else {
             return 0;
         };
         let Ok(offset) = usize::try_from(out_offset) else {
@@ -581,12 +600,12 @@ mod jni_shims {
 
     #[no_mangle]
     pub extern "system" fn Java_app_hocket_playback_NativeDsp_limit(
-        env: JNIEnv,
+        mut env: EnvUnowned,
         _this: JObject,
         buf: JByteBuffer,
         samples: jint,
     ) {
-        let Some(s) = floats(&env, &buf, samples) else {
+        let Some(s) = floats(&mut env, &buf, samples) else {
             return;
         };
         guarded((), || limit(s))

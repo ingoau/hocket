@@ -279,7 +279,8 @@ export function AlbumGrid({ items, total, scope, targetKind, list, onOpen, onPla
                   >
                     <Artwork id={it.coverArt} size={300} round={it.round} alt="" dwell />
                     <div className="t1" title={it.title}>{it.title}</div>
-                    {it.subtitle ? <div className="t2" title={it.subtitle}>{it.subtitle}</div> : null}
+                    {/* A space between the lines, so the text reads as words, as the label does ("title, subtitle"). */}
+                    {it.subtitle ? <>{" "}<div className="t2" title={it.subtitle}>{it.subtitle}</div></> : null}
                     {it.badge ? <span className="badge tile-badge" style={{ position: "absolute", top: 10, left: 10 }}><Icon name={it.badge} size={11} title={it.badge === "pin" ? t("lists.pinned") : t("a11y.downloaded")} /></span> : null}
                     {/* Not a Tab stop: Enter opens, Shift+F10 has Play; the pointer gets the shortcut button. */}
                     {onPlay ? <button type="button" className="play" tabIndex={-1} aria-label={t("a11y.playItem", { title: it.title })} onClick={(e) => { e.stopPropagation(); onPlay(it); }} {...intent(it.id)}><Icon name="play" size={22} filled /></button> : null}

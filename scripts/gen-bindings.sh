@@ -36,11 +36,11 @@ sed -i 's/data class SignOutPreview(val data: SignOutPreview): QueryResult()/dat
   "$ROOT/android/core/src/main/java/app/hocket/core/api/Generated.kt"
 
 # UniFFI Kotlin glue (from the compiled host cdylib; proc-macro metadata lives in the binary).
+# Library mode reads crates/hocket-android/uniffi.toml from the crate root by itself.
 cargo build -p hocket-android --features bindgen --quiet
 LIB="$TARGET_DIR/debug/libhocket_android.so"
 [ -f "$LIB" ] || LIB="$TARGET_DIR/debug/libhocket_android.dylib"
 [ -f "$LIB" ] || { echo "host cdylib not found under $TARGET_DIR/debug" >&2; exit 1; }
 cargo run -p hocket-android --features bindgen --bin uniffi-bindgen --quiet -- \
-  generate --library "$LIB" --language kotlin --out-dir "$ROOT/android/core/src/main/java" \
-  --config "$ROOT/crates/hocket-android/uniffi.toml" --no-format
+  generate --library "$LIB" --language kotlin --out-dir "$ROOT/android/core/src/main/java" --no-format
 echo "bindings generated"

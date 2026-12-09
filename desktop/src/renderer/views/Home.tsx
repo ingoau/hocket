@@ -187,7 +187,7 @@ function SectionItems({ items, style, label }: { items: Item[]; style: SectionSt
         <button type="button" className="tile-main" data-roving aria-label={it.subtitle ? `${it.title}, ${it.subtitle}` : it.title} onClick={it.open}>
           <span className="art home-icon-art" aria-hidden="true"><Icon name={it.icon} size={36} /></span>
           <span className="t1" title={it.title}>{it.title}</span>
-          {it.subtitle ? <span className="t2">{it.subtitle}</span> : null}
+          {it.subtitle ? <>{" "}<span className="t2">{it.subtitle}</span></> : null}
         </button>
       </li>
     ) : (

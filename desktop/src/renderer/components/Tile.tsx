@@ -54,7 +54,8 @@ export function Tile({ title, subtitle, coverArt, round, onOpen, onActivate, onP
       >
         <Artwork id={coverArt} size={300} round={round} />
         <span className="t1" title={title}>{title}</span>
-        {subtitle ? <span className="t2" title={subtitle}>{subtitle}</span> : null}
+        {/* A space between the lines, so the text reads as words, as the label does ("title, subtitle"). */}
+        {subtitle ? <>{" "}<span className="t2" title={subtitle}>{subtitle}</span></> : null}
       </button>
       {onPlay ? <button type="button" className="play" tabIndex={-1} aria-label={t("a11y.playItem", { title })} onClick={(e) => { e.stopPropagation(); onPlay(); }} {...playIntent}><Icon name="play" size={22} filled /></button> : null}
     </li>

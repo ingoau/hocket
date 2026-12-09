@@ -82,7 +82,7 @@ impl ReqwestYtmHttp {
         let client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
             .timeout(std::time::Duration::from_secs(60))
-            .use_rustls_tls()
+            .tls_backend_preconfigured(crate::subsonic::transport::shared_tls(false))
             .build()
             .map_err(|e| e.without_url().to_string())?;
         Ok(ReqwestYtmHttp { client })

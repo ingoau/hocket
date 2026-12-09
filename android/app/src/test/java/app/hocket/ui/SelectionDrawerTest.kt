@@ -138,7 +138,7 @@ class SelectionDrawerTest {
         compose.onNodeWithTag("selection.peek").performTouchInput { swipeUp(startY = centerY, endY = centerY - 900f, durationMillis = 400) }
         compose.waitUntil(5_000) { present("selectionMenu.header") }
         // And down by the handle, back to the peek (not off the screen).
-        compose.onNodeWithTag("selection.handle").performTouchInput { swipeDown(startY = centerY, endY = centerY + 500f, durationMillis = 400) }
+        compose.onNodeWithTag("selection.handle").performTouchInput { swipeDown(startY = centerY, endY = centerY + 250f, durationMillis = 400) }
         compose.waitUntil(5_000) { !present("selectionMenu.header") }
         assertTrue(core.client.selection.value.active)
     }

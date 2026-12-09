@@ -130,7 +130,11 @@ async fn grant_for_alice(c: &Coord) -> String {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .tls_backend_preconfigured(hocket_core::subsonic::transport::shared_tls(false))
+        .build()
+        .unwrap()
 }
 
 async fn create(c: &Coord, token: &str, body: Value) -> (u16, Value) {

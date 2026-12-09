@@ -32,7 +32,7 @@ export async function launchFake(userData: string, extraEnv: Record<string, stri
  * the renderer's size, not the call, is what the spec waits on.
  */
 export async function resizeWindow(app: ElectronApplication, page: Page, width: number, height: number): Promise<void> {
-  let size: [number, number] = [width, height];
+  let size: [number, number];
   for (let attempt = 0; ; attempt++) {
     try {
       const bw = await app.browserWindow(page);

@@ -298,7 +298,7 @@ impl Db {
     }
 
     fn wrap(
-        conn: Connection,
+        mut conn: Connection,
         readers: Vec<Mutex<Connection>>,
         path: Option<PathBuf>,
         open_report: OpenReport,
@@ -317,7 +317,8 @@ impl Db {
                 }
                 _ => {}
             },
-        ));
+        ))
+        .expect("sqlite stores the update hook");
         Db {
             inner: Arc::new(Inner {
                 conn: Mutex::new(conn),

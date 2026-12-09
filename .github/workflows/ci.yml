@@ -19,7 +19,7 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -42,13 +42,13 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -62,7 +62,7 @@ jobs:
       - run: pnpm typecheck && pnpm lint && pnpm test && pnpm build
         working-directory: desktop
       # The built app and addon, for the e2e shards.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-build
           path: |
@@ -82,11 +82,11 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -97,7 +97,7 @@ jobs:
       # Electron no longer downloads its binary on install; fetch it here, not inside the first test.
       - run: pnpm exec install-electron
         working-directory: desktop
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: desktop-build
           path: desktop
@@ -112,11 +112,11 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv tool install pebble-tool && pebble sdk install latest
       - run: scripts/build-pebble.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hocket-pbw
           path: pebble/build/android-assets/hocket.pbw
@@ -128,30 +128,30 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           # build-android-core.sh checks for all three, even when building one.
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           # The default also asks for the legacy `tools` package, which the
           # SDK repository no longer serves.
           packages: platform-tools
-      - run: yes | sdkmanager --licenses >/dev/null && sdkmanager "platforms;android-37.1" "build-tools;36.0.0" "ndk;27.2.12479018"
-      - uses: gradle/actions/setup-gradle@v4
+      - run: yes | sdkmanager --licenses >/dev/null && sdkmanager "platforms;android-37.2" "build-tools;36.0.0" "ndk;27.2.12479018"
+      - uses: gradle/actions/setup-gradle@v6
       - run: cargo install typeshare-cli
       - run: scripts/gen-bindings.sh
       - run: scripts/build-android-core.sh debug x86_64
       # Robolectric downloads its android-all runtime jars at test time, outside Gradle (so
       # setup-gradle doesn't cache them), into ~/.m2. A Maven Central 404 there fails every
       # Robolectric test class, so keep them cached between runs.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ hashFiles('android/gradle/libs.versions.toml', 'android/**/robolectric.properties') }}
@@ -169,18 +169,18 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
-      - run: yes | sdkmanager --licenses >/dev/null && sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
-      - uses: gradle/actions/setup-gradle@v4
+      - run: yes | sdkmanager --licenses >/dev/null && sdkmanager "platforms;android-37.2" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v6
       - run: cargo install typeshare-cli
       - run: scripts/gen-bindings.sh
       - run: ./gradlew --no-daemon :app:lintDebug
@@ -196,8 +196,8 @@ jobs:
     needs: pebble
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         if: needs.pebble.result == 'success'
         with:
           name: hocket-pbw
@@ -206,15 +206,15 @@ jobs:
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
-      - run: yes | sdkmanager --licenses >/dev/null && sdkmanager "platforms;android-37.1" "build-tools;36.0.0" "ndk;27.2.12479018"
-      - uses: gradle/actions/setup-gradle@v4
+      - run: yes | sdkmanager --licenses >/dev/null && sdkmanager "platforms;android-37.2" "build-tools;36.0.0" "ndk;27.2.12479018"
+      - uses: gradle/actions/setup-gradle@v6
       - run: cargo install typeshare-cli
       - run: scripts/gen-bindings.sh
       - run: scripts/build-android-core.sh release
@@ -236,7 +236,7 @@ jobs:
           ./gradlew --no-daemon assembleRelease \
             -PversionCode=${{ github.run_number }} -PversionName=0.1.${{ github.run_number }}
           rm "$RUNNER_TEMP/release.jks"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hocket-apk
           path: android/app/build/outputs/apk/release/app-release.apk
@@ -253,13 +253,13 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -278,7 +278,7 @@ jobs:
         working-directory: desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hocket-desktop-${{ runner.os }}
           path: |
@@ -300,8 +300,8 @@ jobs:
     env:
       VERSION: 0.1.${{ github.run_number }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Publish release
@@ -338,7 +338,7 @@ jobs:
           - nsp_import
           - api_json
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
         with:
@@ -351,7 +351,7 @@ jobs:
             -max_total_time=300 -timeout=10 -rss_limit_mb=2048 -max_len=65536 -print_final_stats=1
         working-directory: fuzz
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-artifacts-${{ matrix.target }}
           path: fuzz/artifacts/${{ matrix.target }}

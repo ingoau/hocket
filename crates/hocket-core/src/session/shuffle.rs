@@ -10,7 +10,7 @@
 //! The unshuffled order is not kept here: every entry carries its own
 //! `ordinal`, and turning shuffle off sorts by it (see the reducer).
 
-use rand::{RngCore, SeedableRng};
+use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 /// Shuffle `items` in place, deterministically from `seed`.

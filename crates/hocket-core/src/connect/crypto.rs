@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 /// 32 random bytes from the OS-seeded thread RNG.
 pub fn random32() -> [u8; 32] {
-    use rand::RngCore;
+    use rand::Rng;
     let mut b = [0u8; 32];
     rand::rng().fill_bytes(&mut b);
     b
@@ -22,7 +22,7 @@ pub fn random32() -> [u8; 32] {
 
 /// `n` random bytes, hex.
 pub fn random_hex(n: usize) -> String {
-    use rand::RngCore;
+    use rand::Rng;
     let mut b = vec![0u8; n];
     rand::rng().fill_bytes(&mut b);
     hex::encode(b)
@@ -38,7 +38,8 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 /// `HMAC-SHA256(key, msg)`, hex.
 pub fn hmac_hex(key: &[u8], msg: &[u8]) -> String {
-    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("hmac accepts any key length");
+    let mut m =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("hmac accepts any key length");
     m.update(msg);
     hex::encode(m.finalize().into_bytes())
 }
@@ -48,7 +49,8 @@ pub fn hmac_verify(key: &[u8], msg: &[u8], mac_hex: &str) -> bool {
     let Ok(given) = hex::decode(mac_hex) else {
         return false;
     };
-    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("hmac accepts any key length");
+    let mut m =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("hmac accepts any key length");
     m.update(msg);
     m.verify_slice(&given).is_ok()
 }
@@ -118,13 +120,13 @@ pub struct Sealed {
 }
 
 pub fn seal(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Sealed {
-    use rand::RngCore;
+    use rand::Rng;
     let mut nonce = [0u8; 12];
     rand::rng().fill_bytes(&mut nonce);
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
+    let cipher = ChaCha20Poly1305::new(&Key::from(*key));
     let ct = cipher
         .encrypt(
-            Nonce::from_slice(&nonce),
+            &Nonce::from(nonce),
             Payload {
                 msg: plaintext,
                 aad,
@@ -138,17 +140,12 @@ pub fn seal(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Sealed {
 }
 
 pub fn open(key: &[u8; 32], aad: &[u8], sealed: &Sealed) -> Option<Vec<u8>> {
-    let nonce = hex::decode(&sealed.nonce).ok()?;
-    if nonce.len() != 12 {
-        return None;
-    }
+    let nonce = Nonce::try_from(hex::decode(&sealed.nonce).ok()?.as_slice()).ok()?;
     let ct = base64::engine::general_purpose::STANDARD
         .decode(&sealed.ct)
         .ok()?;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
-    cipher
-        .decrypt(Nonce::from_slice(&nonce), Payload { msg: &ct, aad })
-        .ok()
+    let cipher = ChaCha20Poly1305::new(&Key::from(*key));
+    cipher.decrypt(&nonce, Payload { msg: &ct, aad }).ok()
 }
 
 #[cfg(test)]

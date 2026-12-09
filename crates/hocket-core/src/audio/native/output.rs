@@ -29,7 +29,7 @@ pub enum OutputError {
 /// What to open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OutputConfig {
-    /// Device id (its cpal name), `None` for the system default.
+    /// Device id (its cpal device id, e.g. ALSA's pcm name), `None` for the system default.
     pub device_id: Option<String>,
     /// Requested stream rate (exclusive / bit-perfect). `None` = device default.
     pub sample_rate: Option<u32>,
@@ -179,23 +179,28 @@ impl Drop for OutputStream {
     }
 }
 
-/// Enumerate output devices. Ids are the cpal device names, which is what
-/// the settings store; `is_default` marks the host default.
+/// Enumerate output devices. Ids are the cpal device ids (ALSA's pcm
+/// names), which is what the settings store; names are the devices'
+/// descriptions; `is_default` marks the host default.
 pub fn list_output_devices() -> Vec<OutputDevice> {
     let host = cpal::default_host();
-    let default_name = host.default_output_device().and_then(|d| d.name().ok());
+    let default_id = host.default_output_device().and_then(|d| d.id().ok());
     let mut out = Vec::new();
     match host.output_devices() {
         Ok(devices) => {
             for d in devices {
-                if let Ok(name) = d.name() {
-                    if out.iter().any(|o: &OutputDevice| o.id == name) {
+                if let Ok(id) = d.id() {
+                    if out.iter().any(|o: &OutputDevice| o.id == id.id()) {
                         continue;
                     }
+                    let name = d
+                        .description()
+                        .map(|desc| desc.name().to_string())
+                        .unwrap_or_else(|_| id.id().to_string());
                     out.push(OutputDevice {
-                        id: name.clone(),
-                        name: name.clone(),
-                        is_default: Some(&name) == default_name.as_ref(),
+                        id: id.id().to_string(),
+                        name,
+                        is_default: Some(&id) == default_id.as_ref(),
                     });
                 }
             }
@@ -215,7 +220,7 @@ fn find_device(host: &cpal::Host, id: Option<&str>) -> Result<cpal::Device, Outp
                 .output_devices()
                 .map_err(|e| OutputError::Stream(e.to_string()))?;
             devices
-                .find(|d| d.name().map(|n| n == id).unwrap_or(false))
+                .find(|d| d.id().is_ok_and(|d| d.id() == id))
                 .ok_or_else(|| OutputError::UnknownDevice(id.to_string()))
         }
     }
@@ -308,7 +313,7 @@ pub fn probe_format(config: &OutputConfig) -> Result<(u32, usize), OutputError> 
         Err(OutputError::UnsupportedRate(r)) => return Err(OutputError::UnsupportedRate(r)),
         Err(_) => return Ok((config.sample_rate.unwrap_or(48_000), 2)),
     };
-    Ok((supported.sample_rate().0, usize::from(supported.channels())))
+    Ok((supported.sample_rate(), usize::from(supported.channels())))
 }
 
 fn choose_config(
@@ -319,7 +324,7 @@ fn choose_config(
         .default_output_config()
         .map_err(|e| OutputError::Stream(e.to_string()))?;
     let Some(rate) = rate else { return Ok(default) };
-    if default.sample_rate().0 == rate {
+    if default.sample_rate() == rate {
         return Ok(default);
     }
     let want_channels = default.channels();
@@ -328,8 +333,8 @@ fn choose_config(
         .map_err(|e| OutputError::Stream(e.to_string()))?;
     let mut best: Option<cpal::SupportedStreamConfig> = None;
     for r in ranges {
-        if r.min_sample_rate().0 <= rate && rate <= r.max_sample_rate().0 {
-            let cfg = r.with_sample_rate(cpal::SampleRate(rate));
+        if r.min_sample_rate() <= rate && rate <= r.max_sample_rate() {
+            let cfg = r.with_sample_rate(rate);
             let better = match &best {
                 None => true,
                 Some(b) => {
@@ -354,7 +359,7 @@ fn open_cpal(
     let host = cpal::default_host();
     let device = find_device(&host, config.device_id.as_deref())?;
     let supported = choose_config(&device, config.sample_rate)?;
-    let rate = supported.sample_rate().0;
+    let rate = supported.sample_rate();
     let channels = usize::from(supported.channels());
     let stream_config = cpal::StreamConfig {
         channels: supported.channels(),
@@ -364,9 +369,20 @@ fn open_cpal(
     let on_error = Arc::new(on_error);
     let err_cb = {
         let on_error = on_error.clone();
-        move |e: cpal::StreamError| {
-            tracing::warn!(target: "hocket::audio::output", error = %e, "output stream error");
-            on_error(e.to_string());
+        move |e: cpal::Error| match e.kind() {
+            // The stream recovers from these by itself (cpal reports them
+            // since 0.17); reopening it would only add a gap.
+            cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied => {
+                tracing::debug!(target: "hocket::audio::output", error = %e, "output stream glitch");
+            }
+            // Rerouted to the new default device by the host.
+            cpal::ErrorKind::DeviceChanged => {
+                tracing::info!(target: "hocket::audio::output", error = %e, "output stream rerouted");
+            }
+            _ => {
+                tracing::warn!(target: "hocket::audio::output", error = %e, "output stream error");
+                on_error(e.to_string());
+            }
         }
     };
     let stream = match supported.sample_format() {
@@ -374,7 +390,7 @@ fn open_cpal(
             let r = ring.clone();
             let mut scratch: Vec<f32> = Vec::new();
             device.build_output_stream::<i16, _, _>(
-                &stream_config,
+                stream_config,
                 move |data, _| {
                     scratch.resize(data.len(), 0.0);
                     r.drain_into(&mut scratch, channels);
@@ -386,11 +402,28 @@ fn open_cpal(
                 None,
             )
         }
+        cpal::SampleFormat::I32 => {
+            // cpal ranks I32 above I16 for a device's default config.
+            let r = ring.clone();
+            let mut scratch: Vec<f32> = Vec::new();
+            device.build_output_stream::<i32, _, _>(
+                stream_config,
+                move |data, _| {
+                    scratch.resize(data.len(), 0.0);
+                    r.drain_into(&mut scratch, channels);
+                    for (o, s) in data.iter_mut().zip(&scratch) {
+                        *o = (f64::from(s.clamp(-1.0, 1.0)) * f64::from(i32::MAX)) as i32;
+                    }
+                },
+                err_cb,
+                None,
+            )
+        }
         cpal::SampleFormat::U16 => {
             let r = ring.clone();
             let mut scratch: Vec<f32> = Vec::new();
             device.build_output_stream::<u16, _, _>(
-                &stream_config,
+                stream_config,
                 move |data, _| {
                     scratch.resize(data.len(), 0.0);
                     r.drain_into(&mut scratch, channels);
@@ -405,7 +438,7 @@ fn open_cpal(
         _ => {
             let r = ring.clone();
             device.build_output_stream::<f32, _, _>(
-                &stream_config,
+                stream_config,
                 move |data, _| r.drain_into(data, channels),
                 err_cb,
                 None,
@@ -426,7 +459,7 @@ fn open_cpal(
 }
 
 /// Polls the device list and calls `on_change` with the new list when it
-/// differs. cpal 0.15 has no hot-plug notification, so this is the
+/// differs. cpal has no hot-plug notification, so this is the
 /// portable way to get `OutputDevicesChanged`.
 pub struct DeviceWatcher {
     stop: Arc<AtomicBool>,
