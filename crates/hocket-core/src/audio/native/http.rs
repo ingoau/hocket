@@ -411,7 +411,10 @@ impl HttpSource {
                     ));
                 }
             }
-            if let Some(e) = st.error.clone() {
+            // Only the first request failing fails the open: once headers
+            // arrived (`supports_ranges` is set), a later fetch's error is
+            // the reader's to surface, even when it lands before we wake.
+            if let Some(e) = st.error.clone().filter(|_| st.supports_ranges.is_none()) {
                 st.closed = true;
                 shared.wake_downloader.notify_one();
                 return Err(io::Error::other(e.to_string()));
