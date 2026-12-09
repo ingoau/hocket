@@ -896,6 +896,11 @@ pub struct Engine {
     /// it kept from before, so re-send ours once it grants the lease. Holds
     /// whether that grant comes from our own room (`true`) or a remote one.
     restamp_on_grant: Option<bool>,
+    /// A rejoin's takeover claim is still unanswered: the `LeaseFenced` for
+    /// owner ops resubmitted ahead of it (stamped with the epoch we held
+    /// while cut off) names the old owner, and must not make us let go
+    /// before the grant lands.
+    takeover_in_flight: bool,
     /// When we last gave a lease up (released, lost or handed off). A grant
     /// answering a claim sent before then is for a lease we no longer want.
     let_go_at: Option<EpochMs>,
@@ -1074,6 +1079,7 @@ impl Engine {
             resume_load_ms: None,
             last_local_effects: None,
             restamp_on_grant: None,
+            takeover_in_flight: false,
             let_go_at: None,
             given_back: None,
             remote_transport: TransportState::default(),
@@ -4181,12 +4187,14 @@ impl Engine {
                 let expected = if remote { self.held_remote_epoch } else { None };
                 // Playing here under a lease taken while cut off (pressed
                 // play before the room answered, or kept playing through an
-                // outage) while the room's owner sits paused: ours is the
-                // newer play, so take the transport over. A plain claim would
+                // outage) while the room's owner paused before our last
+                // play: ours is the newer word, so take the transport over.
+                // A plain claim would
                 // be refused and stop the music here, leaving nothing playing
                 // anywhere and later presses steering the paused device.
-                let takeover = !remote || (self.playing_here() && self.room_owner_paused(rep));
-                self.claim(expected, takeover);
+                let take_over = remote && self.playing_here() && self.owner_paused_before_us(rep);
+                self.takeover_in_flight = take_over;
+                self.claim(expected, !remote || take_over);
             }
             if remote {
                 let unreported = std::mem::take(&mut self.unreported_scrobbles);
@@ -4863,6 +4871,9 @@ impl Engine {
     ) {
         let now = self.now_local_ms();
         let mine = lease.owner.as_deref() == Some(self.cfg.device.id.as_str());
+        if !from_loopback {
+            self.takeover_in_flight = false;
+        }
         if mine && self.held.is_none() {
             // A claim still in flight when we let go (a reclaim the room
             // fenced us out of first, a stop): give the lease straight back
@@ -4972,6 +4983,12 @@ impl Engine {
         // Free: it lapsed while our heartbeats were stuck on a stalled link,
         // and music still playing here is no reason to stop. A paused owner
         // lets it go, as does one whose lease went to another device.
+        if self.takeover_in_flight && !from_loopback && self.held.is_some() {
+            // Owner ops resubmitted on rejoin went out ahead of our takeover
+            // claim, under the epoch we held while cut off: the grant that
+            // follows settles the lease and replays them.
+            return;
+        }
         let keep = match lease.owner.as_deref() {
             Some(owner) => owner == self.cfg.device.id,
             None => self.playing_here(),
@@ -4994,9 +5011,14 @@ impl Engine {
     }
 
     /// Whether a room's transport is held by another device whose own last
-    /// stamp says it is paused. Without a stamp from the owner we can't tell,
-    /// so it counts as playing and keeps the lease.
-    fn room_owner_paused(&self, rep: &ReplicaState) -> bool {
+    /// stamp says it paused before our last stamp (both on the room's clock:
+    /// the welcome rebased ours). Without a stamp from the owner we can't
+    /// tell, so it keeps the lease; so does an owner paused after our play
+    /// (the user took over there and stopped).
+    fn owner_paused_before_us(&self, rep: &ReplicaState) -> bool {
+        let Some(ours) = self.stamp.as_ref() else {
+            return false;
+        };
         let Some(owner) = rep
             .transport_lease
             .owner
@@ -5005,9 +5027,11 @@ impl Engine {
         else {
             return false;
         };
-        rep.last_stamp
-            .as_ref()
-            .is_some_and(|s| s.device_id == owner && !s.position.is_playing)
+        rep.last_stamp.as_ref().is_some_and(|s| {
+            s.device_id == owner
+                && !s.position.is_playing
+                && s.position.taken_at < ours.position.taken_at
+        })
     }
 
     /// Claim back a lease the room no longer credits us with while we still
@@ -5061,6 +5085,7 @@ impl Engine {
     }
 
     fn lose_lease(&mut self) {
+        self.takeover_in_flight = false;
         self.roll_back_fenced();
         self.restamp_on_grant = None;
         if self.held.take().is_some() {
@@ -7757,14 +7782,21 @@ mod tests {
         assert!(!e.owns_transport());
     }
 
-    /// `a` was cut off and holds the transport (playing here or paused);
-    /// meanwhile `b` took it in the coordinator and last stamped playing or
-    /// paused. Returns `a`'s lease claim on rejoining the coordinator.
-    fn claim_on_rejoining(playing_here: bool, owner_playing: bool) -> Msg {
+    /// `a` was cut off and holds the transport (playing here or paused, last
+    /// stamped at 12 s), optionally ending a track meanwhile (an owner op);
+    /// `b` holds the coordinator's lease and last stamped playing or paused
+    /// at `owner_stamped_at`. Rejoins the coordinator, whose document did not
+    /// move; returns the engine and what the welcome sent.
+    fn rejoin(
+        playing_here: bool,
+        owner_playing: bool,
+        owner_stamped_at: EpochMs,
+        track_ended: bool,
+    ) -> (Engine, Vec<Output>) {
         let (mut e, clock) = engine("a");
         let mut room_doc = crate::session::new_document("scope", "s".into(), 0.0);
         room_doc.revision = 1;
-        attach(&mut e, Some(replica_with(room_doc)), vec![]);
+        attach(&mut e, Some(replica_with(room_doc.clone())), vec![]);
         e.handle(Input::Disconnected { peer: "up".into() });
         e.handle(Input::ClaimTransport { takeover: false });
         e.handle(Input::LocalStamp {
@@ -7783,12 +7815,15 @@ mod tests {
             renderer: None,
         });
         assert!(e.owns_transport());
+        if track_ended {
+            e.handle(Input::LocalOp {
+                op: SessionOp::TrackEnded,
+            });
+        }
         clock.0.store(200_000, Ordering::SeqCst);
         e.handle(Input::Tick);
         coordinator_proves(&mut e, "up2");
-        let mut moved = e.confirmed.clone();
-        moved.revision = 5;
-        let mut rep = replica_with(moved);
+        let mut rep = replica_with(room_doc);
         rep.transport_lease = TransportLease {
             owner: Some("b".into()),
             epoch: 162,
@@ -7800,7 +7835,7 @@ mod tests {
             key: Some("k0".into()),
             position: PositionStamp {
                 position_ms: 25_000,
-                taken_at: 190_000.0,
+                taken_at: owner_stamped_at,
                 rate: 1.0,
                 is_playing: owner_playing,
             },
@@ -7822,6 +7857,11 @@ mod tests {
                 }),
             },
         );
+        (e, outs)
+    }
+
+    fn rejoin_claim(playing_here: bool, owner_playing: bool, owner_stamped_at: EpochMs) -> Msg {
+        let (_, outs) = rejoin(playing_here, owner_playing, owner_stamped_at, false);
         wire_outs(&outs)
             .into_iter()
             .map(|(_, m)| m)
@@ -7837,29 +7877,107 @@ mod tests {
     #[test]
     fn playing_while_cut_off_takes_over_from_a_paused_owner() {
         assert!(matches!(
-            claim_on_rejoining(true, false),
+            rejoin_claim(true, false, 10_000.0),
             Msg::LeaseClaim { takeover: true, .. }
         ));
     }
 
-    /// Two plays at once: the room's owner keeps it, as does a paused owner
-    /// when nothing plays here either.
+    /// The owner keeps the lease when it plays, when it paused after our
+    /// last play (the user took over there, then stopped), and when nothing
+    /// plays here either.
     #[test]
-    fn rejoining_leaves_the_lease_with_an_owner_that_plays() {
-        assert!(matches!(
-            claim_on_rejoining(true, true),
-            Msg::LeaseClaim {
-                takeover: false,
+    fn rejoining_leaves_the_lease_with_an_owner_that_has_the_last_word() {
+        for (playing_here, owner_playing, owner_stamped_at) in [
+            (true, true, 10_000.0),
+            (true, false, 150_000.0),
+            (false, false, 10_000.0),
+        ] {
+            assert!(
+                matches!(
+                    rejoin_claim(playing_here, owner_playing, owner_stamped_at),
+                    Msg::LeaseClaim {
+                        takeover: false,
+                        ..
+                    }
+                ),
+                "{playing_here} {owner_playing} {owner_stamped_at}"
+            );
+        }
+    }
+
+    /// As in the report, an owner op made while cut off goes to the room
+    /// ahead of the takeover claim, under the epoch our own room granted: the
+    /// room fences it (naming the old owner) before granting the takeover.
+    /// That must not make us let go; the grant replays the op.
+    #[test]
+    fn a_takeover_on_rejoining_survives_its_own_fenced_ops() {
+        let (mut e, outs) = rejoin(true, false, 10_000.0, true);
+        let wire = wire_outs(&outs);
+        let op_id = wire
+            .iter()
+            .find_map(|(_, m)| match m {
+                Msg::Op {
+                    op: SessionOp::TrackEnded,
+                    op_id,
+                    ..
+                } => Some(op_id.clone()),
+                _ => None,
+            })
+            .expect("the offline track end goes to the room");
+        let claim = wire
+            .iter()
+            .position(|(_, m)| matches!(m, Msg::LeaseClaim { takeover: true, .. }));
+        assert!(claim.is_some());
+        let mac = TransportLease {
+            owner: Some("b".into()),
+            epoch: 162,
+            expires_at: 999_999.0,
+        };
+        let mut outs = Vec::new();
+        let doc = e.confirmed.clone();
+        for msg in [
+            Msg::OpReject {
+                op_id,
+                current_revision: 1,
+                reason: RejectReason::Fenced,
+                document: doc,
+            },
+            Msg::LeaseFenced {
+                current_epoch: 162,
+                lease: mac,
+            },
+            Msg::LeaseGranted {
+                lease: TransportLease {
+                    owner: Some("a".into()),
+                    epoch: 163,
+                    expires_at: 999_999.0,
+                },
+                ack_of: None,
+            },
+        ] {
+            outs.extend(lan_in(
+                &mut e,
+                Input::WireIn {
+                    peer: "up2".into(),
+                    msg: WireMessage::new(msg),
+                },
+            ));
+        }
+        assert!(!outs.iter().any(|o| matches!(o, Output::ReleaseTransport)));
+        assert!(e.owns_transport());
+        assert_eq!(e.held_epoch(), Some(163));
+        let wire = wire_outs(&outs);
+        assert!(wire.iter().any(|(_, m)| matches!(
+            m,
+            Msg::Op {
+                op: SessionOp::TrackEnded,
+                epoch: Some(163),
                 ..
             }
-        ));
-        assert!(matches!(
-            claim_on_rejoining(false, false),
-            Msg::LeaseClaim {
-                takeover: false,
-                ..
-            }
-        ));
+        )));
+        assert!(!wire
+            .iter()
+            .any(|(_, m)| matches!(m, Msg::LeaseRelease { .. })));
     }
 
     /// `a` holds the lease at epoch 316 with a stamp playing or paused, and
