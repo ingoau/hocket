@@ -2,6 +2,8 @@ package app.hocket.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.AndroidComposeUiFlags
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -25,7 +27,11 @@ class TestCore(startWithServer: Boolean = true, startPlaying: Boolean = true, se
     fun start() = client.requestSnapshot()
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 fun ComposeContentTestRule.setThemedContent(core: TestCore, content: @Composable () -> Unit) {
+    // Compose 1.14 measures fling velocity with the framework VelocityTracker, which Robolectric
+    // only shadows (it ignores a finger held still before lifting): use Compose's own tracker here.
+    AndroidComposeUiFlags.isFrameworkVelocityTrackerEnabled = false
     setContent {
         HocketTheme(client = core.client) {
             CompositionLocalProvider(LocalCoreClient provides core.client) { content() }

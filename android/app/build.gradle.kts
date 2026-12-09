@@ -12,7 +12,7 @@ val foss = providers.gradleProperty("hocket.foss").orNull == "true"
 android {
     namespace = "app.hocket"
     compileSdk = 37
-    compileSdkMinor = 1
+    compileSdkMinor = 2
 
     defaultConfig {
         applicationId = "app.hocket"
