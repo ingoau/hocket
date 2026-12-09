@@ -20,7 +20,8 @@ const SNAP_TO_RAIL = 80;
 
 // The sidebar, one scrolling column: the places (Home, Recently added and the lists, plain icon and
 // text rows, then any the Settings' Sidebar items add), then Your library (SidebarLibrary): the pins
-// first, then everything else, playlists in their folders. Settings stays at the foot. Collapsed (the
+// first, then everything else, playlists in their folders. Scrolled past the places, Your library's
+// header (title, filter, sort, chips) sticks at the top. Settings stays at the foot. Collapsed (the
 // top bar's first button, Mod+B), or in a narrow window, it is a rail: icons and covers, the names as tooltips.
 export function Sidebar() {
   const route = useApp((s) => s.route);
@@ -88,16 +89,16 @@ export function Sidebar() {
 
   return (
     <nav className={`sidebar ${rail ? "rail" : ""}`} aria-label={t("a11y.sidebar")} data-testid="sidebar" data-rail={rail || undefined}>
-      {/* The places stay put at the top; only Your library scrolls below them. */}
-      <div className="sidebar-places">
-        {items.map((it) => (
-          <a key={it.id} href="#" className={`nav-item ${isActive(it.view) ? "active" : ""}`} aria-current={isActive(it.view) ? "page" : undefined} title={it.label} onClick={(e) => { e.preventDefault(); if (it.view) navigate({ view: it.view }); else void executeAction(it.id); }} data-testid={`nav-${it.view ?? it.id}`}>
-            <Icon name={it.icon} size={20} filled={isActive(it.view)} />
-            <span>{it.label}</span>
-          </a>
-        ))}
-      </div>
+      {/* One scrolling column: the places scroll away with the rest, and Your library's header sticks at the top once it reaches it. */}
       <div ref={setScroller} className="sidebar-scroll">
+        <div className="sidebar-places">
+          {items.map((it) => (
+            <a key={it.id} href="#" className={`nav-item ${isActive(it.view) ? "active" : ""}`} aria-current={isActive(it.view) ? "page" : undefined} title={it.label} onClick={(e) => { e.preventDefault(); if (it.view) navigate({ view: it.view }); else void executeAction(it.id); }} data-testid={`nav-${it.view ?? it.id}`}>
+              <Icon name={it.icon} size={20} filled={isActive(it.view)} />
+              <span>{it.label}</span>
+            </a>
+          ))}
+        </div>
         <SidebarLibrary rail={rail} rows={rows} pins={pins ?? []} folders={folders} lib={libView} scroller={scroller} toggleFolder={toggleFolder} isPinActive={isPinActive} />
       </div>
       {/* Pinned below the scrolling list, like a native source list's footer. */}

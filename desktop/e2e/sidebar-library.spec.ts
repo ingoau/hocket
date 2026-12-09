@@ -106,6 +106,31 @@ test.describe("Your library in the sidebar", () => {
     await expect(page.getByRole("menu")).toBeVisible();
     await page.keyboard.press("Escape");
   });
+
+  test("one scrolling column: the places scroll away and Your library's header sticks at the top", async ({ hocket }) => {
+    const { app, page } = hocket;
+    await completeSetup(page);
+    // A short window, so the column overflows.
+    await resizeWindow(app, page, 1200, 560);
+    const scroller = page.locator(".sidebar-scroll");
+    const head = page.locator(".side-lib-head");
+    await expect(page.locator(".sidebar-scroll .sidebar-places")).toHaveCount(1);
+    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+    await expect(head).not.toHaveClass(/stuck/);
+    await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await expect(head).toHaveClass(/stuck/);
+    const [scrollTop, headTop, homeBottom] = await scroller.evaluate((el) => [
+      el.getBoundingClientRect().top,
+      document.querySelector(".side-lib-head")!.getBoundingClientRect().top,
+      document.querySelector('[data-testid="nav-home"]')!.getBoundingClientRect().bottom,
+    ]);
+    // The places have gone up out of view; the header holds at the top.
+    expect(homeBottom).toBeLessThanOrEqual(scrollTop!);
+    expect(Math.abs(headTop! - scrollTop!)).toBeLessThan(2);
+    await scroller.evaluate((el) => { el.scrollTop = 0; });
+    await expect(head).not.toHaveClass(/stuck/);
+    await expect(page.getByTestId("nav-home")).toBeInViewport();
+  });
 });
 
 test.describe("Your library from the keyboard", () => {

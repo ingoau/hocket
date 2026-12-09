@@ -216,7 +216,7 @@ export function SidebarLibrary({ rail, rows, pins, folders, lib, scroller, toggl
   const rowH = rail ? (narrow ? NARROW_RAIL_ROW_H : RAIL_ROW_H) : ROW_H;
   const places = useMemo(() => siblingPlaces(rows), [rows]);
 
-  // Where the list starts in the scroller's content: this header sits above it.
+  // Where the list starts in the scroller's content: the places and this header sit above it.
   const [margin, setMargin] = useState(0);
   const measure = useCallback(() => {
     const el = scroller;
@@ -226,7 +226,7 @@ export function SidebarLibrary({ rail, rows, pins, folders, lib, scroller, toggl
     setMargin((cur) => (cur === m ? cur : m));
   }, [scroller]);
   useLayoutEffect(measure);
-  // This section resizing (the filter opening, the chips wrapping) moves the list.
+  // The places and this section resizing (the filter opening, the chips wrapping) move the list.
   useEffect(() => {
     const el = scroller;
     if (!el) return;
