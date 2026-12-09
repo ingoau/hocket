@@ -157,7 +157,7 @@ class PlayerLyricLineTest {
         frames()
         assertTrue("the player moved", bounds("player.title").top > title.top)
         assertTrue("the line stays as the player is swiped", shown())
-        compose.onNodeWithTag("player.title").performTouchInput { repeat(10) { moveBy(Offset(0f, -30f)) }; up() }
+        compose.onNodeWithTag("player.title").performTouchInput { repeat(9) { moveBy(Offset(0f, -30f)) }; up() }
         frames(120)
         assertEquals("back open", title, bounds("player.title"))
         assertTrue(shown())
