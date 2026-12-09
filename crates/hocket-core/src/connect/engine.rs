@@ -901,6 +901,10 @@ pub struct Engine {
     /// while cut off) names the old owner, and must not make us let go
     /// before the grant lands.
     takeover_in_flight: bool,
+    /// When play last started here (session clock, at the offset beside it):
+    /// a stamp turning to playing, or a take. Later stamps of the same play
+    /// (a track change, a seek) leave it be. `None` while paused.
+    playing_since: Option<(EpochMs, f64)>,
     /// When we last gave a lease up (released, lost or handed off). A grant
     /// answering a claim sent before then is for a lease we no longer want.
     let_go_at: Option<EpochMs>,
@@ -1080,6 +1084,7 @@ impl Engine {
             last_local_effects: None,
             restamp_on_grant: None,
             takeover_in_flight: false,
+            playing_since: None,
             let_go_at: None,
             given_back: None,
             remote_transport: TransportState::default(),
@@ -3621,6 +3626,7 @@ impl Engine {
                     renderer: None,
                     offset: self.offset_ms(),
                 });
+                self.note_play_start(false);
                 self.out.push(Output::TakeTransport {
                     key,
                     track_id,
@@ -4183,6 +4189,8 @@ impl Engine {
                     }
                 }
             }
+            // A takeover from an earlier link is answered there or never.
+            self.takeover_in_flight = false;
             if self.held.is_some() {
                 let expected = if remote { self.held_remote_epoch } else { None };
                 // Playing here under a lease taken while cut off (pressed
@@ -4952,6 +4960,7 @@ impl Engine {
                     renderer: None,
                     offset: self.offset_ms(),
                 });
+                self.note_play_start(false);
                 self.out.push(Output::TakeTransport {
                     key: t.key,
                     track_id: t.track_id,
@@ -5011,12 +5020,13 @@ impl Engine {
     }
 
     /// Whether a room's transport is held by another device whose own last
-    /// stamp says it paused before our last stamp (both on the room's clock:
-    /// the welcome rebased ours). Without a stamp from the owner we can't
-    /// tell, so it keeps the lease; so does an owner paused after our play
-    /// (the user took over there and stopped).
+    /// stamp says it paused before play started here (both on the room's
+    /// clock: the welcome rebased ours). Without a stamp from the owner we
+    /// can't tell, so it keeps the lease; so does an owner paused after our
+    /// play began (the user took over there and stopped), however many
+    /// tracks played on here since.
     fn owner_paused_before_us(&self, rep: &ReplicaState) -> bool {
-        let Some(ours) = self.stamp.as_ref() else {
+        let Some((since, _)) = self.playing_since else {
             return false;
         };
         let Some(owner) = rep
@@ -5028,9 +5038,7 @@ impl Engine {
             return false;
         };
         rep.last_stamp.as_ref().is_some_and(|s| {
-            s.device_id == owner
-                && !s.position.is_playing
-                && s.position.taken_at < ours.position.taken_at
+            s.device_id == owner && !s.position.is_playing && s.position.taken_at < since
         })
     }
 
@@ -5051,6 +5059,22 @@ impl Engine {
             s.position.taken_at += offset - s.offset;
             s.offset = offset;
         }
+        if let Some((t, o)) = &mut self.playing_since {
+            *t += offset - *o;
+            *o = offset;
+        }
+    }
+
+    /// After `self.stamp` changed: note when play started here.
+    /// `continuing` is whether the stamp before was this same play.
+    fn note_play_start(&mut self, continuing: bool) {
+        self.playing_since = match &self.stamp {
+            Some(s) if s.position.is_playing => match self.playing_since {
+                Some(since) if continuing => Some(since),
+                _ => Some((s.position.taken_at, s.offset)),
+            },
+            _ => None,
+        };
     }
 
     /// Tell the room where our play is now. Stamps only go out on change,
@@ -5117,6 +5141,7 @@ impl Engine {
         let mut p = position;
         p.taken_at += self.offset_ms();
         let key_changed = self.stamp.as_ref().map(|s| s.key != key).unwrap_or(true);
+        let continuing = self.playing_here();
         self.stamp = Some(CurrentStamp {
             key: key.clone(),
             track_id,
@@ -5128,6 +5153,7 @@ impl Engine {
             renderer: renderer.clone(),
             offset: self.offset_ms(),
         });
+        self.note_play_start(continuing);
         let Some(h) = &self.held else {
             self.log(
                 "debug",
@@ -7792,6 +7818,7 @@ mod tests {
         owner_playing: bool,
         owner_stamped_at: EpochMs,
         track_ended: bool,
+        next_track_at: Option<EpochMs>,
     ) -> (Engine, Vec<Output>) {
         let (mut e, clock) = engine("a");
         let mut room_doc = crate::session::new_document("scope", "s".into(), 0.0);
@@ -7815,6 +7842,24 @@ mod tests {
             renderer: None,
         });
         assert!(e.owns_transport());
+        if let Some(at) = next_track_at {
+            // The same play moving on to the next track.
+            e.handle(Input::LocalStamp {
+                key: Some("k2".into()),
+                track_id: Some("t2".into()),
+                position: PositionStamp {
+                    position_ms: 0,
+                    taken_at: at,
+                    rate: 1.0,
+                    is_playing: playing_here,
+                },
+                played_ms: 0,
+                started_at: at,
+                scrobbled: false,
+                volume: None,
+                renderer: None,
+            });
+        }
         if track_ended {
             e.handle(Input::LocalOp {
                 op: SessionOp::TrackEnded,
@@ -7861,7 +7906,22 @@ mod tests {
     }
 
     fn rejoin_claim(playing_here: bool, owner_playing: bool, owner_stamped_at: EpochMs) -> Msg {
-        let (_, outs) = rejoin(playing_here, owner_playing, owner_stamped_at, false);
+        rejoin_claim_after(playing_here, owner_playing, owner_stamped_at, None)
+    }
+
+    fn rejoin_claim_after(
+        playing_here: bool,
+        owner_playing: bool,
+        owner_stamped_at: EpochMs,
+        next_track_at: Option<EpochMs>,
+    ) -> Msg {
+        let (_, outs) = rejoin(
+            playing_here,
+            owner_playing,
+            owner_stamped_at,
+            false,
+            next_track_at,
+        );
         wire_outs(&outs)
             .into_iter()
             .map(|(_, m)| m)
@@ -7903,6 +7963,15 @@ mod tests {
                 "{playing_here} {owner_playing} {owner_stamped_at}"
             );
         }
+        // Played on here through an outage; the user took over on `b` and
+        // paused it there. A track change here since is still the old play.
+        assert!(matches!(
+            rejoin_claim_after(true, false, 150_000.0, Some(180_000.0)),
+            Msg::LeaseClaim {
+                takeover: false,
+                ..
+            }
+        ));
     }
 
     /// As in the report, an owner op made while cut off goes to the room
@@ -7911,7 +7980,7 @@ mod tests {
     /// That must not make us let go; the grant replays the op.
     #[test]
     fn a_takeover_on_rejoining_survives_its_own_fenced_ops() {
-        let (mut e, outs) = rejoin(true, false, 10_000.0, true);
+        let (mut e, outs) = rejoin(true, false, 10_000.0, true, None);
         let wire = wire_outs(&outs);
         let op_id = wire
             .iter()
@@ -7924,10 +7993,17 @@ mod tests {
                 _ => None,
             })
             .expect("the offline track end goes to the room");
-        let claim = wire
+        let sent_at = wire
             .iter()
-            .position(|(_, m)| matches!(m, Msg::LeaseClaim { takeover: true, .. }));
-        assert!(claim.is_some());
+            .find_map(|(_, m)| match m {
+                Msg::LeaseClaim {
+                    takeover: true,
+                    sent_at,
+                    ..
+                } => Some(*sent_at),
+                _ => None,
+            })
+            .expect("a takeover claim");
         let mac = TransportLease {
             owner: Some("b".into()),
             epoch: 162,
@@ -7952,7 +8028,7 @@ mod tests {
                     epoch: 163,
                     expires_at: 999_999.0,
                 },
-                ack_of: None,
+                ack_of: Some(sent_at),
             },
         ] {
             outs.extend(lan_in(
