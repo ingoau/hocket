@@ -119,18 +119,25 @@ export function ArtistDetail({ id }: { id: string }) {
                   </ol>
                 ) : (
                   <ol className="plain-list top-songs" aria-labelledby="artist-top-title" data-testid="artist-top">
-                    {topList.map((tr, i) => (
-                      <li key={tr.id} className={`top-song ${tr.id === playing ? "playing" : ""}`} onContextMenu={(e) => void openContextMenu(e, { type: "tracks", data: { tracks: [refOf(tr)] } }, { screen: songScreen(tr) })}>
-                        <button type="button" className="top-song-main" onClick={() => playTop(i)} aria-label={tr.id === playing ? `${t("artist.playTop", { title: tr.title, n: i + 1 })}, ${t("a11y.playingTrack")}` : t("artist.playTop", { title: tr.title, n: i + 1 })} aria-current={tr.id === playing || undefined} data-testid="artist-top-row">
-                          <span className="top-song-art"><Artwork id={tr.coverArt} size={96} className="art" /><span className="top-song-n" aria-hidden="true">{tr.id === playing ? <Icon name="equalizer" size={18} /> : i + 1}</span></span>
-                          <span className="grow" style={{ minWidth: 0 }}>
-                            <span className="truncate top-song-title">{tr.title}</span>
-                            <span className="truncate top-song-sub">{[tr.album, fmtTime(tr.durationMs)].filter(Boolean).join(" · ")}</span>
-                          </span>
-                        </button>
-                        <Heart on={tr.loved} size={20} onToggle={() => bridge().dispatch({ type: "setLoved", data: { targets: [ratingTarget(tr)], loved: !tr.loved } })} />
-                      </li>
-                    ))}
+                    {topList.map((tr, i) => {
+                      const sub = [tr.album, fmtTime(tr.durationMs)].filter(Boolean).join(" · ");
+                      // The label carries every line the row shows (label in name), then the playing state.
+                      const label = [t("artist.playTop", { title: tr.title, n: i + 1 }), sub, tr.id === playing ? t("a11y.playingTrack") : ""].filter(Boolean).join(", ");
+                      return (
+                        <li key={tr.id} className={`top-song ${tr.id === playing ? "playing" : ""}`} onContextMenu={(e) => void openContextMenu(e, { type: "tracks", data: { tracks: [refOf(tr)] } }, { screen: songScreen(tr) })}>
+                          <button type="button" className="top-song-main" onClick={() => playTop(i)} aria-label={label} aria-current={tr.id === playing || undefined} data-testid="artist-top-row">
+                            <span className="top-song-art"><Artwork id={tr.coverArt} size={96} className="art" /><span className="top-song-n" aria-hidden="true">{tr.id === playing ? <Icon name="equalizer" size={18} /> : i + 1}</span></span>
+                            {" "}
+                            <span className="grow" style={{ minWidth: 0 }}>
+                              <span className="truncate top-song-title">{tr.title}</span>
+                              {" "}
+                              <span className="truncate top-song-sub">{sub}</span>
+                            </span>
+                          </button>
+                          <Heart on={tr.loved} size={20} onToggle={() => bridge().dispatch({ type: "setLoved", data: { targets: [ratingTarget(tr)], loved: !tr.loved } })} />
+                        </li>
+                      );
+                    })}
                   </ol>
                 )}
               </section>

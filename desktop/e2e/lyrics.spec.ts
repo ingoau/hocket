@@ -39,10 +39,12 @@ test.describe("lyrics", () => {
     const first = host.locator(LINES).filter({ hasText: "rank and title" }).first();
     // AMLL wraps each word in a span; syllables that belong to one word are
     // separate spans inside that wrapper. "title" is one word of two syllables.
-    const words = first.locator('[class*="lyricMainLine"] > span');
+    // Not the line's dim copy: AMLL appends an aria-hidden clone of the words for the dimmed layer.
+    const main = '[class*="lyricMainLine"]:not([class*="lyricMainLineDim"])';
+    const words = first.locator(`${main} > span`);
     await expect.poll(() => words.count()).toBe(6);
     expect((await words.allTextContents()).map((t) => t.trim())).toEqual(["I", "lost", "my", "rank", "and", "title"]);
-    const syllables = first.locator('[class*="lyricMainLine"] span:not(:has(span))');
+    const syllables = first.locator(`${main} span:not(:has(span))`);
     expect((await syllables.allTextContents()).map((t) => t.trim())).toEqual(["I", "lost", "my", "rank", "and", "ti", "tle"]);
     // Word-level sync: every syllable carries its own mask sweep driven by a
     // Web Animation from that syllable's start to its end.
@@ -50,8 +52,12 @@ test.describe("lyrics", () => {
     expect(sweeping).toHaveLength(7);
     expect(sweeping.every((w) => w.mask)).toBe(true);
     expect(sweeping.filter((w) => w.animations > 0).length).toBeGreaterThan(4);
-    const [ti, tle] = await syllables.evaluateAll((els) => els.slice(-2).map((el) => el.getBoundingClientRect()));
-    expect(Math.abs(tle!.left - ti!.right)).toBeLessThan(4);
+    // Compared by content box: AMLL pads each syllable for its mask fade and takes the padding back with a negative margin.
+    const [tiRight, tleLeft] = await syllables.evaluateAll((els) => {
+      const [ti, tle] = els.slice(-2);
+      return [ti!.getBoundingClientRect().right - parseFloat(getComputedStyle(ti!).paddingRight), tle!.getBoundingClientRect().left + parseFloat(getComputedStyle(tle!).paddingLeft)];
+    });
+    expect(Math.abs(tleLeft! - tiRight!)).toBeLessThan(4);
     // The background vocal is an AMLL background sub-line, not a main line. AMLL only builds the
     // lines within its height plus a 300 px overscan, and at the medium size the last line sits
     // just inside that (how far depends on the fonts and on where the playhead has scrolled to), so
@@ -65,7 +71,9 @@ test.describe("lyrics", () => {
       for (const el of Array.from(root.querySelectorAll("[class]"))) {
         const classes = Array.from(el.classList);
         if (!classes.some((c) => c.endsWith("_lyricLine"))) continue;
-        out.push({ bg: classes.some((c) => c.endsWith("_lyricBgLine")), text: (el.textContent ?? "").replace(/\s+/g, " ").trim() });
+        // The words once: without the aria-hidden copy AMLL appends for the dimmed layer.
+        const text = Array.from(el.children).filter((c) => !/_lyricMainLineDim\b/.test(c.className)).map((c) => c.textContent ?? "").join(" ");
+        out.push({ bg: classes.some((c) => c.endsWith("_lyricBgLine")), text: text.replace(/\s+/g, " ").trim() });
       }
       return out;
     });
@@ -137,8 +145,8 @@ test.describe("lyrics", () => {
       const a = active?.getBoundingClientRect();
       return {
         spring: !Array.from(player.classList).some((c) => c.endsWith("_disableSpring")),
-        // AMLL writes blur(0px) on every line when blur is off.
-        blurred: lines.some((l) => Number(/blur\(([\d.]+)px/.exec(l.style.filter)?.[1] ?? 0) > 0),
+        // AMLL blurs each line's group wrapper, not the line itself.
+        blurred: lines.some((l) => Number(/blur\(([\d.]+)px/.exec(l.closest<HTMLElement>('[class*="_lyricLineWrapper"]')?.style.filter ?? "")?.[1] ?? 0) > 0),
         position: a ? (a.top - box.top + a.height / 2) / box.height : -1,
       };
     }, LINES);
