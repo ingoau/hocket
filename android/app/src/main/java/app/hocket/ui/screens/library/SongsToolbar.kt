@@ -1,7 +1,5 @@
 package app.hocket.ui.screens.library
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -44,7 +42,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -52,12 +49,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -188,27 +181,17 @@ fun songsToolbarPlay(list: ListSource, selection: Selection, kind: SelectionKind
 }
 
 /**
- * A toolbar that leaves as the list scrolls down and comes back as soon as it scrolls up (M3's
- * "enter always"): [offset] (0 shown, -[height] gone, in px) follows what the list actually scrolled,
- * so it moves with the rows. Put [connection] on the list's parent and [KeepShownAtTop] beside it.
+ * A toolbar above [list]'s rows that scrolls away with them and comes back only with them, at the
+ * top (it doesn't reappear as soon as the list scrolls up). [offset] (0 shown, -[height] gone, in px)
+ * is read from where the first row is, so it holds however the list got there.
  */
 @Stable
-internal class EnterAlwaysBar {
+internal class ScrollAwayBar(private val list: LazyListState) {
     var height by mutableIntStateOf(0)
-    var offset by mutableFloatStateOf(0f)
-
-    val connection = object : NestedScrollConnection {
-        override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-            offset = (offset + consumed.y).coerceIn(-height.toFloat(), 0f)
-            return Offset.Zero
-        }
+    val offset: Float get() {
+        val first = list.layoutInfo.visibleItemsInfo.firstOrNull() ?: return 0f
+        return if (first.index == 0) first.offset.toFloat().coerceIn(-height.toFloat(), 0f) else -height.toFloat()
     }
-}
-
-/** Back at the very top (a reselect, a new sort), the bar shows whatever the scroll left it at. */
-@Composable
-internal fun EnterAlwaysBar.KeepShownAtTop(list: LazyListState) {
-    LaunchedEffect(this, list) { snapshotFlow { list.canScrollBackward }.collect { if (!it) offset = 0f } }
 }
 
 /**
@@ -226,15 +209,12 @@ internal fun SongsToolbar(
     selectedCount: Int?,
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
-    scrolled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     // Kept across rotation (and process death), as the sheet it opens is.
     var sheet by rememberSaveable { mutableStateOf(false) }
-    // As the top app bar above it: its scrolled colour once rows pass under the two.
-    val color by animateColorAsState(if (scrolled) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface, label = "songsToolbar")
     val chips = remember(filters) { filters.chips() }
-    Column(modifier.fillMaxWidth().background(color).padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 8.dp).testTag("songs.toolbar")) {
+    Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 8.dp).testTag("songs.toolbar")) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = onPlay, shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag("songs.play")) {
                 Icon(HocketIcons.Filled.PlayArrow, null, Modifier.size(ButtonDefaults.IconSize))

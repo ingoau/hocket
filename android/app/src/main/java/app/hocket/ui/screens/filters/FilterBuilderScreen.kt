@@ -274,7 +274,7 @@ fun FilterBuilderScreen(nav: NavHostController, id: String?) {
     Scaffold(
         topBar = {
             app.hocket.ui.components.ContentWidthTopBar { insets -> TopAppBar(windowInsets = insets,
-                title = { Text(filter.name.ifBlank { untitled }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(filter.name.ifBlank { untitled }, style = app.hocket.ui.brand.brandTitleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
                 actions = { FilledTonalButton(onClick = { client.dispatch(Commands.saveFilter(filter)) }, shapes = ButtonDefaults.shapes(), modifier = Modifier.padding(end = 8.dp).testTag("filter.save")) { Text(stringResource(R.string.filter_save)) } },
             ) }

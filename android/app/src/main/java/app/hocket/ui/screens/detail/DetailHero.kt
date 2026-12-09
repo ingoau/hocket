@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.hocket.ui.components.headerScrim
 import app.hocket.R
 import app.hocket.core.ArtworkSizes
 import app.hocket.core.has
@@ -539,12 +540,14 @@ internal fun ReleaseTile(a: Album, meta: String, onOpen: () -> Unit, onPlay: () 
 /**
  * The floating top bar over a detail page: back and the page's actions as bare icons over the
  * header; once the title has scrolled under it ([collapsed]) the bar fills in with the page's colour
- * and name ([filled]: the colour alone, sooner, once anything scrolls under it). [overArt]: the icons sit over an immersive cover, whose top strip is light (true) or
+ * (the header scrim, easing out below it) and name ([filled]: the colour alone, sooner, once anything scrolls under it). [overArt]: the icons sit over an immersive cover, whose top strip is light (true) or
  * dark (false): dark or white icons on the cover's shade, rather than the page's colours.
  */
 @Composable
 internal fun DetailTopBar(title: String?, collapsed: Boolean, onBack: (() -> Unit)?, overArt: Boolean? = null, shade: Boolean = false, filled: Boolean = collapsed, actions: @Composable RowScope.() -> Unit) {
-    val bar by animateColorAsState(if (filled || collapsed) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent, label = "detailBar")
+    // Filled in: the header scrim in the page's colour (as every page's top bar), not a solid block.
+    val fill by animateFloatAsState(if (filled || collapsed) 1f else 0f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "detailBar")
+    val fillColor = MaterialTheme.colorScheme.background
     val titleAlpha by animateFloatAsState(if (collapsed) 1f else 0f, label = "detailBarTitle")
     // Over the middle of a cover (its top strip scrolled away), a shade for the white icons.
     val shadeAlpha by animateFloatAsState(if (shade) 1f else 0f, label = "detailBarShade")
@@ -553,7 +556,7 @@ internal fun DetailTopBar(title: String?, collapsed: Boolean, onBack: (() -> Uni
             .drawBehind {
                 if (shadeAlpha > 0f) drawRect(Brush.verticalGradient(*Array(9) { i -> val t = i / 8f; t to Color.Black.copy(alpha = 0.45f * shadeAlpha * (1f - t) * (1f - t)) }), size = size.copy(height = size.height * 1.5f))
             }
-            .background(bar).statusBarsPadding().height(64.dp).padding(horizontal = 8.dp),
+            .headerScrim(fillColor) { fill }.statusBarsPadding().height(64.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         val art = overArt.takeIf { !collapsed }

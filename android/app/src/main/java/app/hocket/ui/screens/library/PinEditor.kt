@@ -174,7 +174,7 @@ fun PinEditor(pins: List<ResolvedPin>, onClose: () -> Unit) {
                             Icon(HocketIcons.Filled.Close, stringResource(R.string.library_pins_cancel))
                         }
                     },
-                    title = { Text(stringResource(R.string.library_pins_edit), fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() }) },
+                    title = { Text(stringResource(R.string.library_pins_edit), style = app.hocket.ui.brand.brandTitleStyle(), modifier = Modifier.semantics { heading() }) },
                     actions = {
                         Button(onClick = ::done, contentPadding = ButtonDefaults.ButtonWithIconContentPadding, modifier = Modifier.padding(end = 8.dp).testTag("library.pins.editor.done")) {
                             Icon(HocketIcons.Filled.Check, null, Modifier.size(ButtonDefaults.IconSize))

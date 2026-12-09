@@ -45,14 +45,15 @@ fun AvailableOfflineScreen(nav: NavHostController) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection).testTag("availableOffline.screen"),
-        topBar = {
-            MediumFlexibleTopAppBar(
+        // Nothing scrolls under this bar (the songs scroll below Play and Shuffle): no scrim over those.
+        topBar = { app.hocket.ui.components.HeaderScrim(scroll, scrolled = { false }) {
+            MediumFlexibleTopAppBar(colors = app.hocket.ui.components.clearTopBarColors(),
                 title = { Text(stringResource(R.string.available_offline), style = app.hocket.ui.brand.brandTitleStyle(), maxLines = 1, modifier = Modifier.semantics { heading() }) },
                 subtitle = { Text(stringResource(R.string.settings_available_offline_body)) },
                 navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
                 scrollBehavior = scroll,
             )
-        },
+        } },
     ) { padding ->
         Column(Modifier.padding(top = padding.calculateTopPadding()).fillMaxSize()) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {

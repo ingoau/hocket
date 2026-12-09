@@ -139,19 +139,20 @@ fun SettingsScreen(nav: NavHostController) {
 @Composable
 private fun SettingsList(nav: NavHostController, selected: SettingsCategory?, onOpen: (SettingsCategory) -> Unit, onJump: (SettingsHit) -> Unit, modifier: Modifier) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val scrollState = rememberScrollState()
     Scaffold(
         modifier = modifier.nestedScroll(scroll.nestedScrollConnection).testTag("settings.categories"),
-        topBar = {
-            app.hocket.ui.components.ContentWidthTopBar { insets -> LargeFlexibleTopAppBar(windowInsets = insets,
+        topBar = { app.hocket.ui.components.HeaderScrim(scroll, scrolled = { scrollState.value > 0 }) {
+            app.hocket.ui.components.ContentWidthTopBar { insets -> LargeFlexibleTopAppBar(windowInsets = insets, colors = app.hocket.ui.components.clearTopBarColors(),
                 title = { Text(stringResource(R.string.settings_title), style = brandTitleStyle(), modifier = Modifier.semantics { heading() }) },
                 // As a bar item, Settings is top level: no way back from it, as for the bar's other places.
                 navigationIcon = { if (nav.previousBackStackEntry != null && app.hocket.ui.nav.LocalShellNavigator.current?.items.orEmpty().none { it == app.hocket.ui.nav.NavItem.Settings }) androidx.compose.material3.IconButton(onClick = { nav.popBackStack() }) { Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
                 scrollBehavior = scroll,
             ) }
-        },
+        } },
     ) { padding ->
         // The scroll spans the screen; its rows stop at ContentMaxWidth, centred.
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = padding.calculateTopPadding(), bottom = BottomContentInset)) {
+        Column(Modifier.fillMaxSize().verticalScroll(scrollState).padding(top = padding.calculateTopPadding(), bottom = BottomContentInset)) {
             Column(Modifier.contentMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 // Typing swaps the categories for the matching settings; picking one opens its
                 // screen scrolled to it (SettingsJump). The query stays, so Back returns to the results.
