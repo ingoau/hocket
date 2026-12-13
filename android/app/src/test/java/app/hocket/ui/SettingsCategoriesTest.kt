@@ -77,7 +77,9 @@ class SettingsCategoriesTest {
         "media.externalControl", "storage.cacheUsage", "storage.cacheMaxBytes", "storage.clearLyricsCache", "storage.prefetchOnMobileData", "storage.dataSaved", "display.immersiveArtwork", "display.playerRating", "display.floatingNavBar", "display.albumTrackArtists", "battery.customise", "battery.autoLevel", "server.section",
         "network.offlineMode", "network.dataSaver", "library.syncIntervalMinutes", "library.fullReconcileDays", "search.includeServer", "library.playlistFolders",
         // The bottom bar's editor, once only inside Customise (open.customise), now under Appearance.
-        "customise.bottomBar") + advancedRows
+        "customise.bottomBar",
+        // Shared links (Settings › Library).
+        "open.shares") + advancedRows
 
     /** Categories that open one of the older sub-screens: the old page's row for it. */
     private val screenCategories = mapOf(
@@ -97,7 +99,7 @@ class SettingsCategoriesTest {
         SettingsCategory.Playback to setOf("queue.section", "queue.savedCap", "queue.autoplay", "playback.resumeAlbums"),
         SettingsCategory.Storage to setOf("open.downloads", "storage.clearCache", "storage.clearLyricsCache", "storage.warnThreshold", "storage.cacheUsage", "storage.cacheMaxBytes", "storage.dataSaved"),
         SettingsCategory.Lyrics to setOf("lyrics.external", "lyrics.playerLine", "lyrics.defaultOffsetMs"),
-        SettingsCategory.Library to setOf("ratings.loveThreshold", "open.filters", "open.stats"),
+        SettingsCategory.Library to setOf("ratings.loveThreshold", "open.filters", "open.stats", "open.shares"),
         SettingsCategory.Battery to setOf("battery.level", "battery.customise", "battery.autoEngage", "battery.autoLevel"),
         SettingsCategory.Backup to setOf("backup.includeSecrets", "backup.export", "backup.import", "backup.diagnostics"),
         SettingsCategory.Advanced to advancedRows,
