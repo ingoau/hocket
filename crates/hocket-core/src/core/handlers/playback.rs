@@ -1519,14 +1519,15 @@ impl Actor {
                         filled = Some((TrackRef::new(t.server_id.clone(), t.id.clone()), d));
                     }
                 }
-                if let Some((r, d)) = filled {
-                    self.fill_duration(&r, d);
-                }
                 self.set_buffering(false);
                 self.playback.load_failures = 0;
                 self.playback.consecutive_skips = 0;
                 self.clear_player_notice();
                 self.emit_transport();
+                // After the transport: its media session no longer buffers.
+                if let Some((r, d)) = filled {
+                    self.fill_duration(&r, d);
+                }
                 self.on_handoff_ready();
             }
             BackendReport::Playing { key, position_ms } => {

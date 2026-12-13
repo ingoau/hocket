@@ -203,7 +203,8 @@ impl Db {
         if duration_ms == 0 {
             return Ok(false);
         }
-        self.with_tx(|tx| {
+        let (tracks, catalogue, before, after) = self.with_tx(|tx| {
+            let before = self.tracks_generation();
             let tracks = tx.execute(
                 "UPDATE tracks SET duration_ms = ?3 WHERE server_id = ?1 AND id = ?2 AND COALESCE(duration_ms, 0) = 0",
                 params![source, id, duration_ms],
@@ -214,8 +215,13 @@ impl Db {
                    AND COALESCE(json_extract(json, '$.durationMs'), 0) = 0",
                 params![source, id, duration_ms],
             )?;
-            Ok(tracks + catalogue > 0)
-        })
+            Ok((tracks, catalogue, before, self.tracks_generation()))
+        })?;
+        if tracks > 0 {
+            // One row: the summary caches drop it alone, not everything.
+            self.note_dirty_tracks(before, after, vec![crate::api::TrackRef::new(source, id)]);
+        }
+        Ok(tracks + catalogue > 0)
     }
 
     /// A catalogue track named by reference.
@@ -278,8 +284,14 @@ mod tests {
 
         // A library row too.
         db.upsert_tracks(&[t("lib", 0)], &[], 1).unwrap();
+        let before = db.tracks_generation();
         assert!(db.fill_track_duration("ytm", "lib", 90_000).unwrap());
         assert_eq!(len(&db, "lib"), 90_000);
+        assert_eq!(
+            db.dirty_tracks_since(before, db.tracks_generation()),
+            Some(vec![crate::api::TrackRef::new("ytm", "lib")]),
+            "the summary caches drop that row alone"
+        );
     }
 
     #[test]
