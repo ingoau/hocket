@@ -96,10 +96,12 @@ The actor side is `core/handlers/youtube_music.rs` (sign-in, the JS host bridge)
   cookies keeps one `visitorData` for the install (`InnerTube::pin_visitor`: no 6 h refetch, and a
   "not a bot" answer doesn't replace it). The id is saved in `saved_state` `ytm:personalised`,
   which a logout wipes; a Google sign-in, or `Some(false)` at setup, forgets it. `None` (the
-  platforms' replay at start) keeps the install's choice. Finished plays then ping history under
-  the id (`report_play` capability on): measured on 14 Dec 2026, a fresh visitor's home turned
-  from generic shelves to "Song mixes", "Trending songs for you", "Music videos for you" and others
-  built from about ten pinged songs within minutes. The ping counts only when it names the visitor
+  platforms' replay at start) keeps the install's choice. With the JS host (it gives the ping's
+  signature timestamp; a failure is retried), finished plays then ping history under the id
+  (`report_play` capability on). A Google sign-in drops the anonymous plays still unsent. Requests
+  that start together each fetch an id: the first stored and saved is kept. Measured on 14 Dec
+  2026, a fresh visitor's home turned from generic shelves to "Song mixes", "Trending songs for
+  you", "Music videos for you" and others built from about ten pinged songs within minutes. The ping counts only when it names the visitor
   (`X-Goog-Visitor-Id`); without it, nothing changes.
 - **Expired cookies.** A refused session toasts "sign in again" and emits `YtmSignInExpired`.
   Cookie rotation isn't handled.

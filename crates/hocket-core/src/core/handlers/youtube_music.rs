@@ -174,8 +174,15 @@ impl Actor {
                 // Signed in from anonymous, the anonymous account goes. Its
                 // local saved list stays, and so do pins, the cache and
                 // queue items: they name the one `ytm` source. Its visitor
-                // id goes: the Google account has its own history.
+                // id goes, and so do its unsent plays: the Google account
+                // has its own history.
+                let was_anonymous = self.account.as_ref().map(|a| a.info.id.as_str()) == Some(ANON);
                 self.forget_personalised();
+                if was_anonymous {
+                    if let Err(e) = self.outbox.cancel_scrobbles(crate::ytm::SOURCE) {
+                        self.log("warn", format!("dropping anonymous plays: {e}"));
+                    }
+                }
                 self.install_youtube_music(channel.clone(), name, it, premium, js_host, cookies);
                 self.emit(Event::YtmSignedIn {
                     account_id: channel,
@@ -252,18 +259,19 @@ impl Actor {
         );
     }
 
-    /// Save a personalised anonymous account's newly fetched visitor id,
-    /// unless it has since gone (logged out, signed in to Google, or
-    /// personalisation turned off).
+    /// Save a personalised anonymous account's first visitor id, unless it
+    /// has since gone (logged out, signed in to Google, or personalisation
+    /// turned off).
     pub(crate) fn on_ytm_visitor(&mut self, visitor: String) {
         let anonymous = self.account.as_ref().map(|a| a.info.id.as_str()) == Some(ANON);
-        let on = self
+        let saved = self
             .db
             .saved_state_get::<Personalised>(PERSONALISED_KEY)
             .ok()
-            .flatten()
-            .is_some();
-        if !anonymous || !on {
+            .flatten();
+        // Off, or already saved: the first id kept is the install's (a
+        // client replaced by a newer sign-in may still answer late).
+        if !anonymous || !saved.is_some_and(|s| s.visitor.is_none()) {
             return;
         }
         let value = Personalised {

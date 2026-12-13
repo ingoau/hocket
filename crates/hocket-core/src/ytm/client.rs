@@ -185,7 +185,17 @@ impl InnerTube {
         let body = String::from_utf8_lossy(&r.body);
         let v = parse_visitor_data(&body)
             .ok_or_else(|| ProviderError::Protocol("no visitorData in sw.js_data".into()))?;
-        *self.visitor.lock() = Some((v.clone(), now));
+        {
+            let mut stored = self.visitor.lock();
+            if pinned {
+                // Requests that started together each fetched one: the
+                // first stored is the install's, for good.
+                if let Some((first, _)) = stored.clone() {
+                    return Ok(first);
+                }
+            }
+            *stored = Some((v.clone(), now));
+        }
         let sink = self.pinned.lock().clone();
         if let Some(sink) = sink {
             sink(v.clone());
@@ -197,7 +207,9 @@ impl InnerTube {
     /// a new id would lose the install's recommendations, and the stream
     /// chain still has its other clients.
     pub fn reset_visitor(&self) {
-        if !self.visitor_pinned() {
+        if self.visitor_pinned() {
+            tracing::warn!(target: "hocket::ytm", "\"not a bot\" answer: keeping the personalised visitor id");
+        } else {
             *self.visitor.lock() = None;
         }
     }

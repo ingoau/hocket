@@ -602,7 +602,8 @@ async fn sign_in_anonymous(t: &TestCore, personalise: Option<bool>) {
     t.run(Command::SignIn {
         setup: AccountSetup::YoutubeMusic {
             cookies: None,
-            js_host: false,
+            // Plays need the JS host's signature timestamp.
+            js_host: true,
             personalise,
         },
     })
@@ -677,6 +678,19 @@ async fn personalised_anonymous_keeps_one_visitor_id_until_turned_off_or_logged_
     sign_in_anonymous(&t, Some(true)).await;
     assert!(personalised_state(&t).is_some());
     t.run(Command::SignOut).await;
+    assert!(personalised_state(&t).is_none());
+
+    // So does signing in to Google: that account has its own history.
+    sign_in_anonymous(&t, Some(true)).await;
+    assert!(personalised_state(&t).is_some());
+    add_ytm(&t, Some("SAPISID=abc; SID=x")).await;
+    t.wait_until(10_000.0, |t| {
+        t.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, Event::YtmSignedIn { account_id } if account_id == "UCme"))
+    })
+    .await;
     assert!(personalised_state(&t).is_none());
 }
 

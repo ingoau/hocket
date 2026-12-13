@@ -109,9 +109,10 @@ impl YtmProvider {
     }
 
     /// Whether finished plays go to YouTube Music's history: signed in, or
-    /// anonymous with personalised recommendations (a pinned visitor id).
+    /// anonymous with personalised recommendations (a pinned visitor id) and
+    /// a JS host for the web player's signature timestamp.
     pub fn reports_plays(&self) -> bool {
-        self.it.signed_in() || self.it.visitor_pinned()
+        self.it.signed_in() || (self.it.visitor_pinned() && self.js.read().is_some())
     }
 
     pub fn set_premium(&self, premium: bool) {
@@ -324,7 +325,9 @@ impl YtmProvider {
                         visitor_data,
                     })
                     .await
-                    .map_err(ProviderError::Unsupported)?;
+                    // The JS host may be loading or briefly unreachable: the
+                    // outbox retries the play rather than dropping it.
+                    .map_err(|e| ProviderError::Network(format!("JS host: {e}")))?;
                 Some(WebPlayerParams {
                     signature_timestamp: prep.signature_timestamp,
                     po_token: prep.po_token,

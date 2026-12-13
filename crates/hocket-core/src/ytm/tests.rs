@@ -635,6 +635,34 @@ async fn personalised_anonymous_plays_ping_history_under_the_kept_visitor_id() {
     assert!(!ping.headers.iter().any(|(k, _)| k == "Cookie"));
 }
 
+struct DownJs;
+
+impl JsHost for DownJs {
+    fn solve(&self, _: JsRequest) -> futures::future::BoxFuture<'static, Result<JsAnswer, String>> {
+        Box::pin(async { Err("timed out".to_string()) })
+    }
+}
+
+#[tokio::test]
+async fn a_js_host_failure_leaves_the_play_to_retry() {
+    let http = pingable(players(&[("WEB_REMIX", "player_visionos")]));
+    let p = provider_with(http.clone(), false);
+    p.innertube()
+        .pin_visitor(Some("CgtTQVZFRA".into()), Arc::new(|_| {}));
+    // No JS host: no signature timestamp, so no plays to report.
+    assert!(!p.capabilities().report_play);
+    p.set_js_host(Some(Arc::new(DownJs)));
+    assert!(p.capabilities().report_play);
+    let e = p.report_play("4D7u5KF7SP8", None, true).await.unwrap_err();
+    // Transient: the outbox backs off and tries again, not a lost play.
+    assert!(matches!(e, ProviderError::Network(_)), "{e:?}");
+    assert!(!http
+        .log
+        .lock()
+        .iter()
+        .any(|r| r.url.contains("/api/stats/")));
+}
+
 #[tokio::test]
 async fn a_pinned_visitor_id_is_kept_for_good_and_its_first_fetch_saved() {
     let http = fake(players(&[]));
