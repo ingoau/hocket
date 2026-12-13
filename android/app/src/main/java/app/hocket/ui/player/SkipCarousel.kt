@@ -95,6 +95,14 @@ internal class SkipCarousel {
         private set
     /** Under the finger, or settling a skip: the scene follows the swipe rather than animating. */
     val busy: Boolean get() = committing || offset != 0f
+    /** A skip finished early by a new drag ([finishNow]) waits for its song to be current. */
+    private var rebasing by mutableStateOf(false)
+    /**
+     * A skip's song taking over under the neighbour's page, settling or finished early: until the
+     * strip is back under the new song, what changes with the song swaps in without a crossfade
+     * (the neighbour's page already shows it, and a crossfade would bring the old song back).
+     */
+    val swapping: Boolean get() = committing || rebasing
 
     /** -1..1: how far towards the previous (positive) or next (negative) neighbour. */
     fun fraction(): Float = if (span <= 1f) 0f else (offset / span).coerceIn(-1f, 1f)
@@ -251,6 +259,8 @@ internal class SkipCarousel {
      * carries on from the new song. N swipes, N skips.
      */
     private suspend fun finishNow(client: CoreClient, scope: CoroutineScope, drag: DragTrack, commit: Pending) {
+        // Set before committing goes, so swapping never lapses between the two.
+        rebasing = true
         pending = null
         committing = false
         commit.job?.cancel()
@@ -259,15 +269,20 @@ internal class SkipCarousel {
         send(client, commit)
         rebase?.cancel()
         rebase = scope.launch {
+            val self = coroutineContext[kotlinx.coroutines.Job]
             try {
                 awaitChange(client, commit)
+                // As a settling skip does: the new song's scene composes (and swaps) first.
+                withFrameNanos { }
                 withFrameNanos { }
                 drag.raw -= page
                 held = null
                 if (following) follow -= page else settle.snapTo(settle.value - page)
             } finally {
-                // Cancelled (the artwork left): nothing settling any more.
+                // Cancelled (the artwork left): nothing settling any more. Replaced by a newer
+                // rebase: that one is still swapping.
                 held = null
+                if (rebase === self) rebasing = false
             }
         }
     }

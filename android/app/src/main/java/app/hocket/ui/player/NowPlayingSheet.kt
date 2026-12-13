@@ -859,9 +859,10 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                     // immersive artwork layout; keep the offscreen cached still frame visible.
                     val animateBackdrop = settledOpen && playing && !(artworkMode && artworkLayout != null && !swiping)
                     // A skip swipe's commit swaps in the backdrop already showing (the neighbour's,
-                    // below, at full strength until the strip is back at 0): no crossfade from the
-                    // song swiped away, which would show again once the neighbour's goes.
-                    PlayerBackground(coverArt, seed, moving = animateBackdrop, visible = true, snap = carousel.committing, modifier = Modifier.fillMaxSize().graphicsLayer { alpha = backgroundAlpha(state.progress) })
+                    // below, at full strength until the strip is back under the new song): no
+                    // crossfade from the song swiped away, which would show again once the
+                    // neighbour's goes.
+                    PlayerBackground(coverArt, seed, moving = animateBackdrop, visible = true, snap = carousel.swapping, modifier = Modifier.fillMaxSize().graphicsLayer { alpha = backgroundAlpha(state.progress) })
                 }
                 // While the artwork is swiped, the neighbour's backdrop fades in with the swipe.
                 if (swiping && neighbourShown != null) {
