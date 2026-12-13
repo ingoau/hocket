@@ -42,7 +42,7 @@ test("shared links list, copy, describe, extend and revoke", async ({ hocket }) 
 
   // Copy puts the link on the clipboard.
   await rows.nth(1).getByTestId("share-copy").click();
-  await expect(page.getByText("Link copied")).toBeVisible();
+  await expect(page.getByTestId("toast").filter({ hasText: "Link copied" })).toBeVisible();
   const copied = await app.evaluate(({ clipboard }) => clipboard.readText());
   expect(copied).toMatch(/^https:\/\/navidrome\.example\/share\//);
 
