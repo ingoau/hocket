@@ -16,7 +16,7 @@ import { Icon } from "./Icon";
 import { extrapolate } from "../store/position";
 import { activeLineIndex, mapLyrics, type AmllLine } from "../lib/lyrics-map";
 import {
-  DEFAULT_CARD_STYLE, MAX_CARD_LINES, cardFileName, cardHeight, cardLines, drawLyricsCard, extendCardLines, initialCardLines, loadCardArt, loadCardFonts, pickableLines, renderCardPng, toggleCardLine,
+  DEFAULT_CARD_STYLE, FALLBACK_CARD_FONTS, MAX_CARD_LINES, cardFileName, cardHeight, cardLines, drawLyricsCard, extendCardLines, initialCardLines, loadCardArt, loadCardFonts, pickableLines, renderCardPng, toggleCardLine,
   type CardArt, type CardFonts, type CardLine, type CardStyle,
 } from "../lib/lyrics-card";
 
@@ -66,8 +66,8 @@ export function LyricsCardDialog({ track, lines, selected: initial }: { track: T
   useEffect(() => {
     let alive = true;
     // A cover or a face that fails to load still leaves a card: the plain ground and the fallback faces.
-    const art = resolveArtwork(track.coverArt, ARTWORK_SIZES.grid).then(loadCardArt).catch(() => loadCardArt(undefined));
-    const fonts = loadCardFonts().catch((): CardFonts => ({ ui: "system-ui, sans-serif", brand: "system-ui, sans-serif" }));
+    const art = resolveArtwork(track.coverArt, ARTWORK_SIZES.grid).then((url) => loadCardArt(url, track.coverArt)).catch(() => loadCardArt(undefined, track.coverArt));
+    const fonts = loadCardFonts().catch((): CardFonts => FALLBACK_CARD_FONTS);
     void Promise.all([art, fonts]).then(([a, f]) => {
       if (!alive) return;
       setArt(a);

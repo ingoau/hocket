@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { MAX_CARD_LINES, cardFileName, cardHeight, cardLines, ellipsize, extendCardLines, fitScale, initialCardLines, isRtl, pickableLines, toggleCardLine, wrapText, type CardLine } from "./lyrics-card";
+import { MAX_CARD_LINES, ROBOTO_METRICS, TEX, blockHeight, cardFileName, cardScrim, kawaseBlur, mixOklab, warpBackground, cardHeight, cardLines, ellipsize, extendCardLines, fitScale, initialCardLines, isRtl, pickableLines, toggleCardLine, wrapText, type CardLine } from "./lyrics-card";
 import type { AmllLine } from "./lyrics-map";
+import { BLACK, WHITE, composite, contrast } from "./contrast";
 
 /** A monospace measure: every character is 10 px at size 10. */
 const mono = (s: string) => Array.from(s).length * 10;
@@ -96,5 +97,53 @@ describe("lyrics card", () => {
     expect(isRtl("“مرحبا”")).toBe(true);
     expect(isRtl("Hello שלום")).toBe(false);
     expect(isRtl("123")).toBe(false);
+  });
+
+  it("sets text heights as Compose: the face's own extent, then a line height per extra row", () => {
+    // Roboto at 100 px: ascent 92.8, descent 24.4.
+    expect(blockHeight(1, 100, 120, ROBOTO_METRICS)).toBe(93 + 25);
+    expect(blockHeight(3, 100, 120, ROBOTO_METRICS)).toBe(93 + 25 + 2 * 120);
+    expect(blockHeight(2, 100, 120.2, ROBOTO_METRICS)).toBe(93 + 25 + 121);
+    expect(blockHeight(0, 100, 120, ROBOTO_METRICS)).toBe(0);
+  });
+
+  it("blends toward black in Oklab, as Compose's lerp", () => {
+    const seed = { r: 180, g: 40, b: 120 };
+    expect(mixOklab(seed, BLACK, 0)).toEqual(seed);
+    expect(mixOklab(seed, BLACK, 1)).toEqual(BLACK);
+    // Half way from white to black is Oklab L 0.5: sRGB 99, darker than sRGB's own midpoint.
+    expect(mixOklab(WHITE, BLACK, 0.5)).toEqual({ r: 99, g: 99, b: 99 });
+  });
+
+  it("scrims enough for white text over the brightest colour", () => {
+    expect(cardScrim({ r: 20, g: 20, b: 30 })).toBeCloseTo(0.35);
+    for (const bright of [WHITE, { r: 250, g: 220, b: 40 }, { r: 120, g: 200, b: 255 }]) {
+      const a = cardScrim(bright);
+      expect(a).toBeGreaterThan(0.35);
+      const ground = composite(BLACK, a, bright);
+      expect(contrast(WHITE, ground)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("blurs and warps a flat cover to the same flat colour", () => {
+    const n = TEX;
+    const flat = new Uint8ClampedArray(n * n * 4);
+    for (let i = 0; i < flat.length; i += 4) flat.set([90, 30, 140, 255], i);
+    const blurred = kawaseBlur(flat, n, n, 4);
+    expect(Array.from(blurred)).toEqual(Array.from(flat));
+    const warped = warpBackground(blurred, 30, 20);
+    expect(warped.length).toBe(30 * 20 * 4);
+    for (let i = 0; i < warped.length; i += 4) expect(Array.from(warped.subarray(i, i + 4))).toEqual([90, 30, 140, 255]);
+  });
+
+  it("blurs an edge into a ramp, keeping the overall level", () => {
+    const n = 8;
+    const half = new Uint8ClampedArray(n * n * 4);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) half.set(x < n / 2 ? [0, 0, 0, 255] : [200, 200, 200, 255], (y * n + x) * 4);
+    const out = kawaseBlur(half, n, n, 2);
+    const row = Array.from({ length: n }, (_, x) => out[x * 4] as number);
+    for (let x = 1; x < n; x++) expect(row[x]).toBeGreaterThanOrEqual(row[x - 1] as number);
+    expect(row[0]).toBeLessThan(100);
+    expect(row[n - 1]).toBeGreaterThan(100);
   });
 });

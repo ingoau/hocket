@@ -10,6 +10,28 @@
   font-style: normal;
   font-display: block;
 }
+/* Roboto, for the lyrics share card only: Android sets its card in the platform face. */
+@font-face {
+  font-family: "Roboto";
+  src: url("../assets/fonts/roboto-regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "Roboto";
+  src: url("../assets/fonts/roboto-medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "Roboto";
+  src: url("../assets/fonts/roboto-bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}
 
 :root {
   /* Geist (bundled, docs/brand.md), then the platform's own sans. */
