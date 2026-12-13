@@ -1,6 +1,6 @@
 // "Lyrics options": what kind of sync the lyrics have and where they came
 // from, the per-track offset (earlier / later / reset), the device-local
-// lyrics size and Refetch lyrics, in a small popover rather than a row laid over the lyrics.
+// lyrics size, Refetch lyrics and Share as image (LyricsCardDialog), in a small popover rather than a row laid over the lyrics.
 // The side panel's lyrics view has a tune button in its header (the popover
 // drops below it). The lyrics toggles (the player bar's, the fullscreen pill's)
 // open it on a right-click, or the context-menu key or Shift+F10, anchored to
@@ -16,6 +16,7 @@ import { bridge } from "../core/bridge";
 import { usePresence } from "../lib/presence";
 import { LyricsSizeControl } from "./LyricsView";
 import { Icon } from "./Icon";
+import { openLyricsCard } from "./LyricsCardDialog";
 
 const WIDTH = 300;
 
@@ -189,6 +190,7 @@ function LyricsOptionsPanel() {
       {/* Asks the sources again, past the cache; the core says so itself when that fails. */}
       <div className="lo-row lo-actions">
         <button type="button" className="lo-action" onClick={() => bridge().dispatch({ type: "fetchLyrics", data: { track_id: lyrics.trackId } })} data-testid="lyrics-refetch"><Icon name="refresh" size={18} />{t("lyrics.refetch")}</button>
+        <button type="button" className="lo-action" onClick={() => openLyricsCard()} data-testid="lyrics-share-card"><Icon name="image" size={18} />{t("lyrics.shareCard")}</button>
       </div>
     </>
   );

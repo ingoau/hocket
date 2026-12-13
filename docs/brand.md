@@ -83,6 +83,7 @@ Where it's used:
 - **Desktop Home** — the page header (`h1.brand-lockup` in `desktop/src/renderer/views/Home.tsx`, the wave from `components/BrandMark.tsx`, styles in `styles/m3-pages.css`), at the page titles' size.
 - **Desktop first-run setup** — the hero (`.setup .brand` in `desktop/src/renderer/views/Setup.tsx` and `m3-pages.css`), the same lockup at hero size, above the setup heading.
 - **Android lyrics share card** — the footer (`Lockup` in `Wordmark.kt`) sets the bare wave and `hocket` in `#ECE9FF` alone, one colour, on the card's dark ground.
+- **Desktop lyrics share card** — the same footer, drawn on the card's canvas (`drawLockup` in `desktop/src/renderer/lib/lyrics-card.ts`, the wave's paths as `BrandMark.tsx`).
 
 
 ## The app-icon lockup  

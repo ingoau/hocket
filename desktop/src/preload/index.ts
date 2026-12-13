@@ -3,7 +3,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { ArtworkLayout, ArtworkLayoutRequest, Command, Event, Query, QueryResult } from "@core/api";
 import type { RoomDiagnosticsStatus } from "@core/api";
-import type { AppMeta, AppPrefs, CredentialStorage, DiagnosticsOptions, LoginProblem, DiagnosticsSummary, HapticPattern, HocketBridge, OpenDialogRequest, OpenedTextFile, PickedRecording, ReportSendRequest, SaveDialogRequest, ScrollPhase, StagedScreenshot, UndecodedImage, ThemeChoice, WindowControl, WindowState, YtmSignInResult } from "@shared/bridge-types";
+import type { AppMeta, AppPrefs, CredentialStorage, DiagnosticsOptions, LoginProblem, DiagnosticsSummary, HapticPattern, HocketBridge, OpenDialogRequest, OpenedTextFile, PickedRecording, ReportSendRequest, SaveDialogRequest, ScrollPhase, ShareImageAction, ShareImageResult, StagedScreenshot, UndecodedImage, ThemeChoice, WindowControl, WindowState, YtmSignInResult } from "@shared/bridge-types";
 import { IPC } from "@shared/bridge-types";
 
 function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
@@ -74,6 +74,7 @@ const bridge: HocketBridge = {
     writeText: (text: string) => ipcRenderer.send(IPC.clipboardWrite, text),
   },
   shareAudio: (trackId: string) => ipcRenderer.invoke(IPC.shareAudio, trackId) as Promise<"shared" | "saved" | "cancelled" | "failed">,
+  shareImage: (png: Uint8Array, name: string, action: ShareImageAction) => ipcRenderer.invoke(IPC.shareImage, png, name, action) as Promise<ShareImageResult>,
   diagnostics: {
     summary: () => ipcRenderer.invoke(IPC.diagnosticsSummary) as Promise<DiagnosticsSummary>,
     collect: (options?: { force?: boolean }) => ipcRenderer.invoke(IPC.diagnosticsCollect, options) as Promise<RoomDiagnosticsStatus | undefined>,
