@@ -150,10 +150,48 @@ fn next_parses_the_radio_queue_and_the_lyrics_id() {
 
 #[test]
 fn lyrics_parse_with_their_source() {
-    let (text, footer) = parse_lyrics(&fx("lyrics")).unwrap();
-    assert_eq!(text.lines().count(), 4);
-    assert!(text.starts_with("Like the legend of the phoenix"));
-    assert_eq!(footer.as_deref(), Some("Source: LyricFind"));
+    let plain = parse_lyrics(&fx("lyrics")).unwrap();
+    assert!(!plain.synced);
+    assert_eq!(plain.lines.len(), 4);
+    assert_eq!(plain.lines[0].text, "Like the legend of the phoenix");
+    assert_eq!(plain.lines[0].start_ms, None);
+    assert_eq!(plain.source.as_deref(), Some("Source: LyricFind"));
+
+    let timed = parse_lyrics(&fx("lyrics_timed")).unwrap();
+    assert!(timed.synced);
+    assert_eq!(timed.lines.len(), 4);
+    assert_eq!(timed.lines[0].text, "♪");
+    assert_eq!(timed.lines[0].start_ms, Some(0));
+    assert_eq!(timed.lines[0].end_ms, Some(30_000));
+    assert_eq!(timed.lines[1].text, "Like the legend of the phoenix");
+    assert_eq!(timed.lines[1].start_ms, Some(30_000));
+    assert_eq!(timed.lines[1].end_ms, Some(33_210));
+    assert_eq!(timed.source.as_deref(), Some("Source: LyricFind"));
+
+    // ANDROID_MUSIC also sends `timedLyricsData` without `cueRange` for tracks
+    // that only have plain-text lyrics, and inverted end times are ignored.
+    let untimed = parse_lyrics(&json!({
+        "timedLyricsData": [
+            {"lyricLine": "First line"},
+            {"lyricLine": "Second line"}
+        ],
+        "sourceMessage": "Source: LyricFind"
+    }))
+    .unwrap();
+    assert!(!untimed.synced);
+    assert_eq!(untimed.lines.len(), 2);
+    assert_eq!(untimed.lines[0].start_ms, None);
+    assert_eq!(untimed.source.as_deref(), Some("Source: LyricFind"));
+
+    let bad_end = parse_lyrics(&json!({
+        "timedLyricsData": [
+            {"lyricLine": "Line", "cueRange": {"startTimeMilliseconds": "5000", "endTimeMilliseconds": "3000"}}
+        ]
+    }))
+    .unwrap();
+    assert!(bad_end.synced);
+    assert_eq!(bad_end.lines[0].start_ms, Some(5000));
+    assert_eq!(bad_end.lines[0].end_ms, None);
 }
 
 #[test]
@@ -537,8 +575,20 @@ async fn lyrics_radio_and_home() {
     let p = provider_with(fake(players(&[])), false);
     let l = p.lyrics("4D7u5KF7SP8").await.unwrap();
     assert_eq!(l.len(), 1);
-    assert!(!l[0].synced);
+    assert!(l[0].synced);
     assert_eq!(l[0].line.len(), 4);
+    assert_eq!(l[0].line[1].start, Some(30_000));
+    assert_eq!(l[0].cue_line.len(), 4);
+    assert_eq!(l[0].cue_line[1].end, Some(33_210));
+    // Round-trip through the core's lyrics adapter to verify Line tier + end_ms.
+    let raw: Vec<crate::lyrics::raw::StructuredLyrics> =
+        serde_json::from_value(serde_json::to_value(&l).unwrap()).unwrap();
+    let adapted =
+        crate::lyrics::adapt_list("4D7u5KF7SP8", &raw, crate::api::LyricsSource::Server).unwrap();
+    assert_eq!(adapted.tier, crate::api::LyricsTier::Line);
+    assert_eq!(adapted.lines[1].start_ms, Some(30_000));
+    assert_eq!(adapted.lines[1].end_ms, Some(33_210));
+
     let radio = p.radio("4D7u5KF7SP8", 3).await.unwrap();
     assert_eq!(radio.len(), 3);
     assert!(radio.iter().all(|t| t.id != "4D7u5KF7SP8"));
@@ -546,6 +596,90 @@ async fn lyrics_radio_and_home() {
     assert_eq!(home[0].id, "quick-picks");
     assert!(!home[0].tracks.is_empty());
     assert!(p.capabilities().home_shelves);
+}
+
+#[tokio::test]
+async fn lyrics_falls_back_to_web_remix_and_handles_unsynced_timed_data() {
+    // 1. ANDROID_MUSIC returns HTTP 403 -> falls back to WEB_REMIX plain text.
+    let http = FakeYtmHttp::new(|r| {
+        if r.url.contains("sw.js_data") {
+            return Some(HttpResponse::json(200, SW_JS_DATA));
+        }
+        let body = r.json();
+        match endpoint(r) {
+            "next" => ok(&fx("next_radio")),
+            "browse" => {
+                if body["context"]["client"]["clientName"].as_str() == Some("ANDROID_MUSIC") {
+                    Some(HttpResponse::json(403, "{}"))
+                } else {
+                    ok(&fx("lyrics"))
+                }
+            }
+            _ => None,
+        }
+    });
+    let p = provider_with(http.clone(), false);
+    let l = p.lyrics("4D7u5KF7SP8").await.unwrap();
+    assert_eq!(l.len(), 1);
+    assert!(!l[0].synced);
+    assert_eq!(l[0].line.len(), 4);
+    assert_eq!(
+        http.endpoints().iter().filter(|e| *e == "browse").count(),
+        2
+    );
+
+    // 2. ANDROID_MUSIC returns empty JSON -> falls back to WEB_REMIX plain text.
+    let http = FakeYtmHttp::new(|r| {
+        if r.url.contains("sw.js_data") {
+            return Some(HttpResponse::json(200, SW_JS_DATA));
+        }
+        let body = r.json();
+        match endpoint(r) {
+            "next" => ok(&fx("next_radio")),
+            "browse" => {
+                if body["context"]["client"]["clientName"].as_str() == Some("ANDROID_MUSIC") {
+                    ok(&json!({}))
+                } else {
+                    ok(&fx("lyrics"))
+                }
+            }
+            _ => None,
+        }
+    });
+    let p = provider_with(http.clone(), false);
+    let l = p.lyrics("4D7u5KF7SP8").await.unwrap();
+    assert_eq!(l.len(), 1);
+    assert!(!l[0].synced);
+    assert_eq!(
+        http.endpoints().iter().filter(|e| *e == "browse").count(),
+        2
+    );
+
+    // 3. ANDROID_MUSIC returns unsynced timedLyricsData -> no redundant WEB_REMIX call.
+    let http = FakeYtmHttp::new(|r| {
+        if r.url.contains("sw.js_data") {
+            return Some(HttpResponse::json(200, SW_JS_DATA));
+        }
+        match endpoint(r) {
+            "next" => ok(&fx("next_radio")),
+            "browse" => ok(&json!({
+                "timedLyricsData": [
+                    {"lyricLine": "Is this the real life?"},
+                    {"lyricLine": "Is this just fantasy?"}
+                ]
+            })),
+            _ => None,
+        }
+    });
+    let p = provider_with(http.clone(), false);
+    let l = p.lyrics("4D7u5KF7SP8").await.unwrap();
+    assert_eq!(l.len(), 1);
+    assert!(!l[0].synced);
+    assert_eq!(l[0].line.len(), 2);
+    assert_eq!(
+        http.endpoints().iter().filter(|e| *e == "browse").count(),
+        1
+    );
 }
 
 #[tokio::test]

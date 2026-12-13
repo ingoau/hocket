@@ -17,7 +17,7 @@ use super::client::{EditAction, InnerTube, SearchFilter};
 use super::http::{HttpMethod, HttpRequest};
 use super::parse::{
     self, collect_items, parse_album, parse_artist, parse_lyrics, parse_next, parse_playlist,
-    parse_search, parse_shelves, Item, YtAlbum, YtArtist, YtPlaylist, YtSong,
+    parse_search, parse_shelves, Item, YtAlbum, YtArtist, YtLyrics, YtPlaylist, YtSong,
 };
 use super::player::{ChosenStream, JsHost, StreamChooser, EXPIRY_MARGIN_MS};
 use crate::api::{self, AccountKind, ArtistRef, EpochMs, ProviderCapabilities};
@@ -27,7 +27,7 @@ use crate::provider::{
     WriteOutcome,
 };
 use crate::subsonic::transport::DownloadOutcome;
-use crate::subsonic::types::{LyricLineBody, StructuredLyrics};
+use crate::subsonic::types::{CueLine, LyricLineBody, StructuredLyrics};
 use crate::util::Clock;
 
 /// The one source every YouTube Music track reference names.
@@ -613,17 +613,34 @@ pub fn sized_thumbnail(url: &str, size: Option<u32>) -> String {
     format!("{base}=w{size}-h{size}-l90-rj")
 }
 
-fn to_lyrics(text: &str) -> StructuredLyrics {
+fn to_lyrics(parsed: YtLyrics) -> StructuredLyrics {
+    let mut line = Vec::with_capacity(parsed.lines.len());
+    let mut cue_line = Vec::new();
+    for (i, l) in parsed.lines.into_iter().enumerate() {
+        if parsed.synced {
+            if let (Some(start), Some(end)) = (l.start_ms, l.end_ms) {
+                if let Ok(index) = u32::try_from(i) {
+                    cue_line.push(CueLine {
+                        index,
+                        start: Some(start),
+                        end: Some(end),
+                        value: l.text.clone(),
+                        agent_id: None,
+                        cue: vec![],
+                    });
+                }
+            }
+        }
+        line.push(LyricLineBody {
+            start: if parsed.synced { l.start_ms } else { None },
+            value: l.text,
+        });
+    }
     StructuredLyrics {
         lang: "und".into(),
-        synced: false,
-        line: text
-            .lines()
-            .map(|l| LyricLineBody {
-                start: None,
-                value: l.to_string(),
-            })
-            .collect(),
+        synced: parsed.synced,
+        line,
+        cue_line,
         ..Default::default()
     }
 }
@@ -932,10 +949,28 @@ impl Provider for YtmProvider {
             };
             // The lyrics page itself is not reused: the core caches lyrics,
             // and asks here only to refresh or refetch them.
-            let l = self.it.browse(&browse, None).await?;
-            Ok(parse_lyrics(&l)
-                .map(|(text, _)| vec![to_lyrics(&text)])
-                .unwrap_or_default())
+            // Ask ANDROID_MUSIC first for `timedLyricsData` (synced cues when
+            // available, plain lines otherwise); fall back to WEB_REMIX if that
+            // fails or yields nothing.
+            let parsed = match self.it.browse_android_music(&browse).await {
+                Ok(l) => match parse_lyrics(&l) {
+                    Some(p) => Some(p),
+                    None => {
+                        let l = self.it.browse(&browse, None).await?;
+                        parse_lyrics(&l)
+                    }
+                },
+                Err(e) => {
+                    tracing::debug!(
+                        target: "hocket_core::ytm",
+                        error = %e,
+                        "ANDROID_MUSIC lyrics browse failed; falling back to WEB_REMIX"
+                    );
+                    let l = self.it.browse(&browse, None).await?;
+                    parse_lyrics(&l)
+                }
+            };
+            Ok(parsed.map(|p| vec![to_lyrics(p)]).unwrap_or_default())
         })
     }
 

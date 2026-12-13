@@ -157,6 +157,14 @@ impl Actor {
                 self.engine_input(Input::SetCoordinatorUrl(url.clone()));
                 self.coordinator_url_changed_for_key(url.as_deref());
             }
+            keys::LYRICS_EXTERNAL_ENABLED => {
+                if self.settings.get_bool(key) {
+                    self.lyrics_failed.clear();
+                    if let Some(track_id) = self.lyrics_for.clone() {
+                        self.refresh_lyrics(track_id);
+                    }
+                }
+            }
             keys::DEVELOPER_MODE => {
                 crate::devlog::set_detailed(self.settings.get_bool(key));
             }

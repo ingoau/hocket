@@ -7,9 +7,11 @@ use serde_json::{json, Value};
 /// Which InnerTube client a request poses as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClientKind {
-    /// The YouTube Music web app: search, browse, library, writes, lyrics.
+    /// The YouTube Music web app: search, browse, library, writes, lyrics fallback.
     /// Its `player` answers need the player JS (signature, `n`) and a PO token.
     WebRemix,
+    /// The YouTube Music Android app: timed lyrics (`timedLyricsData`).
+    AndroidMusic,
     /// visionOS: plain stream URLs without JS or a PO token (Phase 0).
     VisionOs,
     /// The Quest app: plain URLs, but a PO token is needed past the first MiB.
@@ -60,6 +62,25 @@ pub const WEB_REMIX: ClientProfile = ClientProfile {
     android_sdk: None,
     needs_js: true,
     session: true,
+};
+
+/// The YouTube Music Android app: anonymous `browse` on a lyrics tab returns
+/// `timedLyricsData` with line timestamps when available and plain lines
+/// otherwise.
+pub const ANDROID_MUSIC: ClientProfile = ClientProfile {
+    kind: ClientKind::AndroidMusic,
+    name: "ANDROID_MUSIC",
+    version: "7.29.52",
+    id: 21,
+    user_agent: "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14; en_US; Pixel 8 Build/AP2A.240805.005) gzip",
+    host: "music.youtube.com",
+    device_make: Some("Google"),
+    device_model: Some("Pixel 8"),
+    os_name: Some("Android"),
+    os_version: Some("14"),
+    android_sdk: Some(34),
+    needs_js: false,
+    session: false,
 };
 
 pub const VISIONOS: ClientProfile = ClientProfile {
@@ -142,6 +163,7 @@ impl ClientProfile {
     pub fn by_kind(kind: ClientKind) -> ClientProfile {
         match kind {
             ClientKind::WebRemix => WEB_REMIX,
+            ClientKind::AndroidMusic => ANDROID_MUSIC,
             ClientKind::VisionOs => VISIONOS,
             ClientKind::AndroidVr => ANDROID_VR,
             ClientKind::Ios => IOS,

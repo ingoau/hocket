@@ -181,7 +181,9 @@ The actor side is `core/handlers/youtube_music.rs` (sign-in, the JS host bridge)
   History is a ping of the web player's `videostatsPlaybackUrl` on a finished scrobble. Signed in,
   "Add to library" on a song is a like (the web app's own add needs per-item menu tokens a
   reference lacks). Capability flags hide ratings and dislike.
-- **Lyrics** come from the YouTube Music lyrics tab (plain text) before LRCLIB.
+- **Lyrics** come from the YouTube Music lyrics tab (`ANDROID_MUSIC` `timedLyricsData` for synced
+  cues with `WEB_REMIX` plain-text fallback); when external lyrics are enabled, LRCLIB fills
+  missing lyrics and upgrades unsynced ones.
 - **Radio** (`RDAMVM<id>`) feeds autoplay's similar-songs step and Related.
 - **Home.** Live shelves are fetched in the background, cached for 30 min and announced with
   `LibraryChanged {tables: ["home"]}`; they're `<accountId>/<slug>` shelves, on by default, with

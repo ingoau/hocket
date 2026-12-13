@@ -28,7 +28,7 @@ use futures::future::{FutureExt, WeakShared};
 use parking_lot::RwLock;
 use rusqlite::{params, OptionalExtension};
 
-use crate::api::{Lyrics, LyricsSource, Track};
+use crate::api::{Lyrics, LyricsSource, LyricsTier, Track};
 use crate::db::{Db, DbError, DbResult};
 use crate::provider::Provider;
 use crate::subsonic::SubsonicError;
@@ -807,7 +807,8 @@ impl Caches {
         Ok(Some(Some((serde_json::from_str(&json)?, fetched_at))))
     }
 
-    /// Any cached lyrics for the track, server first.
+    /// Any cached lyrics for the track; higher timing tier wins
+    /// (`Syllable > Line > Unsynced`), with ties broken `Server > Embedded > External`.
     pub fn lyrics_get_any(
         &self,
         server_id: &str,
@@ -822,16 +823,25 @@ impl Caches {
         server_id: &str,
         track_id: &str,
     ) -> Result<Option<(Lyrics, f64)>, CacheError> {
+        let mut best: Option<(Lyrics, f64)> = None;
         for s in [
             LyricsSource::Server,
             LyricsSource::Embedded,
             LyricsSource::External,
         ] {
             if let Some(Some(e)) = self.lyrics_entry(server_id, track_id, s)? {
-                return Ok(Some(e));
+                if best.as_ref().is_none_or(|(b, _)| {
+                    crate::lyrics::tier_rank(e.0.tier) > crate::lyrics::tier_rank(b.tier)
+                }) {
+                    let is_top = e.0.tier == LyricsTier::Syllable;
+                    best = Some(e);
+                    if is_top {
+                        return Ok(best);
+                    }
+                }
             }
         }
-        Ok(None)
+        Ok(best)
     }
 
     pub fn lyrics_put(
@@ -1602,6 +1612,46 @@ mod tests {
             .unwrap()
             .is_some());
         assert_eq!(caches.lyrics_invalidate("srv", "x2").unwrap(), 1);
+    }
+
+    #[test]
+    fn lyrics_entry_any_prefers_higher_tier_then_source() {
+        let (_dir, _db, caches, _clock, _server) = fixture();
+        let make = |source: LyricsSource, tier: LyricsTier| Lyrics {
+            tier,
+            ..lyrics("t", source)
+        };
+        // Unsynced server + synced external -> synced external wins.
+        let srv_unsynced = make(LyricsSource::Server, LyricsTier::Unsynced);
+        let ext_line = make(LyricsSource::External, LyricsTier::Line);
+        caches.lyrics_put("srv", "t", &srv_unsynced).unwrap();
+        caches.lyrics_put("srv", "t", &ext_line).unwrap();
+        assert_eq!(caches.lyrics_get_any("srv", "t").unwrap(), Some(ext_line));
+
+        // Unsynced server + unsynced external -> server wins tie.
+        let ext_unsynced = make(LyricsSource::External, LyricsTier::Unsynced);
+        caches.lyrics_put("srv", "t", &ext_unsynced).unwrap();
+        assert_eq!(
+            caches.lyrics_get_any("srv", "t").unwrap(),
+            Some(srv_unsynced)
+        );
+
+        // Line server + line external -> server wins tie.
+        let srv_line = make(LyricsSource::Server, LyricsTier::Line);
+        let ext_line = make(LyricsSource::External, LyricsTier::Line);
+        caches.lyrics_put("srv", "t", &srv_line).unwrap();
+        caches.lyrics_put("srv", "t", &ext_line).unwrap();
+        assert_eq!(caches.lyrics_get_any("srv", "t").unwrap(), Some(srv_line));
+
+        // Line server + syllable embedded -> embedded wins by tier.
+        let emb_syl = make(LyricsSource::Embedded, LyricsTier::Syllable);
+        caches.lyrics_put("srv", "t", &emb_syl).unwrap();
+        assert_eq!(caches.lyrics_get_any("srv", "t").unwrap(), Some(emb_syl));
+
+        // Syllable server + syllable embedded -> server wins tie.
+        let srv_syl = make(LyricsSource::Server, LyricsTier::Syllable);
+        caches.lyrics_put("srv", "t", &srv_syl).unwrap();
+        assert_eq!(caches.lyrics_get_any("srv", "t").unwrap(), Some(srv_syl));
     }
 
     fn lyrics_search_rows(db: &Db, track: &str) -> i64 {

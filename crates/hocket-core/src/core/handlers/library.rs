@@ -2195,8 +2195,13 @@ impl Actor {
             return;
         };
         let now = self.now();
+        let external_enabled = self
+            .settings
+            .get_bool(crate::settings::keys::LYRICS_EXTERNAL_ENABLED);
         // What a background refresh compares its answer with.
         let mut shown: Option<Lyrics> = None;
+        let mut stale = false;
+        let mut server_fresh = false;
         if !force {
             if let Some((l, fetched_at)) =
                 self.caches.lyrics_entry_any(&sid, &track_id).ok().flatten()
@@ -2209,13 +2214,26 @@ impl Actor {
                         lyrics: Some(with_offset),
                     });
                 }
-                if !lyrics_stale(&l, fetched_at, now) {
+                stale = lyrics_stale(&l, fetched_at, now);
+                // Fresh unsynced server/embedded lyrics can still be upgraded
+                // to synced ones via LRCLIB if it has not been checked yet.
+                let upgrade_external = l.tier == LyricsTier::Unsynced
+                    && external_enabled
+                    && self
+                        .caches
+                        .lyrics_entry(&sid, &track_id, LyricsSource::External)
+                        .ok()
+                        .flatten()
+                        .is_none();
+                if !stale && !upgrade_external {
                     return;
                 }
+                server_fresh = !stale && upgrade_external;
                 shown = Some(l);
             }
         }
         let refresh = shown.is_some();
+        let shown_for_task = if server_fresh { shown.clone() } else { None };
         // What the fetch's answer is compared with: what a refresh showed,
         // or what a forced fetch replaces.
         let before = if force {
@@ -2237,9 +2255,6 @@ impl Actor {
             task.abort();
         }
         self.lyrics_failed.retain(|_, until| *until > now);
-        let external_enabled = self
-            .settings
-            .get_bool(crate::settings::keys::LYRICS_EXTERNAL_ENABLED);
         // A server that didn't answer its last probe would only make the
         // fetch wait out its timeouts and retries. Asked for (`force`), it
         // is asked anyway.
@@ -2250,7 +2265,7 @@ impl Actor {
         let recently_failed = !force && self.lyrics_failed.contains_key(&key);
         if self.is_offline()
             || recently_failed
-            || (server_unreachable && (refresh || !external_enabled))
+            || (server_unreachable && (stale || !external_enabled))
         {
             if force {
                 // Nothing was tried: turned down, not failed.
@@ -2279,9 +2294,12 @@ impl Actor {
         let generation = self.lyrics_generation;
         let task = self.spawn_abortable(async move {
             let mut found: Option<Lyrics> = None;
-            let mut failed = false;
-            if server_unreachable {
-                failed = true;
+            let mut server_failed = false;
+            let mut external_failed = false;
+            if server_fresh {
+                found = shown_for_task;
+            } else if server_unreachable {
+                server_failed = true;
             } else if !server_negative {
                 match api.lyrics(&track_id).await {
                     Ok(entries) => {
@@ -2292,7 +2310,7 @@ impl Actor {
                             serde_json::to_value(&entries).and_then(serde_json::from_value);
                         match raw {
                             Err(e) => {
-                                failed = true;
+                                server_failed = true;
                                 tracing::warn!(target: "hocket_core", error = %e, "server lyrics could not be adapted");
                             }
                             Ok(raw) => match crate::lyrics::adapt_list(&track_id, &raw, LyricsSource::Server) {
@@ -2307,19 +2325,28 @@ impl Actor {
                         }
                     }
                     Err(e) => {
-                        failed = true;
+                        server_failed = true;
                         tracing::debug!(target: "hocket_core", error = %e, "server lyrics");
                     }
                 }
             }
-            // A refresh the server failed keeps what is shown: no fallback.
-            if found.is_none() && external_enabled && !(refresh && failed) {
+            // A stale refresh the server failed keeps what is shown: no fallback.
+            // Otherwise, when external lyrics are enabled, fill missing lyrics or
+            // upgrade unsynced ones via LRCLIB.
+            let needs_external = found
+                .as_ref()
+                .is_none_or(|l| l.tier == LyricsTier::Unsynced);
+            if needs_external && external_enabled && !(stale && server_failed) {
                 let cached_external = caches.lyrics_entry(&sid, &track_id, LyricsSource::External);
                 match cached_external {
                     Ok(Some(Some((l, at))))
                         if !force && !(refresh && at < external_stale_before) =>
                     {
-                        found = Some(l)
+                        if found.as_ref().is_none_or(|f| {
+                            crate::lyrics::tier_rank(l.tier) > crate::lyrics::tier_rank(f.tier)
+                        }) {
+                            found = Some(l);
+                        }
                     }
                     Ok(Some(None)) if !force => {}
                     _ => {
@@ -2343,13 +2370,18 @@ impl Actor {
                             match result {
                                 Ok(Some(l)) => {
                                     let _ = caches.lyrics_put(&sid, &track_id, &l);
-                                    found = Some(l);
+                                    if found.as_ref().is_none_or(|f| {
+                                        crate::lyrics::tier_rank(l.tier)
+                                            > crate::lyrics::tier_rank(f.tier)
+                                    }) {
+                                        found = Some(l);
+                                    }
                                 }
                                 Ok(None) => {
                                     let _ = caches.lyrics_put_none(&sid, &track_id, LyricsSource::External);
                                 }
                                 Err(e) => {
-                                    failed = true;
+                                    external_failed = true;
                                     tracing::debug!(target: "hocket_core", error = %e, "external lyrics");
                                 }
                             }
@@ -2357,7 +2389,8 @@ impl Actor {
                     }
                 }
             }
-            let failed = failed && found.is_none();
+            let failed = ((server_failed || external_failed) && found.is_none())
+                || (external_failed && !force);
             // What the cache now serves, which the next ask is answered
             // with too (a failed ask left it as it was; an older copy of
             // another source may outrank or outlive what was found).

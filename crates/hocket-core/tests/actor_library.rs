@@ -651,6 +651,98 @@ async fn lyrics_degrade_honestly_across_tiers_and_external_is_opt_in() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_lyrics_upgrade_unsynced_server_lyrics() {
+    let server = seeded_server(3, 180.0);
+    {
+        let mut st = server.state.lock();
+        st.lyrics
+            .insert("t0".into(), vec![plain_entry("Server plain")]);
+        st.lyrics
+            .insert("t1".into(), vec![plain_entry("Cached first")]);
+    }
+    let external = r#"{"plainLyrics":"From outside","syncedLyrics":"[00:01.00] Synced line one\n[00:03.00] Synced line two"}"#;
+    let t = synced_with_http(
+        "lyrics-upgrade",
+        server,
+        Arc::new(FakeLyricsHttp(external.into())),
+    )
+    .await;
+
+    // 1. Cached as unsynced server lyrics while external is off; enabling
+    // external while playing upgrades them via LRCLIB without re-querying the server.
+    t.run(Command::PlayTracks {
+        tracks: TrackRef::list("srv", ["t1"]),
+        start_index: 0,
+        label: "Sel".into(),
+        shuffle: false,
+        start_position_ms: 0,
+    })
+    .await;
+    t.run_for(500.0).await;
+    let initial = lyrics_of(&t, "t1").await.unwrap();
+    assert_eq!(initial.source, LyricsSource::Server);
+    assert_eq!(initial.tier, LyricsTier::Unsynced);
+
+    let server_calls = t.server.calls_to("getLyricsBySongId");
+    t.events.clear();
+    t.run(Command::SetExternalLyricsEnabled { enabled: true })
+        .await;
+    t.core.settle().await;
+    assert_eq!(
+        t.server.calls_to("getLyricsBySongId"),
+        server_calls,
+        "fresh server lyrics are not re-fetched just to ask LRCLIB"
+    );
+    assert_eq!(lyrics_announced(&t, "t1"), vec![Some(LyricsTier::Line)]);
+    let upgraded = lyrics_of(&t, "t1").await.unwrap();
+    assert_eq!(upgraded.source, LyricsSource::External);
+    assert_eq!(upgraded.tier, LyricsTier::Line);
+
+    // 2. Cold fetch with external enabled upgrades unsynced server lyrics in one pass.
+    let l0 = lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(l0.source, LyricsSource::External);
+    assert_eq!(l0.tier, LyricsTier::Line);
+
+    // 3. Once the server gains synced lyrics, a forced refetch replaces external.
+    t.server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![syllable_entry()]);
+    t.run(Command::FetchLyrics {
+        track_id: "t0".into(),
+    })
+    .await;
+    t.core.settle().await;
+    let l0 = lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(l0.source, LyricsSource::Server);
+    assert_eq!(l0.tier, LyricsTier::Syllable);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsynced_external_does_not_override_unsynced_server_lyrics() {
+    let server = seeded_server(2, 180.0);
+    server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![plain_entry("Server plain")]);
+    let external = r#"{"plainLyrics":"External plain"}"#;
+    let t = synced_with_http(
+        "lyrics-tie",
+        server,
+        Arc::new(FakeLyricsHttp(external.into())),
+    )
+    .await;
+    t.run(Command::SetExternalLyricsEnabled { enabled: true })
+        .await;
+    let l0 = lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(l0.source, LyricsSource::Server);
+    assert_eq!(l0.tier, LyricsTier::Unsynced);
+    assert_eq!(l0.lines[0].text, "Server plain");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_lyrics_fetch_is_not_retried_on_every_ask() {
     let server = seeded_server(2, 180.0);
     server
