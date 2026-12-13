@@ -1041,16 +1041,18 @@ private fun AboveTitleLine(visible: Boolean, modeFraction: () -> Float, onOpen: 
 /**
  * One line between the times: a problem (the error colour) first; else "Playing on <device>" in the
  * accent colour, only while another device holds the lease; else the sleep timer, or autoplay's
- * reason for this song. Nothing otherwise, but the line's height is always kept: it is taller than
- * the times, so the row (and everything below it) would move as a status comes and goes.
+ * reason for this song. Nothing otherwise. Zero high, centred on the times' centre line: its style
+ * is taller than the times', so as a status came and went the row (and the page round it) would move.
  */
 @Composable
 private fun SeekStatus() {
-    Box(contentAlignment = Alignment.Center) {
-        // Holds the line's height (in this style, at any font scale) when there is nothing to show.
-        Text("", style = MaterialTheme.typography.labelLarge, maxLines = 1, modifier = Modifier.clearAndSetSemantics { })
-        SeekStatusLine()
-    }
+    Box(
+        Modifier.layout { m, c ->
+            val p = m.measure(c.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+            layout(p.width, 0) { p.place(0, -p.height / 2) }
+        },
+        contentAlignment = Alignment.Center,
+    ) { SeekStatusLine() }
 }
 
 @Composable
