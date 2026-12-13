@@ -91,7 +91,6 @@ import androidx.navigation.toRoute
 import app.hocket.core.SettingKeys
 import app.hocket.core.ref
 import app.hocket.ui.components.holdSwipeMenuAnchor
-import app.hocket.diagnostics.DeveloperTriggerEffect
 import app.hocket.ui.screens.settings.setting
 import app.hocket.BuildConfig
 import app.hocket.HocketApp
@@ -225,9 +224,27 @@ fun AppRoot(
     fatalError: StateFlow<String?> = CoreHost.fatalError,
     onFirstScreen: () -> Unit = {},
 ) {
+    Box(Modifier.fillMaxSize()) {
+        AppContent(client, credentialsReady, logins, unreadableLogins, credentialError, fatalError, onFirstScreen)
+        // Over every screen (setup, loading and the fatal screen too), so a profile can always be left.
+        app.hocket.profiles.DeveloperMenuHost(client)
+    }
+}
+
+@Composable
+private fun AppContent(
+    client: CoreClient?,
+    credentialsReady: StateFlow<Boolean>,
+    logins: StateFlow<Set<String>>,
+    unreadableLogins: StateFlow<Set<String>>,
+    credentialError: StateFlow<String?>,
+    fatalError: StateFlow<String?>,
+    onFirstScreen: () -> Unit,
+) {
     val fatal by fatalError.collectAsStateWithLifecycle()
     fatal?.let { SideEffect(onFirstScreen); FatalErrorScreen(it); return }
     if (client == null) { LoadingScreen(); return }
+    app.hocket.profiles.DeveloperModeSync(client)
     val rowEnv = rememberRowEnv(client)
     val artworkEnv = rememberArtworkEnv(client)
     CompositionLocalProvider(
@@ -265,10 +282,14 @@ fun AppRoot(
             // the status-bar inset and consumes it, so the screens below do not pad for it again.
             // The report upload bar (docs/reports.md) sits the same way, under the banner when both show.
             val upload by client.reportUpload.collectAsStateWithLifecycle()
-            val topBar = fakeBanner || upload != null
+            // A developer profile other than the default says so above the app.
+            val registry by app.hocket.profiles.DeveloperProfiles.registry.collectAsStateWithLifecycle()
+            val profileName = registry.live?.takeIf { it != app.hocket.profiles.ProfileStore.DEFAULT_ID }?.let { registry.profile(it)?.name }
+            val topBar = fakeBanner || upload != null || profileName != null
             Column(Modifier.fillMaxSize()) {
                 if (fakeBanner) FakeCoreBanner()
-                app.hocket.ui.components.ReportUploadBarHost(client, insets = if (fakeBanner) null else BannerInsets)
+                if (profileName != null) app.hocket.profiles.ProfileBanner(profileName, insets = if (fakeBanner) null else BannerInsets)
+                app.hocket.ui.components.ReportUploadBarHost(client, insets = if (fakeBanner || profileName != null) null else BannerInsets)
                 Box(Modifier.weight(1f).fillMaxWidth().then(if (topBar) Modifier.consumeWindowInsets(BannerInsets) else Modifier)) {
                     if (started && ready) SideEffect(onFirstScreen)
                     when {
@@ -581,10 +602,11 @@ private fun MainShell(snackbar: SnackbarHostState) {
             nav.addOnDestinationChangedListener(listener)
             onDispose { nav.removeOnDestinationChangedListener(listener) }
         }
-        // Developer mode: a shake (or Ctrl+Shift+D) opens developer diagnostics.
-        val developerMode = setting(SettingKeys.DEVELOPER_MODE).bool ?: false
-        DeveloperTriggerEffect(developerMode) {
-            if (nav.currentDestination?.hasRoute(Route.DeveloperDiagnostics::class) != true) nav.navigate(Route.DeveloperDiagnostics)
+        // The developer menu (opened by a shake in developer mode, AppRoot) offers diagnostics while the shell is up.
+        DisposableEffect(nav) {
+            val open = { if (nav.currentDestination?.hasRoute(Route.DeveloperDiagnostics::class) != true) nav.navigate(Route.DeveloperDiagnostics) }
+            app.hocket.profiles.DeveloperMenu.openDiagnostics.value = open
+            onDispose { if (app.hocket.profiles.DeveloperMenu.openDiagnostics.value === open) app.hocket.profiles.DeveloperMenu.openDiagnostics.value = null }
         }
         val openConnectSettings = remember(nav) { { nav.navigate(Route.ConnectSettings) { launchSingleTop = true } } }
         // Queues is a drawer over whatever is showing, from the bar, the Library and Home alike.

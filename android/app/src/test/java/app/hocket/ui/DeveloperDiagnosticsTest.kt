@@ -58,6 +58,15 @@ class DeveloperDiagnosticsTest {
     private val outDir: File? = (System.getProperty("hocket.screenshotDir") ?: System.getenv("HOCKET_SCREENSHOT_DIR"))
         ?.takeIf { it.isNotBlank() }?.let(::File)
 
+    @get:Rule
+    val tmp = org.junit.rules.TemporaryFolder()
+
+    @org.junit.Before
+    fun profiles() {
+        app.hocket.profiles.DeveloperProfiles.installForTests(tmp.newFolder("data"))
+        app.hocket.profiles.DeveloperMenu.open.value = false
+    }
+
     private fun awaitTag(tag: String) {
         compose.waitUntil(5_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
@@ -73,7 +82,7 @@ class DeveloperDiagnosticsTest {
         // Off: a shake does nothing.
         DeveloperTriggers.request()
         compose.waitForIdle()
-        assertTrue(compose.onAllNodesWithTag("developer.modeCard").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithTag("devMenu").fetchSemanticsNodes().isEmpty())
 
         // Advanced has the switch and the way in.
         compose.onNodeWithTag("settings.category.advanced").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
@@ -84,16 +93,21 @@ class DeveloperDiagnosticsTest {
         compose.onNodeWithTag("settings.back").performClick()
         awaitTag("settings.categories")
 
-        // On: a shake opens the page, which shows the report.
+        // On: a shake opens the developer menu, and its Diagnostics the page, which shows the report.
         DevLog.append("warn", "kotlin/Test", "marker-from-the-test")
         DeveloperTriggers.request()
+        awaitTag("devMenu")
+        compose.onNodeWithTag("devMenu.profile.default").assertExists()
+        compose.onNodeWithTag("devMenu.diagnostics").performScrollTo().performClick()
         awaitTag("developer.modeCard")
         compose.onNodeWithTag("developer.modeSwitch").assertIsOn()
         compose.waitUntil(10_000) { runCatching { compose.onNodeWithTag("developer.head", useUnmergedTree = true).assertExists() ; textOf("developer.head").startsWith("Hocket diagnostics") }.getOrDefault(false) }
         assertTrue(textOf("developer.head").contains("Hocket fake core"))
         compose.waitUntil(5_000) { textOf("developer.log").contains("marker-from-the-test") }
-        // A second shake on the page doesn't stack another copy.
+        // A second shake on the page opens the menu; its Diagnostics doesn't stack another copy.
         DeveloperTriggers.request()
+        awaitTag("devMenu")
+        compose.onNodeWithTag("devMenu.diagnostics").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("settings.back").performClick()
         awaitTag("settings.categories")

@@ -70,7 +70,7 @@ class SettingsCategoriesTest {
     )
 
     /** The Advanced category: all new. */
-    private val advancedRows = setOf("developer.mode", "developer.open")
+    private val advancedRows = setOf("developer.mode", "developer.tools", "developer.open")
 
     /** Registry settings the old page did not show, now in their category. */
     private val added = setOf("queue.section", "playback.resumeAlbums", "downloads.wifiOnly", "lyrics.defaultOffsetMs", "lyrics.playerLine",

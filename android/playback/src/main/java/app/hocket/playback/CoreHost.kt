@@ -54,7 +54,8 @@ import kotlin.system.exitProcess
  */
 object CoreHost {
     private const val TAG = "CoreHost"
-    private const val PREFS = "hocket-core"
+    /** Holds only the device id: a copied profile leaves it out to become a new device. */
+    const val PREFS = "hocket-core"
     private const val KEY_DEVICE_ID = "deviceId"
 
     private val _handle = MutableStateFlow<CoreHandle?>(null)
@@ -527,6 +528,15 @@ object CoreHost {
         }
     }
 
+    /**
+     * [shutdown], then blocks until the core has flushed and closed: after this nothing holds the
+     * data dir open (until the next [acquire]). Not on the main thread when a core is running.
+     */
+    fun shutdownAndWait() {
+        shutdown()
+        synchronized(this) { pendingShutdown }?.let { job -> runBlocking { job.join() } }
+    }
+
     private fun closeQuietly(core: CoreHandle) {
         try {
             core.close()
@@ -541,8 +551,7 @@ object CoreHost {
      * the process so the next launch starts clean. [exit] is a seam for tests.
      */
     fun resetData(context: Context, exit: () -> Unit = { exitProcess(0) }) {
-        shutdown()
-        synchronized(this) { pendingShutdown }?.let { job -> runBlocking { job.join() } }
+        shutdownAndWait()
         val app = context.applicationContext
         File(app.filesDir, "hocket").deleteRecursively()
         File(app.cacheDir, "stream").deleteRecursively()
