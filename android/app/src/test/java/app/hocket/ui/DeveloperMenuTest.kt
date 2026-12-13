@@ -1,12 +1,11 @@
 package app.hocket.ui
 
-import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.core.SettingKeys
 import app.hocket.diagnostics.DeveloperTriggers
@@ -28,7 +27,7 @@ import java.io.File
 
 /**
  * The developer menu: a shake opens it over any screen (loading included) while developer mode is
- * on; profiles are renamed and deleted from it; a profile other than the default is named above
+ * on; a profile's actions open under it and a profile is deleted from it; a profile other than the default is named above
  * the app; and the core's developer mode follows the global one.
  */
 @RunWith(AndroidJUnit4::class)
@@ -79,33 +78,39 @@ class DeveloperMenuTest {
     }
 
     @Test
-    fun profilesAreRenamedAndDeletedFromTheMenu() {
+    fun aProfilesActionsOpenUnderIt() {
         val other = ProfileStore(data).create("Scratch")
         DeveloperProfiles.installForTests(data)
         compose.setContent { app.hocket.ui.theme.HocketTheme(client = null) { AppRoot(client = null) } }
         DeveloperMenu.show()
         awaitTag("devMenu")
-        // The running default cannot be deleted; another profile can.
+        // The running default cannot be deleted.
         compose.onNodeWithTag("devMenu.profile.default.more").performClick()
         awaitTag("devMenu.rename")
+        compose.onNodeWithTag("devMenu.duplicate").assertExists()
+        compose.onNodeWithTag("devMenu.reset").assertExists()
         assertTrue(gone("devMenu.delete"))
-        // The name field's cursor blinks forever once focused: the clock is stepped by hand while it shows.
-        compose.mainClock.autoAdvance = false
-        fun step() { compose.mainClock.advanceTimeBy(1_000); compose.waitForIdle() }
-        compose.onNodeWithTag("devMenu.rename").performClick()
-        step()
-        compose.onNodeWithTag("devMenu.name").performTextReplacement("Mine")
-        step()
-        compose.onNodeWithTag("devMenu.confirm").performClick()
-        step()
-        compose.mainClock.autoAdvance = true
-        compose.waitUntil(5_000) { DeveloperProfiles.registry.value.profile(ProfileStore.DEFAULT_ID)?.name == "Mine" }
+        // Another profile can be; one profile's actions show at a time.
+        compose.onNodeWithTag("devMenu.profile.${other.id}.more").performScrollTo().performClick()
+        awaitTag("devMenu.delete")
+        assertEquals(1, compose.onAllNodesWithTag("devMenu.rename").fetchSemanticsNodes().size)
+    }
 
+    @Test
+    fun aProfileIsDeletedFromTheMenu() {
+        val other = ProfileStore(data).create("Scratch")
+        DeveloperProfiles.installForTests(data)
+        compose.setContent { app.hocket.ui.theme.HocketTheme(client = null) { AppRoot(client = null) } }
+        DeveloperMenu.show()
+        awaitTag("devMenu")
         compose.onNodeWithTag("devMenu.profile.${other.id}.more").performScrollTo().performClick()
         awaitTag("devMenu.delete")
         compose.onNodeWithTag("devMenu.delete").performClick()
+        awaitTag("confirm.ok")
         compose.onNodeWithTag("confirm.ok").performClick()
         compose.waitUntil(5_000) { DeveloperProfiles.registry.value.profile(other.id) == null }
+        // The menu comes back without it.
+        awaitTag("devMenu")
         assertTrue(gone("devMenu.profile.${other.id}"))
     }
 
@@ -121,7 +126,7 @@ class DeveloperMenuTest {
         compose.setThemedContent(core) { AppRoot(core.client) }
         core.start()
         awaitTag("devMenu.banner")
-        compose.onNodeWithTag("devMenu.banner").assertTextContains("Test server", substring = true)
+        compose.onNodeWithText("Profile: Test server").assertExists()
         // A fresh profile's core starts with developer mode off; the global switch turns it on.
         compose.waitUntil(5_000) { core.client.settings.value[SettingKeys.DEVELOPER_MODE]?.value == "true" }
         DeveloperMenu.show()

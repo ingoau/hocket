@@ -210,7 +210,7 @@ class ProfileStore(private val dataDir: File) {
             tmp.deleteRecursively()
             throw e
         }
-        write(read().let { it.copy(profiles = it.profiles + profile) })
+        write(r.copy(profiles = r.profiles + profile))
         return profile
     }
 
