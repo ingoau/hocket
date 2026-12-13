@@ -105,7 +105,7 @@ test.describe("lyrics card", () => {
 
     // Copy image: a PNG on the clipboard, square this time.
     await dialog.getByTestId("lyrics-card-copy").click();
-    await expect(page.getByText("Image copied")).toBeVisible();
+    await expect(page.getByTestId("toast").filter({ hasText: "Image copied" })).toBeVisible();
     const size = await app.evaluate(async ({ clipboard, nativeImage }) => {
       for (const item of await clipboard.read()) {
         if (item.types.includes("image/png")) return nativeImage.createFromBuffer(Buffer.from(await (await item.getType("image/png")).arrayBuffer())).getSize();
