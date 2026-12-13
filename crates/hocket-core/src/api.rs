@@ -3954,7 +3954,8 @@ pub enum Query {
     /// Fails (no answer) offline, signed out, or when the server refuses.
     Shares,
     /// Change a public link's description, and its expiry when `expires` is given (`updateShare`;
-    /// Navidrome can't take an expiry away). Answers like `Shares`, with the list after the change.
+    /// Navidrome can't take an expiry away, and turns downloads off on a link it allowed them on).
+    /// Answers like `Shares`, with the list after the change.
     UpdateShare {
         id: String,
         description: String,
@@ -4116,7 +4117,7 @@ pub enum ShareContents {
     Song,
     /// Two or more songs, all from one album.
     Album,
-    /// Any other set of songs (a playlist, an artist), or none the server still has.
+    /// Anything else (a playlist, an artist's albums, several songs), or nothing the server still has.
     Songs,
 }
 
@@ -4127,14 +4128,17 @@ pub enum ShareContents {
 pub struct PublicShare {
     pub id: String,
     pub url: String,
-    /// The link's description; empty when it has none.
+    /// The link's description; empty when it has none (Navidrome's stand-in, the contents
+    /// label it makes, counts as none).
     pub description: String,
     pub contents: ShareContents,
-    /// The song's title, the album's name, or (for `Songs`) the first song's title. Empty when
-    /// the link plays nothing the server still has.
+    /// The song's title, the album's name, or (for `Songs`) the first item's. Empty when the link
+    /// plays nothing the server still has.
     pub title: String,
-    /// The song's or album's artist; for `Songs`, the first song's.
+    /// The song's or album's artist; for `Songs`, the first item's.
     pub artist: Option<String>,
+    /// For `Songs`: how many items (songs or albums) the link plays besides the first.
+    pub others: u32,
     pub song_count: u32,
     pub cover_art: Option<String>,
     pub created: Option<EpochMs>,

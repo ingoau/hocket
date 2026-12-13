@@ -8,7 +8,8 @@ import { EmptyState } from "../components/EmptyState";
 import { Icon } from "../components/Icon";
 import { openItemsMenu, openItemsMenuFromButton } from "../components/ContextMenu";
 import { showToast, withBusyToast } from "../lib/ui-toast";
-import { EXTEND_DAYS, expiryLabel, extendedExpiry, isExpired, shareContents, shareName, shareSongCount, splitShares, visitsLabel } from "../lib/shares";
+import { fmtDate } from "../lib/format";
+import { EXTEND_DAYS, canExtend, expiryLabel, extendedExpiry, isExpired, shareContents, shareName, shareSongCount, splitShares, visitsLabel } from "../lib/shares";
 
 const EXTEND_LABEL = { 7: "shares.extendWeek", 30: "shares.extendMonth", 365: "shares.extendYear" } as const;
 
@@ -20,6 +21,8 @@ export function Shares() {
   const [shares, setShares] = useState<PublicShare[] | undefined>(undefined);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
+  // A change on its way: another waits for it, so two extends don't both start from the same expiry.
+  const [busy, setBusy] = useState(false);
   const seq = useRef(0);
 
   /** Send `q` (Shares, or a change that answers with the list after it) and show its answer. */
@@ -39,6 +42,7 @@ export function Shares() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setFailed(false);
     const ok = await run({ type: "shares" });
     if (!ok) setFailed(true);
     setLoading(false);
@@ -48,8 +52,15 @@ export function Shares() {
     if (!offline && supported) void load();
   }, [offline, supported, load]);
 
-  const change = (q: Query, done: string) =>
-    void withBusyToast(t("shares.changing"), () => run(q)).then((ok) => showToast(ok ? done : t("shares.changeFailed")));
+  const change = (q: Query, done: string) => {
+    setBusy(true);
+    void withBusyToast(t("shares.changing"), () => run(q)).then((ok) => {
+      setBusy(false);
+      showToast(ok ? done : t("shares.changeFailed"));
+      // It may have gone through before the list could be read back: show what the server has.
+      if (!ok) void load();
+    });
+  };
 
   const copy = (s: PublicShare) => {
     bridge().clipboard.writeText(s.url);
@@ -64,9 +75,9 @@ export function Shares() {
       },
     });
 
-  const extend = (s: PublicShare, days: number) => {
-    const expires = extendedExpiry(s, days, Date.now());
-    change({ type: "updateShare", data: { id: s.id, description: s.description, expires } }, t("shares.extended", { expiry: expiryLabel({ ...s, expires }, Date.now()).toLowerCase() }));
+  const extend = (s: PublicShare & { expires: number }, days: number) => {
+    const expires = extendedExpiry(s.expires, days, Date.now());
+    change({ type: "updateShare", data: { id: s.id, description: s.description, expires } }, t("shares.extended", { date: fmtDate(expires) }));
   };
 
   const revoke = (s: PublicShare) =>
@@ -75,13 +86,15 @@ export function Shares() {
       onConfirm: () => change({ type: "deleteShare", data: { id: s.id } }, t("shares.revoked")),
     });
 
+  // What changes the link needs the server, and no other change on its way.
+  const canChange = !offline && !busy;
   const menu = (s: PublicShare): MenuItem[] => [
     { id: "copyShare", label: t("shares.copy"), icon: "copy", enabled: true, run: () => copy(s) },
     { id: "openShare", label: t("shares.open"), icon: "external", enabled: true, run: () => bridge().shell.openExternal(s.url) },
-    { id: "describeShare", label: t("shares.editDescription"), icon: "edit", enabled: true, run: () => editDescription(s) },
-    { id: "extendHeading", label: t("shares.extendHeading"), icon: "schedule", enabled: false, heading: true, run: () => {} },
-    ...EXTEND_DAYS.map((d) => ({ id: `extendShare${d}`, label: t(EXTEND_LABEL[d]), icon: "schedule", enabled: true, run: () => extend(s, d) })),
-    { id: "revokeShare", label: t("shares.revoke"), icon: "trash", enabled: true, destructive: true, run: () => revoke(s) },
+    { id: "describeShare", label: t("shares.editDescription"), icon: "edit", enabled: canChange, run: () => editDescription(s) },
+    // A link that never expires keeps that: Navidrome can't take an expiry away.
+    ...(canExtend(s) ? EXTEND_DAYS.map((d) => ({ id: `extendShare${d}`, label: t(EXTEND_LABEL[d]), icon: "schedule", enabled: canChange, run: () => extend(s, d) })) : []),
+    { id: "revokeShare", label: t("shares.revoke"), icon: "trash", enabled: canChange, destructive: true, run: () => revoke(s) },
   ];
 
   const now = Date.now();
@@ -117,6 +130,7 @@ export function Shares() {
       <div className="view-body">
         {!supported ? <EmptyState message={t("shares.unsupported")} icon="share" /> : null}
         {supported && offline && !shares ? <EmptyState message={t("shares.offline")} icon="offline" /> : null}
+        {supported && !offline && loading && !failed && !shares ? <EmptyState message={t("shares.loading")} icon="share" testId="shares-loading" /> : null}
         {supported && !offline && failed && !shares ? <EmptyState message={t("shares.loadFailed")} icon="warn" action={<button type="button" className="btn" onClick={() => void load()}>{t("shares.refresh")}</button>} testId="shares-failed" /> : null}
         {shares && !shares.length ? <EmptyState message={t("shares.empty")} icon="share" testId="shares-empty" /> : null}
         {active.length ? <ul className="plain-list share-rows" aria-label={t("shares.heading")}>{active.map(row)}</ul> : null}

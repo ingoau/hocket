@@ -3,8 +3,7 @@ package app.hocket.ui.screens.shares
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -81,8 +80,10 @@ import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.nav.BottomContentInset
 import kotlinx.coroutines.launch
 import java.text.DateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.Date
-import kotlin.math.ceil
 
 private const val DAY = 86_400_000.0
 
@@ -92,8 +93,14 @@ private val EXTENSIONS = listOf(7 to R.string.shares_extend_week, 30 to R.string
 /** Whether [s] has expired by [now]. A link without an expiry never does. */
 internal fun isExpired(s: PublicShare, now: Double): Boolean = s.expires?.let { it <= now } ?: false
 
-/** The expiry [days] after the current one, or after now when it has passed (or there is none). */
-internal fun extendedExpiry(s: PublicShare, days: Int, now: Double): Double = maxOf(s.expires ?: now, now) + days * DAY
+/** The expiry [days] after [expires], or after now when it has passed. A link that never expires isn't offered "Extend": Navidrome can't take an expiry away. */
+internal fun extendedExpiry(expires: Double, days: Int, now: Double): Double = maxOf(expires, now) + days * DAY
+
+/** Calendar days from [now] to [at], in local time (tomorrow at any hour is 1). */
+internal fun daysUntil(at: Double, now: Double, zone: ZoneId = ZoneId.systemDefault()): Long {
+    fun day(ms: Double) = Instant.ofEpochMilli(ms.toLong()).atZone(zone).toLocalDate()
+    return ChronoUnit.DAYS.between(day(now), day(at))
+}
 
 /** Live links first (the newest first, as the core sends them), then the expired ones. */
 internal fun splitShares(shares: List<PublicShare>, now: Double): Pair<List<PublicShare>, List<PublicShare>> = shares.partition { !isExpired(it, now) }
@@ -102,7 +109,7 @@ internal fun splitShares(shares: List<PublicShare>, now: Double): Pair<List<Publ
 @Composable
 private fun shareContents(s: PublicShare): String = when {
     s.title.isEmpty() -> stringResource(R.string.shares_nothing)
-    s.contents == ShareContents.Songs && s.songCount > 1u -> stringResource(R.string.shares_and_more, s.title, s.songCount.toInt() - 1)
+    s.contents == ShareContents.Songs && s.others > 0u -> stringResource(R.string.shares_and_more, s.title, s.others.toInt())
     s.artist != null -> "${s.title} – ${s.artist}"
     else -> s.title
 }
@@ -116,9 +123,10 @@ private fun expiryText(s: PublicShare, now: Double): String {
     val at = s.expires ?: return stringResource(R.string.shares_never_expires)
     val date = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(at.toLong()))
     if (at <= now) return stringResource(R.string.shares_expired_on, date)
-    val days = ceil((at - now) / DAY).toInt()
+    val days = daysUntil(at, now).toInt()
     return when {
-        days <= 1 -> stringResource(R.string.shares_expires_today)
+        days <= 0 -> stringResource(R.string.shares_expires_today)
+        days == 1 -> stringResource(R.string.shares_expires_tomorrow)
         days < 31 -> pluralStringResource(R.plurals.shares_expires_in_days, days, days)
         else -> stringResource(R.string.shares_expires_on, date)
     }
@@ -131,9 +139,10 @@ private fun visitsText(s: PublicShare): String {
     return s.lastVisited?.let { stringResource(R.string.shares_opened_last, count, formatAgoPhrase(it)) } ?: count
 }
 
-private fun copy(context: Context, url: String) {
+/** Puts [url] on the clipboard; false when the system refused it. */
+private fun copy(context: Context, url: String): Boolean = runCatching {
     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(context.getString(R.string.shares_title), url))
-}
+}.isSuccess
 
 /** The account's public Navidrome links: copy, share, describe, extend or revoke each (Query.Shares). */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -151,25 +160,41 @@ fun SharesScreen(nav: NavHostController) {
     var failed by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
+    // A change on its way: another waits for it (two extends would both start from the same
+    // expiry), and a list read before it started is stale when it lands.
+    var busy by remember { mutableStateOf(false) }
+    var changes by remember { mutableIntStateOf(0) }
     var describing by remember { mutableStateOf<PublicShare?>(null) }
     var revoking by remember { mutableStateOf<PublicShare?>(null) }
     val copied = stringResource(R.string.shares_copied)
     val changeFailed = stringResource(R.string.shares_change_failed)
+    val loadFailed = stringResource(R.string.shares_failed_title)
 
     LaunchedEffect(offline, supported, reload) {
         if (offline || !supported) return@LaunchedEffect
         loading = true
+        failed = false
+        val before = changes
         val r = client.query(Queries.shares) as? QueryResult.Shares
-        if (r != null) { shares = r.data; failed = false } else failed = true
+        if (changes == before) {
+            if (r != null) shares = r.data
+            else { failed = true; if (shares != null) snackbar?.showOnce(loadFailed) }
+        }
         loading = false
     }
 
     /** Send a change that answers with the list after it, then say how it went. */
     fun change(q: Query, done: String) {
+        if (busy) return
+        busy = true
+        changes++
         scope.launch {
             val r = client.query(q) as? QueryResult.Shares
+            busy = false
             if (r != null) shares = r.data
             snackbar?.showOnce(if (r != null) done else changeFailed)
+            // It may have gone through before the list could be read back: show what the server has.
+            if (r == null) reload++
         }
     }
     val saved = stringResource(R.string.shares_saved)
@@ -204,12 +229,14 @@ fun SharesScreen(nav: NavHostController) {
         val now = System.currentTimeMillis().toDouble()
         val (active, expired) = splitShares(list.orEmpty(), now)
         val actions = ShareRowActions(
-            copy = { copy(context, it.url); snackbar?.showOnce(copied) },
+            // Android 13 and later confirm a copy themselves.
+            copy = { if (copy(context, it.url) && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) snackbar?.showOnce(copied) },
             share = { ShareActions.sendText(context, it.url) },
-            open = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } },
+            open = { ShareActions.openInBrowser(context, it.url) },
             describe = { describing = it },
-            extend = { s, days -> change(Queries.updateShare(s.id, s.description, extendedExpiry(s, days, System.currentTimeMillis().toDouble())), saved) },
+            extend = { s, days -> s.expires?.let { e -> change(Queries.updateShare(s.id, s.description, extendedExpiry(e, days, System.currentTimeMillis().toDouble())), saved) } },
             revoke = { revoking = it },
+            canChange = !offline && !busy,
         )
         BoxWithConstraints(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize().testTag("shares.list"), contentPadding = maxWidthListPadding(maxWidth, padding.calculateTopPadding(), BottomContentInset)) {
@@ -237,6 +264,8 @@ private class ShareRowActions(
     val describe: (PublicShare) -> Unit,
     val extend: (PublicShare, Int) -> Unit,
     val revoke: (PublicShare) -> Unit,
+    /** Offline, or another change on its way: what needs the server waits. */
+    val canChange: Boolean,
 )
 
 private fun LazyListScope.shareRows(group: String, shares: List<PublicShare>, now: Double, actions: ShareRowActions) {
@@ -278,13 +307,16 @@ private fun ShareRow(s: PublicShare, index: Int, count: Int, now: Double, action
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(16.dp)) {
                         DropdownMenuItem(text = { Text(stringResource(R.string.shares_share)) }, leadingIcon = { Icon(HocketIcons.Filled.Share, null) }, onClick = { menu = false; actions.share(s) })
                         DropdownMenuItem(text = { Text(stringResource(R.string.shares_open)) }, leadingIcon = { Icon(HocketIcons.Filled.OpenInNew, null) }, onClick = { menu = false; actions.open(s) })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.shares_edit_description)) }, leadingIcon = { Icon(HocketIcons.Outlined.Edit, null) }, onClick = { menu = false; actions.describe(s) }, modifier = Modifier.testTag("shares.describe"))
-                        HorizontalDivider()
-                        EXTENSIONS.forEach { (days, label) ->
-                            DropdownMenuItem(text = { Text(stringResource(label)) }, leadingIcon = { Icon(HocketIcons.Filled.Schedule, null) }, onClick = { menu = false; actions.extend(s, days) }, modifier = Modifier.testTag("shares.extend.$days"))
+                        DropdownMenuItem(text = { Text(stringResource(R.string.shares_edit_description)) }, leadingIcon = { Icon(HocketIcons.Outlined.Edit, null) }, enabled = actions.canChange, onClick = { menu = false; actions.describe(s) }, modifier = Modifier.testTag("shares.describe"))
+                        // A link that never expires keeps that: Navidrome can't take an expiry away.
+                        if (s.expires != null) {
+                            HorizontalDivider()
+                            EXTENSIONS.forEach { (days, label) ->
+                                DropdownMenuItem(text = { Text(stringResource(label)) }, leadingIcon = { Icon(HocketIcons.Filled.Schedule, null) }, enabled = actions.canChange, onClick = { menu = false; actions.extend(s, days) }, modifier = Modifier.testTag("shares.extend.$days"))
+                            }
                         }
                         HorizontalDivider()
-                        DropdownMenuItem(text = { Text(stringResource(R.string.shares_revoke), color = MaterialTheme.colorScheme.error) }, leadingIcon = { Icon(HocketIcons.Outlined.Delete, null, tint = MaterialTheme.colorScheme.error) }, onClick = { menu = false; actions.revoke(s) }, modifier = Modifier.testTag("shares.revoke"))
+                        DropdownMenuItem(text = { Text(stringResource(R.string.shares_revoke), color = if (actions.canChange) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified) }, leadingIcon = { Icon(HocketIcons.Outlined.Delete, null, tint = if (actions.canChange) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified) }, enabled = actions.canChange, onClick = { menu = false; actions.revoke(s) }, modifier = Modifier.testTag("shares.revoke"))
                     }
                 }
             }

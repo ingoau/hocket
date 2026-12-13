@@ -48,6 +48,8 @@ pub struct FakeState {
     pub play_queue: Option<PlayQueue>,
     /// Public links, by id (`createShare` adds one).
     pub shares: BTreeMap<String, Share>,
+    /// Each link's contents label, sent as its description when it has none.
+    pub share_contents: BTreeMap<String, String>,
     pub scan_status: ScanStatus,
     pub version: String,
     /// Bytes served for any media download, keyed by song id.
@@ -750,8 +752,9 @@ impl SubsonicApi for FakeServer {
             st.next_id += 1;
             let id = format!("share-{}", st.next_id);
             let url = format!("https://navidrome.example/share/{}", st.next_id);
-            // What the link plays: a song, an album's songs or a playlist's songs.
-            let entry = ids
+            // What the link plays, as Navidrome lists it: an album as the album (a directory),
+            // a song as itself, a playlist as its songs.
+            let entry: Vec<Child> = ids
                 .iter()
                 .flat_map(|id| {
                     if let Some(song) = st.songs.get(id) {
@@ -763,13 +766,41 @@ impl SubsonicApi for FakeServer {
                             .filter_map(|s| st.songs.get(s).cloned())
                             .collect();
                     }
-                    st.songs
-                        .values()
-                        .filter(|s| s.album_id.as_deref() == Some(id.as_str()))
-                        .cloned()
+                    st.albums
+                        .get(id)
+                        .map(|a| Child {
+                            id: a.id.clone(),
+                            is_dir: true,
+                            title: a.name.clone(),
+                            album: Some(a.name.clone()),
+                            artist: a.artist.clone(),
+                            artist_id: a.artist_id.clone(),
+                            // Navidrome names an album's cover after it.
+                            cover_art: a.cover_art.clone().or(Some(format!("al-{id}"))),
+                            song_count: Some(
+                                st.songs
+                                    .values()
+                                    .filter(|s| s.album_id.as_deref() == Some(id.as_str()))
+                                    .count() as u32,
+                            ),
+                            ..Default::default()
+                        })
+                        .into_iter()
                         .collect()
                 })
                 .collect();
+            // Navidrome's contents label, which stands in for a missing description.
+            let label = entry
+                .iter()
+                .map(|e| e.title.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = if label.chars().count() > 30 {
+                format!("{}...", label.chars().take(30).collect::<String>())
+            } else {
+                label
+            };
+            st.share_contents.insert(id.clone(), label);
             let now = now_ms();
             st.shares.insert(
                 id.clone(),
@@ -791,7 +822,18 @@ impl SubsonicApi for FakeServer {
     fn shares(&self) -> ApiFuture<'_, Vec<Share>> {
         Box::pin(async move {
             self.gate("getShares")?;
-            Ok(self.state.lock().shares.values().cloned().collect())
+            let st = self.state.lock();
+            Ok(st
+                .shares
+                .values()
+                .map(|s| Share {
+                    description: s
+                        .description
+                        .clone()
+                        .or_else(|| st.share_contents.get(&s.id).cloned()),
+                    ..s.clone()
+                })
+                .collect())
         })
     }
 

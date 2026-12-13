@@ -1789,6 +1789,7 @@
     </plurals>
     <string name="shares_never_expires">Never expires</string>
     <string name="shares_expires_today">Expires today</string>
+    <string name="shares_expires_tomorrow">Expires tomorrow</string>
     <plurals name="shares_expires_in_days">
         <item quantity="one">Expires in %d day</item>
         <item quantity="other">Expires in %d days</item>
@@ -1801,7 +1802,6 @@
         <item quantity="other">Opened %d times</item>
     </plurals>
     <string name="shares_opened_last">%1$s, last %2$s</string>
-    <string name="shares_copy">Copy link</string>
     <string name="shares_copy_named">Copy link to %1$s</string>
     <string name="shares_share">Share link</string>
     <string name="shares_open">Open in browser</string>

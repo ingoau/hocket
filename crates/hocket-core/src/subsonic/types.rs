@@ -105,6 +105,9 @@ pub struct Shares {
 }
 
 /// One public link. Dates are ISO 8601; `expires` and `lastVisited` are absent when unset.
+/// Navidrome sends a link without a description its contents label instead (the album names or
+/// song titles, cut to 30 characters), and lists an album's link as the album (`isDir`), not its
+/// songs.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Share {
@@ -329,8 +332,12 @@ pub struct Child {
     pub id: String,
     #[serde(default)]
     pub parent: Option<String>,
+    /// An album, not a song: how Navidrome lists what an album's share plays (`getShares`).
     #[serde(default)]
     pub is_dir: bool,
+    /// For an album (`is_dir`): how many songs it has.
+    #[serde(default)]
+    pub song_count: Option<u32>,
     #[serde(default)]
     pub title: String,
     #[serde(default)]

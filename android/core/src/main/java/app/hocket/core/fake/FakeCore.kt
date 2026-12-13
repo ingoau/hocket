@@ -2016,10 +2016,10 @@ class FakeCore(
         val day = 86_400_000.0
         val t = now()
         fun album(i: Int, description: String = "", created: Double, expires: Double?, visits: UInt = 0u, last: Double? = null) = library.albums.getOrNull(i)?.let {
-            PublicShare(id = "share-al-$i", url = "https://navidrome.example/share/al$i", description = description, contents = ShareContents.Album, title = it.name, artist = it.artist, songCount = it.songCount, coverArt = it.coverArt, created = created, expires = expires, lastVisited = last, visitCount = visits)
+            PublicShare(id = "share-al-$i", url = "https://navidrome.example/share/al$i", description = description, contents = ShareContents.Album, title = it.name, artist = it.artist, others = 0u, songCount = it.songCount, coverArt = it.coverArt, created = created, expires = expires, lastVisited = last, visitCount = visits)
         }
         fun song(i: Int, created: Double, expires: Double?, visits: UInt = 0u, last: Double? = null) = library.tracks.getOrNull(i)?.let {
-            PublicShare(id = "share-t-$i", url = "https://navidrome.example/share/t$i", description = "", contents = ShareContents.Song, title = it.title, artist = it.artist, songCount = 1u, coverArt = it.coverArt, created = created, expires = expires, lastVisited = last, visitCount = visits)
+            PublicShare(id = "share-t-$i", url = "https://navidrome.example/share/t$i", description = "", contents = ShareContents.Song, title = it.title, artist = it.artist, others = 0u, songCount = 1u, coverArt = it.coverArt, created = created, expires = expires, lastVisited = last, visitCount = visits)
         }
         listOfNotNull(
             album(0, "For Sam's road trip", t - day, t + 364 * day, 12u, t - 2 * 3_600_000.0),

@@ -3319,11 +3319,11 @@ export class FakeCore implements CoreHandle {
       const tracks = lib ? [...lib.tracksById.values()] : [];
       const album = (i: number, over: Partial<PublicShare>): PublicShare | undefined => {
         const a = albums[i];
-        return a ? { id: `share-al-${i}`, url: `https://navidrome.example/share/al${i}`, description: "", contents: "album", title: a.name, artist: a.artist ?? undefined, songCount: a.songCount, coverArt: a.coverArt ?? undefined, created: now - 3 * day, expires: now + 362 * day, visitCount: 0, ...over } : undefined;
+        return a ? { id: `share-al-${i}`, url: `https://navidrome.example/share/al${i}`, description: "", contents: "album", title: a.name, artist: a.artist ?? undefined, others: 0, songCount: a.songCount, coverArt: a.coverArt ?? undefined, created: now - 3 * day, expires: now + 362 * day, visitCount: 0, ...over } : undefined;
       };
       const song = (i: number, over: Partial<PublicShare>): PublicShare | undefined => {
         const t = tracks[i];
-        return t ? { id: `share-t-${i}`, url: `https://navidrome.example/share/t${i}`, description: "", contents: "song", title: t.title, artist: t.artist ?? undefined, songCount: 1, coverArt: t.coverArt ?? undefined, created: now - 9 * day, expires: now + 5 * day, visitCount: 0, ...over } : undefined;
+        return t ? { id: `share-t-${i}`, url: `https://navidrome.example/share/t${i}`, description: "", contents: "song", title: t.title, artist: t.artist ?? undefined, others: 0, songCount: 1, coverArt: t.coverArt ?? undefined, created: now - 9 * day, expires: now + 5 * day, visitCount: 0, ...over } : undefined;
       };
       this.publicShares = [
         album(0, { description: "For Sam's road trip", visitCount: 12, lastVisited: now - 2 * 3_600_000, created: now - day }),
