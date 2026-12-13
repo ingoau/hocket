@@ -147,7 +147,8 @@ describe("reducer", () => {
     s = reduce(s, { type: "undoChanged", data: { state: { canUndo: true, undoLabel: "Play Album", canRedo: false, redoLabel: undefined, history: [entry("u1", "Play Album")] } } });
     expect(s.toasts).toHaveLength(1);
     s = reduce(s, { type: "undoChanged", data: { state: { canUndo: true, undoLabel: "Clear queue", canRedo: false, redoLabel: undefined, history: [entry("u2", "Clear queue"), entry("u1", "Play Album")] } } });
-    expect(s.toasts.map((t) => t.message)).toEqual(["Play Album", "Clear queue"]);
+    // The newer Undo takes the older one's place, and it undoes its own entry.
+    expect(s.toasts.map((t) => [t.message, t.actionCommand])).toEqual([["Clear queue", JSON.stringify({ type: "undoEntry", data: { id: "u2" } })]]);
   });
 
   it("stays quiet for undo entries that leave the queue alone, and for their Undid/Redid toasts", () => {
@@ -159,7 +160,8 @@ describe("reducer", () => {
     expect(s.toasts).toEqual([]);
     s = reduce(s, { type: "undoChanged", data: { state: { canUndo: true, undoLabel: "Play Album", canRedo: false, redoLabel: undefined, history: [entry("u2", "Play Album", true)] } } });
     s = reduce(s, undid("t2", "u2", "Undid Play Album"));
-    expect(s.toasts.map((t) => t.message)).toEqual(["Play Album", "Undid Play Album"]);
+    // "Undid …" replaces the Undo it answers.
+    expect(s.toasts.map((t) => [t.id, t.message])).toEqual([["undo", "Undid Play Album"]]);
     // A toast that isn't about an undo entry (an error) still shows.
     s = reduce(s, { type: "toast", data: { toast: { id: "t3", message: "Nothing to play", actionLabel: undefined, actionCommand: undefined, durationMs: 5000, undoEntryId: undefined } } });
     expect(s.toasts.at(-1)?.message).toBe("Nothing to play");
@@ -186,6 +188,24 @@ describe("reducer", () => {
     const s = reduce(initialCoreState, e);
     expect(s.ready).toBe(true);
     expect(s.transport.volume).toBe(0.25);
+  });
+
+  it("shows a toast saying the same thing as one already up once, as the newest", () => {
+    const toast = (id: string, message: string, kind?: "error"): Event => ({ type: "toast", data: { toast: { id, message, actionLabel: undefined, actionCommand: undefined, durationMs: 5000, kind } } });
+    let s = reduce(initialCoreState, toast("a", "Add a server first"));
+    s = reduce(s, toast("b", "Copied"));
+    s = reduce(s, toast("c", "Add a server first"));
+    expect(s.toasts.map((t) => t.id)).toEqual(["b", "c"]);
+    // The same words as an error are a different toast.
+    s = reduce(s, toast("d", "Copied", "error"));
+    expect(s.toasts.map((t) => t.id)).toEqual(["b", "c", "d"]);
+  });
+
+  it("keeps two toasts with the same words when they carry actions (each Undo is its own)", () => {
+    const removed = (id: string, entry: string): Event => ({ type: "toast", data: { toast: { id, message: "Removed 1 song from the stash", actionLabel: "Undo", actionCommand: JSON.stringify({ type: "stashRestore", data: { entry_ids: [entry] } }), durationMs: 5000 } } });
+    let s = reduce(initialCoreState, removed("a", "e1"));
+    s = reduce(s, removed("b", "e2"));
+    expect(s.toasts.map((t) => t.id)).toEqual(["a", "b"]);
   });
 
   it("keeps at most four toasts and can dismiss one", () => {

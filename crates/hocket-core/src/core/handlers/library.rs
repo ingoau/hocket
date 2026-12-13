@@ -1087,12 +1087,22 @@ impl Actor {
         let server_id = p.server_id.clone();
         self.spawn(async move {
             let fail = |message: String| {
-                let _ = tx.send(ActorMsg::Internal(Internal::Toast { message }));
+                let _ = tx.send(ActorMsg::Internal(Internal::Toast {
+                    message,
+                    kind: ToastKind::Error,
+                }));
+            };
+            // An image it won't take is turned down, not a failure.
+            let refuse = |message: String| {
+                let _ = tx.send(ActorMsg::Internal(Internal::Toast {
+                    message,
+                    kind: ToastKind::Info,
+                }));
             };
             if let Some(path) = &path {
                 match tokio::fs::metadata(path).await {
                     Ok(m) if m.len() > MAX_COVER_BYTES as u64 => {
-                        return fail("That image is too big (10 MB at most)".into())
+                        return refuse("That image is too big (10 MB at most)".into())
                     }
                     Ok(_) => {}
                     Err(e) => return fail(format!("Couldn't read the image: {e}")),
@@ -1101,10 +1111,10 @@ impl Actor {
             let image = match &path {
                 Some(path) => match tokio::fs::read(path).await {
                     Ok(b) if b.len() > MAX_COVER_BYTES => {
-                        return fail("That image is too big (10 MB at most)".into())
+                        return refuse("That image is too big (10 MB at most)".into())
                     }
                     Ok(b) if crate::subsonic::native::sniff_image(&b).is_none() => {
-                        return fail("Use a JPEG, PNG, GIF or WebP image".into())
+                        return refuse("Use a JPEG, PNG, GIF or WebP image".into())
                     }
                     Ok(b) => Some(b),
                     Err(e) => return fail(format!("Couldn't read the image: {e}")),
@@ -1704,7 +1714,7 @@ impl Actor {
                 }
                 Ok(None) => {}
                 Err(e) => {
-                    self.toast(format!("Couldn't pin: {e}"), None);
+                    self.toast_error(format!("Couldn't pin: {e}"));
                     return;
                 }
             }
@@ -1741,7 +1751,7 @@ impl Actor {
             let _ = self.jobs.cancel(&job);
         }
         if let Err(e) = self.downloads.unpin(&sid, &target) {
-            self.toast(format!("Couldn't remove download: {e}"), None);
+            self.toast_error(format!("Couldn't remove the download: {e}"));
             return;
         }
         let pins = self.pins();
@@ -1759,7 +1769,7 @@ impl Actor {
     /// released; everything else goes now.
     pub(crate) fn clear_stream_cache(&mut self) {
         if let Err(e) = self.downloads.clear_stream_cache() {
-            self.toast(format!("Couldn't clear the cache: {e}"), None);
+            self.toast_error(format!("Couldn't clear the cache: {e}"));
         }
         let storage = self.storage_summary();
         self.emit(Event::StorageChanged { storage });
@@ -1799,7 +1809,7 @@ impl Actor {
 
     pub(crate) fn save_filter(&mut self, mut filter: Filter) {
         if let Err(e) = filters::validate_filter(&filter) {
-            self.toast(format!("Filter is invalid: {e}"), None);
+            self.toast_error(format!("That filter isn't valid: {e}"));
             return;
         }
         if filter.id.is_empty() {
@@ -1978,7 +1988,7 @@ impl Actor {
         let nsp = match filters::to_nsp(&filter, self.server_caps()) {
             Ok(n) => n,
             Err(e) => {
-                self.toast(format!("Filter can't be a smart playlist: {e}"), None);
+                self.toast_error(format!("That filter can't be a smart playlist: {e}"));
                 return;
             }
         };
@@ -2006,6 +2016,7 @@ impl Actor {
                 Err(e) => {
                     let _ = tx.send(ActorMsg::Internal(Internal::Toast {
                         message: format!("Couldn't create the smart playlist: {e}"),
+                        kind: ToastKind::Error,
                     }));
                 }
             }
@@ -2016,7 +2027,7 @@ impl Actor {
         let document = match filters::to_nsp(&filter, self.server_caps()) {
             Ok(d) => d,
             Err(e) => {
-                self.toast(format!("Filter can't be exported: {e}"), None);
+                self.toast_error(format!("That filter can't be exported: {e}"));
                 return;
             }
         };
@@ -2024,7 +2035,7 @@ impl Actor {
         match path {
             Some(p) => {
                 if let Err(e) = validate_nsp_export_path(&p) {
-                    self.toast(format!("Can't export there: {e}"), None);
+                    self.toast_error(format!("Couldn't export there: {e}"));
                     return;
                 }
                 let tx = self.tx.clone();
@@ -2242,6 +2253,7 @@ impl Actor {
             || (server_unreachable && (refresh || !external_enabled))
         {
             if force {
+                // Nothing was tried: turned down, not failed.
                 self.toast("Couldn't refetch the lyrics: you're offline", None);
             }
             // Nothing to ask; the view keeps what the cache has (a refresh
@@ -2402,7 +2414,7 @@ impl Actor {
             self.lyrics_failed
                 .insert(key, self.now() + LYRICS_RETRY_AFTER_MS);
             if outcome.forced {
-                self.toast("Couldn't refetch the lyrics", None);
+                self.toast_error("Couldn't refetch the lyrics");
             }
         } else if outcome.forced {
             if lyrics.is_none() {
@@ -2431,7 +2443,7 @@ impl Actor {
         self.lyrics_failed.clear();
         self.lyrics_cleared_at = Some(self.lyrics_generation);
         if let Err(e) = self.caches.clear_lyrics() {
-            self.toast(format!("Couldn't clear the lyrics: {e}"), None);
+            self.toast_error(format!("Couldn't clear the lyrics: {e}"));
             return;
         }
         self.toast("Cleared cached lyrics", None);

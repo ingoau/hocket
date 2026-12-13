@@ -1,7 +1,7 @@
 //! Settings (scope + LWW sync), config backup, audio settings, the action
 //! registry customisation and `RunAction`.
 
-use crate::actions::canonical_id;
+use crate::actions::{canonical_id, ActionError};
 use crate::api::*;
 use crate::connect::engine::Input;
 use crate::core::actor::Actor;
@@ -15,7 +15,7 @@ impl Actor {
         let now = self.now();
         match self.settings.set_json(key, value, now) {
             Ok(setting) => self.after_setting_changed(setting, true),
-            Err(e) => self.toast(format!("Couldn't change {key}: {e}"), None),
+            Err(e) => self.toast_error(setting_error("change", key, &e)),
         }
     }
 
@@ -23,7 +23,7 @@ impl Actor {
         let now = self.now();
         match self.settings.set_value(key, value, now) {
             Ok(setting) => self.after_setting_changed(setting, true),
-            Err(e) => self.toast(format!("Couldn't change {key}: {e}"), None),
+            Err(e) => self.toast_error(setting_error("change", key, &e)),
         }
     }
 
@@ -31,7 +31,7 @@ impl Actor {
         let now = self.now();
         match self.settings.reset(key, now) {
             Ok(setting) => self.after_setting_changed(setting, true),
-            Err(e) => self.toast(format!("Couldn't reset {key}: {e}"), None),
+            Err(e) => self.toast_error(setting_error("reset", key, &e)),
         }
     }
 
@@ -395,7 +395,7 @@ impl Actor {
         let doc = match crate::settings::parse_document(document) {
             Ok(d) => d,
             Err(e) => {
-                self.toast(format!("Couldn't import: {e}"), None);
+                self.toast_error(format!("Couldn't import: {e}"));
                 return;
             }
         };
@@ -496,7 +496,11 @@ impl Actor {
                 let shortcuts = self.registry.shortcuts();
                 self.emit(Event::ShortcutsChanged { shortcuts });
             }
-            Err(e) => self.toast(format!("Couldn't bind: {e}"), None),
+            // Taken already, or not a chord: turned down, not failed.
+            Err(e @ (ActionError::Conflict { .. } | ActionError::Chord(_))) => {
+                self.toast(format!("Couldn't set that shortcut: {e}"), None)
+            }
+            Err(e) => self.toast_error(format!("Couldn't set that shortcut: {e}")),
         }
     }
 
@@ -504,7 +508,7 @@ impl Actor {
         let current = self.settings.get(keys::MENU_OVERRIDES);
         match crate::actions::menu::with_override(&current, id, tier) {
             Ok(next) => self.set_setting_value(keys::MENU_OVERRIDES, next),
-            Err(e) => self.toast(format!("Couldn't change the menu: {e}"), None),
+            Err(e) => self.toast_error(format!("Couldn't change the menu: {e}")),
         }
     }
 
@@ -535,7 +539,7 @@ impl Actor {
                     }
                 }
             }
-            Err(e) => self.toast(format!("Unknown surface: {e}"), None),
+            Err(e) => self.toast_error(format!("Couldn't reorder those actions: {e}")),
         }
     }
 
@@ -558,7 +562,11 @@ impl Actor {
                     self.handle_command(c);
                 }
             }
-            Err(e) => self.toast(format!("Can't do that: {e}"), None),
+            // A shortcut pressed when its action can't run (Space with nothing loaded): turned down.
+            Err(e @ (ActionError::Disabled(_) | ActionError::NotApplicable(_))) => {
+                self.toast(format!("Couldn't do that: {e}"), None)
+            }
+            Err(e) => self.toast_error(format!("Couldn't do that: {e}")),
         }
     }
 }
@@ -584,4 +592,45 @@ fn parse_overrides(v: &serde_json::Value) -> Vec<crate::autoplay::ContextOverrid
             Some(crate::autoplay::ContextOverride { context, chain })
         })
         .collect()
+}
+
+/// For a setting that couldn't be changed: `Couldn't change “Coordinator URL”: …`, the setting by its name and the reason in words.
+fn setting_error(verb: &str, key: &str, e: &crate::settings::SettingsError) -> String {
+    use crate::settings::SettingsError as E;
+    let label = crate::settings::strings::label(key);
+    let name = if label.is_empty() {
+        "that setting".to_string()
+    } else {
+        format!("\u{201c}{label}\u{201d}")
+    };
+    match e {
+        E::Invalid { reason, .. } => format!("Couldn't {verb} {name}: {reason}"),
+        // No name to give it: its key is all there is.
+        E::UnknownKey(_) => format!("Couldn't {verb} {key}: there's no such setting"),
+        E::Json(_) => format!("Couldn't {verb} {name}: that isn't a valid value"),
+        E::Store(_) => format!("Couldn't {verb} {name}: it couldn't be saved"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::setting_error;
+    use crate::settings::SettingsError;
+
+    #[test]
+    fn a_setting_error_names_the_setting_not_its_key() {
+        let e = SettingsError::Invalid {
+            key: "connect.coordinatorUrl".into(),
+            reason: "expected a wss:// URL".into(),
+        };
+        assert_eq!(
+            setting_error("change", "connect.coordinatorUrl", &e),
+            "Couldn't change \u{201c}Coordinator URL\u{201d}: expected a wss:// URL"
+        );
+        let unknown = SettingsError::UnknownKey("nope".into());
+        assert_eq!(
+            setting_error("reset", "nope", &unknown),
+            "Couldn't reset nope: there's no such setting"
+        );
+    }
 }

@@ -247,9 +247,10 @@ pub enum Internal {
     PlaylistRefreshed {
         playlist: crate::api::Playlist,
     },
-    /// A user action failed asynchronously right after it was issued.
+    /// A user action failed, or was turned down, asynchronously right after it was issued.
     Toast {
         message: String,
+        kind: crate::api::ToastKind,
     },
     /// The stream reader cached a track, or cache entries were evicted or
     /// removed after their reader let go: these tracks' offline state

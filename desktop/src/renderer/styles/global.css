@@ -108,6 +108,8 @@
   --border-strong: rgba(0, 0, 0, 0.22);
   --danger: #a1231c;
   --danger-fg: #ffffff;
+  /* --danger for the inverse surface (a toast): the other theme's. */
+  --danger-inverse: #ff8f8f;
   --warn: #7a4d00;
   --ok: #135f34;
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.1);
@@ -136,6 +138,7 @@
   --border-strong: rgba(255, 255, 255, 0.2);
   --danger: #ff8f8f;
   --danger-fg: #000000;
+  --danger-inverse: #a1231c;
   --warn: #f0b04a;
   --ok: #4ccb84;
   --shadow: 0 12px 36px rgba(0, 0, 0, 0.6), 0 1px 3px rgba(0, 0, 0, 0.45);
@@ -818,24 +821,53 @@ button.qrow { width: 100%; }
 .share-hint { font-weight: 400; }
 .share-preview { width: 100%; resize: none; font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--fs-sm); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.toasts { position: fixed; bottom: calc(var(--player-h) + 12px); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 48px); display: flex; flex-direction: column; gap: 8px; z-index: 80; align-items: center; pointer-events: none; }
-.toasts > * { pointer-events: auto; }
-/* Snackbars: inverse-surface pills that spring up from below. */
-.toast { display: flex; align-items: center; gap: 12px; max-width: min(560px, calc(100vw - 48px)); box-sizing: border-box; background: var(--fg); color: var(--bg); min-height: 40px; padding: 6px 8px 6px 18px; border-radius: var(--shape-lg); box-shadow: var(--shadow); font-size: var(--fs-md); }
-.toast.fade-in { animation: toast-in var(--dur-spring-long) var(--spring-fast); }
-/* Transform only: a toast is never drawn part-transparent, so its text keeps full contrast from the first frame. */
-@keyframes toast-in { from { transform: translateY(16px) scale(0.94); } to { transform: none; } }
-/* On the way out it sinks and fades: the text is leaving, not being read. */
-.toast.closing { animation: toast-out var(--dur-short) var(--ease-emphasized-accel) forwards; }
-@keyframes toast-out { to { opacity: 0; transform: translateY(12px) scale(0.94); } }
-.toast:not(:has(.btn)) { padding-right: 18px; }
-.toast > span { flex: 1 1 auto; min-width: 0; padding: 4px 0; overflow-wrap: anywhere; }
-.toast .btn { flex: none; }
+/* Toasts: a deck of inverse-surface cards in the content pane's bottom-left corner (left measured in
+   Toasts.tsx). Collapsed, the newest is in front and two peek out above it; hovered or focused, the
+   deck spreads into a column. Each slot is placed with --y/--scale/--h; the card inside it carries
+   the entry and exit animations, so the two never fight over one transform. */
+.toasts {
+  --toast-w: 380px;
+  position: fixed; left: var(--toasts-left, 16px); bottom: calc(var(--player-h) + 24px); z-index: 80;
+  width: min(var(--toast-w), calc(100vw - var(--toasts-left, 16px) - 16px)); height: var(--deck-h, 0px);
+  pointer-events: none;
+  transition: height var(--dur-spring-long) var(--spring-fast);
+}
+/* Spread out, the gaps between cards count as the deck too, so the pointer crossing one doesn't collapse it. */
+.toasts[data-expanded] { pointer-events: auto; }
+.toast-slot {
+  position: absolute; left: 0; right: 0; bottom: 0; pointer-events: auto;
+  /* --toast-dir: -1 stacks up from the bottom edge, 1 down from the top (over the fullscreen player). */
+  transform: translateY(calc(var(--y, 0px) * var(--toast-dir, -1))) scale(var(--scale, 1)); transform-origin: 50% 0;
+  transition: transform var(--dur-spring-long) var(--spring-fast), opacity var(--dur-short) var(--ease-emphasized);
+}
+.toast-slot[data-hidden] { opacity: 0; pointer-events: none; }
+.toast {
+  box-sizing: border-box; height: var(--h, auto); overflow: hidden; translate: var(--swipe-x, 0px) 0;
+  background: var(--fg); color: var(--bg); border-radius: var(--shape-lg); box-shadow: var(--shadow); font-size: var(--fs-md);
+  transition: height var(--dur-spring-long) var(--spring-fast), translate var(--dur-spring) var(--spring-fast);
+  touch-action: pan-y; user-select: none;
+}
+.toast[data-swiping] { transition: height var(--dur-spring-long) var(--spring-fast); cursor: grabbing; }
+.toast-content { display: flex; align-items: center; gap: 10px; min-height: 48px; box-sizing: border-box; padding: 6px 6px 6px 16px; transition: opacity var(--dur-short) var(--ease-emphasized); }
+/* Collapsed, the cards behind show only their edge. */
+.toasts:not([data-expanded]) .toast-slot:not([data-front]) .toast-content { opacity: 0; }
+.toast-message { flex: 1 1 auto; min-width: 0; padding: 6px 0; overflow-wrap: anywhere; }
 .toast .spin { flex: none; animation: spin 1.2s linear infinite; }
-.toast .btn { background: transparent; color: var(--accent-inverse); border-color: transparent; font-weight: 600; }
+.toast-icon { flex: none; color: var(--danger-inverse); }
+.toast .btn { flex: none; background: transparent; color: var(--accent-inverse); border-color: transparent; font-weight: 600; }
 /* The action is --accent-inverse at 4.5:1 on the toast itself; a lighter hover layer would drop it below that, so hover draws a ring in the text colour instead. */
 .toast .btn:hover, .toast .btn:active { background: transparent; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 60%, transparent); }
 .toast .btn:focus-visible { outline-color: var(--bg); }
+.toast .btn.toast-close { width: 32px; height: 32px; color: color-mix(in srgb, var(--bg) 72%, var(--fg)); }
+.toast .btn.toast-close:hover { color: var(--bg); }
+/* In: up from below, springing. Transform only: a toast is never drawn part-transparent, so its text keeps full contrast from the first frame. */
+.toast.fade-in { animation: toast-in var(--dur-spring-long) var(--spring-bouncy); }
+@keyframes toast-in { from { transform: translateY(var(--toast-enter-y, 24px)) scale(0.92); } to { transform: none; } }
+/* Out: towards the edge it came from (or the way it was swiped), fading: the text is leaving, not being read. */
+.toast.closing { --exit-x: -40px; animation: toast-out var(--dur-exit) var(--ease-emphasized-accel) forwards; }
+.toast.closing[data-swiped="left"] { --exit-x: -110%; }
+.toast.closing[data-swiped="right"] { --exit-x: 110%; }
+@keyframes toast-out { to { opacity: 0; transform: translateX(var(--exit-x)) scale(0.96); } }
 
 /* Setup */
 .setup { height: 100%; display: flex; justify-content: center; overflow-y: auto; padding: 16px; }
@@ -1041,7 +1073,7 @@ button.qrow { width: 100%; }
   .player .now .art { width: 40px; height: 40px; }
   .volume { width: auto; }
   .volume input { width: 64px; }
-  .toasts { bottom: 150px; max-width: calc(100vw - 24px); }
+  .toasts { bottom: 150px; }
   .view-header { padding: 16px var(--page-pad) 12px; }
   .view-body { padding: 4px var(--page-gutter) 16px; }
   .detail-head { flex-wrap: wrap; gap: 16px; min-height: 0; padding-top: 24px; }

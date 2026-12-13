@@ -178,7 +178,7 @@ impl Actor {
                     );
                     return;
                 }
-                self.toast("Your YouTube Music sign-in expired. Sign in again.", None);
+                self.toast_error("Your YouTube Music sign-in expired. Sign in again.");
                 self.emit(Event::YtmSignInFailed {
                     message: "Your YouTube Music sign-in expired. Sign in again.".into(),
                 });
@@ -187,7 +187,7 @@ impl Actor {
                 }
             }
             Err((kind, detail)) => {
-                self.toast(format!("Couldn't reach YouTube Music: {detail}"), None);
+                self.toast_error(format!("Couldn't reach YouTube Music: {detail}"));
                 self.emit(Event::Error {
                     kind,
                     message: "Couldn't reach YouTube Music".into(),
@@ -204,7 +204,7 @@ impl Actor {
     /// A Google sign-in didn't go through: say so, and tell the platform
     /// (its setup waits for the sign-in).
     pub(crate) fn ytm_sign_in_failed(&mut self, message: &str) {
-        self.toast(message, None);
+        self.toast_error(message);
         self.emit(Event::YtmSignInFailed {
             message: message.to_string(),
         });
