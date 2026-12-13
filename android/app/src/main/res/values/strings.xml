@@ -810,6 +810,7 @@
     <string name="settings_search_kw_floating_nav_bar">navigation bar tabs bottom pill floating compact standard</string>
     <string name="settings_search_kw_album_artists">artist album tracks featuring compilation various</string>
     <string name="settings_search_kw_rating">love heart stars rating favourite favorite</string>
+    <string name="settings_search_kw_shares">share shares link links public url revoke expire expiry navidrome</string>
     <string name="settings_search_kw_battery">battery power energy saver</string>
     <string name="settings_search_kw_battery_customise">battery saver blur lyrics animation refresh rate 60 hz artwork immersive sync</string>
     <string name="settings_search_kw_connect">connect remote coordinator relay network wifi lan mdns devices</string>
@@ -1768,4 +1769,52 @@
     <string name="dev_profile_banner">Profile: %1$s</string>
     <string name="developer_mode_off_confirm">Turning developer mode off returns to %1$s, the default profile, so Hocket restarts. Your other profiles are kept.</string>
     <string name="developer_mode_off_action">Turn off and restart</string>
+    <!-- Shared links: the account's public Navidrome links (Settings › Library) -->
+    <string name="shares_title">Shared links</string>
+    <string name="shares_settings_body">Copy, extend or revoke the public links you\'ve made</string>
+    <string name="shares_refresh">Refresh</string>
+    <string name="shares_empty_title">No shared links</string>
+    <string name="shares_empty_body">Links you share from Hocket show up here, so you can copy, extend or revoke them.</string>
+    <string name="shares_failed_title">Couldn\'t load your shared links</string>
+    <string name="shares_failed_body">Check the connection to your server and try again.</string>
+    <string name="shares_offline_title">You\'re offline</string>
+    <string name="shares_offline_body">Shared links live on your server. Connect to see them.</string>
+    <string name="shares_unsupported_body">Shared links are a Navidrome feature.</string>
+    <string name="shares_expired_heading">Expired</string>
+    <string name="shares_nothing">Nothing left to play</string>
+    <string name="shares_and_more">%1$s and %2$d more</string>
+    <plurals name="shares_songs">
+        <item quantity="one">%d song</item>
+        <item quantity="other">%d songs</item>
+    </plurals>
+    <string name="shares_never_expires">Never expires</string>
+    <string name="shares_expires_today">Expires today</string>
+    <string name="shares_expires_tomorrow">Expires tomorrow</string>
+    <plurals name="shares_expires_in_days">
+        <item quantity="one">Expires in %d day</item>
+        <item quantity="other">Expires in %d days</item>
+    </plurals>
+    <string name="shares_expires_on">Expires %1$s</string>
+    <string name="shares_expired_on">Expired %1$s</string>
+    <string name="shares_not_opened">Not opened yet</string>
+    <plurals name="shares_opened">
+        <item quantity="one">Opened once</item>
+        <item quantity="other">Opened %d times</item>
+    </plurals>
+    <string name="shares_opened_last">%1$s, last %2$s</string>
+    <string name="shares_copy_named">Copy link to %1$s</string>
+    <string name="shares_share">Share link</string>
+    <string name="shares_open">Open in browser</string>
+    <string name="shares_edit_description">Edit description</string>
+    <string name="shares_description_label">Description</string>
+    <string name="shares_extend_week">Extend by a week</string>
+    <string name="shares_extend_month">Extend by a month</string>
+    <string name="shares_extend_year">Extend by a year</string>
+    <string name="shares_revoke">Revoke link</string>
+    <string name="shares_revoke_confirm">Revoke the link to “%1$s”? It stops working for everyone you sent it to.</string>
+    <string name="shares_revoke_action">Revoke</string>
+    <string name="shares_copied">Link copied</string>
+    <string name="shares_revoked">Link revoked</string>
+    <string name="shares_saved">Link updated</string>
+    <string name="shares_change_failed">Couldn\'t change the link</string>
 </resources>

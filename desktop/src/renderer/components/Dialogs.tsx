@@ -74,12 +74,12 @@ export function Dialogs() {
   );
 }
 
-function Prompt({ title, label, initial, confirmLabel, onConfirm }: { title: string; label: string; initial?: string; confirmLabel?: string; onConfirm: (v: string) => void }) {
+function Prompt({ title, label, initial, confirmLabel, allowEmpty, onConfirm }: { title: string; label: string; initial?: string; confirmLabel?: string; allowEmpty?: boolean; onConfirm: (v: string) => void }) {
   const close = useApp((s) => s.closeDialog);
   const [value, setValue] = useState(initial ?? "");
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!value.trim()) return;
+    if (!allowEmpty && !value.trim()) return;
     onConfirm(value.trim());
     close();
   };
@@ -92,7 +92,7 @@ function Prompt({ title, label, initial, confirmLabel, onConfirm }: { title: str
       </label>
       <div className="buttons">
         <button type="button" className="btn" onClick={close}>{t("dialog.cancel")}</button>
-        <button type="submit" className="btn primary" disabled={!value.trim()}>{confirmLabel ?? t("dialog.ok")}</button>
+        <button type="submit" className="btn primary" disabled={!allowEmpty && !value.trim()}>{confirmLabel ?? t("dialog.ok")}</button>
       </div>
     </form>
   );

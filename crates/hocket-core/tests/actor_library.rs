@@ -2588,3 +2588,118 @@ async fn share_links_make_squigly_links_per_song_and_whole_album() {
         .iter()
         .all(|u| u.starts_with("https://api.deezer.com/")));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shares_list_update_and_revoke_the_accounts_links() {
+    let t = synced("shares", seeded_server(8, 180.0)).await;
+    let shares = |q: Query| {
+        let t = &t;
+        async move {
+            match t.query(q).await {
+                QueryResult::Shares(shares) => shares,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    };
+    assert!(shares(Query::Shares).await.is_empty());
+
+    // One link to a song, one to an album (al0 is t0..t3).
+    let make = |kind: ShareKind, id: &str| ActionTarget::Tracks {
+        tracks: match kind {
+            ShareKind::Song => vec![TrackRef::new("srv", id)],
+            _ => ["t0", "t1", "t2", "t3"]
+                .iter()
+                .map(|t| TrackRef::new("srv", *t))
+                .collect(),
+        },
+    };
+    for (kind, id) in [(ShareKind::Song, "t5"), (ShareKind::Album, "al0")] {
+        let QueryResult::ShareLinks(links) = t
+            .query(Query::ShareLinks {
+                target: make(kind, id),
+                whole_albums: true,
+                service: ShareService::Navidrome,
+            })
+            .await
+        else {
+            panic!("no links");
+        };
+        assert_eq!(links.len(), 1);
+    }
+
+    let before = t.server.calls_to("getShares");
+    let list = shares(Query::Shares).await;
+    assert_eq!(t.server.calls_to("getShares"), before + 1);
+    assert_eq!(list.len(), 2);
+    let song = list
+        .iter()
+        .find(|s| s.contents == ShareContents::Song)
+        .unwrap();
+    assert_eq!(song.title, "Track 5");
+    assert_eq!(song.artist.as_deref(), Some("Artist ar0"));
+    assert_eq!(song.song_count, 1);
+    assert!(song.url.starts_with("https://navidrome.example/share/"));
+    assert_eq!(song.description, "");
+    assert_eq!(song.visit_count, 0);
+    assert_eq!(song.last_visited, None);
+    let album = list
+        .iter()
+        .find(|s| s.contents == ShareContents::Album)
+        .unwrap();
+    assert_eq!(album.title, "Album al0");
+    assert_eq!(album.song_count, 4);
+    assert!(album.cover_art.is_some());
+    let (created, expires) = (album.created.unwrap(), album.expires.unwrap());
+    assert!(expires > created, "a new link expires later");
+
+    // A new description and a later expiry; the answer is the list after the change.
+    let later = expires + 30.0 * 86_400_000.0;
+    let list = shares(Query::UpdateShare {
+        id: album.id.clone(),
+        description: "  For Sam  ".into(),
+        expires: Some(later),
+    })
+    .await;
+    assert_eq!(t.server.calls_to("updateShare"), 1);
+    let updated = list.iter().find(|s| s.id == album.id).unwrap();
+    assert_eq!(updated.description, "For Sam");
+    assert!((updated.expires.unwrap() - later).abs() < 1_000.0);
+    // Without an expiry, the description changes and the expiry stays.
+    let list = shares(Query::UpdateShare {
+        id: album.id.clone(),
+        description: String::new(),
+        expires: None,
+    })
+    .await;
+    let updated = list.iter().find(|s| s.id == album.id).unwrap();
+    assert_eq!(updated.description, "");
+    assert!((updated.expires.unwrap() - later).abs() < 1_000.0);
+
+    // Revoking answers with what is left.
+    let list = shares(Query::DeleteShare {
+        id: song.id.clone(),
+    })
+    .await;
+    assert_eq!(t.server.calls_to("deleteShare"), 1);
+    assert_eq!(
+        list.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        vec![album.id.clone()]
+    );
+
+    // A refusal is no answer, and changes nothing.
+    t.server
+        .fail_next(SubsonicError::NotFound("gone".into()), 1);
+    assert!(t
+        .core
+        .query(Query::DeleteShare {
+            id: album.id.clone()
+        })
+        .await
+        .is_err());
+    assert_eq!(shares(Query::Shares).await.len(), 1);
+    // An unreachable server is no answer either.
+    t.server.set_offline(true);
+    let before = t.server.calls_to("getShares");
+    assert!(t.core.query(Query::Shares).await.is_err());
+    assert_eq!(t.server.calls_to("getShares"), before + 1);
+}

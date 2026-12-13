@@ -12,7 +12,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { join } from "node:path";
 import type {
   TrackRef, HomeShelf,
-  ActionTarget, ListSource, RowSelection, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PlaylistSort, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, ShareLink, ShareService, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
+  ActionTarget, ListSource, RowSelection, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PlaylistSort, PreviewClip, PreviewState, Problem, PublicShare, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, ShareLink, ShareService, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
 } from "@core/api";
 import type { CoreHandle } from "@shared/core-handle";
 import { accountIdFor } from "../account-id";
@@ -3307,6 +3307,49 @@ export class FakeCore implements CoreHandle {
     }
   }
 
+  /** The account's public links (`Query.Shares`), seeded from the library on first ask. */
+  private publicShares: PublicShare[] | undefined;
+
+  private shares(): PublicShare[] {
+    if (!this.publicShares) {
+      const lib = this.lib;
+      const day = 86_400_000;
+      const now = Date.now();
+      const albums = lib?.albums ?? [];
+      const tracks = lib ? [...lib.tracksById.values()] : [];
+      const album = (i: number, over: Partial<PublicShare>): PublicShare | undefined => {
+        const a = albums[i];
+        return a ? { id: `share-al-${i}`, url: `https://navidrome.example/share/al${i}`, description: "", contents: "album", title: a.name, artist: a.artist ?? undefined, others: 0, songCount: a.songCount, coverArt: a.coverArt ?? undefined, created: now - 3 * day, expires: now + 362 * day, visitCount: 0, ...over } : undefined;
+      };
+      const song = (i: number, over: Partial<PublicShare>): PublicShare | undefined => {
+        const t = tracks[i];
+        return t ? { id: `share-t-${i}`, url: `https://navidrome.example/share/t${i}`, description: "", contents: "song", title: t.title, artist: t.artist ?? undefined, others: 0, songCount: 1, coverArt: t.coverArt ?? undefined, created: now - 9 * day, expires: now + 5 * day, visitCount: 0, ...over } : undefined;
+      };
+      this.publicShares = [
+        album(0, { description: "For Sam's road trip", visitCount: 12, lastVisited: now - 2 * 3_600_000, created: now - day }),
+        song(3, { visitCount: 1, lastVisited: now - 4 * day }),
+        album(2, { created: now - 20 * day, expires: now + 345 * day }),
+        song(7, { created: now - 400 * day, expires: now - 35 * day, visitCount: 4, lastVisited: now - 60 * day }),
+        album(5, { created: now - 500 * day, expires: now - 135 * day, visitCount: 27, lastVisited: now - 200 * day }),
+      ].filter((s): s is PublicShare => !!s);
+    }
+    return this.publicShares;
+  }
+
+  private updateShare(id: string, description: string, expires: number | undefined): PublicShare[] {
+    const s = this.shares().find((x) => x.id === id);
+    if (!s) throw new Error(`no share ${id}`);
+    s.description = description.trim();
+    if (expires !== undefined && expires !== null) s.expires = expires;
+    return this.shares();
+  }
+
+  private deleteShare(id: string): PublicShare[] {
+    if (!this.shares().some((x) => x.id === id)) throw new Error(`no share ${id}`);
+    this.publicShares = this.shares().filter((x) => x.id !== id);
+    return this.publicShares;
+  }
+
   /** As the core's `shareLinks`: one link per item, songs making up a whole album (two or more) as the album. */
   private shareLinks(target: ActionTarget, wholeAlbums: boolean, service: ShareService): ShareLink[] {
     const lib = this.lib;
@@ -3682,6 +3725,12 @@ export class FakeCore implements CoreHandle {
         return { type: "text", data: JSON.stringify(this.configDocument(q.data.include_secrets), null, 2) };
       case "shareLinks":
         return { type: "shareLinks", data: this.shareLinks(this.resolveRows(q.data.target), q.data.whole_albums, q.data.service) };
+      case "shares":
+        return { type: "shares", data: [...this.shares()] };
+      case "updateShare":
+        return { type: "shares", data: [...this.updateShare(q.data.id, q.data.description, q.data.expires)] };
+      case "deleteShare":
+        return { type: "shares", data: [...this.deleteShare(q.data.id)] };
       case "exportAudio":
         return { type: "audioFile", data: undefined };
       case "reportUpload":

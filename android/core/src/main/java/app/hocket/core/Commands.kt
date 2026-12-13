@@ -283,6 +283,10 @@ object Queries {
     fun shareLinks(target: ActionTarget, wholeAlbums: Boolean = false, service: ShareService = ShareService.Navidrome) =
         Query.ShareLinks(QueryShareLinksInner(target, wholeAlbums, service))
     fun exportAudio(trackId: TrackId) = Query.ExportAudio(QueryExportAudioInner(trackId))
+    /** The account's public links; [updateShare] and [deleteShare] answer with the list after. */
+    val shares: Query get() = Query.Shares
+    fun updateShare(id: String, description: String, expires: EpochMs? = null) = Query.UpdateShare(QueryUpdateShareInner(id, description, expires))
+    fun deleteShare(id: String) = Query.DeleteShare(QueryDeleteShareInner(id))
 }
 
 /** The fixed artwork sizes the core caches. Never request anything else. */

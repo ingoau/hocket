@@ -2009,6 +2009,34 @@ class FakeCore(
         return if (current.durationMs > 0u) minOf(at, current.durationMs.toLong()).toUInt() else at.coerceAtLeast(0).toUInt()
     }
 
+    /** The account's public links (Query.Shares), seeded from the library on first ask. */
+    private var publicShares: List<PublicShare>? = null
+
+    private fun shares(): List<PublicShare> = publicShares ?: run {
+        val day = 86_400_000.0
+        val t = now()
+        fun album(i: Int, description: String = "", created: Double, expires: Double?, visits: UInt = 0u, last: Double? = null) = library.albums.getOrNull(i)?.let {
+            PublicShare(id = "share-al-$i", url = "https://navidrome.example/share/al$i", description = description, contents = ShareContents.Album, title = it.name, artist = it.artist, others = 0u, songCount = it.songCount, coverArt = it.coverArt, created = created, expires = expires, lastVisited = last, visitCount = visits)
+        }
+        fun song(i: Int, created: Double, expires: Double?, visits: UInt = 0u, last: Double? = null) = library.tracks.getOrNull(i)?.let {
+            PublicShare(id = "share-t-$i", url = "https://navidrome.example/share/t$i", description = "", contents = ShareContents.Song, title = it.title, artist = it.artist, others = 0u, songCount = 1u, coverArt = it.coverArt, created = created, expires = expires, lastVisited = last, visitCount = visits)
+        }
+        listOfNotNull(
+            album(0, "For Sam's road trip", t - day, t + 364 * day, 12u, t - 2 * 3_600_000.0),
+            song(3, t - 9 * day, t + 5 * day, 1u, t - 4 * day),
+            album(2, created = t - 20 * day, expires = t + 345 * day),
+            song(7, t - 400 * day, t - 35 * day, 4u, t - 60 * day),
+            album(5, created = t - 500 * day, expires = t - 135 * day, visits = 27u, last = t - 200 * day),
+        ).also { publicShares = it }
+    }
+
+    /** Query.UpdateShare and DeleteShare: the list after the change; a link that isn't there fails, as the server refuses it. */
+    private fun changeShares(id: String, change: (List<PublicShare>) -> List<PublicShare>): QueryResult {
+        val list = shares()
+        require(list.any { it.id == id }) { "no share $id" }
+        return QueryResult.Shares(change(list).also { publicShares = it })
+    }
+
     /** As the core's ShareLinks: one link per item, songs making up a whole album (two or more) as the album. */
     private fun shareLinks(target: ActionTarget, wholeAlbums: Boolean, service: ShareService): List<ShareLink> {
         // Squigly pages are for songs and albums only.
@@ -2384,6 +2412,9 @@ class FakeCore(
         Query.SetupSettings -> QueryResult.Text(setupSettings())
         is Query.ShareLinks -> QueryResult.ShareLinks(shareLinks(resolveRows(q.data.target), q.data.whole_albums, q.data.service))
         is Query.ExportAudio -> QueryResult.AudioFile(null)
+        Query.Shares -> QueryResult.Shares(shares())
+        is Query.UpdateShare -> changeShares(q.data.id) { list -> list.map { if (it.id == q.data.id) it.copy(description = q.data.description.trim(), expires = q.data.expires ?: it.expires) else it } }
+        is Query.DeleteShare -> changeShares(q.data.id) { list -> list.filter { it.id != q.data.id } }
     }
 
     /** As the native core: every playlist, in name order, with the indices holding any of [trackIds]. */

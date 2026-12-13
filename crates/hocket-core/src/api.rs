@@ -3965,6 +3965,21 @@ pub enum Query {
         whole_albums: bool,
         service: ShareService,
     },
+    /// The account's public Navidrome links (`getShares`), newest first: `QueryResult::Shares`.
+    /// Fails (no answer) offline, signed out, or when the server refuses.
+    Shares,
+    /// Change a public link's description, and its expiry when `expires` is given (`updateShare`;
+    /// Navidrome can't take an expiry away, and turns downloads off on a link it allowed them on).
+    /// Answers like `Shares`, with the list after the change.
+    UpdateShare {
+        id: String,
+        description: String,
+        expires: Option<EpochMs>,
+    },
+    /// Revoke a public link (`deleteShare`). Answers like `Shares`, with the list after.
+    DeleteShare {
+        id: String,
+    },
     /// The original audio file for a track, on disk, so the platform can hand it to the share sheet.
     /// A completed download is reused; otherwise the original is fetched into the cache.
     ExportAudio {
@@ -4108,6 +4123,47 @@ pub struct ShareLink {
     pub url: Option<String>,
 }
 
+/// What a public link plays (`PublicShare::contents`).
+#[typeshare]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ShareContents {
+    /// One song.
+    Song,
+    /// Two or more songs, all from one album.
+    Album,
+    /// Anything else (a playlist, an artist's albums, several songs), or nothing the server still has.
+    Songs,
+}
+
+/// One of the account's public Navidrome links (`Query::Shares`).
+#[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicShare {
+    pub id: String,
+    pub url: String,
+    /// The link's description; empty when it has none (Navidrome's stand-in, the contents
+    /// label it makes, counts as none).
+    pub description: String,
+    pub contents: ShareContents,
+    /// The song's title, the album's name, or (for `Songs`) the first item's. Empty when the link
+    /// plays nothing the server still has.
+    pub title: String,
+    /// The song's or album's artist; for `Songs`, the first item's.
+    pub artist: Option<String>,
+    /// For `Songs`: how many items (songs or albums) the link plays besides the first.
+    pub others: u32,
+    pub song_count: u32,
+    pub cover_art: Option<String>,
+    pub created: Option<EpochMs>,
+    /// None: never expires.
+    pub expires: Option<EpochMs>,
+    /// None: never opened.
+    pub last_visited: Option<EpochMs>,
+    pub visit_count: u32,
+}
+
 /// A track file written for the platform to share. `path` stays in the main process on desktop.
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -4201,6 +4257,8 @@ pub enum QueryResult {
     Text(String),
     /// Share links, one per item (`Query::ShareLinks`).
     ShareLinks(Vec<ShareLink>),
+    /// The account's public links (`Query::Shares`, `UpdateShare`, `DeleteShare`).
+    Shares(Vec<PublicShare>),
     /// A track's original file, ready to hand to the platform share sheet.
     AudioFile(Option<ExportedAudio>),
     ReportUpload(Option<ReportUploadStatus>),
