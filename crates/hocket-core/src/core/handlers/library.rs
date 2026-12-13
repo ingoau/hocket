@@ -2420,21 +2420,28 @@ impl Actor {
                     }
                 }
             }
-            let failed = (server_failed && found.is_none()) || external_failed;
             // What the cache now serves, which the next ask is answered
             // with too (a failed ask left it as it was; an older copy of
             // another source may outrank or outlive what was found).
+            let found_none = found.is_none();
             let lyrics = caches
                 .lyrics_get_any(&sid, &track_id)
                 .ok()
                 .flatten()
                 .or(found);
+            let same = lyrics == before;
+            // On a forced refetch, if the server delivered updated lyrics and
+            // only LRCLIB failed, do not report failure or poison the server
+            // retry backoff. When nothing changed (or nothing was found), report
+            // the external failure rather than claiming "Lyrics are up to date".
+            let failed = (server_failed && found_none)
+                || (external_failed && (!force || same || found_none));
             if !failed && lyrics.is_none() {
                 // Answered: it has none (any more).
                 let _ = caches.set_has_lyrics(&sid, &track_id, false);
             }
             let _ = tx.send(ActorMsg::Internal(Internal::LyricsFetched {
-                same: lyrics == before,
+                same,
                 refresh,
                 forced: force,
                 failed,
@@ -2469,7 +2476,7 @@ impl Actor {
         if self.lyrics_cleared_at.is_some_and(|g| generation <= g) {
             return;
         }
-        let key = (server_id, track_id.clone());
+        let key = (server_id.clone(), track_id.clone());
         let announce = match self.lyrics_inflight.get(&key) {
             // A fetch since stopped (it had sent this before it was
             // aborted) whose track is fetched again: the newer one answers,
@@ -2480,6 +2487,23 @@ impl Actor {
                 None => outcome.announce,
             },
             None => outcome.announce,
+        };
+        let external_enabled = self
+            .settings
+            .get_bool(crate::settings::keys::LYRICS_EXTERNAL_ENABLED);
+        // Never emit external lyrics if consent was revoked just before this
+        // message landed.
+        let lyrics = if !external_enabled
+            && lyrics
+                .as_ref()
+                .is_some_and(|l| l.source == LyricsSource::External)
+        {
+            self.caches
+                .lyrics_get_any(&server_id, &track_id)
+                .ok()
+                .flatten()
+        } else {
+            lyrics
         };
         if outcome.failed {
             self.lyrics_failed
@@ -2496,9 +2520,7 @@ impl Actor {
         }
         let should_upgrade = !outcome.checked_external
             && !outcome.failed
-            && self
-                .settings
-                .get_bool(crate::settings::keys::LYRICS_EXTERNAL_ENABLED)
+            && external_enabled
             && lyrics
                 .as_ref()
                 .is_none_or(|l| l.tier == LyricsTier::Unsynced)

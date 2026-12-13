@@ -914,6 +914,38 @@ impl Caches {
             .with_conn(|c| Ok(c.execute("DELETE FROM lyrics_cache", [])?))
     }
 
+    /// Forget every cached external (LRCLIB) lyric and negative external
+    /// entry (`lyrics_search` triggers clean the search index automatically).
+    /// Resets `tracks.has_lyrics` for tracks whose only cached lyrics were
+    /// external.
+    pub fn clear_external_lyrics(&self) -> DbResult<usize> {
+        self.db.with_tx(|tx| {
+            tx.execute(
+                "UPDATE tracks SET has_lyrics = 0
+                 WHERE has_lyrics = 1
+                   AND EXISTS (
+                       SELECT 1 FROM lyrics_cache lc
+                       WHERE lc.server_id = tracks.server_id
+                         AND lc.track_id = tracks.id
+                         AND lc.source = ?1
+                         AND lc.json != ''
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM lyrics_cache lc
+                       WHERE lc.server_id = tracks.server_id
+                         AND lc.track_id = tracks.id
+                         AND lc.source != ?1
+                         AND lc.json != ''
+                   )",
+                [source_name(LyricsSource::External)],
+            )?;
+            Ok(tx.execute(
+                "DELETE FROM lyrics_cache WHERE source = ?1",
+                [source_name(LyricsSource::External)],
+            )?)
+        })
+    }
+
     /// Keep at most `lyrics_max` positive entries (LRU). Lyrics of
     /// downloaded tracks are kept with the download and not counted.
     pub fn enforce_lyrics_budget(&self) -> DbResult<usize> {

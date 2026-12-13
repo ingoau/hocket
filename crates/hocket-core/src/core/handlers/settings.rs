@@ -159,8 +159,12 @@ impl Actor {
             }
             keys::LYRICS_EXTERNAL_ENABLED => {
                 let enabled = self.settings.get_bool(key);
-                self.external_lyrics_enabled
-                    .store(enabled, std::sync::atomic::Ordering::Release);
+                let was = self
+                    .external_lyrics_enabled
+                    .swap(enabled, std::sync::atomic::Ordering::AcqRel);
+                if was == enabled {
+                    return;
+                }
                 if enabled {
                     self.lyrics_failed.clear();
                     if let Some(track_id) = self.lyrics_for.clone() {
@@ -178,6 +182,13 @@ impl Actor {
                             true
                         }
                     });
+                    if let Err(e) = self.caches.clear_external_lyrics() {
+                        self.log("warn", format!("clear external lyrics: {e}"));
+                    }
+                    if let Some(track_id) = self.lyrics_for.clone() {
+                        let lyrics = self.cached_lyrics(&track_id);
+                        self.emit(Event::LyricsChanged { track_id, lyrics });
+                    }
                 }
             }
             keys::DEVELOPER_MODE => {

@@ -895,43 +895,59 @@ fn ms_of(v: &Value) -> Option<i64> {
         .filter(|ms| *ms >= 0)
 }
 
+fn find_object_with_key<'a>(v: &'a Value, key: &str) -> Option<&'a serde_json::Map<String, Value>> {
+    match v {
+        Value::Object(m) => {
+            if m.contains_key(key) {
+                return Some(m);
+            }
+            m.values().find_map(|x| find_object_with_key(x, key))
+        }
+        Value::Array(a) => a.iter().find_map(|x| find_object_with_key(x, key)),
+        _ => None,
+    }
+}
+
 /// Lyrics lines and their source line ("Source: LyricFind").
 /// Reads `ANDROID_MUSIC`'s `timedLyricsData` (synced cues when `cueRange` is
 /// present, plain lines otherwise) and falls back to `WEB_REMIX`'s
 /// `musicDescriptionShelfRenderer`.
 pub fn parse_lyrics(v: &Value) -> Option<YtLyrics> {
-    if let Some(items) = find_key(v, "timedLyricsData").and_then(Value::as_array) {
-        let mut lines = Vec::with_capacity(items.len());
-        for item in items {
-            let Some(raw_text) = item.get("lyricLine").and_then(Value::as_str) else {
-                continue;
-            };
-            let text = raw_text.replace("\r\n", "\n");
-            let cue = item.get("cueRange");
-            let start_ms = cue
-                .and_then(|c| c.get("startTimeMilliseconds"))
-                .and_then(ms_of);
-            let end_ms = cue
-                .and_then(|c| c.get("endTimeMilliseconds"))
-                .and_then(ms_of)
-                .filter(|e| start_ms.is_some_and(|s| *e >= s));
-            lines.push(YtLyricLine {
-                text,
-                start_ms,
-                end_ms,
-            });
-        }
-        if lines.iter().any(|l| !l.text.trim().is_empty()) {
-            let synced = lines.iter().any(|l| l.start_ms.is_some());
-            let source = find_key(v, "sourceMessage")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .filter(|s| !s.is_empty());
-            return Some(YtLyrics {
-                synced,
-                lines,
-                source,
-            });
+    if let Some(parent) = find_object_with_key(v, "timedLyricsData") {
+        if let Some(items) = parent.get("timedLyricsData").and_then(Value::as_array) {
+            let mut lines = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(raw_text) = item.get("lyricLine").and_then(Value::as_str) else {
+                    continue;
+                };
+                let text = raw_text.replace("\r\n", "\n");
+                let cue = item.get("cueRange");
+                let start_ms = cue
+                    .and_then(|c| c.get("startTimeMilliseconds"))
+                    .and_then(ms_of);
+                let end_ms = cue
+                    .and_then(|c| c.get("endTimeMilliseconds"))
+                    .and_then(ms_of)
+                    .filter(|e| start_ms.is_some_and(|s| *e >= s));
+                lines.push(YtLyricLine {
+                    text,
+                    start_ms,
+                    end_ms,
+                });
+            }
+            if lines.iter().any(|l| !l.text.trim().is_empty()) {
+                let synced = lines.iter().any(|l| l.start_ms.is_some());
+                let source = parent
+                    .get("sourceMessage")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .filter(|s| !s.is_empty());
+                return Some(YtLyrics {
+                    synced,
+                    lines,
+                    source,
+                });
+            }
         }
     }
     let d = find_key(v, "musicDescriptionShelfRenderer")?;

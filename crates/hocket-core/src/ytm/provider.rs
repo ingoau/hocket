@@ -955,10 +955,17 @@ impl Provider for YtmProvider {
             let parsed = match self.it.browse_android_music(&browse).await {
                 Ok(l) => match parse_lyrics(&l) {
                     Some(p) => Some(p),
-                    None => {
-                        let l = self.it.browse(&browse, None).await?;
-                        parse_lyrics(&l)
-                    }
+                    None => match self.it.browse(&browse, None).await {
+                        Ok(l) => parse_lyrics(&l),
+                        Err(e) => {
+                            tracing::debug!(
+                                target: "hocket_core::ytm",
+                                error = %e,
+                                "WEB_REMIX lyrics fallback failed after empty ANDROID_MUSIC response"
+                            );
+                            None
+                        }
+                    },
                 },
                 Err(e) => {
                     tracing::debug!(

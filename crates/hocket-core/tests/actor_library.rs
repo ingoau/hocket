@@ -788,13 +788,14 @@ async fn external_lyrics_consent_checked_live_during_slow_server_fetch() {
     let t = synced_with_http("lyrics-consent", server, http.clone()).await;
     t.server.set_delay(
         "getLyricsBySongId",
-        Some(std::time::Duration::from_millis(250)),
+        Some(std::time::Duration::from_millis(500)),
     );
 
     // 1. Disabling external lyrics while the server request is in flight must
     // not send metadata to LRCLIB once the server responds.
     t.run(Command::SetExternalLyricsEnabled { enabled: true })
         .await;
+    let calls_before = t.server.calls_to("getLyricsBySongId");
     t.dispatch(Command::PlayTracks {
         tracks: TrackRef::list("srv", ["t0"]),
         start_index: 0,
@@ -802,7 +803,11 @@ async fn external_lyrics_consent_checked_live_during_slow_server_fetch() {
         shuffle: false,
         start_position_ms: 0,
     });
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    // Wait deterministically until the server has received the request and is
+    // parked inside its 500ms delay.
+    while t.server.calls_to("getLyricsBySongId") == calls_before {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     t.run(Command::SetExternalLyricsEnabled { enabled: false })
         .await;
     t.core.settle().await;
@@ -817,6 +822,7 @@ async fn external_lyrics_consent_checked_live_during_slow_server_fetch() {
 
     // 2. Enabling external lyrics while a server fetch is in flight must still
     // upgrade the track without needing a second play or forced refetch.
+    let calls_before = t.server.calls_to("getLyricsBySongId");
     t.dispatch(Command::PlayTracks {
         tracks: TrackRef::list("srv", ["t1"]),
         start_index: 0,
@@ -824,7 +830,9 @@ async fn external_lyrics_consent_checked_live_during_slow_server_fetch() {
         shuffle: false,
         start_position_ms: 0,
     });
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    while t.server.calls_to("getLyricsBySongId") == calls_before {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     t.run(Command::SetExternalLyricsEnabled { enabled: true })
         .await;
     t.core.settle().await;
@@ -832,6 +840,86 @@ async fn external_lyrics_consent_checked_live_during_slow_server_fetch() {
     let l1 = lyrics_of(&t, "t1").await.unwrap();
     assert_eq!(l1.source, LyricsSource::External);
     assert_eq!(l1.tier, LyricsTier::Line);
+
+    // 3. Disabling external lyrics purges cached external entries and restores
+    // the server copy immediately for the playing track.
+    t.events.clear();
+    t.run(Command::SetExternalLyricsEnabled { enabled: false })
+        .await;
+    t.core.settle().await;
+    assert_eq!(lyrics_announced(&t, "t1"), vec![Some(LyricsTier::Unsynced)]);
+    let reverted = lyrics_of(&t, "t1").await.unwrap();
+    assert_eq!(reverted.source, LyricsSource::Server);
+    assert_eq!(reverted.tier, LyricsTier::Unsynced);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redundant_external_enable_does_not_clear_backoff_and_prefetch_upgrades_silently() {
+    let server = seeded_server(3, 180.0);
+    {
+        let mut st = server.state.lock();
+        st.lyrics
+            .insert("t0".into(), vec![plain_entry("Server plain 0")]);
+        st.lyrics
+            .insert("t1".into(), vec![plain_entry("Server plain 1")]);
+    }
+    let http = ControllableLyricsHttp::ok(
+        r#"{"plainLyrics":"Outside","syncedLyrics":"[00:01.00] Synced line"}"#,
+    );
+    let t = synced_with_http("lyrics-noop-prefetch", server, http.clone()).await;
+
+    // Warm t0 and t1 as unsynced server lyrics while external is off.
+    assert_eq!(
+        lyrics_of(&t, "t0").await.unwrap().tier,
+        LyricsTier::Unsynced
+    );
+    assert_eq!(
+        lyrics_of(&t, "t1").await.unwrap().tier,
+        LyricsTier::Unsynced
+    );
+
+    // Enable external while playing t0 with t1 upcoming: t0 upgrades (announced)
+    // and t1 is prefetched silently (1 LRCLIB call each, no announcement for t1).
+    t.events.clear();
+    t.run(Command::SetExternalLyricsEnabled { enabled: true })
+        .await;
+    t.run(Command::PlayTracks {
+        tracks: TrackRef::list("srv", ["t0", "t1"]),
+        start_index: 0,
+        label: "Sel".into(),
+        shuffle: false,
+        start_position_ms: 0,
+    })
+    .await;
+    t.run_for(500.0).await;
+    assert_eq!(
+        http.calls(),
+        2,
+        "one upgrade for t0, one silent prefetch for t1"
+    );
+    assert!(
+        lyrics_announced(&t, "t1").is_empty(),
+        "prefetch stays silent"
+    );
+    assert_eq!(
+        lyrics_of(&t, "t1").await.unwrap().source,
+        LyricsSource::External
+    );
+
+    // A failed fetch puts t2 in backoff; a redundant SetExternalLyricsEnabled(true)
+    // must be a no-op and leave that backoff intact.
+    http.set_err("lrclib down");
+    assert!(lyrics_of(&t, "t2").await.is_none());
+    let calls_after_fail = http.calls();
+    t.run(Command::SetExternalLyricsEnabled { enabled: true })
+        .await;
+    t.core.settle().await;
+    assert!(lyrics_of(&t, "t2").await.is_none());
+    assert_eq!(
+        http.calls(),
+        calls_after_fail,
+        "redundant enable must not clear retry backoff"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
