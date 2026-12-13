@@ -141,6 +141,7 @@ val SETTINGS_INDEX: List<SettingEntry> = listOf(
     SettingEntry("backup.import", SettingsCategory.Backup, R.string.settings_import_config, keywords = R.string.settings_search_kw_backup),
     SettingEntry("backup.diagnostics", SettingsCategory.Backup, R.string.settings_copy_diagnostics, keywords = R.string.settings_search_kw_diagnostics),
     SettingEntry("developer.mode", SettingsCategory.Advanced, R.string.settings_developer_mode, R.string.settings_developer_mode_body, R.string.settings_search_kw_diagnostics),
+    SettingEntry("developer.tools", SettingsCategory.Advanced, R.string.settings_developer_tools, R.string.settings_developer_tools_search, R.string.settings_search_kw_profiles),
     SettingEntry("developer.open", SettingsCategory.Advanced, R.string.settings_developer_diagnostics, R.string.settings_developer_diagnostics_body, R.string.settings_search_kw_diagnostics),
 )
 

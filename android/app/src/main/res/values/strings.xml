@@ -821,6 +821,7 @@
     <string name="settings_search_kw_customise">customize reorder order hide show menu buttons navigation bar swipe gestures</string>
     <string name="settings_search_kw_controls">customise customize gestures swipe menu buttons notification widget launcher shortcuts home screen</string>
     <string name="settings_search_kw_backup">export import restore file transfer</string>
+    <string name="settings_search_kw_profiles">profile profiles switch reset duplicate fresh start test developer</string>
     <string name="settings_search_kw_diagnostics">logs bug report debug developer</string>
     <string name="settings_search_kw_about">version licence license source github</string>
     <string name="settings_sync_master">Sync settings across devices</string>
@@ -1022,7 +1023,10 @@
     <string name="settings_headphone_handoff_body">When headphones connect to this device while another device is playing, or paused in the last few seconds, move the music here.</string>
     <string name="settings_search_kw_headphone_handoff">bluetooth earbuds earphones headset transfer move connect</string>
     <string name="settings_developer_mode">Developer mode</string>
-    <string name="settings_developer_mode_body">Keep detailed logs on this device, and shake it (or press Ctrl+Shift+D on a keyboard) to open developer diagnostics.</string>
+    <string name="settings_developer_mode_body">Keep detailed logs, and shake the device (or press Ctrl+Shift+D on a keyboard) anywhere in the app to open developer tools. Applies to every profile.</string>
+    <string name="settings_developer_tools">Developer tools</string>
+    <string name="settings_developer_tools_search">Profiles, log export and a restart.</string>
+    <string name="settings_developer_tools_body">Profiles, log export and a restart. Running: %1$s</string>
     <string name="settings_developer_diagnostics">Developer diagnostics</string>
     <string name="settings_developer_diagnostics_body">Save or share the last hour of logs, with versions and device details.</string>
     <string name="developer_title">Developer diagnostics</string>
@@ -1051,7 +1055,7 @@
     <string name="developer_state_incomplete">Incomplete · %1$d of %2$d</string>
     <string name="developer_state_no_answer">No answer</string>
     <string name="developer_state_none">Not used</string>
-    <string name="developer_mode_on">Developer mode is on: logs are detailed, and shaking the device opens this page.</string>
+    <string name="developer_mode_on">Developer mode is on: logs are detailed, and shaking the device opens developer tools.</string>
     <string name="developer_mode_off">Developer mode is off, so logs are at the normal level.</string>
     <string name="developer_share">Share</string>
     <string name="developer_save">Save to file</string>
@@ -1732,4 +1736,36 @@
     </plurals>
     <!-- Home shelves the core supplies (docs/providers.md) -->
     <string name="home_section_shelf_desc">A shelf from your music service</string>
+    <!-- Developer tools and profiles (docs/design.md, "Developer profiles") -->
+    <string name="dev_menu_title">Developer tools</string>
+    <string name="dev_menu_profiles">Profiles</string>
+    <string name="dev_menu_new_profile">New profile</string>
+    <string name="dev_menu_new_profile_body">Start fresh, as a new install, without touching your other profiles.</string>
+    <string name="dev_menu_export_logs">Export logs</string>
+    <string name="dev_menu_diagnostics">Diagnostics</string>
+    <string name="dev_menu_restart">Restart app</string>
+    <string name="dev_menu_restarting">Restarting…</string>
+    <string name="dev_menu_copying">Copying profile…</string>
+    <string name="dev_menu_failed">That didn\'t work: %1$s</string>
+    <string name="dev_profile_running">Running</string>
+    <string name="dev_profile_actions">Actions for %1$s</string>
+    <string name="dev_profile_name">Profile name</string>
+    <string name="dev_profile_create">Create and switch</string>
+    <string name="dev_profile_create_body">Hocket restarts into the new profile and its first-run setup.</string>
+    <string name="dev_profile_switch">Switch</string>
+    <string name="dev_profile_switch_confirm">Switch to %1$s? Hocket restarts into it.</string>
+    <string name="dev_profile_rename">Rename</string>
+    <string name="dev_profile_duplicate">Duplicate</string>
+    <string name="dev_profile_duplicate_title">Duplicate %1$s</string>
+    <string name="dev_profile_duplicate_body">Copies its library, logins, settings and downloads (not the stream cache), then restarts into the copy. The copy joins Connect as a new device. Changes still waiting to reach the server are copied too, so they may be sent twice.</string>
+    <string name="dev_profile_duplicate_action">Duplicate and switch</string>
+    <string name="dev_profile_copy_name">%1$s copy</string>
+    <string name="dev_profile_reset">Reset</string>
+    <string name="dev_profile_reset_confirm">Erase everything in %1$s: library, logins, settings and downloads?</string>
+    <string name="dev_profile_reset_running_confirm">Erase everything in %1$s: library, logins, settings and downloads? Hocket restarts into first-run setup.</string>
+    <string name="dev_profile_delete">Delete</string>
+    <string name="dev_profile_delete_confirm">Delete %1$s and everything in it?</string>
+    <string name="dev_profile_banner">Profile: %1$s</string>
+    <string name="developer_mode_off_confirm">Turning developer mode off returns to %1$s, the default profile, so Hocket restarts. Your other profiles are kept.</string>
+    <string name="developer_mode_off_action">Turn off and restart</string>
 </resources>

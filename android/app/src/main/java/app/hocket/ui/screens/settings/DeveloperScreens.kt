@@ -71,6 +71,10 @@ import app.hocket.diagnostics.DiagnosticsBundle
 import app.hocket.diagnostics.DiagnosticsReport
 import app.hocket.diagnostics.ReportPick
 import app.hocket.diagnostics.ReportStaging
+import app.hocket.profiles.DeveloperMenu
+import app.hocket.profiles.DeveloperProfiles
+import app.hocket.profiles.ProfileStore
+import app.hocket.profiles.rememberDeveloperModeSwitch
 import app.hocket.ui.LocalCoreClient
 import app.hocket.ui.components.LocalAppSnackbar
 import app.hocket.ui.components.formatBytes
@@ -82,13 +86,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-/** Advanced: developer mode (detailed logs, shake to open diagnostics) and the developer diagnostics page. */
+/**
+ * Advanced: developer mode (detailed logs, shake for developer tools; global across profiles), the
+ * developer tools (profiles) and the developer diagnostics page.
+ */
 @Composable
 fun AdvancedSettingsScreen(nav: NavHostController) {
     val devMode = setting(SettingKeys.DEVELOPER_MODE)
+    val devSwitch = rememberDeveloperModeSwitch()
+    val registry by DeveloperProfiles.registry.collectAsState()
+    val running = registry.live?.let(registry::profile)?.name ?: ProfileStore.DEFAULT_NAME
     SubScreen(nav, stringResource(R.string.settings_category_advanced)) {
         SettingsGroup {
-            item { SwitchRow(stringResource(R.string.settings_developer_mode), devMode.bool ?: false, { devMode.setBool(it) }, stringResource(R.string.settings_developer_mode_body), devMode.scope, tag = "developer.mode") }
+            item { SwitchRow(stringResource(R.string.settings_developer_mode), devSwitch.on, devSwitch.set, stringResource(R.string.settings_developer_mode_body), devMode.scope, tag = "developer.mode") }
+            item { SettingRow(stringResource(R.string.settings_developer_tools), stringResource(R.string.settings_developer_tools_body, running), onClick = DeveloperMenu::show, tag = "developer.tools") { Chevron() } }
             item { SettingRow(stringResource(R.string.settings_developer_diagnostics), onClick = { nav.navigate(Route.DeveloperDiagnostics) }, tag = "developer.open") { Chevron() } }
         }
     }
@@ -124,8 +135,9 @@ fun DeveloperDiagnosticsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = LocalAppSnackbar.current
-    val devMode = setting(SettingKeys.DEVELOPER_MODE)
-    val on = devMode.bool ?: false
+    val devSwitch = rememberDeveloperModeSwitch()
+    // The core's own flag (what it logs and answers by), kept in step with the global switch.
+    val on = setting(SettingKeys.DEVELOPER_MODE).bool ?: false
     var report by remember { mutableStateOf<DiagnosticsReport?>(null) }
     var refreshes by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
@@ -251,7 +263,7 @@ fun DeveloperDiagnosticsScreen(
                 Spacer(Modifier.width(14.dp))
                 Text(stringResource(if (on) R.string.developer_mode_on else R.string.developer_mode_off), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(12.dp))
-                Switch(checked = on, onCheckedChange = { devMode.setBool(it) }, modifier = Modifier.testTag("developer.modeSwitch"))
+                Switch(checked = devSwitch.on, onCheckedChange = devSwitch.set, modifier = Modifier.testTag("developer.modeSwitch"))
             }
         }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

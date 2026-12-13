@@ -54,7 +54,8 @@ import kotlin.system.exitProcess
  */
 object CoreHost {
     private const val TAG = "CoreHost"
-    private const val PREFS = "hocket-core"
+    /** Holds only the device id: a copied profile leaves it out to become a new device. */
+    const val PREFS = "hocket-core"
     private const val KEY_DEVICE_ID = "deviceId"
 
     private val _handle = MutableStateFlow<CoreHandle?>(null)
@@ -137,7 +138,7 @@ object CoreHost {
      */
     @Synchronized
     fun prewarm(context: Context) {
-        if (_handle.value != null || prewarmed != null) return
+        if (closedForRestart || _handle.value != null || prewarmed != null) return
         val app = context.applicationContext
         // The previous core is still flushing: no prewarm (waiting here would hold the lock that
         // [acquire] needs on the main thread); [acquire] defers the start instead.
@@ -156,6 +157,7 @@ object CoreHost {
      */
     @Synchronized
     fun acquire(context: Context): CoreHandle {
+        if (closedForRestart) return DeadCore
         _handle.value?.let { return it }
         val app = context.applicationContext
         _credentialsReplayed.value = false
@@ -527,6 +529,29 @@ object CoreHost {
         }
     }
 
+    /**
+     * [shutdown], then blocks until the core has flushed and closed: after this nothing holds the
+     * data dir open (until the next [acquire]). Not on the main thread when a core is running.
+     */
+    fun shutdownAndWait() {
+        shutdown()
+        synchronized(this) { pendingShutdown }?.let { job -> runBlocking { job.join() } }
+    }
+
+    /** Set by [closeForRestart]: no core opens again in this process. */
+    @Volatile
+    private var closedForRestart = false
+
+    /**
+     * [shutdownAndWait], and no core opens again in this process (a prewarm does nothing, [acquire]
+     * hands out [DeadCore]): for a process that is about to end, whose data dir must stay untouched
+     * meanwhile (a developer profile being copied, or swapped at the next start).
+     */
+    fun closeForRestart() {
+        closedForRestart = true
+        shutdownAndWait()
+    }
+
     private fun closeQuietly(core: CoreHandle) {
         try {
             core.close()
@@ -541,8 +566,7 @@ object CoreHost {
      * the process so the next launch starts clean. [exit] is a seam for tests.
      */
     fun resetData(context: Context, exit: () -> Unit = { exitProcess(0) }) {
-        shutdown()
-        synchronized(this) { pendingShutdown }?.let { job -> runBlocking { job.join() } }
+        shutdownAndWait()
         val app = context.applicationContext
         File(app.filesDir, "hocket").deleteRecursively()
         File(app.cacheDir, "stream").deleteRecursively()
