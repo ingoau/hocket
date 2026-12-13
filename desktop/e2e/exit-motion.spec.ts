@@ -35,13 +35,15 @@ test.describe("exit animations", () => {
     await playFirstAlbum(page);
     await slowExits(page);
 
-    // A toast, first while the one from playing is fresh (it auto-dismisses
-    // after 5 s; hovering holds it): dismissed by its action, it sinks away
-    // rather than vanishing.
+    // A toast, first while the one from playing is fresh (hovering holds it). Its Undo turns it,
+    // in place, into the "Undone …" that answers it; dismissed by its ×, that slides away rather
+    // than vanishing.
     const toast = page.getByTestId("toast").filter({ hasText: "Play" }).first();
     await expect(toast).toBeVisible();
     await toast.hover();
     await toast.getByTestId("toast-action").click();
+    await expect(toast).toContainText("Undone");
+    await toast.getByTestId("toast-close").click();
     await expect.poll(() => exitState(toast)).toEqual({ closing: true, inert: true, animating: true });
     await expect(page.locator('[data-testid="toast"].closing')).toHaveCount(0);
 

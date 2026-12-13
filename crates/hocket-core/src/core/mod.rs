@@ -248,7 +248,7 @@ pub enum Internal {
         playlist: crate::api::Playlist,
     },
     /// A user action failed asynchronously right after it was issued.
-    Toast {
+    ToastError {
         message: String,
     },
     /// The stream reader cached a track, or cache entries were evicted or

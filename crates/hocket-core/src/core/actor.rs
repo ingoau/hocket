@@ -886,7 +886,7 @@ impl Actor {
                 error,
             } => {
                 if let Some(e) = error {
-                    self.toast(format!("Export failed: {e}"), None);
+                    self.toast_error(format!("Couldn't export: {e}"));
                 } else {
                     self.emit(Event::NspExported {
                         filter_id,
@@ -914,7 +914,7 @@ impl Actor {
                     ids: vec![id],
                 });
             }
-            Internal::Toast { message } => self.toast(message, None),
+            Internal::ToastError { message } => self.toast_error(message),
             Internal::StreamCacheChanged { tracks } => self.on_stream_cache_changed(tracks),
             Internal::PrefetchDone {
                 track_id,
@@ -1538,12 +1538,27 @@ impl Actor {
         self.toast_for(message, action, None);
     }
 
+    /// A toast saying something failed (as opposed to a request turned down, which is a plain [`Self::toast`]).
+    pub(crate) fn toast_error(&mut self, message: impl Into<String>) {
+        self.emit_toast(message.into(), None, None, ToastKind::Error);
+    }
+
     /// A toast reporting on an undo entry (the "Undid …" / "Redid …" pair).
     pub(crate) fn toast_for(
         &mut self,
         message: impl Into<String>,
         action: Option<(String, Command)>,
         undo_entry_id: Option<String>,
+    ) {
+        self.emit_toast(message.into(), action, undo_entry_id, ToastKind::Info);
+    }
+
+    fn emit_toast(
+        &mut self,
+        message: String,
+        action: Option<(String, Command)>,
+        undo_entry_id: Option<String>,
+        kind: ToastKind,
     ) {
         let (action_label, action_command) = match action {
             Some((l, c)) => (Some(l), serde_json::to_string(&c).ok()),
@@ -1552,11 +1567,12 @@ impl Actor {
         self.emit(Event::Toast {
             toast: Toast {
                 id: crate::util::new_id(),
-                message: message.into(),
+                message,
                 action_label,
                 action_command,
                 duration_ms: 5_000,
                 undo_entry_id,
+                kind,
             },
         });
     }

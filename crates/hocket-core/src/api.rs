@@ -2618,6 +2618,7 @@ pub struct UndoEntry {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Toast {
+    /// Also its slot: a toast raised under an id still shown replaces that one.
     pub id: String,
     pub message: String,
     /// Label for the single action button (e.g. "Undo", "Restore", "Retry").
@@ -2628,6 +2629,20 @@ pub struct Toast {
     /// Set on "Undid …" / "Redid …" toasts: the [`UndoEntry`] they report on.
     #[serde(default)]
     pub undo_entry_id: Option<String>,
+    #[serde(default)]
+    pub kind: ToastKind,
+}
+
+/// What a toast reports. An error stays up on the desktop until it is dismissed.
+#[typeshare]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ToastKind {
+    /// Something happened, or a request was turned down ("Nothing to play").
+    #[default]
+    Info,
+    /// Something failed ("Couldn't clear the cache").
+    Error,
 }
 
 // ---------------------------------------------------------------------------

@@ -14,7 +14,7 @@ import { bridge } from "../core/bridge";
 import { Icon } from "../components/Icon";
 import { Switch } from "../components/controls";
 import { fmtBytes } from "../lib/format";
-import { showToast } from "../lib/ui-toast";
+import { showError, showToast } from "../lib/ui-toast";
 import { useApp, useSetting } from "../store/app";
 
 export function DeveloperDiagnostics() {
@@ -66,7 +66,7 @@ export function DeveloperDiagnostics() {
       .then((message) => {
         if (message) showToast(message);
       })
-      .catch((err: unknown) => showToast(t("developer.failed", { error: err instanceof Error ? err.message : String(err) })))
+      .catch((err: unknown) => showError(t("developer.failed", { error: err instanceof Error ? err.message : String(err) })))
       .finally(() => {
         setBusy(false);
         refresh();

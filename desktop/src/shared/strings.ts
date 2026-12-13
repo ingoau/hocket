@@ -1441,6 +1441,9 @@ const STRINGS = {
 
   // Toasts and undo
   "toast.undo": "Undo",
+  "toast.dismiss": "Dismiss",
+  "toast.region": "Notifications",
+  "toast.error": "Error",
   "toast.deepLinkTrack": "Play “{title}” next?",
   "toast.deepLinkPlay": "Play next",
   "toast.redo": "Redo",

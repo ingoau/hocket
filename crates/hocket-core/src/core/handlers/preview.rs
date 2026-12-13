@@ -125,7 +125,7 @@ impl Actor {
         });
         if let Err(e) = self.backend.preview_load(source, position_ms) {
             self.log("debug", format!("preview load: {e}"));
-            self.toast("Couldn't preview this song", None);
+            self.toast_error("Couldn't preview this song");
             let hold = self.preview.take().and_then(|p| p.hold);
             self.emit_preview();
             self.restore_hold(hold);

@@ -348,4 +348,4 @@
 }
 
 /* While the player is open, snackbars drop in from the top instead of covering the transport. */
-.app:has(.fullscreen.np) .toasts { bottom: auto; top: 16px; }
+.app:has(.fullscreen.np) .toasts { left: 16px; bottom: auto; top: 16px; }

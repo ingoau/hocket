@@ -8,7 +8,7 @@ import { REPORT_MAX_SCREENSHOTS } from "@shared/bridge-types";
 import { t } from "@shared/strings";
 import { bridge } from "../core/bridge";
 import { fmtBytes } from "../lib/format";
-import { showToast } from "../lib/ui-toast";
+import { showError, showToast } from "../lib/ui-toast";
 import { useApp } from "../store/app";
 import { formatChord, parseChord } from "../store/shortcuts";
 import { Icon } from "./Icon";
@@ -71,7 +71,7 @@ export function ReportDialog({ allDevices }: { allDevices: boolean }) {
         const out: (StagedScreenshot | undefined)[] = [];
         for (const p of picked) {
           if ("id" in p) out.push(p);
-          else out.push(await decodeHere(p).catch(() => undefined) ?? (showToast(t("report.unreadableImage", { name: p.name })), undefined));
+          else out.push(await decodeHere(p).catch(() => undefined) ?? (showError(t("report.unreadableImage", { name: p.name })), undefined));
         }
         addShots(out);
       })
@@ -135,7 +135,7 @@ export function ReportDialog({ allDevices }: { allDevices: boolean }) {
         void bridge().report.discard(ids);
       })
       .catch((err: unknown) => {
-        showToast(t("developer.failed", { error: err instanceof Error ? err.message : String(err) }));
+        showError(t("developer.failed", { error: err instanceof Error ? err.message : String(err) }));
         void bridge().report.discard(ids);
       });
   };

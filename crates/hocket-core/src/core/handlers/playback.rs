@@ -1473,7 +1473,7 @@ impl Actor {
             }
             BackendReport::PreviewFailed => {
                 if self.preview.is_some() {
-                    self.toast("Couldn't preview this song", None);
+                    self.toast_error("Couldn't preview this song");
                 }
                 self.stop_preview(true);
                 return;

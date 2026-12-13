@@ -249,7 +249,7 @@ async fn add_server_rejects_urls_that_are_not_plain_http() {
         assert!(
             t.events.all().iter().any(|e| matches!(
                 e,
-                Event::Toast { toast } if toast.message.starts_with("Invalid server URL")
+                Event::Toast { toast } if toast.message == "That server address isn't valid" && toast.kind == ToastKind::Error
             )),
             "{url}: {:?}",
             t.events.all()

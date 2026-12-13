@@ -342,7 +342,7 @@ export class FakeCore implements CoreHandle {
             this.later(300, () => {
               const existing = this.account?.kind === "youtubeMusic" && this.account.id !== "ytm:anon" ? this.account.id : undefined;
               const message = existing ? "Your YouTube Music sign-in expired. Sign in again." : "Google didn't accept that sign-in. Try signing in again.";
-              this.toast(message);
+              this.toast(message, "error");
               this.emit({ type: "ytmSignInFailed", data: { message } });
               if (existing) this.emit({ type: "ytmSignInExpired", data: { account_id: existing } });
             });
@@ -365,7 +365,7 @@ export class FakeCore implements CoreHandle {
             if (this.account !== account) return;
             if (a.password === "wrong") {
               const detail = "authentication failed: Wrong username or password";
-              this.toast(`Wrong username or password: ${detail}`);
+              this.toast(`Wrong username or password: ${detail}`, "error");
               this.emit({ type: "error", data: { kind: "auth", message: "Wrong username or password", detail, account_id: id } });
             } else account.reachable = true;
             this.emitAccount();
@@ -876,7 +876,7 @@ export class FakeCore implements CoreHandle {
         const url = cmd.data.url || undefined;
         const invalid = url === undefined ? undefined : coordinatorUrlCheck(url, true);
         if (invalid) {
-          this.toast(`Couldn't change connect.coordinatorUrl: ${invalid}`);
+          this.toast(`Couldn't change “Coordinator URL”: ${invalid}`, "error");
           return;
         }
         // A different address forgets the join key (it belonged to the old coordinator).
@@ -892,7 +892,7 @@ export class FakeCore implements CoreHandle {
         const url = cmd.data.url.trim();
         const invalid = coordinatorUrlCheck(url, this.settings.get("connect.allowInsecureCoordinator")?.value === "true");
         if (invalid) {
-          this.toast(`That coordinator address can't be used: ${invalid}`);
+          this.toast(`That coordinator address can't be used: ${invalid}`, "error");
           return;
         }
         this.connection = { ...this.connection, coordinatorUrl: url, joinKey: !!cmd.data.join_key };
@@ -1290,7 +1290,7 @@ export class FakeCore implements CoreHandle {
     if (!silent && username.toLowerCase() === "wrong") {
       // Like the core: a failed probe is Error + toast only; no ServersChanged, no job, no problem.
       this.later(600, () => {
-        this.toast("Couldn't reach the server: authentication failed: Wrong username or password");
+        this.toast("Couldn't reach the server: authentication failed: Wrong username or password", "error");
         this.emit({ type: "error", data: { kind: "auth", message: "server probe failed", detail: "authentication failed: Wrong username or password" } });
       });
       return;
@@ -2194,8 +2194,8 @@ export class FakeCore implements CoreHandle {
     this.emit({ type: "toast", data: { toast } });
   }
 
-  private toast(message: string): void {
-    const toast: Toast = { id: newId("toast"), message, actionLabel: undefined, actionCommand: undefined, durationMs: 4000 };
+  private toast(message: string, kind: Toast["kind"] = "info"): void {
+    const toast: Toast = { id: newId("toast"), message, actionLabel: undefined, actionCommand: undefined, durationMs: 4000, kind };
     this.emit({ type: "toast", data: { toast } });
   }
 
