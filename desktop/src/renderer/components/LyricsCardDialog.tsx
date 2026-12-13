@@ -83,13 +83,16 @@ export function LyricsCardDialog({ track, lines, selected: initial }: { track: T
   useLayoutEffect(() => {
     const ul = list.current;
     const li = ul?.querySelector<HTMLElement>(`[data-line="${initial[0]}"]`);
-    if (ul && li) ul.scrollTop = li.offsetTop - ul.offsetTop - ul.clientHeight / 3;
+    // (The list is positioned, so a row's offsetTop is from the list's top.)
+    if (ul && li) ul.scrollTop = Math.max(0, li.offsetTop - ul.clientHeight / 3);
     // Once, on open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const pick = (i: number, shift: boolean) => {
-    setSelected((cur) => (shift ? extendCardLines(cur, pickable, anchor.current, i) : toggleCardLine(cur, i)));
+    // The anchor as it is now: the updater runs later, after it has moved to this line.
+    const from = anchor.current;
+    setSelected((cur) => (shift ? extendCardLines(cur, pickable, from, i) : toggleCardLine(cur, i)));
     anchor.current = i;
   };
 
