@@ -45,14 +45,27 @@ class ProfileStore(private val dataDir: File) {
     private val registryFile = File(root, REGISTRY)
 
     fun read(): ProfileRegistry {
-        if (!registryFile.exists()) return ProfileRegistry()
-        return try {
-            sanitize(json.decodeFromString(ProfileRegistry.serializer(), registryFile.readText()))
+        val parsed = if (!registryFile.exists()) null else try {
+            json.decodeFromString(ProfileRegistry.serializer(), registryFile.readText())
         } catch (e: Exception) {
-            // A registry that cannot be read: start over from what is there. The stashes stay on
-            // disk (their dirs are named by id) but drop out of the list; the live data is kept.
-            ProfileRegistry()
+            null
         }
+        return parsed?.let(::sanitize) ?: recovered()
+    }
+
+    /**
+     * No registry, or one that cannot be read: rebuilt from the stashes on disk (named by id). When
+     * the default is among them, what is in place belongs to another profile, which comes back as
+     * one of its own rather than being taken for the default.
+     */
+    private fun recovered(): ProfileRegistry {
+        val stashes = root.listFiles().orEmpty().filter { it.isDirectory && !it.name.contains('.') }.map { it.name }
+        if (stashes.isEmpty()) return ProfileRegistry()
+        val live = if (DEFAULT_ID in stashes) RECOVERED_ID else DEFAULT_ID
+        val profiles = listOf(Profile(DEFAULT_ID, DEFAULT_NAME)) +
+            stashes.filter { it != DEFAULT_ID }.map { Profile(it, RECOVERED_NAME) } +
+            listOfNotNull(Profile(live, RECOVERED_NAME).takeIf { live != DEFAULT_ID })
+        return ProfileRegistry(profiles = profiles, live = live, target = live)
     }
 
     private fun sanitize(r: ProfileRegistry): ProfileRegistry {
@@ -61,14 +74,15 @@ class ProfileStore(private val dataDir: File) {
         return r.copy(profiles = profiles, target = target)
     }
 
+    /** Written whole and synced, then renamed over the old one: never a moment without a registry. */
     fun write(registry: ProfileRegistry) {
         root.mkdirs()
         val tmp = File(root, "$REGISTRY.tmp")
-        tmp.writeText(json.encodeToString(ProfileRegistry.serializer(), registry))
-        if (!tmp.renameTo(registryFile)) {
-            registryFile.delete()
-            if (!tmp.renameTo(registryFile)) throw IOException("could not write $registryFile")
+        java.io.FileOutputStream(tmp).use { out ->
+            out.write(json.encodeToString(ProfileRegistry.serializer(), registry).toByteArray())
+            out.fd.sync()
         }
+        if (!tmp.renameTo(registryFile)) throw IOException("could not write $registryFile")
     }
 
     fun stash(id: String): File = File(root, id)
@@ -83,8 +97,11 @@ class ProfileStore(private val dataDir: File) {
      */
     fun applyPending(): ProfileRegistry {
         var r = read()
+        if (!registryFile.exists() && root.exists()) write(r)
         if (r.wipeLive && r.live != null) {
-            liveEntries().forEach { it.deleteRecursively() }
+            // Set aside (renames, so the start is not held up by deleting downloads); [clearLeftovers] deletes it.
+            val trash = File(root, "$TRASH${System.currentTimeMillis()}").apply { mkdirs() }
+            liveEntries().forEach { entry -> move(entry, File(trash, entry.name)) }
             r = r.copy(wipeLive = false)
             write(r)
         }
@@ -94,7 +111,14 @@ class ProfileStore(private val dataDir: File) {
             // 1. Stash what is in place. A stash dir left from an earlier half-finished step holds
             // only entries of this same profile, so moving the rest in beside them is safe.
             val stash = stash(live).apply { mkdirs() }
-            liveEntries().forEach { entry -> move(entry, File(stash, entry.name)) }
+            liveEntries().forEach { entry ->
+                val dest = File(stash, entry.name)
+                // Never merge two sets of data: a resumed step 1 only ever finds names not yet moved,
+                // or an empty dir the runtime made again meanwhile.
+                if (!dest.exists()) move(entry, dest)
+                else if (entry.isDirectory && entry.list().isNullOrEmpty()) entry.delete()
+                else throw IOException("$dest is already stashed")
+            }
             r = r.copy(live = null, wipeLive = false)
             write(r)
         }
@@ -112,10 +136,17 @@ class ProfileStore(private val dataDir: File) {
     }
 
     private fun move(from: File, to: File) {
-        if (from.renameTo(to)) return
-        // Not one filesystem after all (never expected under the app's data dir): copy, then delete.
-        if (!from.copyRecursively(to, overwrite = true)) throw IOException("could not move $from")
-        from.deleteRecursively()
+        if (!from.renameTo(to)) throw IOException("could not move $from to $to")
+    }
+
+    /**
+     * Deletes what a reset set aside and copies a killed process left half made. Slow with big
+     * downloads: off the main thread, after start.
+     */
+    fun clearLeftovers() {
+        root.listFiles().orEmpty()
+            .filter { it.isDirectory && (it.name.startsWith(TRASH) || it.name.endsWith(".tmp")) }
+            .forEach { it.deleteRecursively() }
     }
 
     fun create(name: String): Profile {
@@ -193,9 +224,6 @@ class ProfileStore(private val dataDir: File) {
         }
     }
 
-    /** Bytes a stashed profile takes on disk (0 for the live one: its data is the app's own). */
-    fun stashSize(id: String): Long = stash(id).walkBottomUp().filter { it.isFile }.sumOf { it.length() }
-
     fun setDeveloperMode(on: Boolean) {
         write(read().copy(developerMode = on))
     }
@@ -207,6 +235,9 @@ class ProfileStore(private val dataDir: File) {
         const val REGISTRY = "profiles.json"
         const val DEFAULT_ID = "default"
         const val DEFAULT_NAME = "Default"
+        const val RECOVERED_ID = "recovered"
+        const val RECOVERED_NAME = "Recovered"
+        private const val TRASH = ".trash-"
 
         /** Data dir entries that are not a profile's: the runtime's own, and the profiles themselves. */
         val KEEP = setOf(DIR, "code_cache", "lib", "app_textures")

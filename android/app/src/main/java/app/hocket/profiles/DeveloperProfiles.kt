@@ -7,6 +7,7 @@ import android.util.Log
 import app.hocket.MainActivity
 import app.hocket.playback.CoreHost
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,7 +54,12 @@ object DeveloperProfiles {
             Log.e(TAG, "profile swap failed", e)
             runCatching { s.read() }.getOrElse { ProfileRegistry() }
         }
+        // What a wipe set aside and copies a killed process left half made: gone, off the start path.
+        Thread({ runCatching { s.clearLeftovers() }.onFailure { Log.w(TAG, "clearing leftovers failed", it) } }, "hocket-profiles-gc").start()
     }
+
+    /** False in a process that never ran [install] (tests on a bare Application): nothing is stored. */
+    val installed: Boolean get() = store != null
 
     val live: Profile?
         get() = _registry.value.let { r -> r.live?.let(r::profile) }
@@ -103,16 +109,17 @@ object DeveloperProfiles {
     suspend fun duplicateAndSwitch(context: Context, sourceId: String, name: String) {
         _busy.value = Busy.Copying
         try {
-            edit { s ->
-                if (sourceId == s.read().live) CoreHost.shutdownAndWait()
-                s.duplicate(sourceId, name, COPY_SKIP).also { s.select(it.id) }
+            withContext(NonCancellable) {
+                edit { s ->
+                    if (sourceId == s.read().live) CoreHost.closeForRestart()
+                    s.duplicate(sourceId, name, COPY_SKIP).also { s.select(it.id) }
+                }
             }
-            restart(context)
         } catch (e: Exception) {
             // The core may be gone (it was shut down for the copy): start over in the same profile.
             Log.e(TAG, "profile copy failed", e)
-            restart(context)
         }
+        restart(context)
     }
 
     /**
@@ -123,20 +130,29 @@ object DeveloperProfiles {
     suspend fun restart(context: Context) {
         _busy.value = Busy.Restarting
         val app = context.applicationContext
-        try {
-            withContext(Dispatchers.IO) { CoreHost.shutdownAndWait() }
-            app.startActivity(Intent.makeRestartActivityTask(ComponentName(app, MainActivity::class.java)))
-        } catch (e: Exception) {
-            _busy.value = null
-            throw e
+        // Once the core starts shutting down there is no way back but the restart: nothing may cancel it.
+        withContext(NonCancellable) {
+            try {
+                withContext(Dispatchers.IO) { CoreHost.closeForRestart() }
+                app.startActivity(Intent.makeRestartActivityTask(ComponentName(app, MainActivity::class.java)))
+            } catch (e: Exception) {
+                Log.e(TAG, "restart failed", e)
+            }
+            exitProcess(0)
         }
-        exitProcess(0)
     }
 
     /** Tests: the store over a temporary dir, without a process restart. */
     internal fun installForTests(dataDir: File) {
         store = ProfileStore(dataDir)
         _registry.value = store!!.read()
+        _busy.value = null
+    }
+
+    /** Tests: back to a process that never installed profiles. */
+    internal fun resetForTests() {
+        store = null
+        _registry.value = ProfileRegistry()
         _busy.value = null
     }
 }

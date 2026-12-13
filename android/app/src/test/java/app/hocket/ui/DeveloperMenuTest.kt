@@ -46,6 +46,13 @@ class DeveloperMenuTest {
         DeveloperMenu.open.value = false
     }
 
+    @org.junit.After
+    fun tearDown() {
+        DeveloperProfiles.resetForTests()
+        DeveloperMenu.open.value = false
+        DeveloperMenu.error.value = null
+    }
+
     private fun awaitTag(tag: String) {
         compose.waitUntil(5_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
@@ -82,7 +89,7 @@ class DeveloperMenuTest {
         compose.onNodeWithTag("devMenu.profile.default.more").performClick()
         awaitTag("devMenu.rename")
         assertTrue(gone("devMenu.delete"))
-        // The name field's cursor blinks forever once focused: step the clock by hand while it shows.
+        // The name field's cursor blinks forever once focused: the clock is stepped by hand while it shows.
         compose.mainClock.autoAdvance = false
         fun step() { compose.mainClock.advanceTimeBy(1_000); compose.waitForIdle() }
         compose.onNodeWithTag("devMenu.rename").performClick()
@@ -117,7 +124,7 @@ class DeveloperMenuTest {
         compose.onNodeWithTag("devMenu.banner").assertTextContains("Test server", substring = true)
         // A fresh profile's core starts with developer mode off; the global switch turns it on.
         compose.waitUntil(5_000) { core.client.settings.value[SettingKeys.DEVELOPER_MODE]?.value == "true" }
-        compose.onNodeWithTag("devMenu.banner").performClick()
+        DeveloperMenu.show()
         awaitTag("devMenu")
         compose.onNodeWithTag("devMenu.export").assertExists()
     }

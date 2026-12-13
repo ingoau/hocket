@@ -208,4 +208,38 @@ class ProfileStoreTest {
         assertEquals(ProfileStore.DEFAULT_ID, broken.live)
         assertEquals("default-db", data.text("files/hocket/db.sqlite"))
     }
+
+    @Test
+    fun `a lost registry while another profile runs never takes it for the default`() {
+        val data = dataDir()
+        val store = ProfileStore(data)
+        val test = store.create("Test")
+        store.select(test.id)
+        store.applyPending()
+        File(data, "files").mkdirs()
+        File(data, "files/test.txt").writeText("test")
+        File(store.root, ProfileStore.REGISTRY).delete()
+        val r = store.applyPending()
+        assertEquals(ProfileStore.RECOVERED_ID, r.live)
+        assertTrue(r.profiles.any { it.id == ProfileStore.RECOVERED_ID })
+        // Switching back to the default stashes the recovered data on its own, untouched.
+        store.select(ProfileStore.DEFAULT_ID)
+        store.applyPending()
+        assertEquals("default-db", data.text("files/hocket/db.sqlite"))
+        assertEquals("test", store.stash(ProfileStore.RECOVERED_ID).text("files/test.txt"))
+        assertNull(store.stash(ProfileStore.DEFAULT_ID).text("files/hocket/db.sqlite"))
+    }
+
+    @Test
+    fun `a wipe is set aside at start and deleted later, with half-made copies`() {
+        val data = dataDir()
+        val store = ProfileStore(data)
+        store.reset(ProfileStore.DEFAULT_ID)
+        File(store.root, "abc.tmp/files").mkdirs()
+        store.applyPending()
+        assertNull(data.text("files/hocket/db.sqlite"))
+        assertTrue(store.root.listFiles()!!.any { it.name.startsWith(".trash-") })
+        store.clearLeftovers()
+        assertEquals(listOf(ProfileStore.REGISTRY), store.root.list()!!.toList())
+    }
 }

@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlin.math.sqrt
 
 /**
- * What opens developer diagnostics while developer mode is on: shaking the phone, or Ctrl+Shift+D on
+ * What opens the developer menu while developer mode is on: shaking the phone, or Ctrl+Shift+D on
  * a hardware keyboard (the desktop app's shortcut). The activity forwards key presses with
  * [onKeyDown]; [DeveloperTriggerEffect] listens for both while the UI is resumed.
  */

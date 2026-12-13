@@ -67,6 +67,12 @@ class DeveloperDiagnosticsTest {
         app.hocket.profiles.DeveloperMenu.open.value = false
     }
 
+    @org.junit.After
+    fun resetProfiles() {
+        app.hocket.profiles.DeveloperProfiles.resetForTests()
+        app.hocket.profiles.DeveloperMenu.open.value = false
+    }
+
     private fun awaitTag(tag: String) {
         compose.waitUntil(5_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()

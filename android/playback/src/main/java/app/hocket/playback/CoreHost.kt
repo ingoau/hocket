@@ -138,7 +138,7 @@ object CoreHost {
      */
     @Synchronized
     fun prewarm(context: Context) {
-        if (_handle.value != null || prewarmed != null) return
+        if (closedForRestart || _handle.value != null || prewarmed != null) return
         val app = context.applicationContext
         // The previous core is still flushing: no prewarm (waiting here would hold the lock that
         // [acquire] needs on the main thread); [acquire] defers the start instead.
@@ -157,6 +157,7 @@ object CoreHost {
      */
     @Synchronized
     fun acquire(context: Context): CoreHandle {
+        if (closedForRestart) return DeadCore
         _handle.value?.let { return it }
         val app = context.applicationContext
         _credentialsReplayed.value = false
@@ -535,6 +536,20 @@ object CoreHost {
     fun shutdownAndWait() {
         shutdown()
         synchronized(this) { pendingShutdown }?.let { job -> runBlocking { job.join() } }
+    }
+
+    /** Set by [closeForRestart]: no core opens again in this process. */
+    @Volatile
+    private var closedForRestart = false
+
+    /**
+     * [shutdownAndWait], and no core opens again in this process (a prewarm does nothing, [acquire]
+     * hands out [DeadCore]): for a process that is about to end, whose data dir must stay untouched
+     * meanwhile (a developer profile being copied, or swapped at the next start).
+     */
+    fun closeForRestart() {
+        closedForRestart = true
+        shutdownAndWait()
     }
 
     private fun closeQuietly(core: CoreHandle) {
