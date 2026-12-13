@@ -605,7 +605,8 @@ fn setting_error(verb: &str, key: &str, e: &crate::settings::SettingsError) -> S
     };
     match e {
         E::Invalid { reason, .. } => format!("Couldn't {verb} {name}: {reason}"),
-        E::UnknownKey(_) => format!("Couldn't {verb} that setting: there's no such setting"),
+        // No name to give it: its key is all there is.
+        E::UnknownKey(_) => format!("Couldn't {verb} {key}: there's no such setting"),
         E::Json(_) => format!("Couldn't {verb} {name}: that isn't a valid value"),
         E::Store(_) => format!("Couldn't {verb} {name}: it couldn't be saved"),
     }
@@ -629,7 +630,7 @@ mod tests {
         let unknown = SettingsError::UnknownKey("nope".into());
         assert_eq!(
             setting_error("reset", "nope", &unknown),
-            "Couldn't reset that setting: there's no such setting"
+            "Couldn't reset nope: there's no such setting"
         );
     }
 }
