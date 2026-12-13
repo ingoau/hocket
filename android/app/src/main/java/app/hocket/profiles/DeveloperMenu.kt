@@ -117,9 +117,10 @@ fun DeveloperMenuHost(client: CoreClient?) {
     val open by DeveloperMenu.open.collectAsStateWithLifecycle()
     val busy by DeveloperProfiles.busy.collectAsStateWithLifecycle()
     DeveloperTriggerEffect(registry.developerMode == true) { DeveloperMenu.show() }
-    // Here rather than in the sheet, so a dialog outlives the sheet closing under it.
+    // Here rather than in the sheet: a dialog takes the sheet's place (one window over the app at a
+    // time), and the menu comes back when it is cancelled.
     var dialog by remember { mutableStateOf<MenuDialog?>(null) }
-    if (open && busy == null) DeveloperMenuSheet(registry, client, onDialog = { dialog = it }, onDismiss = { DeveloperMenu.open.value = false })
+    if (open && busy == null && dialog == null) DeveloperMenuSheet(registry, client, onDialog = { dialog = it }, onDismiss = { DeveloperMenu.open.value = false })
     if (busy == null) dialog?.let { MenuDialogs(it, registry, onDismiss = { dialog = null }) }
     busy?.let { BusyScreen(it) }
 }
