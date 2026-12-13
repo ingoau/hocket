@@ -1419,15 +1419,28 @@ impl Db {
         let n_cols = TRACK_COLUMNS.split(", ").count();
         self.with_conn(|c| {
             let mut st = c.prepare_cached(&format!(
-                "SELECT {track_cols}, s.lines, s.source, json_extract(c.json, '$.tier')
-                 FROM lyrics_search_fts f
-                 JOIN lyrics_search s ON s.rowid = f.rowid
+                "WITH fts AS MATERIALIZED (
+                     SELECT s.server_id, s.track_id, bm25(lyrics_search_fts) AS score
+                     FROM lyrics_search_fts f
+                     JOIN lyrics_search s ON s.rowid = f.rowid
+                     JOIN tracks t ON t.server_id = s.server_id AND t.id = s.track_id
+                     WHERE lyrics_search_fts MATCH ?1 AND (?2 = '' OR s.server_id = ?2)
+                 ),
+                 ranked AS (
+                     SELECT server_id, track_id, MIN(score) AS score
+                     FROM fts
+                     GROUP BY server_id, track_id
+                     ORDER BY score
+                     LIMIT ?3
+                 )
+                 SELECT {track_cols}, s.lines, s.source, json_extract(c.json, '$.tier')
+                 FROM ranked r
+                 JOIN lyrics_search s
+                   ON s.server_id = r.server_id AND s.track_id = r.track_id
                  LEFT JOIN lyrics_cache c
                    ON c.server_id = s.server_id AND c.track_id = s.track_id AND c.source = s.source
                  JOIN tracks t ON t.server_id = s.server_id AND t.id = s.track_id
-                 WHERE lyrics_search_fts MATCH ?1 AND (?2 = '' OR s.server_id = ?2)
-                 ORDER BY bm25(lyrics_search_fts)
-                 LIMIT ?3"
+                 ORDER BY r.score, s.server_id, s.track_id"
             ))?;
             let rows = st.query_map(params![match_expr, server_id, lim], |row| {
                 let track = track_from_row(row)?;
@@ -3533,6 +3546,73 @@ mod tests {
             hits[0].start_ms,
             Some(12_000),
             "same-tier tie prefers server"
+        );
+
+        // Even when competing tracks push a synced external copy's BM25 rank
+        // past `3 * limit` (e.g. longer lyrics with lower BM25 score), selecting
+        // candidate tracks first still retrieves and prefers the synced copy.
+        caches.set_lyrics_max_entries(20);
+        let filler: String = (0..60)
+            .map(|i| format!("filler{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        for id in ["2", "3"] {
+            bump();
+            caches
+                .lyrics_put(
+                    "s",
+                    id,
+                    &Lyrics {
+                        track_id: id.into(),
+                        tier: LyricsTier::Unsynced,
+                        lang: None,
+                        display_artist: None,
+                        display_title: None,
+                        agents: vec![],
+                        lines: vec![line("starlight echo", None)],
+                        source: LyricsSource::Server,
+                        offset_ms: 0,
+                    },
+                )
+                .unwrap();
+        }
+        bump();
+        caches
+            .lyrics_put(
+                "s",
+                "1",
+                &make_doc(
+                    vec![line("starlight echo starlight echo", None)],
+                    LyricsSource::Server,
+                    LyricsTier::Unsynced,
+                ),
+            )
+            .unwrap();
+        bump();
+        caches
+            .lyrics_put(
+                "s",
+                "1",
+                &make_doc(
+                    vec![
+                        line(&filler, Some(1_000)),
+                        line("starlight echo", Some(99_000)),
+                    ],
+                    LyricsSource::External,
+                    LyricsTier::Line,
+                ),
+            )
+            .unwrap();
+        // With limit = 1 (3 * limit = 3 raw FTS rows), the 3 short unsynced
+        // server rows ("1", "2", "3") all beat the long synced external row for
+        // "1" by BM25; track-level selection must still surface start_ms 99_000.
+        let hits = db.search("s", "starlight echo", 1).unwrap().lyrics;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].track.id, "1");
+        assert_eq!(
+            hits[0].start_ms,
+            Some(99_000),
+            "synced copy outside 3*limit raw BM25 window still wins"
         );
     }
 
