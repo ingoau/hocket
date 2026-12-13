@@ -2204,6 +2204,7 @@ impl Downloads {
                 max_range: None,
                 content_length: None,
                 variant: String::new(),
+                follow_redirects: false,
             },
             None => {
                 provider

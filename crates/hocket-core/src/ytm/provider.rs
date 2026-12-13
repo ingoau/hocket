@@ -1169,5 +1169,6 @@ fn resolved(s: &ChosenStream) -> ProviderResult<ResolvedStream> {
         max_range: Some(MAX_RANGE),
         content_length: s.content_length,
         variant: s.itag.to_string(),
+        follow_redirects: true,
     })
 }
