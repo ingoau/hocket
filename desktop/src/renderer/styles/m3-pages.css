@@ -829,7 +829,8 @@ button.m3-switch { border: 0; padding: 0; background: none; }
 @container (max-width: 720px) { .fb-grid { grid-template-columns: minmax(0, 1fr); } }
 
 /* Setup: the field's hint, the warning for an unencrypted http:// address, the Enter hint. */
-.setup-check { display: flex; align-items: flex-start; gap: 10px; font-size: var(--fs-md); font-weight: 600; color: var(--fg); cursor: pointer; }
+.setup-check { display: flex; align-items: flex-start; gap: 10px; font-size: var(--fs-md); font-weight: 600; color: var(--fg); }
+.setup-check label { cursor: pointer; }
 .setup-check input { flex: 0 0 auto; width: 18px; height: 18px; margin: 2px 0 0; }
 .setup-hint { display: block; font-size: var(--fs-sm); font-weight: 400; color: var(--fg-muted); margin-top: 4px; }
 .setup-enter { text-align: center; margin: 4px 0 0; }

@@ -129,10 +129,13 @@ function YtmCard() {
       <p className="setup-subtitle">{t("setup.ytm.subtitle")}</p>
       {error ? <div className="error" role="alert" data-testid="setup-error"><Icon name="warn" size={18} filled />{error}</div> : null}
       <button type="button" className="btn connect primary" disabled={!!busy} onClick={signIn} autoFocus data-testid="setup-ytm-signin">{busy === "signIn" ? <Icon name="spinner" size={20} className="spin" /> : null}{busy === "signIn" ? t("setup.ytm.signingIn") : t("setup.ytm.signIn")}</button>
-      <label className="setup-check">
-        <input type="checkbox" checked={personalise} disabled={!!busy} onChange={(e) => setPersonalise(e.target.checked)} aria-describedby="setup-ytm-personalise-hint" data-testid="setup-ytm-personalise" />
-        <span>{t("setup.ytm.personalise")}<span className="setup-hint" id="setup-ytm-personalise-hint">{t("setup.ytm.personaliseHint")}</span></span>
-      </label>
+      <div className="setup-check">
+        <input type="checkbox" id="setup-ytm-personalise" checked={personalise} disabled={!!busy} onChange={(e) => setPersonalise(e.target.checked)} aria-describedby="setup-ytm-personalise-hint" data-testid="setup-ytm-personalise" />
+        <div>
+          <label htmlFor="setup-ytm-personalise">{t("setup.ytm.personalise")}</label>
+          <span className="setup-hint" id="setup-ytm-personalise-hint">{t("setup.ytm.personaliseHint")}</span>
+        </div>
+      </div>
       <button type="button" className="btn tonal" disabled={!!busy} onClick={anonymous} data-testid="setup-ytm-anon">{t("setup.ytm.anonymous")}</button>
     </section>
   );

@@ -204,7 +204,7 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
     fun ytmAnonymous() = ytmAdd(null, ytmPersonalise)
     // Back on YouTube Music's step goes back to the choice of source, as its Cancel does.
     // Not while signing in again: there is no choice to go back to.
-    androidx.activity.compose.BackHandler(enabled = step == SetupStep.Ytm && !reauth) { ytm = false; ytmBusy = false }
+    androidx.activity.compose.BackHandler(enabled = step == SetupStep.Ytm && !reauth) { ytm = false; ytmBusy = false; ytmPersonalise = false }
     val cleartext = url.trim().startsWith("http://", ignoreCase = true)
     val ground = Brush.verticalGradient(listOf(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.surfaceContainer))
 
@@ -293,7 +293,8 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
                     } }
                 }
             }
-            SetupStep.Ytm -> Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().widthIn(max = 480.dp).systemBarsPadding().padding(start = 24.dp, end = 24.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Scrolls on short screens (or large text) rather than losing its last buttons under the bottom edge.
+            SetupStep.Ytm -> Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().widthIn(max = 480.dp).heightIn(max = maxHeight - 170.dp).verticalScroll(rememberScrollState()).systemBarsPadding().padding(start = 24.dp, end = 24.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.setup_ytm_title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().semantics { heading() })
                 if (reauthAccount != null) ReauthNotice(if (needsRelogin) stringResource(R.string.setup_ytm_relogin_notice) else stringResource(R.string.setup_reauth_notice, reauthAccount.name))
                 else Text(stringResource(R.string.setup_ytm_body), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
@@ -329,7 +330,7 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
                         }
                     }
                     TextButton(onClick = ::ytmAnonymous, enabled = !ytmBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup.ytm.anonymous")) { Text(stringResource(R.string.setup_ytm_anonymous)) }
-                    TextButton(onClick = { ytm = false; ytmBusy = false }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup.ytm.back")) { Text(stringResource(R.string.setup_cancel)) }
+                    TextButton(onClick = { ytm = false; ytmBusy = false; ytmPersonalise = false }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup.ytm.back")) { Text(stringResource(R.string.setup_cancel)) }
                 }
             }
             SetupStep.Summary -> existing?.let { server ->
@@ -339,7 +340,7 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
                 ) {
                     // A different account is a log out: confirmed, since the account may have data
                     // (signed in again, or an established server now below the floor).
-                    if (server.kind == app.hocket.core.api.AccountKind.YoutubeMusic) YtmSummary(server, sync, onContinue = onContinue, onRemove = { logOut(server) { ytm = true } })
+                    if (server.kind == app.hocket.core.api.AccountKind.YoutubeMusic) YtmSummary(server, sync, onContinue = onContinue, onRemove = { logOut(server) { ytm = true; ytmPersonalise = false } })
                     else ServerSummary(server, sync, onContinue = onContinue, onDifferentServer = { logOut(server) { started = true } })
                 }
             }

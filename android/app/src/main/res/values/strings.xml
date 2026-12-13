@@ -118,7 +118,7 @@
     <string name="setup_ytm_sign_in">Sign in with Google</string>
     <string name="setup_ytm_anonymous">Continue without an account</string>
     <string name="setup_ytm_personalise">Personalise recommendations</string>
-    <string name="setup_ytm_personalise_body">Without an account, send what you play to YouTube Music under an anonymous ID kept on this device, so Home recommends music for you.</string>
+    <string name="setup_ytm_personalise_body">Shares what you play with YouTube Music under an anonymous ID, so Home recommends for you.</string>
     <string name="setup_ytm_cap_personalised">Personalised recommendations</string>
     <string name="setup_ytm_cancelled">Sign-in was closed before it finished.</string>
     <string name="setup_ytm_who">Signed in as %1$s</string>

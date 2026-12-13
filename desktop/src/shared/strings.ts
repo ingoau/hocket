@@ -35,7 +35,7 @@ const STRINGS = {
   "setup.ytm.signingIn": "Signing in…",
   "setup.ytm.anonymous": "Continue without an account",
   "setup.ytm.personalise": "Personalise recommendations",
-  "setup.ytm.personaliseHint": "Without an account, send what you play to YouTube Music under an anonymous ID kept on this device, so Home recommends music for you.",
+  "setup.ytm.personaliseHint": "Shares what you play with YouTube Music under an anonymous ID, so Home recommends for you.",
   "setup.ytm.cancelled": "Sign-in was closed before it finished.",
   "setup.ytm.who": "Signed in as {name}",
   "setup.ytm.anon": "Not signed in. Songs you add are saved on this device.",
