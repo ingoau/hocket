@@ -1,6 +1,6 @@
 // "Lyrics options": what kind of sync the lyrics have and where they came
 // from, the per-track offset (earlier / later / reset), the device-local
-// lyrics size and Refetch lyrics, in a small popover rather than a row laid over the lyrics.
+// lyrics size, Refetch lyrics and Share as image (LyricsCardDialog), in a small popover rather than a row laid over the lyrics.
 // The side panel's lyrics view has a tune button in its header (the popover
 // drops below it). The lyrics toggles (the player bar's, the fullscreen pill's)
 // open it on a right-click, or the context-menu key or Shift+F10, anchored to
@@ -16,6 +16,7 @@ import { bridge } from "../core/bridge";
 import { usePresence } from "../lib/presence";
 import { LyricsSizeControl } from "./LyricsView";
 import { Icon } from "./Icon";
+import { openLyricsCard } from "./LyricsCardDialog";
 
 const WIDTH = 300;
 
@@ -90,7 +91,7 @@ function useLyricsOptionsPopover(placement: "below" | "above") {
     ? createPortal(
         <div {...presence.exitProps} className={`lyrics-options-pop ${placement} ${presence.motion}`} role="dialog" aria-label={t("lyrics.options")} style={{ left: shown.left, top: shown.top, bottom: shown.bottom, width: WIDTH }}
           onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } }} data-testid="lyrics-tools">
-          <LyricsOptionsPanel />
+          <LyricsOptionsPanel onShareCard={() => { close(false); openLyricsCard(); }} />
         </div>,
         host,
       )
@@ -156,7 +157,7 @@ export function useLyricsOptionsTrigger(placement: "below" | "above") {
   return { trigger, extra };
 }
 
-function LyricsOptionsPanel() {
+function LyricsOptionsPanel({ onShareCard }: { onShareCard: () => void }) {
   const lyrics = useApp((s) => s.lyrics?.lyrics);
   const [offset, setOffset] = useState(lyrics?.offsetMs ?? 0);
   useEffect(() => setOffset(lyrics?.offsetMs ?? 0), [lyrics?.offsetMs, lyrics?.trackId]);
@@ -189,6 +190,7 @@ function LyricsOptionsPanel() {
       {/* Asks the sources again, past the cache; the core says so itself when that fails. */}
       <div className="lo-row lo-actions">
         <button type="button" className="lo-action" onClick={() => bridge().dispatch({ type: "fetchLyrics", data: { track_id: lyrics.trackId } })} data-testid="lyrics-refetch"><Icon name="refresh" size={18} />{t("lyrics.refetch")}</button>
+        <button type="button" className="lo-action" onClick={onShareCard} data-testid="lyrics-share-card"><Icon name="image" size={18} />{t("lyrics.shareCard")}</button>
       </div>
     </>
   );

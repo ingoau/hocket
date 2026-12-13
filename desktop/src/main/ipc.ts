@@ -21,6 +21,7 @@ import { showOpenDialog, showSaveDialog } from "./file-dialog";
 import { signInToYouTubeMusic } from "./ytm-signin";
 import type { DevLog, DiagnosticsBundle } from "./devlog";
 import { installReportIpc } from "./report";
+import { installShareImageIpc } from "./share-image";
 import type { Windows } from "./windows";
 
 export interface IpcDeps {
@@ -501,6 +502,7 @@ function installDiagnosticsIpc(deps: IpcDeps): void {
   };
 
   installReportIpc({ core, stagingDir: deps.reportStagingDir, isOurs: (sender) => isOurs(windows, sender), build });
+  installShareImageIpc({ isOurs: (sender) => isOurs(windows, sender), shareDir: join(app.getPath("userData"), "shared-images") });
 
   ipcMain.handle(IPC.diagnosticsSummary, async (e): Promise<DiagnosticsSummary> => {
     if (!isOurs(windows, e.sender)) throw new Error("rejected");

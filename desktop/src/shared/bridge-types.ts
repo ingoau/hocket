@@ -213,6 +213,12 @@ export interface HocketBridge {
    */
   shareAudio(trackId: string): Promise<"shared" | "saved" | "cancelled" | "failed">;
   /**
+   * Hand a rendered image (a lyrics card, a PNG the page drew) on: `save` asks where and writes it,
+   * `copy` puts it on the clipboard, `share` opens the share sheet (macOS only; elsewhere it fails).
+   * `name` is only a suggestion for the file's name; main cleans it.
+   */
+  shareImage(png: Uint8Array, name: string, action: ShareImageAction): Promise<ShareImageResult>;
+  /**
    * The developer diagnostics bundle: environment, the core's diagnostics and the last hour of
    * logs. Every call builds a fresh one in main; the page only ever sees a summary.
    */
@@ -344,6 +350,7 @@ export const IPC = {
   diagnosticsReveal: "hocket:diagnostics:reveal",
   diagnosticsShare: "hocket:diagnostics:share",
   shareAudio: "hocket:share:audio",
+  shareImage: "hocket:share:image",
   reportPickScreenshots: "hocket:report:pick-screenshots",
   reportPasteScreenshot: "hocket:report:paste-screenshot",
   reportStageImage: "hocket:report:stage-image",
@@ -351,6 +358,11 @@ export const IPC = {
   reportDiscard: "hocket:report:discard",
   reportSend: "hocket:report:send",
 } as const;
+
+export type ShareImageAction = "save" | "copy" | "share";
+export type ShareImageResult = "saved" | "copied" | "shared" | "cancelled" | "failed";
+/** The largest PNG the page may hand `shareImage`. */
+export const SHARE_IMAGE_MAX_BYTES = 32 * 1024 * 1024;
 
 /** The largest cover (each side) the renderer may hand `artworkLayout`; it decodes to 256. */
 export const ARTWORK_LAYOUT_MAX_SIDE = 512;
