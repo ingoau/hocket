@@ -78,6 +78,7 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.compose.material3.ButtonGroup
@@ -94,6 +95,7 @@ import app.hocket.core.client.CoreClient
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * A filled transport button drawn in one graphics layer: its shape (from [shapeFor], given the
@@ -491,12 +493,17 @@ private fun SeekTimes(position: () -> Long, durationMs: Long, centre: (@Composab
     val style = MaterialTheme.typography.labelMedium
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     val remaining = stringResource(R.string.player_remaining, formatClock((durationMs - positionMs).coerceAtLeast(0)))
+    // [centre]'s line (labelLarge: [SeekStatus]) is taller than the times. It is laid out zero high,
+    // centred on them, so the row's height never changes with it; its overflow below the row is kept
+    // as room underneath (whether or not it shows, so nothing moves) so it isn't clipped.
+    val centreLine = if (centre != null) MaterialTheme.typography.labelLarge.lineHeight else TextUnit.Unspecified
     Row(
         Modifier.fillMaxWidth().layout { m, c ->
             val p = m.measure(c)
             // Up into the touch area's slack: the same 16 dp below the wave's centre line as ever.
             val pull = (48.dp - WAVE_TOP - WAVE_HEIGHT / 2 - 16.dp).roundToPx()
-            layout(p.width, (p.height - pull).coerceAtLeast(0)) { p.place(0, -pull) }
+            val overflow = if (centreLine.isSp && style.lineHeight.isSp) ((centreLine.toPx() - style.lineHeight.toPx()) / 2).roundToInt().coerceAtLeast(0) else 0
+            layout(p.width, (p.height + overflow - pull).coerceAtLeast(0)) { p.place(0, -pull) }
         }.graphicsLayer { alpha = (1f - 2f * fold()).coerceIn(0f, 1f) }, // Gone as the controls fold ([fold]).
         verticalAlignment = Alignment.CenterVertically,
     ) {
