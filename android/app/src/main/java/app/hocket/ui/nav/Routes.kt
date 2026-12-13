@@ -22,6 +22,7 @@ sealed interface Route {
     @Serializable data object Filters : Route
     @Serializable data class FilterBuilder(val id: String? = null) : Route
     @Serializable data object Stats : Route
+    @Serializable data object Shares : Route
     @Serializable data class Album(val id: String) : Route
     @Serializable data class Artist(val id: String) : Route
     @Serializable data class Playlist(val id: String) : Route

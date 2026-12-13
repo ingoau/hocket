@@ -12,7 +12,7 @@ use super::native::NativePlaylistUpdate;
 use super::transport::{
     endpoint_of, headers_map, query_param, query_params, FakeReply, FakeTransport, Method,
 };
-use super::{PlaylistUpdate, StarTarget, SubsonicApi, SubsonicError};
+use super::{PlaylistUpdate, ShareUpdate, StarTarget, SubsonicApi, SubsonicError};
 
 const PING: &str = include_str!("fixtures/ping.json");
 const PING_ERROR: &str = include_str!("fixtures/ping_error.json");
@@ -493,6 +493,59 @@ async fn create_share_sends_ids_and_reads_the_url() {
         vec!["song-1", "song-2"]
     );
     assert!(c.create_share(&[]).await.is_err());
+}
+
+#[tokio::test]
+async fn shares_read_the_list_and_send_updates_and_deletes() {
+    let t = FakeTransport::new();
+    t.on_endpoint(
+        "getShares",
+        FakeReply::Json(
+            r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.63.1","openSubsonic":true,"shares":{"share":[{"id":"sh1","url":"https://music.example/share/sh1","description":"For Sam","username":"me","created":"2026-01-02T03:04:05.678Z","expires":"2027-01-02T03:04:05Z","lastVisited":"2026-02-01T00:00:00Z","visitCount":7,"entry":[{"id":"s1","isDir":false,"title":"One","album":"A","albumId":"al1","artist":"X","coverArt":"al-al1"}]},{"id":"sh2","url":"https://music.example/share/sh2","created":"2026-03-01T00:00:00Z","visitCount":0}]}}}"#
+                .into(),
+        ),
+    );
+    t.on_endpoint("updateShare", ok_empty());
+    t.on_endpoint("deleteShare", ok_empty());
+    let c = client(&t);
+    let shares = c.shares().await.unwrap();
+    assert_eq!(shares.len(), 2);
+    let sh1 = &shares[0];
+    assert_eq!(sh1.description.as_deref(), Some("For Sam"));
+    assert_eq!(sh1.visit_count, 7);
+    assert_eq!(sh1.expires.as_deref(), Some("2027-01-02T03:04:05Z"));
+    assert_eq!(sh1.entry.len(), 1);
+    assert_eq!(sh1.entry[0].title, "One");
+    assert_eq!(shares[1].expires, None);
+    assert!(shares[1].entry.is_empty());
+
+    c.update_share(
+        "sh1",
+        ShareUpdate {
+            description: "Hi".into(),
+            expires_ms: Some(1_800_000_000_000.0),
+        },
+    )
+    .await
+    .unwrap();
+    let req = &t.requests_to("updateShare")[0];
+    assert_eq!(query_param(req, "id").as_deref(), Some("sh1"));
+    assert_eq!(query_param(req, "description").as_deref(), Some("Hi"));
+    assert_eq!(
+        query_param(req, "expires").as_deref(),
+        Some("1800000000000")
+    );
+    // No expiry: none is sent, and the server keeps the one it has.
+    c.update_share("sh1", ShareUpdate::default()).await.unwrap();
+    let req = &t.requests_to("updateShare")[1];
+    assert_eq!(query_param(req, "description").as_deref(), Some(""));
+    assert_eq!(query_param(req, "expires"), None);
+
+    c.delete_share("sh2").await.unwrap();
+    assert_eq!(
+        query_param(&t.requests_to("deleteShare")[0], "id").as_deref(),
+        Some("sh2")
+    );
 }
 
 #[tokio::test]

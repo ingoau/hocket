@@ -80,7 +80,7 @@ pub struct SubsonicResponse {
     pub play_queue: Option<PlayQueue>,
     #[serde(default)]
     pub now_playing: Option<NowPlaying>,
-    /// `createShare`: the public links just created.
+    /// `createShare`: the public links just created; `getShares`: every share of the user.
     #[serde(default)]
     pub shares: Option<Shares>,
 }
@@ -96,7 +96,7 @@ pub struct ErrorBody {
     pub help_url: Option<String>,
 }
 
-/// `createShare` answer: one wrapper, a list of public links.
+/// `createShare` and `getShares` answer: one wrapper, a list of public links.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Shares {
@@ -104,13 +104,38 @@ pub struct Shares {
     pub share: Vec<Share>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+/// One public link. Dates are ISO 8601; `expires` and `lastVisited` are absent when unset.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Share {
     #[serde(default)]
     pub id: String,
     #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub created: Option<String>,
+    #[serde(default)]
+    pub expires: Option<String>,
+    #[serde(default)]
+    pub last_visited: Option<String>,
+    #[serde(default)]
+    pub visit_count: u32,
+    /// The songs the link plays (an album or playlist share lists its songs).
+    #[serde(default)]
+    pub entry: Vec<Child>,
+}
+
+/// `updateShare`: what to change on a share.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShareUpdate {
+    /// The new description. Subsonic clears it when it is left out, so it is always sent.
+    pub description: String,
+    /// The new expiry, epoch ms. None keeps the current one.
+    pub expires_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]

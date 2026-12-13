@@ -693,6 +693,26 @@ impl SubsonicApi for Client {
         })
     }
 
+    fn shares(&self) -> ApiFuture<'_, Vec<Share>> {
+        Box::pin(async move {
+            let body = self.call("getShares", &[]).await?;
+            Ok(body.shares.map(|s| s.share).unwrap_or_default())
+        })
+    }
+
+    fn update_share(&self, id: &str, update: ShareUpdate) -> ApiFuture<'_, ()> {
+        let mut params = vec![("id", id.to_string()), ("description", update.description)];
+        if let Some(ms) = update.expires_ms {
+            params.push(("expires", (ms.max(0.0) as i64).to_string()));
+        }
+        Box::pin(async move { self.call("updateShare", &params).await.map(|_| ()) })
+    }
+
+    fn delete_share(&self, id: &str) -> ApiFuture<'_, ()> {
+        let id = id.to_string();
+        Box::pin(async move { self.call("deleteShare", &[("id", id)]).await.map(|_| ()) })
+    }
+
     fn search3(&self, query: &str, page: Search3Page) -> ApiFuture<'_, SearchResult3> {
         let query = query.to_string();
         Box::pin(async move {

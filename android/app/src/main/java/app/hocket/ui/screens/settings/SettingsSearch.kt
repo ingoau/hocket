@@ -104,6 +104,7 @@ val SETTINGS_INDEX: List<SettingEntry> = listOf(
     SettingEntry("ratings.loveThreshold", SettingsCategory.Library, R.string.settings_love_threshold, keywords = R.string.settings_search_kw_rating),
     SettingEntry("open.filters", SettingsCategory.Library, R.string.nav_filters),
     SettingEntry("open.stats", SettingsCategory.Library, R.string.nav_stats),
+    SettingEntry("open.shares", SettingsCategory.Library, R.string.shares_title, R.string.shares_settings_body, R.string.settings_search_kw_shares),
     SettingEntry("network.offlineMode", SettingsCategory.Data, R.string.settings_offline_mode, R.string.settings_offline_mode_body, R.string.settings_search_kw_offline),
     SettingEntry("network.dataSaver", SettingsCategory.Data, R.string.settings_data_saver, R.string.settings_data_saver_body, R.string.settings_search_kw_data),
     SettingEntry("downloads.wifiOnly", SettingsCategory.Data, R.string.settings_downloads_wifi_only, R.string.settings_downloads_wifi_only_body, R.string.settings_search_kw_data),

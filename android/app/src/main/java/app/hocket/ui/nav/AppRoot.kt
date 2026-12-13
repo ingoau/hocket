@@ -141,6 +141,7 @@ import app.hocket.ui.screens.settings.SettingsScreen
 import app.hocket.ui.screens.settings.DataSettingsScreen
 import app.hocket.ui.screens.setup.ServerSetupScreen
 import app.hocket.ui.screens.stats.StatsScreen
+import app.hocket.ui.screens.shares.SharesScreen
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.rememberUpdatedState
@@ -1224,6 +1225,7 @@ private fun AppNavHost(nav: NavHostController, transitions: ShellTransitionInfo,
         screen<Route.Filters>(transitions) { FiltersScreen(nav) }
         screen<Route.FilterBuilder>(transitions) { entry -> FilterBuilderScreen(nav, entry.toRoute<Route.FilterBuilder>().id) }
         screen<Route.Stats>(transitions) { StatsScreen(nav) }
+        screen<Route.Shares>(transitions) { SharesScreen(nav) }
         screen<Route.Album>(transitions) { entry -> AlbumDetailScreen(nav, entry.toRoute<Route.Album>().id) }
         screen<Route.Artist>(transitions) { entry -> ArtistDetailScreen(nav, entry.toRoute<Route.Artist>().id) }
         screen<Route.Playlist>(transitions) { entry -> PlaylistDetailScreen(nav, entry.toRoute<Route.Playlist>().id) }

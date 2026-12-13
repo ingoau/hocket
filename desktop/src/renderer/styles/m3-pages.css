@@ -240,6 +240,23 @@
 
 
 /* ---- Stats ------------------------------------------------------------------ */
+/* Shared links: segmented rows (art, name, what it plays and its link, expiry and visits), actions at the end. */
+.page-shares .view-body { max-width: 980px; }
+.page-shares .share-rows { display: flex; flex-direction: column; gap: 2px; margin: 0 0 24px; }
+.page-shares .share-row { display: flex; align-items: center; gap: 14px; min-height: 72px; padding: 10px 10px 10px 12px; background: var(--surface-tonal-sunken); border-radius: var(--shape-xs); transition: background-color var(--dur-short) var(--ease-emphasized); }
+.page-shares .share-row:first-child { border-top-left-radius: var(--shape-xl); border-top-right-radius: var(--shape-xl); }
+.page-shares .share-row:last-child { border-bottom-left-radius: var(--shape-xl); border-bottom-right-radius: var(--shape-xl); }
+.page-shares .share-row:hover { background: color-mix(in srgb, var(--fg) 4%, var(--surface-tonal-sunken)); }
+.page-shares .share-row .art { width: 52px; height: 52px; border-radius: var(--shape-sm); flex: 0 0 auto; }
+.page-shares .share-row.expired .art { opacity: 0.55; filter: grayscale(0.6); }
+.page-shares .share-row .text { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.page-shares .share-row .t1 { font-weight: 600; }
+.page-shares .share-row .t2, .page-shares .share-row .t3 { font-size: var(--fs-md); color: var(--fg-muted); }
+.page-shares .share-expired { color: var(--danger, var(--fg-muted)); }
+.page-shares .share-actions { display: flex; gap: 2px; flex: 0 0 auto; }
+.page-shares .share-section { margin: 8px 4px 10px; font-size: 17px; font-weight: 700; }
+@media (forced-colors: active) { .page-shares .share-row { border: 1px solid CanvasText; } }
+
 .page-stats .stats-stack { display: flex; flex-direction: column; gap: 28px; }
 /* The figures, stacked, then the two charts, in one row. */
 .page-stats .stat-top { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr) minmax(0, 1.2fr); gap: 16px; align-items: stretch; }

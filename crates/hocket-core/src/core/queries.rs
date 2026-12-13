@@ -449,6 +449,26 @@ impl Actor {
                 self.share_links_query(target, whole_albums, service, reply);
                 return;
             }
+            Query::Shares => {
+                self.shares_query(None, reply);
+                return;
+            }
+            Query::UpdateShare {
+                id,
+                description,
+                expires,
+            } => {
+                let update = crate::subsonic::ShareUpdate {
+                    description,
+                    expires_ms: expires,
+                };
+                self.shares_query(Some(ShareChange::Update(id, update)), reply);
+                return;
+            }
+            Query::DeleteShare { id } => {
+                self.shares_query(Some(ShareChange::Delete(id)), reply);
+                return;
+            }
             Query::ExportAudio { track_id } => {
                 self.export_audio_query(track_id, reply);
                 return;
@@ -509,6 +529,36 @@ impl Actor {
                 Some(WhereClause::new("0=1", vec![]))
             }
         }
+    }
+
+    /// `Query::Shares`, after `change` when there is one. No answer offline, signed out, or
+    /// when the server refuses: the platform shows the list as not loaded.
+    fn shares_query(&mut self, change: Option<ShareChange>, reply: oneshot::Sender<QueryResult>) {
+        let api = if self.is_offline() {
+            None
+        } else {
+            self.account_source().and_then(|s| self.subsonic_for(&s))
+        };
+        let Some(api) = api else {
+            return;
+        };
+        self.spawn(async move {
+            let changed = match change {
+                None => Ok(()),
+                Some(ShareChange::Update(id, update)) => api.update_share(&id, update).await,
+                Some(ShareChange::Delete(id)) => api.delete_share(&id).await,
+            };
+            if let Err(e) = changed {
+                tracing::debug!(target: "hocket_core", error = %e, "share change failed");
+                return;
+            }
+            match api.shares().await {
+                Ok(shares) => {
+                    let _ = reply.send(QueryResult::Shares(public_shares(shares)));
+                }
+                Err(e) => tracing::debug!(target: "hocket_core", error = %e, "getShares failed"),
+            }
+        });
     }
 
     fn share_links_query(
@@ -1632,6 +1682,64 @@ fn most_played(db: &crate::db::Db, artist_id: &str, count: u32) -> Vec<Track> {
     tracks.sort_by_key(|t| std::cmp::Reverse(t.play_count));
     tracks.truncate(count as usize);
     tracks
+}
+
+/// What [`Query::UpdateShare`] or [`Query::DeleteShare`] does before the list is read.
+enum ShareChange {
+    Update(String, crate::subsonic::ShareUpdate),
+    Delete(String),
+}
+
+/// The server's shares as [`PublicShare`]s, newest first. A share without a URL is left out:
+/// there is nothing to copy or open.
+pub(crate) fn public_shares(shares: Vec<crate::subsonic::Share>) -> Vec<PublicShare> {
+    use crate::subsonic::parse_iso_ms;
+    let mut out: Vec<PublicShare> = shares
+        .into_iter()
+        .filter_map(|s| {
+            let url = s.url.filter(|u| !u.is_empty())?;
+            let first = s.entry.first();
+            let album = first.and_then(|f| f.album_id.as_deref()).filter(|a| {
+                s.entry.len() > 1 && s.entry.iter().all(|e| e.album_id.as_deref() == Some(*a))
+            });
+            let contents = match (s.entry.len(), album) {
+                (1, _) => ShareContents::Song,
+                (_, Some(_)) => ShareContents::Album,
+                _ => ShareContents::Songs,
+            };
+            let (title, artist) = match (contents, first) {
+                (ShareContents::Album, Some(f)) => (
+                    f.album.clone().unwrap_or_default(),
+                    f.display_album_artist.clone().or(f.artist.clone()),
+                ),
+                (_, Some(f)) => (f.title.clone(), f.artist.clone()),
+                (_, None) => (String::new(), None),
+            };
+            Some(PublicShare {
+                id: s.id,
+                url,
+                description: s.description.unwrap_or_default().trim().to_owned(),
+                contents,
+                title,
+                artist: artist.filter(|a| !a.trim().is_empty()),
+                song_count: s.entry.len() as u32,
+                cover_art: first
+                    .and_then(|f| f.cover_art.clone())
+                    .filter(|c| !c.is_empty()),
+                created: s.created.as_deref().and_then(parse_iso_ms),
+                expires: s.expires.as_deref().and_then(parse_iso_ms),
+                last_visited: s.last_visited.as_deref().and_then(parse_iso_ms),
+                visit_count: s.visit_count,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.created
+            .unwrap_or(0.0)
+            .total_cmp(&a.created.unwrap_or(0.0))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
 }
 
 /// One item [`Query::ShareLinks`] makes a link to, and the account it belongs to.

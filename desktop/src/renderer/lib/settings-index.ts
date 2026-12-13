@@ -19,6 +19,7 @@ export interface SettingEntry {
 
 export const SETTINGS_INDEX: SettingEntry[] = [
   { id: "servers", section: "general", label: "settings.servers", keywords: "settingsSearch.kw.servers" },
+  { id: "shares", section: "general", label: "settings.shares", desc: "settings.sharesDesc", keywords: "settingsSearch.kw.shares" },
   // No description: it names the coordinator, which would then turn up for "coordinator".
   { id: "offlineMode", section: "general", label: "settings.offlineMode", keywords: "settingsSearch.kw.offlineMode" },
   { id: "syncInterval", section: "general", label: "settings.syncInterval", desc: "settings.syncIntervalDesc", keywords: "settingsSearch.kw.syncInterval" },
