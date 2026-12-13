@@ -80,7 +80,7 @@ test.describe("lyrics card", () => {
       await stubDialogs(app, path);
       await dialog.getByTestId("lyrics-card-save").click();
       await expect(page.getByTestId("dialog-lyricsCard")).toHaveCount(0);
-      await expect(page.getByText("Image saved")).toBeVisible();
+      await expect(page.getByTestId("toast").filter({ hasText: "Image saved" })).toBeVisible();
       const png = readPng(readFileSync(path));
       expect([png.width, png.height]).toEqual([1080, 1920]);
       // The middle is opaque and drawn; the corners are rounded off (transparent).
