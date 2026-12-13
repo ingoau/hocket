@@ -1,7 +1,7 @@
 //! Settings (scope + LWW sync), config backup, audio settings, the action
 //! registry customisation and `RunAction`.
 
-use crate::actions::canonical_id;
+use crate::actions::{canonical_id, ActionError};
 use crate::api::*;
 use crate::connect::engine::Input;
 use crate::core::actor::Actor;
@@ -496,6 +496,10 @@ impl Actor {
                 let shortcuts = self.registry.shortcuts();
                 self.emit(Event::ShortcutsChanged { shortcuts });
             }
+            // Taken already, or not a chord: turned down, not failed.
+            Err(e @ (ActionError::Conflict { .. } | ActionError::Chord(_))) => {
+                self.toast(format!("Couldn't set that shortcut: {e}"), None)
+            }
             Err(e) => self.toast_error(format!("Couldn't set that shortcut: {e}")),
         }
     }
@@ -557,6 +561,10 @@ impl Actor {
                 for c in cmds {
                     self.handle_command(c);
                 }
+            }
+            // A shortcut pressed when its action can't run (Space with nothing loaded): turned down.
+            Err(e @ (ActionError::Disabled(_) | ActionError::NotApplicable(_))) => {
+                self.toast(format!("Couldn't do that: {e}"), None)
             }
             Err(e) => self.toast_error(format!("Couldn't do that: {e}")),
         }

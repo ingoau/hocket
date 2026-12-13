@@ -149,7 +149,7 @@ impl Actor {
         let base = match validate_server_url(&url) {
             Ok(u) => u,
             Err(e) => {
-                self.toast_error("That server address isn't valid");
+                self.toast_error(format!("That server address isn't valid: {e}"));
                 self.error(ErrorKind::Internal, "Invalid server URL", Some(e));
                 return;
             }

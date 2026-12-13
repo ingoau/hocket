@@ -1087,12 +1087,22 @@ impl Actor {
         let server_id = p.server_id.clone();
         self.spawn(async move {
             let fail = |message: String| {
-                let _ = tx.send(ActorMsg::Internal(Internal::ToastError { message }));
+                let _ = tx.send(ActorMsg::Internal(Internal::Toast {
+                    message,
+                    kind: ToastKind::Error,
+                }));
+            };
+            // An image it won't take is turned down, not a failure.
+            let refuse = |message: String| {
+                let _ = tx.send(ActorMsg::Internal(Internal::Toast {
+                    message,
+                    kind: ToastKind::Info,
+                }));
             };
             if let Some(path) = &path {
                 match tokio::fs::metadata(path).await {
                     Ok(m) if m.len() > MAX_COVER_BYTES as u64 => {
-                        return fail("That image is too big (10 MB at most)".into())
+                        return refuse("That image is too big (10 MB at most)".into())
                     }
                     Ok(_) => {}
                     Err(e) => return fail(format!("Couldn't read the image: {e}")),
@@ -1101,10 +1111,10 @@ impl Actor {
             let image = match &path {
                 Some(path) => match tokio::fs::read(path).await {
                     Ok(b) if b.len() > MAX_COVER_BYTES => {
-                        return fail("That image is too big (10 MB at most)".into())
+                        return refuse("That image is too big (10 MB at most)".into())
                     }
                     Ok(b) if crate::subsonic::native::sniff_image(&b).is_none() => {
-                        return fail("Use a JPEG, PNG, GIF or WebP image".into())
+                        return refuse("Use a JPEG, PNG, GIF or WebP image".into())
                     }
                     Ok(b) => Some(b),
                     Err(e) => return fail(format!("Couldn't read the image: {e}")),
@@ -2004,8 +2014,9 @@ impl Actor {
                     let _ = tx.send(ActorMsg::Internal(Internal::PlaylistCreated { server_id }));
                 }
                 Err(e) => {
-                    let _ = tx.send(ActorMsg::Internal(Internal::ToastError {
+                    let _ = tx.send(ActorMsg::Internal(Internal::Toast {
                         message: format!("Couldn't create the smart playlist: {e}"),
+                        kind: ToastKind::Error,
                     }));
                 }
             }
@@ -2242,7 +2253,8 @@ impl Actor {
             || (server_unreachable && (refresh || !external_enabled))
         {
             if force {
-                self.toast_error("Couldn't refetch the lyrics: you're offline");
+                // Nothing was tried: turned down, not failed.
+                self.toast("Couldn't refetch the lyrics: you're offline", None);
             }
             // Nothing to ask; the view keeps what the cache has (a refresh
             // already showed it).

@@ -214,7 +214,9 @@ export function reduce(state: CoreState, e: Event): CoreState {
       // so the length stops growing long before the user stops mutating.
       const top = e.data.state.history[0];
       const fresh = top && e.data.state.canUndo && !state.announcedUndo.includes(top.id) && top.id !== state.undo.history[0]?.id;
-      // Its Undo names the entry: something done since (a rating, say) is not what it takes back.
+      // Its Undo names its entry: it takes the queue back to before it, along with anything done
+      // since (the core's UndoEntry walks back to it), and once that entry is gone it does nothing
+      // rather than undo something else.
       const toasts = fresh && top.replacesQueue ? addToast(state.toasts, { id: UNDO_TOAST, message: top.label, actionLabel: "Undo", actionCommand: JSON.stringify({ type: "undoEntry", data: { id: top.id } }), durationMs: 5000 }) : state.toasts;
       const announced = fresh ? [...state.announcedUndo, top.id].slice(-500) : state.announcedUndo;
       const replacing = e.data.state.history.filter((h) => h.replacesQueue && !state.queueReplacingUndo.includes(h.id)).map((h) => h.id);
@@ -361,12 +363,15 @@ export const UNDO_TOAST = "undo";
 const MAX_TOASTS = 4;
 
 /**
- * Adds [toast] as the newest. It replaces one under the same id (its slot) and one saying the same
- * thing (pressing a refused shortcut three times shows one toast, its time started again).
+ * Adds [toast] as the newest. It replaces one under the same id (its slot) and, when neither has an
+ * action, one saying the same thing (pressing a refused shortcut three times shows one toast, its
+ * time started again). Two with actions both stay: "Removed 1 song from the stash" twice is two
+ * different songs, each with its own Undo.
  */
 export function addToast(toasts: Toast[], toast: Toast): Toast[] {
   const kind = toast.kind ?? "info";
-  const rest = toasts.filter((t) => t.id !== toast.id && !(t.message === toast.message && (t.kind ?? "info") === kind));
+  const same = (t: Toast) => !t.actionCommand && !toast.actionCommand && t.message === toast.message && (t.kind ?? "info") === kind;
+  const rest = toasts.filter((t) => t.id !== toast.id && !same(t));
   return [...rest, toast].slice(-MAX_TOASTS);
 }
 

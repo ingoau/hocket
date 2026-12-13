@@ -24,11 +24,16 @@ export function showError(message: string): string {
 
 function raise(message: string, kind: ToastKind, undo?: () => void): string {
   // Straight after a busy toast, the answer takes its place.
-  const id = handoff ?? `ui-${Date.now()}-${++seq}`;
-  handoff = undefined;
-  if (undo) undos.set(id, undo);
-  // Forget it after the toast could have gone (held toasts last longer, so be generous).
-  setTimeout(() => undos.delete(id), 120_000);
+  const id = handoffs.pop() ?? `ui-${Date.now()}-${++seq}`;
+  if (undo) {
+    undos.set(id, undo);
+    // Kept as long as its toast is up, however long a hold (or a hidden window) keeps it there.
+    const stop = useApp.subscribe((s) => {
+      if (s.toasts.some((x) => x.id === id && x.actionCommand === UI_UNDO)) return;
+      if (undos.get(id) === undo) undos.delete(id);
+      stop();
+    });
+  }
   useApp.getState().applyEvent({
     type: "toast",
     data: { toast: { id, message, actionLabel: undo ? t("toast.undo") : undefined, actionCommand: undo ? UI_UNDO : undefined, durationMs: 5000, kind } },
@@ -36,8 +41,8 @@ function raise(message: string, kind: ToastKind, undo?: () => void): string {
   return id;
 }
 
-/** A busy toast that has just ended, whose place the next toast raised takes (so it turns into the answer). */
-let handoff: string | undefined;
+/** Busy toasts that have just ended, whose place the next toast raised takes (so it turns into the answer). */
+const handoffs: string[] = [];
 
 /** A renderer toast that shows a spinner: it says work is under way, and stays until that work ends. */
 export interface BusyToast {
@@ -61,11 +66,12 @@ export async function withBusyToast<T>(message: string, work: () => Promise<T>):
   } finally {
     clearTimeout(timer);
     if (shown) {
-      handoff = id;
+      handoffs.push(id);
       // The caller's toast comes in the continuation after this await; past that, nothing came.
       setTimeout(() => {
-        if (handoff !== id) return;
-        handoff = undefined;
+        const at = handoffs.indexOf(id);
+        if (at < 0) return;
+        handoffs.splice(at, 1);
         useApp.getState().dismissToast(id);
       }, 0);
     }

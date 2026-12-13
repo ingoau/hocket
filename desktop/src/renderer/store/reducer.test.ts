@@ -201,6 +201,13 @@ describe("reducer", () => {
     expect(s.toasts.map((t) => t.id)).toEqual(["b", "c", "d"]);
   });
 
+  it("keeps two toasts with the same words when they carry actions (each Undo is its own)", () => {
+    const removed = (id: string, entry: string): Event => ({ type: "toast", data: { toast: { id, message: "Removed 1 song from the stash", actionLabel: "Undo", actionCommand: JSON.stringify({ type: "stashRestore", data: { entry_ids: [entry] } }), durationMs: 5000 } } });
+    let s = reduce(initialCoreState, removed("a", "e1"));
+    s = reduce(s, removed("b", "e2"));
+    expect(s.toasts.map((t) => t.id)).toEqual(["a", "b"]);
+  });
+
   it("keeps at most four toasts and can dismiss one", () => {
     let s = initialCoreState;
     for (let i = 0; i < 6; i++) {

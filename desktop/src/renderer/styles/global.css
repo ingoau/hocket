@@ -836,7 +836,8 @@ button.qrow { width: 100%; }
 .toasts[data-expanded] { pointer-events: auto; }
 .toast-slot {
   position: absolute; left: 0; right: 0; bottom: 0; pointer-events: auto;
-  transform: translateY(var(--y, 0px)) scale(var(--scale, 1)); transform-origin: 50% 0;
+  /* --toast-dir: -1 stacks up from the bottom edge, 1 down from the top (over the fullscreen player). */
+  transform: translateY(calc(var(--y, 0px) * var(--toast-dir, -1))) scale(var(--scale, 1)); transform-origin: 50% 0;
   transition: transform var(--dur-spring-long) var(--spring-fast), opacity var(--dur-short) var(--ease-emphasized);
 }
 .toast-slot[data-hidden] { opacity: 0; pointer-events: none; }
@@ -861,7 +862,7 @@ button.qrow { width: 100%; }
 .toast .btn.toast-close:hover { color: var(--bg); }
 /* In: up from below, springing. Transform only: a toast is never drawn part-transparent, so its text keeps full contrast from the first frame. */
 .toast.fade-in { animation: toast-in var(--dur-spring-long) var(--spring-bouncy); }
-@keyframes toast-in { from { transform: translateY(24px) scale(0.92); } to { transform: none; } }
+@keyframes toast-in { from { transform: translateY(var(--toast-enter-y, 24px)) scale(0.92); } to { transform: none; } }
 /* Out: towards the edge it came from (or the way it was swiped), fading: the text is leaving, not being read. */
 .toast.closing { --exit-x: -40px; animation: toast-out var(--dur-exit) var(--ease-emphasized-accel) forwards; }
 .toast.closing[data-swiped="left"] { --exit-x: -110%; }

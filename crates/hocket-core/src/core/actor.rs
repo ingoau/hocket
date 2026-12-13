@@ -914,7 +914,10 @@ impl Actor {
                     ids: vec![id],
                 });
             }
-            Internal::ToastError { message } => self.toast_error(message),
+            Internal::Toast { message, kind } => match kind {
+                ToastKind::Info => self.toast(message, None),
+                ToastKind::Error => self.toast_error(message),
+            },
             Internal::StreamCacheChanged { tracks } => self.on_stream_cache_changed(tracks),
             Internal::PrefetchDone {
                 track_id,

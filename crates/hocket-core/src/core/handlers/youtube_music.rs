@@ -204,7 +204,7 @@ impl Actor {
     /// A Google sign-in didn't go through: say so, and tell the platform
     /// (its setup waits for the sign-in).
     pub(crate) fn ytm_sign_in_failed(&mut self, message: &str) {
-        self.toast(message, None);
+        self.toast_error(message);
         self.emit(Event::YtmSignInFailed {
             message: message.to_string(),
         });
