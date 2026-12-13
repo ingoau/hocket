@@ -118,6 +118,15 @@ impl SettingsStore for DbSettingsStore {
 /// Live home shelves by account, with when they were fetched.
 pub(crate) type LiveHome = Arc<Mutex<HashMap<String, (f64, Vec<crate::api::HomeShelf>)>>>;
 
+/// One running lyrics fetch (`Actor::lyrics_inflight`).
+pub(crate) struct LyricsInflight {
+    pub announce: bool,
+    pub generation: u64,
+    /// True when the task skips the music server and only checks LRCLIB.
+    pub external_only: bool,
+    pub task: tokio::task::AbortHandle,
+}
+
 pub(crate) struct Actor {
     pub cfg: CoreConfig,
     pub clock: Arc<dyn Clock>,
@@ -312,11 +321,11 @@ pub(crate) struct Actor {
     pub media_art: Option<(String, u32, Option<String>)>,
     /// Track the last lyrics fetch was announced for (now-playing changes).
     pub lyrics_for: Option<TrackId>,
-    /// Lyrics fetches running, by `(source, track)`: whether the result is
-    /// announced, the fetch's generation (its `LyricsFetched` carries it: an
-    /// answer from a fetch since replaced is ignored) and how to stop it once
-    /// the track is no longer wanted.
-    pub lyrics_inflight: HashMap<(ServerId, TrackId), (bool, u64, tokio::task::AbortHandle)>,
+    /// Lyrics fetches running, by `(source, track)`.
+    pub lyrics_inflight: HashMap<(ServerId, TrackId), LyricsInflight>,
+    /// Live copy of `lyrics.external.enabled`, checked by in-flight lyrics
+    /// tasks immediately before sending track metadata to LRCLIB.
+    pub external_lyrics_enabled: Arc<std::sync::atomic::AtomicBool>,
     /// The last lyrics fetch generation handed out.
     pub lyrics_generation: u64,
     /// Lyrics fetches that failed on the network, until when (ms) they are
@@ -541,6 +550,9 @@ impl Actor {
             .ok()
             .flatten()
             .unwrap_or(false);
+        let external_lyrics_enabled = Arc::new(std::sync::atomic::AtomicBool::new(
+            settings.get_bool(crate::settings::keys::LYRICS_EXTERNAL_ENABLED),
+        ));
         let now = clock.now_ms();
         let reader = db.reader();
         let mut actor = Actor {
@@ -654,6 +666,7 @@ impl Actor {
             media_art: None,
             lyrics_for: None,
             lyrics_inflight: HashMap::new(),
+            external_lyrics_enabled,
             lyrics_generation: 0,
             lyrics_failed: HashMap::new(),
             lyrics_cleared_at: None,
@@ -854,6 +867,7 @@ impl Actor {
                 refresh,
                 same,
                 forced,
+                checked_external,
                 generation,
             } => self.on_lyrics_fetched(
                 server_id,
@@ -865,6 +879,7 @@ impl Actor {
                     refresh,
                     same,
                     forced,
+                    checked_external,
                 },
                 generation,
             ),

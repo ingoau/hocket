@@ -2162,10 +2162,10 @@ impl Actor {
         // Fetches for tracks skipped past stop: on a bad link they would
         // otherwise hold the HTTP slots the new track's fetch needs.
         let keep = [current.as_ref(), next.as_ref()];
-        self.lyrics_inflight.retain(|(_, track), (_, _, task)| {
+        self.lyrics_inflight.retain(|(_, track), f| {
             let wanted = keep.contains(&Some(track));
             if !wanted {
-                task.abort();
+                f.task.abort();
             }
             wanted
         });
@@ -2214,7 +2214,23 @@ impl Actor {
                         lyrics: Some(with_offset),
                     });
                 }
-                stale = lyrics_stale(&l, fetched_at, now);
+                let display_stale = lyrics_stale(&l, fetched_at, now);
+                // When showing an external copy, still honour the server's own
+                // refresh window so newly added native synced/syllable lyrics
+                // are picked up instead of waiting out the 30-day external TTL.
+                // A non-expired negative server entry keeps its 7-day TTL.
+                let server_stale = l.source == LyricsSource::External
+                    && match self
+                        .caches
+                        .lyrics_entry(&sid, &track_id, LyricsSource::Server)
+                        .ok()
+                    {
+                        Some(Some(Some((_, srv_at)))) => now - srv_at > LYRICS_SERVER_REFRESH_MS,
+                        Some(Some(None)) => false,
+                        Some(None) => true,
+                        None => false,
+                    };
+                stale = display_stale || server_stale;
                 // Fresh unsynced server/embedded lyrics can still be upgraded
                 // to synced ones via LRCLIB if it has not been checked yet.
                 let upgrade_external = l.tier == LyricsTier::Unsynced
@@ -2242,17 +2258,17 @@ impl Actor {
             shown
         };
         let key = (sid.clone(), track_id.clone());
-        if let Some((announced, _, task)) = self.lyrics_inflight.get_mut(&key) {
+        if let Some(f) = self.lyrics_inflight.get_mut(&key) {
             if !force {
                 // One fetch per track: its result is announced if any asker
                 // wants it.
-                *announced |= announce;
+                f.announce |= announce;
                 return;
             }
             // The one running may skip what this one asks again: it is
             // replaced (its answer, by generation, is ignored).
-            announce |= *announced;
-            task.abort();
+            announce |= f.announce;
+            f.task.abort();
         }
         self.lyrics_failed.retain(|_, until| *until > now);
         // A server that didn't answer its last probe would only make the
@@ -2288,6 +2304,7 @@ impl Actor {
             caches.lyrics_get(&sid, &track_id, LyricsSource::Server),
             Ok(Some(None))
         ) && !force;
+        let external_flag = self.external_lyrics_enabled.clone();
         // External lyrics fetched before this are asked for again by a refresh.
         let external_stale_before = now - LYRICS_EXTERNAL_REFRESH_MS;
         self.lyrics_generation += 1;
@@ -2296,6 +2313,7 @@ impl Actor {
             let mut found: Option<Lyrics> = None;
             let mut server_failed = false;
             let mut external_failed = false;
+            let mut checked_external = false;
             if server_fresh {
                 found = shown_for_task;
             } else if server_unreachable {
@@ -2331,12 +2349,15 @@ impl Actor {
                 }
             }
             // A stale refresh the server failed keeps what is shown: no fallback.
-            // Otherwise, when external lyrics are enabled, fill missing lyrics or
-            // upgrade unsynced ones via LRCLIB.
+            // Re-check live consent right after awaiting the server so turning
+            // external lyrics off mid-fetch never sends metadata to LRCLIB, and
+            // turning it on mid-fetch picks up the upgrade in the same pass.
+            let external_now = external_flag.load(std::sync::atomic::Ordering::Acquire);
             let needs_external = found
                 .as_ref()
                 .is_none_or(|l| l.tier == LyricsTier::Unsynced);
-            if needs_external && external_enabled && !(stale && server_failed) {
+            if needs_external && external_now && !(stale && server_failed) {
+                checked_external = true;
                 let cached_external = caches.lyrics_entry(&sid, &track_id, LyricsSource::External);
                 match cached_external {
                     Ok(Some(Some((l, at))))
@@ -2351,46 +2372,55 @@ impl Actor {
                     Ok(Some(None)) if !force => {}
                     _ => {
                         if let Some(t) = &track {
-                            let req = LyricsRequest {
-                                track_id: track_id.clone(),
-                                title: t.title.clone(),
-                                artist: t.artist.clone(),
-                                album: t.album.clone(),
-                                duration_ms: Some(t.duration_ms).filter(|d| *d > 0),
-                            };
-                            let result = match http {
-                                Some(h) => {
-                                    let p = crate::lyrics::LrclibProvider::new(SharedHttp(h));
-                                    p.fetch(&req).await
-                                }
-                                None => Err(crate::lyrics::LyricsError::Network(
-                                    "no http client".into(),
-                                )),
-                            };
-                            match result {
-                                Ok(Some(l)) => {
-                                    let _ = caches.lyrics_put(&sid, &track_id, &l);
-                                    if found.as_ref().is_none_or(|f| {
-                                        crate::lyrics::tier_rank(l.tier)
-                                            > crate::lyrics::tier_rank(f.tier)
-                                    }) {
-                                        found = Some(l);
+                            if external_flag.load(std::sync::atomic::Ordering::Acquire) {
+                                let req = LyricsRequest {
+                                    track_id: track_id.clone(),
+                                    title: t.title.clone(),
+                                    artist: t.artist.clone(),
+                                    album: t.album.clone(),
+                                    duration_ms: Some(t.duration_ms).filter(|d| *d > 0),
+                                };
+                                let result = match http {
+                                    Some(h) => {
+                                        let p = crate::lyrics::LrclibProvider::new(SharedHttp(h));
+                                        p.fetch(&req).await
                                     }
-                                }
-                                Ok(None) => {
-                                    let _ = caches.lyrics_put_none(&sid, &track_id, LyricsSource::External);
-                                }
-                                Err(e) => {
-                                    external_failed = true;
-                                    tracing::debug!(target: "hocket_core", error = %e, "external lyrics");
+                                    None => Err(crate::lyrics::LyricsError::Network(
+                                        "no http client".into(),
+                                    )),
+                                };
+                                // Drop the answer if consent was revoked while
+                                // the request was in flight.
+                                if external_flag.load(std::sync::atomic::Ordering::Acquire) {
+                                    match result {
+                                        Ok(Some(l)) => {
+                                            let _ = caches.lyrics_put(&sid, &track_id, &l);
+                                            if found.as_ref().is_none_or(|f| {
+                                                crate::lyrics::tier_rank(l.tier)
+                                                    > crate::lyrics::tier_rank(f.tier)
+                                            }) {
+                                                found = Some(l);
+                                            }
+                                        }
+                                        Ok(None) => {
+                                            let _ = caches.lyrics_put_none(
+                                                &sid,
+                                                &track_id,
+                                                LyricsSource::External,
+                                            );
+                                        }
+                                        Err(e) => {
+                                            external_failed = true;
+                                            tracing::debug!(target: "hocket_core", error = %e, "external lyrics");
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            let failed = ((server_failed || external_failed) && found.is_none())
-                || (external_failed && !force);
+            let failed = (server_failed && found.is_none()) || external_failed;
             // What the cache now serves, which the next ask is answered
             // with too (a failed ask left it as it was; an older copy of
             // another source may outrank or outlive what was found).
@@ -2408,6 +2438,7 @@ impl Actor {
                 refresh,
                 forced: force,
                 failed,
+                checked_external,
                 server_id: sid,
                 track_id,
                 lyrics,
@@ -2415,8 +2446,15 @@ impl Actor {
                 generation,
             }));
         });
-        self.lyrics_inflight
-            .insert(key, (announce, generation, task));
+        self.lyrics_inflight.insert(
+            key,
+            crate::core::actor::LyricsInflight {
+                announce,
+                generation,
+                external_only: server_fresh,
+                task,
+            },
+        );
     }
 
     pub(crate) fn on_lyrics_fetched(
@@ -2436,9 +2474,9 @@ impl Actor {
             // A fetch since stopped (it had sent this before it was
             // aborted) whose track is fetched again: the newer one answers,
             // and its entry (and whoever asked it to announce) stays.
-            Some((_, g, _)) if *g != generation => return,
+            Some(f) if f.generation != generation => return,
             Some(_) => match self.lyrics_inflight.remove(&key) {
-                Some((announced, _, _)) => announced || outcome.announce,
+                Some(f) => f.announce || outcome.announce,
                 None => outcome.announce,
             },
             None => outcome.announce,
@@ -2456,22 +2494,36 @@ impl Actor {
                 self.toast("Lyrics are up to date", None);
             }
         }
+        let should_upgrade = !outcome.checked_external
+            && !outcome.failed
+            && self
+                .settings
+                .get_bool(crate::settings::keys::LYRICS_EXTERNAL_ENABLED)
+            && lyrics
+                .as_ref()
+                .is_none_or(|l| l.tier == LyricsTier::Unsynced)
+            && self.lyrics_for.as_ref() == Some(&track_id);
         // A refresh that found what is shown has nothing to say.
-        if !announce || (outcome.refresh && outcome.same) {
-            return;
+        if announce && !(outcome.refresh && outcome.same) {
+            let lyrics = lyrics.map(|mut l| {
+                crate::lyrics::set_user_offset(&mut l, self.lyrics_offset(&track_id));
+                l
+            });
+            self.emit(Event::LyricsChanged {
+                track_id: track_id.clone(),
+                lyrics,
+            });
         }
-        let lyrics = lyrics.map(|mut l| {
-            crate::lyrics::set_user_offset(&mut l, self.lyrics_offset(&track_id));
-            l
-        });
-        self.emit(Event::LyricsChanged { track_id, lyrics });
+        if should_upgrade {
+            self.refresh_lyrics(track_id);
+        }
     }
 
     /// Every cached lyric goes, downloads' included (they are fetched again
     /// in the background); the playing track's are fetched again now.
     pub(crate) fn clear_lyrics_cache(&mut self) {
-        for (_, (_, _, task)) in self.lyrics_inflight.drain() {
-            task.abort();
+        for (_, f) in self.lyrics_inflight.drain() {
+            f.task.abort();
         }
         self.lyrics_failed.clear();
         self.lyrics_cleared_at = Some(self.lyrics_generation);
@@ -2747,6 +2799,8 @@ pub(crate) struct LyricsOutcome {
     pub same: bool,
     /// Asked for (`FetchLyrics`): a failure is reported.
     pub forced: bool,
+    /// Whether this fetch checked external lyrics (after consent check).
+    pub checked_external: bool,
 }
 
 fn rate_label(rating: u32, n: usize) -> String {

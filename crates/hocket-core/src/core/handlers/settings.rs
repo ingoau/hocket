@@ -158,11 +158,26 @@ impl Actor {
                 self.coordinator_url_changed_for_key(url.as_deref());
             }
             keys::LYRICS_EXTERNAL_ENABLED => {
-                if self.settings.get_bool(key) {
+                let enabled = self.settings.get_bool(key);
+                self.external_lyrics_enabled
+                    .store(enabled, std::sync::atomic::Ordering::Release);
+                if enabled {
                     self.lyrics_failed.clear();
                     if let Some(track_id) = self.lyrics_for.clone() {
                         self.refresh_lyrics(track_id);
                     }
+                } else {
+                    // Cancel in-flight external-only upgrade tasks immediately;
+                    // combined server+external tasks check `external_lyrics_enabled`
+                    // before touching LRCLIB.
+                    self.lyrics_inflight.retain(|_, f| {
+                        if f.external_only {
+                            f.task.abort();
+                            false
+                        } else {
+                            true
+                        }
+                    });
                 }
             }
             keys::DEVELOPER_MODE => {

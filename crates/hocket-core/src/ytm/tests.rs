@@ -680,6 +680,44 @@ async fn lyrics_falls_back_to_web_remix_and_handles_unsynced_timed_data() {
         http.endpoints().iter().filter(|e| *e == "browse").count(),
         1
     );
+
+    // 4. Sparse cue indices and mixed timed/untimed lines round-trip cleanly.
+    let http = FakeYtmHttp::new(|r| {
+        if r.url.contains("sw.js_data") {
+            return Some(HttpResponse::json(200, SW_JS_DATA));
+        }
+        match endpoint(r) {
+            "next" => ok(&fx("next_radio")),
+            "browse" => ok(&json!({
+                "timedLyricsData": [
+                    {"lyricLine": "First", "cueRange": {"startTimeMilliseconds": "0", "endTimeMilliseconds": "2000"}},
+                    {"lyricLine": "Untimed interlude"},
+                    {"lyricLine": "No explicit end", "cueRange": {"startTimeMilliseconds": "5000"}},
+                    {"lyricLine": "Last", "cueRange": {"startTimeMilliseconds": "8000", "endTimeMilliseconds": "11000"}}
+                ]
+            })),
+            _ => None,
+        }
+    });
+    let p = provider_with(http, false);
+    let l = p.lyrics("4D7u5KF7SP8").await.unwrap();
+    assert!(l[0].synced);
+    assert_eq!(l[0].cue_line.len(), 2);
+    assert_eq!(l[0].cue_line[0].index, 0);
+    assert_eq!(l[0].cue_line[1].index, 3);
+    let raw: Vec<crate::lyrics::raw::StructuredLyrics> =
+        serde_json::from_value(serde_json::to_value(&l).unwrap()).unwrap();
+    let adapted =
+        crate::lyrics::adapt_list("4D7u5KF7SP8", &raw, crate::api::LyricsSource::Server).unwrap();
+    assert_eq!(adapted.tier, crate::api::LyricsTier::Line);
+    assert_eq!(adapted.lines[0].start_ms, Some(0));
+    assert_eq!(adapted.lines[0].end_ms, Some(2000));
+    assert_eq!(adapted.lines[1].start_ms, None);
+    assert_eq!(adapted.lines[1].end_ms, None);
+    assert_eq!(adapted.lines[2].start_ms, Some(5000));
+    assert_eq!(adapted.lines[2].end_ms, Some(8000));
+    assert_eq!(adapted.lines[3].start_ms, Some(8000));
+    assert_eq!(adapted.lines[3].end_ms, Some(11000));
 }
 
 #[tokio::test]

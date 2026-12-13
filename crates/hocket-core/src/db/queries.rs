@@ -321,13 +321,22 @@ fn page_sql(page: &Option<Page>) -> String {
     }
 }
 
-/// Lower is the copy the player shows: server, then embedded, then external.
-fn lyric_source_rank(source: &str) -> u8 {
-    match source {
+/// Lower is the copy the player shows: higher timing tier first
+/// (`syllable < line < unsynced`), then `server < embedded < external`.
+fn lyric_hit_rank(tier: Option<&str>, synced_span: bool, source: &str) -> (u8, u8) {
+    let tier_order = match tier {
+        Some("syllable") => 0,
+        Some("line") => 1,
+        Some("unsynced") => 2,
+        _ if synced_span => 1,
+        _ => 2,
+    };
+    let source_order = match source {
         "server" => 0,
         "embedded" => 1,
         _ => 2,
-    }
+    };
+    (tier_order, source_order)
 }
 
 fn upsert_lyrics_row(
@@ -1410,9 +1419,11 @@ impl Db {
         let n_cols = TRACK_COLUMNS.split(", ").count();
         self.with_conn(|c| {
             let mut st = c.prepare_cached(&format!(
-                "SELECT {track_cols}, s.lines, s.source
+                "SELECT {track_cols}, s.lines, s.source, json_extract(c.json, '$.tier')
                  FROM lyrics_search_fts f
                  JOIN lyrics_search s ON s.rowid = f.rowid
+                 LEFT JOIN lyrics_cache c
+                   ON c.server_id = s.server_id AND c.track_id = s.track_id AND c.source = s.source
                  JOIN tracks t ON t.server_id = s.server_id AND t.id = s.track_id
                  WHERE lyrics_search_fts MATCH ?1 AND (?2 = '' OR s.server_id = ?2)
                  ORDER BY bm25(lyrics_search_fts)
@@ -1422,20 +1433,22 @@ impl Db {
                 let track = track_from_row(row)?;
                 let lines: String = row.get(n_cols)?;
                 let source: String = row.get(n_cols + 1)?;
-                Ok((track, lines, source))
+                let tier: Option<String> = row.get(n_cols + 2)?;
+                Ok((track, lines, source, tier))
             })?;
             // Rows arrive best-match first. A later row for the same song
             // replaces the hit only when it is the copy the player shows
-            // (server, then embedded). Relevance stays the first row's.
-            let mut hits: Vec<(api::LyricHit, u8)> = Vec::new();
+            // (higher timing tier first, then server > embedded > external).
+            // Relevance stays the first row's.
+            let mut hits: Vec<(api::LyricHit, (u8, u8))> = Vec::new();
             let mut index_of: HashMap<String, usize> = HashMap::new();
             let cap = limit.max(1) as usize;
             for row in rows {
-                let (track, lines, source) = row?;
+                let (track, lines, source, tier) = row?;
                 let Some(span) = search::find_in_stored(&lines, query) else {
                     continue;
                 };
-                let rank = lyric_source_rank(&source);
+                let rank = lyric_hit_rank(tier.as_deref(), span.start_ms.is_some(), &source);
                 let hit = api::LyricHit {
                     track: crate::subsonic::convert::summary_of(&track),
                     line: span.line,
@@ -3454,6 +3467,72 @@ mod tests {
                 .track
                 .id,
             "1"
+        );
+
+        // Two sources cached for the same track: synced external outranks
+        // unsynced server in search results (matching player display), while
+        // same-tier ties still prefer server.
+        let make_doc = |lines: Vec<LyricLine>, source: LyricsSource, tier: LyricsTier| Lyrics {
+            track_id: "1".into(),
+            tier,
+            lang: None,
+            display_artist: None,
+            display_title: None,
+            agents: vec![],
+            lines,
+            source,
+            offset_ms: 0,
+        };
+        bump();
+        caches
+            .lyrics_put(
+                "s",
+                "1",
+                &make_doc(
+                    vec![line("golden horizon line", None)],
+                    LyricsSource::Server,
+                    LyricsTier::Unsynced,
+                ),
+            )
+            .unwrap();
+        bump();
+        caches
+            .lyrics_put(
+                "s",
+                "1",
+                &make_doc(
+                    vec![line("golden horizon line", Some(42_000))],
+                    LyricsSource::External,
+                    LyricsTier::Line,
+                ),
+            )
+            .unwrap();
+        let hits = db.search("s", "golden horizon", 10).unwrap().lyrics;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].start_ms,
+            Some(42_000),
+            "synced external beats unsynced server"
+        );
+
+        bump();
+        caches
+            .lyrics_put(
+                "s",
+                "1",
+                &make_doc(
+                    vec![line("golden horizon line", Some(12_000))],
+                    LyricsSource::Server,
+                    LyricsTier::Line,
+                ),
+            )
+            .unwrap();
+        let hits = db.search("s", "golden horizon", 10).unwrap().lyrics;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].start_ms,
+            Some(12_000),
+            "same-tier tie prefers server"
         );
     }
 
