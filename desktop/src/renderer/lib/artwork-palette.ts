@@ -48,6 +48,20 @@ function ignored(c: Rgb): boolean {
   return l >= 0.95 || l <= 0.05 || (h >= 10 && h <= 37 && s <= 0.82);
 }
 
+/**
+ * Where a box splits, given its colours' counts in order: at the first colour that brings the
+ * running count to half the population (halved in integers, as Java), keeping one colour after it.
+ */
+export function splitIndex(counts: readonly number[], population: number): number {
+  const mid = Math.floor(population / 2);
+  let count = 0;
+  for (let i = 0; i < counts.length; i++) {
+    count += counts[i] as number;
+    if (count >= mid) return Math.min(counts.length - 2, i);
+  }
+  return 0;
+}
+
 /** A box of the colour cube over colors[lower..upper], as ColorCutQuantizer.Vbox. */
 class Vbox {
   minR = 0; maxR = 0; minG = 0; maxG = 0; minB = 0; maxB = 0; population = 0;
@@ -97,13 +111,8 @@ class Vbox {
     for (let i = this.lower; i <= this.upper; i++) colors[i] = swap(colors[i] as number);
     colors.subarray(this.lower, this.upper + 1).sort();
     for (let i = this.lower; i <= this.upper; i++) colors[i] = swap(colors[i] as number);
-    const mid = this.population / 2;
-    let count = 0;
-    for (let i = this.lower; i <= this.upper; i++) {
-      count += hist[colors[i] as number] as number;
-      if (count >= mid) return Math.min(this.upper - 1, i);
-    }
-    return this.lower;
+    const counts = Array.from(colors.subarray(this.lower, this.upper + 1), (c) => hist[c] as number);
+    return this.lower + splitIndex(counts, this.population);
   }
 
   average(): Swatch {
@@ -233,20 +242,22 @@ export function palette(rgba: ArrayLike<number>, maxColors = 16): Palette {
   let dominant: Swatch | undefined;
   for (const s of swatches) if (!dominant || s.population > dominant.population) dominant = s;
   const maxPop = dominant ? dominant.population : 1;
-  const used = new Set<Swatch>();
+  // Taken colours by RGB, as Palette's mUsedColors: two boxes may average to the same colour.
+  const used = new Set<number>();
+  const key = (c: Rgb) => (c.r << 16) | (c.g << 8) | c.b;
   const picked = TARGETS.map((t) => {
     let best: Swatch | undefined;
     let bestScore = 0;
     for (const s of swatches) {
       const [, sat, light] = hsl(s.rgb);
-      if (sat < t.sat[0] || sat > t.sat[2] || light < t.light[0] || light > t.light[2] || used.has(s)) continue;
+      if (sat < t.sat[0] || sat > t.sat[2] || light < t.light[0] || light > t.light[2] || used.has(key(s.rgb))) continue;
       const score = 0.24 * (1 - Math.abs(sat - t.sat[1])) + 0.52 * (1 - Math.abs(light - t.light[1])) + 0.24 * (s.population / maxPop);
       if (!best || score > bestScore) {
         best = s;
         bestScore = score;
       }
     }
-    if (best) used.add(best);
+    if (best) used.add(key(best.rgb));
     return best;
   });
   return { swatches, dominant, vibrant: picked[1], muted: picked[4] };

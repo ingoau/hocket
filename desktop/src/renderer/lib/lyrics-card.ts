@@ -345,7 +345,11 @@ export async function loadCardArt(url: string | undefined, coverId?: string): Pr
         ctx.drawImage(mid, 0, 0, TEX, TEX);
       }
     } else {
-      ctx.fillStyle = toHex(DARK_GREY);
+      // Android's placeholder texture: a diagonal ramp between two hues from the cover's id.
+      const g = ctx.createLinearGradient(0, 0, TEX, TEX);
+      g.addColorStop(0, toHex(seedFor(coverId ?? "")));
+      g.addColorStop(1, toHex(seedFor(`${coverId ?? ""}~`)));
+      ctx.fillStyle = g;
       ctx.fillRect(0, 0, TEX, TEX);
     }
     texture = kawaseBlur(ctx.getImageData(0, 0, TEX, TEX).data, TEX, TEX, 4);
@@ -518,7 +522,9 @@ export function drawLyricsCard(ctx: CanvasRenderingContext2D, width: number, hei
   const textMax = inner - artSize - gap;
   const title = ellipsize(card.title, textMax, measureWith(titleFont));
   const artist = card.artist ? ellipsize(card.artist, textMax, measureWith(artistFont)) : undefined;
-  const textWidth = Math.ceil(Math.max(measureWith(titleFont)(title), artist ? measureWith(artistFont)(artist) : 0));
+  // Cut short, a line takes all the room it was given (as Compose's ellipsized Text).
+  const cut = title !== card.title || (!!card.artist && artist !== card.artist);
+  const textWidth = cut ? textMax : Math.ceil(Math.max(measureWith(titleFont)(title), artist ? measureWith(artistFont)(artist) : 0));
   const rowWidth = artSize + gap + textWidth;
   const titleH = blockHeight(1, u(17), u(21), um);
   const colH = titleH + (artist ? blockHeight(1, u(14), u(18), um) : 0);

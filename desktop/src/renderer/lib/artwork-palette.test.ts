@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hsl, hslToRgb, palette, paletteSeed, seedFor } from "./artwork-palette";
+import { hsl, hslToRgb, palette, paletteSeed, seedFor, splitIndex } from "./artwork-palette";
 
 /** RGBA pixels: [count] of each colour. */
 function image(...runs: [number, [number, number, number]][]): Uint8ClampedArray {
@@ -49,5 +49,14 @@ describe("artwork palette (AndroidX Palette)", () => {
     // "hello".hashCode() is 99162322: hue 322.
     expect(seedFor("hello")).toEqual({ r: 203, g: 77, b: 157 });
     expect(seedFor("hello")).toEqual(seedFor("hello"));
+  });
+
+  it("splits a box where the running count reaches half the population, halved as Java's ints", () => {
+    // Population 5: half is 2, reached by the second colour (not 2.5, reached by the third).
+    expect(splitIndex([1, 1, 1, 1, 1], 5)).toBe(1);
+    expect(splitIndex([1, 1, 1, 1], 4)).toBe(1);
+    // Always leaves at least one colour for the new box.
+    expect(splitIndex([1, 9], 10)).toBe(0);
+    expect(splitIndex([9, 1], 10)).toBe(0);
   });
 });
