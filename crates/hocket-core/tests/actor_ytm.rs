@@ -783,3 +783,60 @@ async fn a_catalogue_or_home_fetch_answered_after_a_logout_writes_nothing() {
         );
     }
 }
+
+/// YouTube Music shows no length for an artist's top songs: the one the
+/// player finds reaches the now-playing entry (the seek bar reads it there)
+/// and stays with the song.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_song_without_a_length_takes_the_players() {
+    let t = TestCore::start_with_ytm("a", navidrome(), Arc::new(ytm())).await;
+    add_ytm(&t, None).await;
+    let top = match t
+        .query(Query::ArtistTopSongs {
+            id: "UCRr1xG_2WIDs18a6cIiCxeA".into(),
+            count: 3,
+        })
+        .await
+    {
+        QueryResult::TrackList(l) => l[0].clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(top.duration_ms, 0, "top songs come without a length");
+    t.run(Command::PlayTracks {
+        tracks: vec![TrackRef::new("ytm", &top.id)],
+        start_index: 0,
+        label: "Top".into(),
+        shuffle: false,
+        start_position_ms: 0,
+    })
+    .await;
+    t.wait_until(10_000.0, |t| {
+        t.backend
+            .log()
+            .iter()
+            .any(|c| matches!(c, hocket_core::audio::scripted::ScriptedCall::Load { .. }))
+    })
+    .await;
+    let key = t.queue().await.current.unwrap().item.key;
+    t.run(Command::BackendReport {
+        report: BackendReport::Ready {
+            key,
+            duration_ms: Some(215_000),
+        },
+    })
+    .await;
+    assert_eq!(t.queue().await.current.unwrap().track.duration_ms, 215_000);
+    assert!(t.events.all().iter().any(|e| matches!(
+        e,
+        Event::NowPlayingChanged { entry: Some(en) } if en.track.id == top.id && en.track.duration_ms == 215_000
+    )));
+    match t
+        .query(Query::Track {
+            track: TrackRef::new("ytm", &top.id),
+        })
+        .await
+    {
+        QueryResult::TrackDetail(Some(tr)) => assert_eq!(tr.duration_ms, 215_000, "kept"),
+        other => panic!("{other:?}"),
+    }
+}

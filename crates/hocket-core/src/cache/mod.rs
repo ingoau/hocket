@@ -381,6 +381,11 @@ impl Caches {
         let Some(url) = provider.cover_art_url(image_id, Some(size)) else {
             return Ok(None);
         };
+        // Not every provider's download makes the folder (YouTube Music's
+        // doesn't), and the first cover of a source finds none.
+        if let Some(dir) = dest.parent() {
+            tokio::fs::create_dir_all(dir).await?;
+        }
         let out = match provider.download_image_to_file(url, &dest).await {
             Ok(o) => o,
             Err(SubsonicError::NotFound(_)) => {
@@ -1156,6 +1161,35 @@ mod tests {
             before,
             "a 404 is not asked again"
         );
+    }
+
+    /// YouTube Music's download doesn't make the images folder (Navidrome's
+    /// transport does): its first cover lands in one all the same.
+    #[tokio::test]
+    async fn artwork_makes_the_images_folder_for_a_provider_that_does_not() {
+        use crate::ytm::client::InnerTube;
+        use crate::ytm::http::{FakeYtmHttp, HttpResponse};
+        let (dir, _db, caches, clock, _server) = fixture();
+        let http = FakeYtmHttp::new(|r| {
+            r.url
+                .starts_with("https://yt3.googleusercontent.com/cover=w320-h320")
+                .then(|| HttpResponse {
+                    status: 200,
+                    body: bytes::Bytes::from_static(b"jpeg"),
+                    content_range: None,
+                    content_type: Some("image/jpeg".into()),
+                })
+        });
+        let it = Arc::new(InnerTube::new(Arc::new(http), clock.clone(), None));
+        let p: Arc<dyn Provider> =
+            Arc::new(crate::ytm::YtmProvider::new(crate::ytm::ANON, it, clock));
+        assert!(!dir.path().join("images").exists());
+        let path = caches
+            .artwork_path(p, "https://yt3.googleusercontent.com/cover=w120-h120", 320)
+            .await
+            .unwrap()
+            .expect("the cover");
+        assert_eq!(std::fs::read(path).unwrap(), b"jpeg");
     }
 
     #[tokio::test]

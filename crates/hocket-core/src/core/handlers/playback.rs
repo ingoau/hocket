@@ -1512,9 +1512,11 @@ impl Actor {
                 if !current(&key, self) {
                     return;
                 }
+                let mut filled = None;
                 if let (Some(d), Some(t)) = (duration_ms, self.playback.track.as_mut()) {
                     if t.duration_ms == 0 && d > 0 {
                         t.duration_ms = d;
+                        filled = Some((TrackRef::new(t.server_id.clone(), t.id.clone()), d));
                     }
                 }
                 self.set_buffering(false);
@@ -1522,6 +1524,10 @@ impl Actor {
                 self.playback.consecutive_skips = 0;
                 self.clear_player_notice();
                 self.emit_transport();
+                // After the transport: its media session no longer buffers.
+                if let Some((r, d)) = filled {
+                    self.fill_duration(&r, d);
+                }
                 self.on_handoff_ready();
             }
             BackendReport::Playing { key, position_ms } => {
@@ -2194,6 +2200,26 @@ impl Actor {
             }
         }
         state
+    }
+
+    /// The player knows the length of a track that came without one (an
+    /// artist's top songs on YouTube Music): keep it, and show it, so the
+    /// seek bar moves (it reads the queue's summary, not the player).
+    fn fill_duration(&mut self, track: &TrackRef, duration_ms: Ms) {
+        match self
+            .db
+            .fill_track_duration(&track.source, &track.id, duration_ms)
+        {
+            Ok(true) => {
+                // A catalogue row doesn't move the tracks generation.
+                self.summary_cache.lock().map.remove(track);
+                self.emit_queue();
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(target: "hocket::player", error = %e, "save a track's length")
+            }
+        }
     }
 
     /// The OS media session's state, unless it would only repeat the last
