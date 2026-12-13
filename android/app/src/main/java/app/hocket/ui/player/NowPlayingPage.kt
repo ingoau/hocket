@@ -1041,10 +1041,20 @@ private fun AboveTitleLine(visible: Boolean, modeFraction: () -> Float, onOpen: 
 /**
  * One line between the times: a problem (the error colour) first; else "Playing on <device>" in the
  * accent colour, only while another device holds the lease; else the sleep timer, or autoplay's
- * reason for this song. Nothing otherwise.
+ * reason for this song. Nothing otherwise, but the line's height is always kept: it is taller than
+ * the times, so the row (and everything below it) would move as a status comes and goes.
  */
 @Composable
 private fun SeekStatus() {
+    Box(contentAlignment = Alignment.Center) {
+        // Holds the line's height (in this style, at any font scale) when there is nothing to show.
+        Text("", style = MaterialTheme.typography.labelLarge, maxLines = 1, modifier = Modifier.clearAndSetSemantics { })
+        SeekStatusLine()
+    }
+}
+
+@Composable
+private fun SeekStatusLine() {
     val client = LocalCoreClient.current
     val entry by client.nowPlaying.collectAsStateWithLifecycle()
     val playerNotice by client.playerNotice.collectAsStateWithLifecycle()
