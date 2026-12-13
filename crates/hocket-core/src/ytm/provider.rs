@@ -13,13 +13,13 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 use url::Url;
 
-use super::client::{EditAction, InnerTube, SearchFilter};
+use super::client::{EditAction, InnerTube, SearchFilter, WebPlayerParams};
 use super::http::{HttpMethod, HttpRequest};
 use super::parse::{
     self, collect_items, parse_album, parse_artist, parse_lyrics, parse_next, parse_playlist,
     parse_search, parse_shelves, Item, YtAlbum, YtArtist, YtPlaylist, YtSong,
 };
-use super::player::{ChosenStream, JsHost, StreamChooser, EXPIRY_MARGIN_MS};
+use super::player::{ChosenStream, JsHost, JsRequest, StreamChooser, EXPIRY_MARGIN_MS};
 use crate::api::{self, AccountKind, ArtistRef, EpochMs, ProviderCapabilities};
 use crate::provider::{
     HomeShelf, LibraryPage, LibraryTarget, PlaylistContents, PlaylistEntry, Provider,
@@ -106,6 +106,12 @@ impl YtmProvider {
 
     pub fn signed_in(&self) -> bool {
         self.it.signed_in()
+    }
+
+    /// Whether finished plays go to YouTube Music's history: signed in, or
+    /// anonymous with personalised recommendations (a pinned visitor id).
+    pub fn reports_plays(&self) -> bool {
+        self.it.signed_in() || self.it.visitor_pinned()
     }
 
     pub fn set_premium(&self, premium: bool) {
@@ -306,7 +312,30 @@ impl YtmProvider {
     }
 
     async fn history_ping(&self, id: &str) -> ProviderResult<()> {
-        let v = self.it.player(super::clients::WEB_REMIX, id, None).await?;
+        // The web player answers "The page needs to be reloaded" (and no
+        // tracking URLs) without the current signature timestamp.
+        let js = self.js.read().clone();
+        let web = match js {
+            Some(js) => {
+                let visitor_data = self.it.visitor_data().await?;
+                let prep = js
+                    .solve(JsRequest::Prepare {
+                        video_id: id.into(),
+                        visitor_data,
+                    })
+                    .await
+                    .map_err(ProviderError::Unsupported)?;
+                Some(WebPlayerParams {
+                    signature_timestamp: prep.signature_timestamp,
+                    po_token: prep.po_token,
+                })
+            }
+            None => None,
+        };
+        let v = self
+            .it
+            .player(super::clients::WEB_REMIX, id, web.as_ref())
+            .await?;
         let info = parse::parse_player(&v);
         let Some(base) = info.playback_url else {
             return Err(ProviderError::Unsupported(
@@ -660,7 +689,7 @@ impl Provider for YtmProvider {
             rate: false,
             playlists: signed_in,
             smart_playlists: false,
-            report_play: signed_in,
+            report_play: self.reports_plays(),
             lyrics: true,
             radio: true,
             home_shelves: true,
@@ -909,7 +938,7 @@ impl Provider for YtmProvider {
     ) -> ProviderFuture<'_, ()> {
         let id = id.to_string();
         Box::pin(async move {
-            if !self.signed_in() {
+            if !self.reports_plays() {
                 return Err(ytm_unsupported("History"));
             }
             // YouTube Music has no "now playing"; history is the finished play.

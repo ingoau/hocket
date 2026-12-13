@@ -119,6 +119,11 @@ pub enum Internal {
         js_host: bool,
         result: Result<(String, String, bool), (ErrorKind, String)>,
     },
+    /// Personalised anonymous YouTube Music fetched its visitor id: save it
+    /// (`Actor::on_ytm_visitor`).
+    YtmVisitor {
+        visitor: String,
+    },
     /// A provider's live home shelves arrived.
     LiveHomeFetched {
         account_id: AccountId,

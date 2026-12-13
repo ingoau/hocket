@@ -29,6 +29,8 @@ import app.hocket.ui.brand.Brand
 import app.hocket.ui.brand.brandInk
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,6 +45,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -114,6 +117,8 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
     var ytmError by rememberSaveable { mutableStateOf(false) }
     // YouTube Music asked for: its step held (busy) until the account arrives or the core says why not.
     var ytmBusy by rememberSaveable { mutableStateOf(false) }
+    // Without an account: send plays to YouTube Music under this install's visitor id (opt-in).
+    var ytmPersonalise by rememberSaveable { mutableStateOf(false) }
     // The account to log out of once the user confirms, and where setup goes after it.
     var loggingOut by remember { mutableStateOf<AccountInfo?>(null) }
     var afterLogOut by remember { mutableStateOf<() -> Unit>({}) }
@@ -184,19 +189,19 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
         // every start. CoreHost stores it only once the core reports the server reachable with it.
         CoreHost.login(client::dispatch, ServerCredential(cleanUrl, username.trim(), password, null))
     }
-    fun ytmAdd(cookies: String?) {
+    fun ytmAdd(cookies: String?, personalise: Boolean? = null) {
         error = null
         // This step stays until the account arrives (see ytmBusy).
         ytmBusy = true
         onConnecting()
-        CoreHost.ytmLogin(client::dispatch, cookies)
+        CoreHost.ytmLogin(client::dispatch, cookies, personalise)
     }
     val ytmSignIn = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
         val cookies = result.data?.getStringExtra(app.hocket.YtmSignInActivity.EXTRA_COOKIES)
         if (result.resultCode == android.app.Activity.RESULT_OK && cookies != null) ytmAdd(cookies)
         else ytmError = true
     }
-    fun ytmAnonymous() = ytmAdd(null)
+    fun ytmAnonymous() = ytmAdd(null, ytmPersonalise)
     // Back on YouTube Music's step goes back to the choice of source, as its Cancel does.
     // Not while signing in again: there is no choice to go back to.
     androidx.activity.compose.BackHandler(enabled = step == SetupStep.Ytm && !reauth) { ytm = false; ytmBusy = false }
@@ -312,6 +317,17 @@ fun ServerSetupScreen(existing: AccountInfo?, needsRelogin: Boolean = false, sum
                         Text(stringResource(R.string.settings_log_out), color = MaterialTheme.colorScheme.error)
                     }
                 } else {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value = ytmPersonalise, enabled = !ytmBusy, role = Role.Checkbox, onValueChange = { ytmPersonalise = it }).testTag("setup.ytm.personalise"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Checkbox(checked = ytmPersonalise, onCheckedChange = null, enabled = !ytmBusy)
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.setup_ytm_personalise), style = MaterialTheme.typography.bodyLarge)
+                            Text(stringResource(R.string.setup_ytm_personalise_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     TextButton(onClick = ::ytmAnonymous, enabled = !ytmBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup.ytm.anonymous")) { Text(stringResource(R.string.setup_ytm_anonymous)) }
                     TextButton(onClick = { ytm = false; ytmBusy = false }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup.ytm.back")) { Text(stringResource(R.string.setup_cancel)) }
                 }
@@ -420,6 +436,8 @@ private fun YtmSummary(account: AccountInfo, sync: app.hocket.core.api.SyncProgr
             CapChip(stringResource(R.string.setup_caps_lyrics), true)
             CapChip(stringResource(R.string.setup_ytm_cap_library), signedIn)
             CapChip(stringResource(R.string.setup_ytm_cap_premium), account.capabilities.serverVersion == "premium")
+            // Anonymous, plays go to YouTube Music only when personalised (a Google account's history is its own).
+            if (!signedIn) CapChip(stringResource(R.string.setup_ytm_cap_personalised), account.features.reportPlay)
         }
         if (signedIn) {
             val s = sync?.takeIf { it.serverId == account.id }

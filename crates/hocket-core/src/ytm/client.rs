@@ -102,11 +102,18 @@ pub struct WebPlayerParams {
     pub po_token: Option<String>,
 }
 
+/// Where a pinned visitor id goes when one is fetched ([`InnerTube::pin_visitor`]).
+pub type VisitorSink = Arc<dyn Fn(String) + Send + Sync>;
+
 pub struct InnerTube {
     http: Arc<dyn YtmHttp>,
     clock: Arc<dyn Clock>,
     cookies: RwLock<Option<Cookies>>,
     visitor: Mutex<Option<(String, f64)>>,
+    /// Personalised anonymous YouTube Music: the visitor id is this
+    /// install's, kept for good (YouTube recommends to it from its history
+    /// pings), and a newly fetched one goes to this callback to be saved.
+    pinned: Mutex<Option<VisitorSink>>,
     hl: String,
     gl: String,
 }
@@ -122,6 +129,7 @@ impl InnerTube {
             clock,
             cookies: RwLock::new(cookies),
             visitor: Mutex::new(None),
+            pinned: Mutex::new(None),
             hl: "en".into(),
             gl: "US".into(),
         }
@@ -139,12 +147,30 @@ impl InnerTube {
         &self.http
     }
 
+    /// Keep one visitor id for good: `saved` (this install's, if it has
+    /// one yet), and any id fetched later goes to `sink` to be saved. Only
+    /// for a personalised anonymous account: its recommendations follow the
+    /// id ([`InnerTube::ping`]).
+    pub fn pin_visitor(&self, saved: Option<String>, sink: VisitorSink) {
+        if let Some(v) = saved.filter(|v| !v.is_empty()) {
+            *self.visitor.lock() = Some((v, self.clock.now_ms()));
+        }
+        *self.pinned.lock() = Some(sink);
+    }
+
+    /// Whether the visitor id is kept for good ([`InnerTube::pin_visitor`]).
+    pub fn visitor_pinned(&self) -> bool {
+        self.pinned.lock().is_some()
+    }
+
     /// The anonymous visitor id every client needs (without it the no-JS
-    /// clients answer "Sign in to confirm you're not a bot").
+    /// clients answer "Sign in to confirm you're not a bot"). Refetched
+    /// after [`VISITOR_TTL_MS`], unless pinned.
     pub async fn visitor_data(&self) -> ProviderResult<String> {
         let now = self.clock.now_ms();
+        let pinned = self.visitor_pinned();
         if let Some((v, at)) = self.visitor.lock().clone() {
-            if now - at < VISITOR_TTL_MS {
+            if pinned || now - at < VISITOR_TTL_MS {
                 return Ok(v);
             }
         }
@@ -160,12 +186,20 @@ impl InnerTube {
         let v = parse_visitor_data(&body)
             .ok_or_else(|| ProviderError::Protocol("no visitorData in sw.js_data".into()))?;
         *self.visitor.lock() = Some((v.clone(), now));
+        let sink = self.pinned.lock().clone();
+        if let Some(sink) = sink {
+            sink(v.clone());
+        }
         Ok(v)
     }
 
-    /// Forget the visitor id (a "not a bot" answer).
+    /// Forget the visitor id (a "not a bot" answer). A pinned one stays:
+    /// a new id would lose the install's recommendations, and the stream
+    /// chain still has its other clients.
     pub fn reset_visitor(&self) {
-        *self.visitor.lock() = None;
+        if !self.visitor_pinned() {
+            *self.visitor.lock() = None;
+        }
     }
 
     async fn send(&self, req: HttpRequest) -> ProviderResult<HttpResponse> {
@@ -387,11 +421,21 @@ impl InnerTube {
         .map(|_| ())
     }
 
-    /// A history ping: GET a `playbackTracking` URL with the session.
+    /// A history ping: GET a `playbackTracking` URL with the session, or,
+    /// anonymous, with the pinned visitor id (YouTube files the play under
+    /// it only when the ping names it).
     pub async fn ping(&self, url: &str) -> ProviderResult<()> {
-        self.need_session("History")?;
+        if !self.signed_in() && !self.visitor_pinned() {
+            return Err(ProviderError::Unsupported(
+                "History needs a YouTube Music sign-in or personalised recommendations".into(),
+            ));
+        }
+        let visitor = self.visitor_data().await?;
         let c = self.cookies.read().clone();
-        let mut headers = vec![("User-Agent".to_string(), WEB_REMIX.user_agent.to_string())];
+        let mut headers = vec![
+            ("User-Agent".to_string(), WEB_REMIX.user_agent.to_string()),
+            ("X-Goog-Visitor-Id".into(), visitor),
+        ];
         if let Some(c) = c {
             headers.push(("Cookie".into(), c.header().to_string()));
         }

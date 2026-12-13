@@ -86,7 +86,11 @@ impl Actor {
                 password,
                 name,
             } => self.sign_in_navidrome(url, username, password, name),
-            AccountSetup::YoutubeMusic { cookies, js_host } => {
+            AccountSetup::YoutubeMusic {
+                cookies,
+                js_host,
+                personalise,
+            } => {
                 // A Google sign-in's account id (its channel) is known once
                 // the session is checked: `on_ytm_probed` asks again.
                 let id = if cookies.is_some() {
@@ -103,7 +107,7 @@ impl Actor {
                     }
                     return;
                 }
-                self.add_youtube_music(cookies, js_host)
+                self.add_youtube_music(cookies, js_host, personalise)
             }
         }
     }

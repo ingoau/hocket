@@ -4,6 +4,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -145,6 +147,23 @@ class ServerSetupFlowTest {
         compose.onNodeWithTag("setup.continue").performScrollTo().performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("home.screen") == 1 }
         assertEquals(app.hocket.core.api.AccountKind.YoutubeMusic, core.client.account.value?.kind)
+        // Personalised recommendations are opt-in: unticked, plays stay on this device.
+        assertEquals(false, core.client.account.value?.features?.reportPlay)
+    }
+
+    @Test
+    fun anonymousYouTubeMusicCanOptInToPersonalisedRecommendations() {
+        val core = TestCore(startWithServer = false, startPlaying = false)
+        compose.setThemedContent(core) { AppRoot(core.client) }
+        core.start()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm") == 1 }
+        compose.onNodeWithTag("setup.ytm").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm.personalise") == 1 }
+        compose.onNodeWithTag("setup.ytm.personalise").assertIsOff().performClick()
+        compose.onNodeWithTag("setup.ytm.personalise").assertIsOn()
+        compose.onNodeWithTag("setup.ytm.anonymous").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTagCount("setup.ytm.who") == 1 }
+        assertEquals(true, core.client.account.value?.features?.reportPlay)
     }
 
     private fun textOf(tag: String): String =
