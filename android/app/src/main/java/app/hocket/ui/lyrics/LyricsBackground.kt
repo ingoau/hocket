@@ -103,21 +103,27 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
     val reducedMotion = LocalReducedMotion.current
     // Started afresh for each cover (produceState keeps one state across keys: the last cover's
     // texture would stay until the new one is ready, another song's art behind this one's, #147).
-    val preparedState = remember(coverArt) { mutableStateOf<Pair<Bitmap, Float>?>(null) }
+    // One prepared before (the skip swipe's neighbour, say) is there from the first frame, so a
+    // backdrop that takes over from another of the same cover never shows a frame of nothing.
+    val preparedState = remember(coverArt) { mutableStateOf<Pair<Bitmap, Float>?>(coverArt?.let { textures.get(it) }) }
     // Pin resumption to Main.immediate so returning from Dispatchers.Default never mutates
     // Compose state or sends snapshot apply notifications from a worker thread (which races
     // UnconfinedTestDispatcher / TestMonotonicFrameClock under Robolectric).
     LaunchedEffect(preparedState) {
+        if (preparedState.value != null) return@LaunchedEffect
         withContext(Dispatchers.Main.immediate) {
             preparedState.value = withContext(Dispatchers.Default) {
                 val path = coverArt?.let { client.artworkPath(it, ArtworkSizes.LIST) }
-                val src = path?.let { BitmapFactory.decodeFile(it.removePrefix("file://"), BitmapFactory.Options().apply { inSampleSize = 2 }) }
-                    ?: placeholderTexture(coverArt)
+                val decoded = path?.let { BitmapFactory.decodeFile(it.removePrefix("file://"), BitmapFactory.Options().apply { inSampleSize = 2 }) }
+                val src = decoded ?: placeholderTexture(coverArt)
                 val scaled = Bitmap.createScaledBitmap(src, 48, 48, true)
                 if (scaled !== src) src.recycle()
                 val tex = kawaseBlur(scaled, passes = 4)
                 if (tex !== scaled) scaled.recycle()
-                tex to LyricsContrast.scrimAlpha(LyricsContrast.brightest(tex))
+                (tex to LyricsContrast.scrimAlpha(LyricsContrast.brightest(tex))).also {
+                    // Not a placeholder: the real artwork replaces it once it is downloaded.
+                    if (decoded != null && coverArt != null) textures.put(coverArt, it)
+                }
             }
         }
     }
@@ -189,6 +195,12 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
         }
     }
 }
+
+/**
+ * Prepared textures (48 px, blurred) and their scrims by cover id: a few KB each, never recycled
+ * (a shader may still draw one), so a handful is cheap to keep.
+ */
+private val textures = android.util.LruCache<String, Pair<Bitmap, Float>>(16)
 
 private const val WARP_SHADER = """
 uniform shader image;
