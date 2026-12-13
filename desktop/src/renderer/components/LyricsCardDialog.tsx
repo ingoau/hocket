@@ -25,17 +25,27 @@ const PREVIEW_W = 340;
 const PREVIEW_H = 460;
 
 /**
- * Open the card for the song playing, starting with [line] (an index into [lines], the lyrics
- * view's own lines). Without lines it uses the current lyrics; without a line, the one being sung.
+ * Open the card for the song playing. From a lyric line's menu, [from] names the song it was
+ * opened on, the lyrics view's lines and the line: nothing opens when the song has changed since.
+ * Without it the card starts on the line being sung (or the first, for unsynced lyrics).
  */
-export function openLyricsCard(lines?: readonly AmllLine[], line?: number): void {
+export function openLyricsCard(from?: { trackId: string; lines: readonly AmllLine[]; line: number }): void {
   const s = useApp.getState();
   const now = s.nowPlaying;
   const lyrics = s.lyrics && now && s.lyrics.trackId === now.track.id ? s.lyrics.lyrics : undefined;
-  if (!now || !lyrics) return;
-  const mapped = lines ?? mapLyrics(lyrics).lines;
-  const at = line ?? Math.max(0, activeLineIndex(mapped as AmllLine[], extrapolate(s.transport.position, Date.now(), s.connection.clockOffsetMs)));
-  const card = cardLines(mapped);
+  if (!now || !lyrics || (from && from.trackId !== now.track.id)) return;
+  let lines: readonly AmllLine[];
+  let at: number;
+  if (from) {
+    lines = from.lines;
+    at = from.line;
+  } else {
+    const mapped = mapLyrics(lyrics);
+    lines = mapped.lines;
+    // Unsynced lines only have placeholder times: start at the top.
+    at = mapped.synced ? Math.max(0, activeLineIndex(mapped.lines, extrapolate(s.transport.position, Date.now(), s.connection.clockOffsetMs))) : 0;
+  }
+  const card = cardLines(lines);
   const selected = initialCardLines(card, at);
   if (!selected.length) return;
   s.openDialog({ kind: "lyricsCard", track: now.track, lines: card, selected });
@@ -55,7 +65,10 @@ export function LyricsCardDialog({ track, lines, selected: initial }: { track: T
 
   useEffect(() => {
     let alive = true;
-    void Promise.all([resolveArtwork(track.coverArt, ARTWORK_SIZES.grid).then(loadCardArt), loadCardFonts()]).then(([a, f]) => {
+    // A cover or a face that fails to load still leaves a card: the plain ground and the fallback faces.
+    const art = resolveArtwork(track.coverArt, ARTWORK_SIZES.grid).then(loadCardArt).catch(() => loadCardArt(undefined));
+    const fonts = loadCardFonts().catch((): CardFonts => ({ ui: "system-ui, sans-serif", brand: "system-ui, sans-serif" }));
+    void Promise.all([art, fonts]).then(([a, f]) => {
       if (!alive) return;
       setArt(a);
       setFonts(f);
@@ -135,7 +148,7 @@ export function LyricsCardDialog({ track, lines, selected: initial }: { track: T
                 return (
                   <li key={i} data-line={i}>
                     <label className={`lc-line ${on ? "on" : ""} ${line.background ? "bg" : ""}`}>
-                      <input type="checkbox" checked={on} disabled={!on && full} onChange={() => undefined} onClick={(e) => pick(i, e.shiftKey)} data-testid={`lyrics-card-line-${i}`} />
+                      <input type="checkbox" checked={on} disabled={!on && full} data-autofocus={i === initial[0] ? true : undefined} onChange={() => undefined} onClick={(e) => pick(i, e.shiftKey)} data-testid={`lyrics-card-line-${i}`} />
                       <span className="lc-line-text">{line.text}</span>
                     </label>
                   </li>
@@ -155,9 +168,9 @@ export function LyricsCardDialog({ track, lines, selected: initial }: { track: T
       <div className="buttons">
         <button type="button" className="btn" onClick={close} data-testid="lyrics-card-close">{t("misc.close")}</button>
         <span className="spacer" />
-        <button type="button" className="btn" disabled={busy || !ready} onClick={() => void run("copy")} data-testid="lyrics-card-copy"><Icon name="copy" size={16} />{t("lyricsCard.copy")}</button>
-        <button type="button" className={`btn ${mac ? "" : "primary"}`} disabled={busy || !ready} onClick={() => void run("save")} data-autofocus={mac ? undefined : true} data-testid="lyrics-card-save"><Icon name="download" size={16} />{t("lyricsCard.save")}</button>
-        {mac ? <button type="button" className="btn primary" disabled={busy || !ready} onClick={() => void run("share")} data-autofocus data-testid="lyrics-card-share"><Icon name="share" size={16} />{t("lyricsCard.share")}</button> : null}
+        <button type="button" className="btn" disabled={!ready} aria-busy={busy} onClick={() => void run("copy")} data-testid="lyrics-card-copy"><Icon name="copy" size={16} />{t("lyricsCard.copy")}</button>
+        <button type="button" className={`btn ${mac ? "" : "primary"}`} disabled={!ready} aria-busy={busy} onClick={() => void run("save")} data-testid="lyrics-card-save"><Icon name="download" size={16} />{t("lyricsCard.save")}</button>
+        {mac ? <button type="button" className="btn primary" disabled={!ready} aria-busy={busy} onClick={() => void run("share")} data-testid="lyrics-card-share"><Icon name="share" size={16} />{t("lyricsCard.share")}</button> : null}
       </div>
     </>
   );

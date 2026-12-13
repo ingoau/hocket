@@ -43,6 +43,14 @@ test.describe("lyrics card", () => {
     await page.getByTestId("lyrics-share-card").click();
     let dialog = await cardDialog(page);
     await expect(dialog.getByRole("heading", { name: "Share lyrics" })).toBeVisible();
+    // The options popover closes behind it; focus starts on the chosen line, and Escape closes the dialog.
+    await expect(page.getByTestId("lyrics-tools")).toHaveCount(0);
+    await expect(dialog.getByTestId("lyrics-card-lines").locator("input:checked")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("dialog-lyricsCard")).toHaveCount(0);
+    await page.getByTestId("lyrics-options").click();
+    await page.getByTestId("lyrics-share-card").click();
+    dialog = await cardDialog(page);
     const checked = dialog.getByTestId("lyrics-card-lines").locator("input:checked");
     await expect(checked).toHaveCount(1);
     // The only line can't be unchecked; another one joins it.

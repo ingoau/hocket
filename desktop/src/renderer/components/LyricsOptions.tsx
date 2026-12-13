@@ -91,7 +91,7 @@ function useLyricsOptionsPopover(placement: "below" | "above") {
     ? createPortal(
         <div {...presence.exitProps} className={`lyrics-options-pop ${placement} ${presence.motion}`} role="dialog" aria-label={t("lyrics.options")} style={{ left: shown.left, top: shown.top, bottom: shown.bottom, width: WIDTH }}
           onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } }} data-testid="lyrics-tools">
-          <LyricsOptionsPanel />
+          <LyricsOptionsPanel onShareCard={() => { close(false); openLyricsCard(); }} />
         </div>,
         host,
       )
@@ -157,7 +157,7 @@ export function useLyricsOptionsTrigger(placement: "below" | "above") {
   return { trigger, extra };
 }
 
-function LyricsOptionsPanel() {
+function LyricsOptionsPanel({ onShareCard }: { onShareCard: () => void }) {
   const lyrics = useApp((s) => s.lyrics?.lyrics);
   const [offset, setOffset] = useState(lyrics?.offsetMs ?? 0);
   useEffect(() => setOffset(lyrics?.offsetMs ?? 0), [lyrics?.offsetMs, lyrics?.trackId]);
@@ -190,7 +190,7 @@ function LyricsOptionsPanel() {
       {/* Asks the sources again, past the cache; the core says so itself when that fails. */}
       <div className="lo-row lo-actions">
         <button type="button" className="lo-action" onClick={() => bridge().dispatch({ type: "fetchLyrics", data: { track_id: lyrics.trackId } })} data-testid="lyrics-refetch"><Icon name="refresh" size={18} />{t("lyrics.refetch")}</button>
-        <button type="button" className="lo-action" onClick={() => openLyricsCard()} data-testid="lyrics-share-card"><Icon name="image" size={18} />{t("lyrics.shareCard")}</button>
+        <button type="button" className="lo-action" onClick={onShareCard} data-testid="lyrics-share-card"><Icon name="image" size={18} />{t("lyrics.shareCard")}</button>
       </div>
     </>
   );

@@ -29,10 +29,14 @@ import { usePlainLyrics } from "../lib/media";
 import { openItemsMenu } from "./ContextMenu";
 import { openLyricsCard } from "./LyricsCardDialog";
 
-/** A right-click on lyric line [index] of [lines]: a menu to share it as an image (the card dialog starts on it). */
+/**
+ * A right-click on lyric line [index] of [lines]: a menu to share it as an image (the card dialog
+ * starts on it, unless the song has changed by the time the item is picked).
+ */
 function lineMenu(e: { clientX: number; clientY: number; preventDefault(): void }, lines: readonly AmllLine[], index: number): void {
-  if (index < 0 || index >= lines.length) return;
-  openItemsMenu(e, [{ id: "lyricsShareCard", label: t("lyrics.shareCard"), icon: "image", enabled: true, run: () => openLyricsCard(lines, index) }]);
+  const trackId = useApp.getState().nowPlaying?.track.id;
+  if (!trackId || index < 0 || index >= lines.length) return;
+  openItemsMenu(e, [{ id: "lyricsShareCard", label: t("lyrics.shareCard"), icon: "image", enabled: true, run: () => openLyricsCard({ trackId, lines, line: index }) }]);
 }
 
 export function LyricsView({ lyrics, variant }: { lyrics: Lyrics; variant: "compact" | "large" }) {
