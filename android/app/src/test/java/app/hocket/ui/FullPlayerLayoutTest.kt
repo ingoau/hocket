@@ -835,6 +835,11 @@ class FullPlayerLayoutTest {
         assertTrue(compose.onAllNodesWithText("Playing on", substring = true).fetchSemanticsNodes().isEmpty())
         assertEquals(null, compose.onNodeWithTag("player.connect").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
         val localFill = deviceFill()
+        // No line between the times yet, so "Playing on" is what brings one.
+        listOf("player.notice", "player.sleepLine", "player.autoplayReason").forEach { assertFalse("no $it yet", exists(it)) }
+        val playTop = bounds("player.playPause").top
+        val times = timesBaseline()
+        val timesInSeek = times - bounds("player.seekBar").top
         core.client.dispatch(Commands.handoffTo("laptop"))
         // A snapshot as on reattach (MediaSession events carry who owns the transport too).
         core.client.requestSnapshot()
@@ -844,6 +849,10 @@ class FullPlayerLayoutTest {
         val laptop = core.client.devices.value.first { it.id == "laptop" }.name
         assertEquals("Playing on $laptop", compose.onNodeWithTag("player.playingOn", useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString { it.text })
         assertEquals("Playing on $laptop", compose.onNodeWithTag("player.connect").fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        // The line between the times keeps its height, so nothing moves as it comes and goes.
+        assertEquals("the times stay put", times, timesBaseline(), 0.5f)
+        assertEquals("the times stay put in the seek bar", timesInSeek, timesBaseline() - bounds("player.seekBar").top, 0.5f)
+        assertEquals("the transport stays put", playTop, bounds("player.playPause").top, 0.5f)
         val remoteFill = deviceFill()
         assertNotEquals("the device button takes the accent", localFill, remoteFill)
         val primary = remoteFill

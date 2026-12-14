@@ -201,6 +201,9 @@ pub struct UpstreamRequest {
     pub range: Option<String>,
     /// Headers the provider's URL needs (googlevideo: the client's User-Agent).
     pub headers: Vec<(String, String)>,
+    /// Follow the server's redirects (never from https down to http): the provider's
+    /// [`ResolvedStream::follow_redirects`](crate::provider::ResolvedStream).
+    pub follow_redirects: bool,
 }
 
 /// The server's answer, body streamed.
@@ -253,31 +256,60 @@ impl StreamUpstream for GatedUpstream {
     }
 }
 
-/// Production upstream: reqwest + rustls, no redirects (a redirect would
-/// carry the auth query elsewhere), no overall timeout (a track streams for
+/// Production upstream: reqwest + rustls, no redirects unless the request
+/// allows them (a Navidrome redirect could carry the auth query elsewhere;
+/// googlevideo answers 302 to send us to another of its hosts), no overall
+/// timeout (a track streams for
 /// as long as it plays) and no read timeout either: the reader applies
 /// [`UPSTREAM_WAIT`] only while it is actually waiting for bytes, whereas
 /// the client's read timeout also ran while nobody read the body.
 pub struct ReqwestUpstream {
     client: reqwest::Client,
+    /// The same, following redirects (at most [`MAX_REDIRECTS`], never from
+    /// https down to http); the `Range` and provider headers go along.
+    redirecting: reqwest::Client,
 }
+
+/// How many redirects a stream request follows before it gives up.
+const MAX_REDIRECTS: usize = 5;
 
 impl ReqwestUpstream {
     pub fn new() -> Result<Self, String> {
-        let client = reqwest::Client::builder()
-            .user_agent(concat!("hocket/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
-            // HTTP/1.1 only: each read of a track has a connection to
-            // itself, never an HTTP/2 stream sharing one (and its stalls).
-            .http1_only()
-            .tls_backend_preconfigured(crate::subsonic::transport::shared_tls(true))
-            // Audio bytes as the server has them: lengths and ranges count those.
-            .no_gzip()
-            .no_brotli()
-            .build()
-            .map_err(|e| e.without_url().to_string())?;
-        Ok(ReqwestUpstream { client })
+        let build = |policy| {
+            reqwest::Client::builder()
+                .user_agent(concat!("hocket/", env!("CARGO_PKG_VERSION")))
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .redirect(policy)
+                // No `Referer` on a followed redirect: it would hand the
+                // signed URL before it to the next host.
+                .referer(false)
+                // HTTP/1.1 only: each read of a track has a connection to
+                // itself, never an HTTP/2 stream sharing one (and its stalls).
+                .http1_only()
+                .tls_backend_preconfigured(crate::subsonic::transport::shared_tls(true))
+                // Audio bytes as the server has them: lengths and ranges count those.
+                .no_gzip()
+                .no_brotli()
+                .build()
+                .map_err(|e| e.without_url().to_string())
+        };
+        let client = build(reqwest::redirect::Policy::none())?;
+        // A redirect from https down to http stops there: the reader sees the 3xx.
+        let redirecting = build(reqwest::redirect::Policy::custom(|attempt| {
+            let downgrade = attempt.url().scheme() != "https"
+                && attempt.previous().iter().any(|u| u.scheme() == "https");
+            if attempt.previous().len() > MAX_REDIRECTS {
+                attempt.error("too many redirects")
+            } else if downgrade {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))?;
+        Ok(ReqwestUpstream {
+            client,
+            redirecting,
+        })
     }
 }
 
@@ -286,7 +318,11 @@ impl StreamUpstream for ReqwestUpstream {
         &self,
         request: UpstreamRequest,
     ) -> BoxFuture<'static, Result<UpstreamResponse, String>> {
-        let client = self.client.clone();
+        let client = if request.follow_redirects {
+            self.redirecting.clone()
+        } else {
+            self.client.clone()
+        };
         Box::pin(async move {
             let mut b = client.get(request.url);
             if let Some(r) = &request.range {
@@ -1929,6 +1965,7 @@ impl CacheSource {
                     url: stream.url,
                     range,
                     headers,
+                    follow_redirects: stream.follow_redirects,
                 },
                 gap_end,
             ))
@@ -2478,6 +2515,82 @@ impl Drop for HandleCloser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A local server: `/a` redirects to `/b`, which serves bytes 2-5 of
+    /// `abcdefghij` when it gets the `Range` and User-Agent asked for (and
+    /// no `Referer`); `/loop` redirects to itself.
+    async fn redirecting_server() -> (String, Arc<parking_lot::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                seen2.lock().push(head.clone());
+                let response = if head.starts_with("get /loop ") {
+                    "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else if head.starts_with("get /a ") {
+                    "HTTP/1.1 302 Found\r\nLocation: /b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else if head.starts_with("get /b ")
+                    && head.contains("range: bytes=2-5\r\n")
+                    && head.contains("user-agent: test-ua\r\n")
+                    && !head.contains("referer:")
+                {
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-5/10\r\nContent-Length: 4\r\nConnection: close\r\n\r\ncdef"
+                } else {
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                let _ = sock.write_all(response.as_bytes()).await;
+            }
+        });
+        (format!("http://{addr}"), seen)
+    }
+
+    #[tokio::test]
+    async fn a_provider_stream_follows_a_redirect_and_a_server_stream_does_not() {
+        let (base, seen) = redirecting_server().await;
+        let upstream = ReqwestUpstream::new().unwrap();
+        let request = |follow_redirects| UpstreamRequest {
+            url: Url::parse(&format!("{base}/a")).unwrap(),
+            range: Some("bytes=2-5".into()),
+            headers: vec![("User-Agent".into(), "test-ua".into())],
+            follow_redirects,
+        };
+
+        // googlevideo's 302 to another host: followed, `Range` and headers along.
+        let up = upstream.fetch(request(true)).await.unwrap();
+        assert_eq!(up.status, 206);
+        assert_eq!(up.content_range.as_deref(), Some("bytes 2-5/10"));
+        let body: Vec<u8> = up.body.map(|c| c.unwrap().to_vec()).concat().await;
+        assert_eq!(body, b"cdef");
+        assert_eq!(seen.lock().len(), 2);
+
+        // Navidrome's: the reader sees the redirect itself.
+        let up = upstream.fetch(request(false)).await.unwrap();
+        assert_eq!(up.status, 302);
+        assert_eq!(seen.lock().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_loop_gives_up_after_max_redirects() {
+        let (base, seen) = redirecting_server().await;
+        let upstream = ReqwestUpstream::new().unwrap();
+        let r = upstream
+            .fetch(UpstreamRequest {
+                url: Url::parse(&format!("{base}/loop")).unwrap(),
+                range: None,
+                headers: Vec::new(),
+                follow_redirects: true,
+            })
+            .await;
+        assert!(r.is_err());
+        // The first request and MAX_REDIRECTS followed redirects.
+        assert_eq!(seen.lock().len(), 1 + MAX_REDIRECTS);
+    }
 
     fn reader() -> (
         tempfile::TempDir,

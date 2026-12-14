@@ -1041,10 +1041,22 @@ private fun AboveTitleLine(visible: Boolean, modeFraction: () -> Float, onOpen: 
 /**
  * One line between the times: a problem (the error colour) first; else "Playing on <device>" in the
  * accent colour, only while another device holds the lease; else the sleep timer, or autoplay's
- * reason for this song. Nothing otherwise.
+ * reason for this song. Nothing otherwise. Zero high, centred on the times' centre line: its style
+ * is taller than the times', so as a status came and went the row (and the page round it) would move.
  */
 @Composable
 private fun SeekStatus() {
+    Box(
+        Modifier.layout { m, c ->
+            val p = m.measure(c.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+            layout(p.width, 0) { p.place(0, -p.height / 2) }
+        },
+        contentAlignment = Alignment.Center,
+    ) { SeekStatusLine() }
+}
+
+@Composable
+private fun SeekStatusLine() {
     val client = LocalCoreClient.current
     val entry by client.nowPlaying.collectAsStateWithLifecycle()
     val playerNotice by client.playerNotice.collectAsStateWithLifecycle()

@@ -83,6 +83,11 @@ pub struct ResolvedStream {
     /// What identifies these bytes beyond the track (`"140"`: the itag), so a
     /// cache entry of another variant isn't mixed in. Empty for Navidrome.
     pub variant: String,
+    /// Whether the stream may follow the server's redirects (never from
+    /// https down to http).
+    /// googlevideo sends a client on to another of its hosts with a 302;
+    /// Navidrome's URLs carry credentials, so they never follow one.
+    pub follow_redirects: bool,
 }
 
 impl std::fmt::Debug for ResolvedStream {
@@ -96,6 +101,7 @@ impl std::fmt::Debug for ResolvedStream {
             .field("transcoded", &self.transcoded)
             .field("max_range", &self.max_range)
             .field("variant", &self.variant)
+            .field("follow_redirects", &self.follow_redirects)
             .finish()
     }
 }
@@ -269,6 +275,7 @@ pub trait Provider: Send + Sync + 'static {
                 max_range: None,
                 content_length: None,
                 variant: String::new(),
+                follow_redirects: false,
             };
             self.download_to_file(&stream, dest).await
         })
