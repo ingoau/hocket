@@ -243,46 +243,6 @@ impl OfflineGate {
     }
 }
 
-/// An [`HttpTransport`] behind an [`OfflineGate`].
-pub struct GatedTransport {
-    inner: Arc<dyn HttpTransport>,
-    gate: OfflineGate,
-}
-
-impl GatedTransport {
-    pub fn new(inner: Arc<dyn HttpTransport>, gate: OfflineGate) -> Self {
-        Self { inner, gate }
-    }
-}
-
-impl HttpTransport for GatedTransport {
-    fn execute(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
-        Box::pin(
-            self.gate
-                .guard(self.inner.execute(request), || TransportError::Offline),
-        )
-    }
-
-    fn download(
-        &self,
-        url: Url,
-        dest: &Path,
-        progress: Option<ProgressFn>,
-    ) -> BoxFuture<'_, Result<DownloadOutcome, TransportError>> {
-        let fut = self.inner.download(url, dest, progress);
-        Box::pin(self.gate.guard(fut, || TransportError::Offline))
-    }
-
-    fn download_image(
-        &self,
-        url: Url,
-        dest: &Path,
-    ) -> BoxFuture<'_, Result<DownloadOutcome, TransportError>> {
-        let fut = self.inner.download_image(url, dest);
-        Box::pin(self.gate.guard(fut, || TransportError::Offline))
-    }
-}
-
 /// Bytes-downloaded progress callback for [`HttpTransport::download`].
 pub type ProgressFn = Arc<dyn Fn(u64, Option<u64>) + Send + Sync>;
 
@@ -371,6 +331,9 @@ pub struct ReqwestTransport {
     download_root: Option<PathBuf>,
     download_retries: u32,
     retry_backoff: std::time::Duration,
+    /// Offline mode: nothing starts while it is closed, and closing it cuts
+    /// what is in flight (a download's partial file is kept to resume).
+    gate: OfflineGate,
 }
 
 impl ReqwestTransport {
@@ -415,6 +378,7 @@ impl ReqwestTransport {
             download_root: None,
             download_retries: 3,
             retry_backoff: std::time::Duration::from_secs(1),
+            gate: OfflineGate::new(),
         })
     }
 
@@ -422,6 +386,12 @@ impl ReqwestTransport {
     /// (the app's data + cache directories' common parent, typically).
     pub fn with_download_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.download_root = Some(root.into());
+        self
+    }
+
+    /// Put every request behind offline mode's [gate].
+    pub fn with_offline_gate(mut self, gate: OfflineGate) -> Self {
+        self.gate = gate;
         self
     }
 
@@ -470,9 +440,14 @@ impl ReqwestTransport {
                 req = req.header(header::IF_RANGE, v);
             }
         }
-        let resp = match req.send().await {
+        let sent = self
+            .gate
+            .guard(async { req.send().await.map_err(map_reqwest) }, || {
+                TransportError::Offline
+            });
+        let resp = match sent.await {
             Ok(r) => r,
-            Err(e) => return Err((map_reqwest(e), partial)),
+            Err(e) => return Err((e, partial)),
         };
         let status = resp.status().as_u16();
         let headers = resp.headers();
@@ -550,9 +525,14 @@ impl ReqwestTransport {
         };
         let mut written = base;
         let result: Result<(), TransportError> = async {
-            let mut stream = resp.bytes_stream();
+            // Offline mode ends the body with an error rather than dropping
+            // this future, so the bytes so far are kept to resume.
+            let mut stream = self.gate.guard_stream(
+                resp.bytes_stream().map(|c| c.map_err(map_reqwest)).boxed(),
+                || TransportError::Offline,
+            );
             while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(map_reqwest)?;
+                let chunk = chunk?;
                 file.write_all(&chunk).await?;
                 written += chunk.len() as u64;
                 if let Some(p) = progress {
@@ -565,8 +545,10 @@ impl ReqwestTransport {
         .await;
         drop(file);
         if let Err(e) = result {
-            let resumable = matches!(e, TransportError::Network(_) | TransportError::Timeout)
-                && written > 0
+            let resumable = matches!(
+                e,
+                TransportError::Network(_) | TransportError::Timeout | TransportError::Offline
+            ) && written > 0
                 && total.is_some_and(|t| written < t);
             if resumable {
                 let p = Partial {
@@ -713,7 +695,7 @@ async fn read_capped(resp: reqwest::Response) -> Result<Bytes, TransportError> {
 
 impl HttpTransport for ReqwestTransport {
     fn execute(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
-        Box::pin(async move {
+        let call = async move {
             let resp = self.build(&request).send().await.map_err(map_reqwest)?;
             let status = resp.status().as_u16();
             let content_type = resp
@@ -727,7 +709,8 @@ impl HttpTransport for ReqwestTransport {
                 content_type,
                 body,
             })
-        })
+        };
+        Box::pin(self.gate.guard(call, || TransportError::Offline))
     }
 
     fn download(
@@ -764,6 +747,9 @@ impl ReqwestTransport {
             if let Some(parent) = dest.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
+            if self.gate.is_offline() {
+                return Err(TransportError::Offline);
+            }
             let mut partial = claim_partial(&dest).await;
             let mut attempt = 0;
             loop {
@@ -776,7 +762,17 @@ impl ReqwestTransport {
                         let transient =
                             matches!(e, TransportError::Network(_) | TransportError::Timeout);
                         if transient && attempt < retries {
-                            tokio::time::sleep(self.retry_backoff * 2u32.pow(attempt)).await;
+                            let wait = tokio::time::sleep(self.retry_backoff * 2u32.pow(attempt));
+                            let cut = tokio::select! {
+                                _ = wait => false,
+                                _ = self.gate.closed() => true,
+                            };
+                            if cut {
+                                if let Some(p) = p {
+                                    stash_partial(&dest, p).await;
+                                }
+                                return Err(TransportError::Offline);
+                            }
                             attempt += 1;
                             partial = p;
                             continue;

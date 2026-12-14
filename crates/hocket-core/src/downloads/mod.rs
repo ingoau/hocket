@@ -1053,7 +1053,9 @@ impl Downloads {
                         .track(id)?
                         .ok_or_else(|| DownloadError::UnknownTrack(id.clone()))?,
                 };
-                (t.title, t.cover_art)
+                // Kept as its album's cover, as the song shows it: one image
+                // per album (`Db::album_cover_for`).
+                (t.title, t.cover_art.map(|c| db.album_cover_for(&c)))
             }
             PinTarget::Album { id } => match db.album(id)? {
                 Some(a) => (a.name, a.cover_art),
@@ -3119,14 +3121,18 @@ impl Downloads {
             gain_db: stream.gain_db.unwrap_or(0.0),
             transcoded: false,
             local: false,
-            artwork_url: track
-                .cover_art
-                .as_deref()
-                .and_then(|id| provider.cover_art_url(id, Some(REMOTE_ARTWORK_SIZE)))
-                .map(|u| u.to_string()),
+            artwork_url: self.remote_artwork_url(provider, track),
             mix_in: None,
             mix_out_ms: None,
         })
+    }
+
+    /// A remote renderer's artwork: the song's album cover, as shown here.
+    fn remote_artwork_url(&self, provider: &dyn Provider, track: &api::Track) -> Option<String> {
+        let id = self.db.album_cover_for(track.cover_art.as_deref()?);
+        provider
+            .cover_art_url(&id, Some(REMOTE_ARTWORK_SIZE))
+            .map(|u| u.to_string())
     }
 
     pub fn resolve_remote(
@@ -3160,11 +3166,7 @@ impl Downloads {
             gain_db,
             transcoded,
             local: false,
-            artwork_url: track
-                .cover_art
-                .as_deref()
-                .and_then(|id| provider.cover_art_url(id, Some(REMOTE_ARTWORK_SIZE)))
-                .map(|u| u.to_string()),
+            artwork_url: self.remote_artwork_url(provider, track),
             mix_in: None,
             mix_out_ms: None,
         })

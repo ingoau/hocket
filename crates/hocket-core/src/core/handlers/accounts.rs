@@ -170,10 +170,7 @@ impl Actor {
             &format!("hocket/{}", self.cfg.app_version),
             std::time::Duration::from_secs(30),
         ) {
-            Ok(t) => Arc::new(crate::subsonic::transport::GatedTransport::new(
-                Arc::new(t),
-                self.offline_gate.clone(),
-            )),
+            Ok(t) => Arc::new(t.with_offline_gate(self.offline_gate.clone())),
             Err(e) => {
                 self.error(ErrorKind::Internal, "http client", Some(e.to_string()));
                 return;
