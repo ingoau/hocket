@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -20,8 +21,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -31,7 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.hocket.core.ArtworkSizes
 import app.hocket.core.client.CoreClient
 import app.hocket.ui.LocalCoreClient
-import app.hocket.ui.theme.ArtworkColors
+import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.theme.LocalDarkTheme
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
@@ -80,8 +85,8 @@ fun Artwork(
     val smallArt = env?.smallArtwork ?: client.batterySaver.collectAsStateWithLifecycleCompat().value.has(app.hocket.core.api.SaverFeature.SmallArtwork)
     val requested = if (smallArt) smallerSize(size) else size
     val cacheKey = coverArt?.let { ArtworkPathCache.key(it, requested) }
-    // Unresolved (null: still asking the core) and resolved-to-nothing both show the id-seeded
-    // gradient, so a shared-element remount never flashes an empty white card.
+    // Unresolved (null: still asking the core) and resolved-to-nothing both show the
+    // placeholder, so a shared-element remount never flashes an empty white card.
     val startedWithCachedPath = remember(cacheKey) { cacheKey?.let { ArtworkPathCache.get(it) } != null }
     val state = remember(cacheKey) { mutableStateOf(cacheKey?.let { k -> ArtworkPathCache.get(k)?.let { Resolved(it, ArtworkMisses.round(k)) } }) }
     val reach = env?.reach ?: rememberArtworkReach(client)
@@ -115,7 +120,7 @@ fun Artwork(
     // A remount that already knows the file (shared-element overlay, a second card of the same
     // album) must not paint the empty surfaceContainerHigh card or crossfade in over it — that is
     // the white flash on the Albums tile fan and the albums page Recent row. Unresolved still
-    // paints the id-seeded gradient so a dest overlay's first frame is never a blank card.
+    // paints the placeholder so a dest overlay's first frame is never a blank card.
     Box(
         modifier.clip(shape).then(
             if (path == null || !startedWithCachedPath) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
@@ -124,8 +129,8 @@ fun Artwork(
     ) {
         var standFailed by remember(stand) { mutableStateOf(false) }
         var loaded by remember(path) { mutableStateOf(false) }
-        // The gradient stays under the stand-in while that decodes, never an empty card.
-        if (path == null) ArtworkPlaceholder(coverArt, Modifier.fillMaxSize())
+        // The placeholder stays under the stand-in while that decodes, never an empty card.
+        if (path == null) ArtworkPlaceholder(Modifier.fillMaxSize())
         // Each file in its own painter (key): a painter handed a new file keeps drawing the one it
         // had until the new one decodes, which on a track change is another song's cover (#147).
         if (!loaded && stand != null && !standFailed) key(stand.path) {
@@ -343,16 +348,30 @@ object ArtworkPathCache {
     private val SIZES = listOf(ArtworkSizes.THUMB, ArtworkSizes.LIST, ArtworkSizes.GRID, ArtworkSizes.FULL, ArtworkSizes.HERO)
 }
 
+/**
+ * What shows where a cover is still loading or there is none: a flat tile, the tonal buttons'
+ * colour taken darker in the dark theme, with a faint music note. The same for every id, so a
+ * missing cover reads as empty rather than as made-up art.
+ */
 @Composable
-fun ArtworkPlaceholder(id: String?, modifier: Modifier = Modifier) {
-    val seed = remember(id) { ArtworkColors.seedFor(id) }
-    val second = remember(id) { ArtworkColors.seedFor((id ?: "") + "~") }
-    Canvas(modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-        drawRect(Brush.linearGradient(listOf(seed.copy(alpha = 0.85f), second.copy(alpha = 0.7f))))
-        drawCircle(Color.White.copy(alpha = 0.10f), radius = size.minDimension * 0.42f)
-        drawCircle(Color.Black.copy(alpha = 0.18f), radius = size.minDimension * 0.08f)
+fun ArtworkPlaceholder(modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val dark = LocalDarkTheme.current
+    val tile = artworkPlaceholderColour(scheme, dark)
+    val note = scheme.onSecondaryContainer.copy(alpha = if (dark) 0.45f else 0.5f)
+    val icon = rememberVectorPainter(HocketIcons.Filled.MusicNote)
+    Canvas(modifier.background(tile)) {
+        // About a fifth of the tile, never smaller than a small icon.
+        val side = (size.minDimension * 0.2f).coerceAtLeast(12.dp.toPx())
+        translate((size.width - side) / 2f, (size.height - side) / 2f) {
+            with(icon) { draw(Size(side, side), colorFilter = ColorFilter.tint(note)) }
+        }
     }
 }
+
+/** [ArtworkPlaceholder]'s tile in [scheme]: its tonal buttons' colour, taken darker in a dark theme. */
+fun artworkPlaceholderColour(scheme: ColorScheme, dark: Boolean): Color =
+    if (dark) lerp(scheme.secondaryContainer, Color.Black, 0.45f) else scheme.secondaryContainer
 
 /**
  * Artwork for something with no cover (a filter, a genre, a coverless queue): its icon in [accent]

@@ -41,7 +41,16 @@ val LocalArtworkSeed = compositionLocalOf<Color?> { null }
 /** Whether the app is in dark mode after applying the theme setting. */
 val LocalDarkTheme = compositionLocalOf { false }
 
-/** The playing track's cover and its seed colour, as the theme works them out; null above the theme or with no client. */
+/**
+ * The app's own colours in the dark theme (the picked accent, else the wallpaper's), whatever the
+ * theme setting: what the always-dark player surfaces wear for a track without a cover.
+ */
+val LocalThemeDarkScheme = compositionLocalOf<ColorScheme> { darkColorScheme() }
+
+/**
+ * The playing track's cover and its seed colour as the theme works them out ([ArtworkColors.NoArtwork]
+ * for a cover with no colour, read with [fromArtwork]); null above the theme or with no client.
+ */
 class NowPlayingSeed(val coverArt: String?, val seed: Color?)
 val LocalNowPlayingSeed = compositionLocalOf<NowPlayingSeed?> { null }
 
@@ -63,6 +72,9 @@ fun HocketTheme(client: CoreClient?, content: @Composable () -> Unit) {
     // Registry keys: display.theme (system|light|dark), display.accent (null or #RRGGBB), display.dynamicColour (bool: colour from artwork).
     val themeSetting = settings[SettingKeys.DISPLAY_THEME]?.value?.trim()?.trim('"') ?: "system"
     val accentSetting = settings[SettingKeys.DISPLAY_ACCENT]?.value?.trim()?.trim('"')?.takeIf { it.isNotEmpty() && it != "null" }
+    val accent = remember(accentSetting) {
+        accentSetting?.let { runCatching { Color(android.graphics.Color.parseColor(if (it.startsWith("#")) it else "#$it")) }.getOrNull() }
+    }
     val dynamicColour = settings[SettingKeys.DISPLAY_DYNAMIC_COLOUR]?.value?.trim() != "false"
     val dark = when (themeSetting) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
     val context = LocalContext.current
@@ -88,12 +100,14 @@ fun HocketTheme(client: CoreClient?, content: @Composable () -> Unit) {
     }
     // A preview only means something with colour from artwork off; turning it on drops one.
     LaunchedEffect(dynamicColour) { if (dynamicColour) seedState.seed = null }
-    val artworkSeed = if (dynamicColour) settledPlayingSeed else seedState.seed
-    val scheme: ColorScheme = remember(dark, accentSetting, artworkSeed) {
+    // A coverless track's seed (ArtworkColors.NoArtwork) goes through the debounce like any other,
+    // so skipping through a mix doesn't churn the theme, and only then means the theme's own colours.
+    val artworkSeed = if (dynamicColour) settledPlayingSeed.fromArtwork else seedState.seed
+    val themeDarkScheme = remember(accent) { accent?.let { ArtworkColors.scheme(it, dark = true) } ?: baseScheme(true, context) }
+    val scheme: ColorScheme = remember(dark, accent, artworkSeed) {
         when {
             artworkSeed != null -> ArtworkColors.scheme(artworkSeed, dark)
-            accentSetting != null -> runCatching { Color(android.graphics.Color.parseColor(if (accentSetting.startsWith("#")) accentSetting else "#$accentSetting")) }.getOrNull()?.let { ArtworkColors.scheme(it, dark) }
-                ?: baseScheme(dark, context)
+            accent != null -> ArtworkColors.scheme(accent, dark)
             else -> baseScheme(dark, context)
         }
     }
@@ -101,7 +115,7 @@ fun HocketTheme(client: CoreClient?, content: @Composable () -> Unit) {
     val motionScheme = remember { MotionScheme.expressive() }
     val baseTypography = MaterialTheme.typography
     val typography = remember(baseTypography) { expressiveTypography(baseTypography) }
-    CompositionLocalProvider(LocalDarkTheme provides dark, LocalArtworkSeedState provides seedState, LocalArtworkSeed provides artworkSeed, LocalNowPlayingSeed provides playing, LocalReducedMotion provides reducedMotion) {
+    CompositionLocalProvider(LocalDarkTheme provides dark, LocalArtworkSeedState provides seedState, LocalArtworkSeed provides artworkSeed, LocalNowPlayingSeed provides playing, LocalThemeDarkScheme provides themeDarkScheme, LocalReducedMotion provides reducedMotion) {
         MaterialExpressiveTheme(
             colorScheme = animatedScheme(scheme, reducedMotion),
             motionScheme = motionScheme,

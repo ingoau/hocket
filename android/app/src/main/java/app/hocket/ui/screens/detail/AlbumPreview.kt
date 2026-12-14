@@ -9,7 +9,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -129,6 +128,7 @@ import kotlin.math.abs
 import kotlin.math.absoluteValue
 import kotlin.math.exp
 import kotlin.math.roundToInt
+import app.hocket.ui.theme.fromArtwork
 
 /*
  * Album preview: pull an album page down while it is at its top and the cover follows the finger
@@ -594,8 +594,9 @@ internal fun BoxScope.AlbumPreviewOverlay(
     val saver by client.batterySaver.collectAsStateWithLifecycle()
     // The full player's look: its blurred cover behind, its dark scheme from the cover's colour.
     val animatedBackground = settings[app.hocket.core.SettingKeys.DISPLAY_ANIMATED_BACKGROUND]?.value?.trim() != "false" && !saver.has(app.hocket.core.api.SaverFeature.StillBackground)
-    val seed by app.hocket.ui.player.artworkSeed(coverArt)
-    val scheme = remember(seed) { seed?.let { app.hocket.ui.theme.ArtworkColors.scheme(it, dark = true) } ?: darkColorScheme() }
+    val seed = app.hocket.ui.player.artworkSeed(coverArt).value.fromArtwork
+    val themeDark = app.hocket.ui.theme.LocalThemeDarkScheme.current
+    val scheme = remember(seed, themeDark) { seed?.let { app.hocket.ui.theme.ArtworkColors.scheme(it, dark = true) } ?: themeDark }
     BoxWithConstraints(
         Modifier
             .matchParentSize()

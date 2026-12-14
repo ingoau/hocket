@@ -134,7 +134,7 @@
 .side-scroll > .empty { margin: auto 0; }
 .side-art { position: relative; flex: 0 0 auto; width: 100%; aspect-ratio: 1; border-radius: var(--shape-lg); overflow: hidden; background: var(--bg-sunken); box-shadow: var(--shadow-1); }
 .side-art > img, .side-art > .placeholder { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.side-art > .placeholder { display: flex; align-items: center; justify-content: center; color: var(--fg-faint); }
+.side-art > .placeholder { display: flex; align-items: center; justify-content: center; color: var(--art-placeholder-fg); background: var(--art-placeholder); }
 .side-art > .fade-in-art { animation: side-art-in var(--dur-spring-long) var(--ease-emphasized-decel) both; }
 .side-art > .side-mix-in { opacity: var(--mix-alpha, 0); animation: none; }
 @keyframes side-art-in { from { opacity: 0; } }
@@ -222,7 +222,7 @@
 .upnext-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 6px; border: 0; border-radius: var(--shape-md); background: transparent; color: inherit; font: inherit; text-align: left; -webkit-appearance: none; appearance: none; transition: background-color var(--dur-short) var(--ease-emphasized); }
 .upnext-row .t1, .upnext-row .t2 { display: block; }
 .upnext-row:hover { background: var(--state-selected); }
-.upnext-row .art { width: 44px; height: 44px; border-radius: var(--shape-sm); flex: 0 0 auto; object-fit: cover; background: var(--bg-elev); }
+.upnext-row .art { width: 44px; height: 44px; border-radius: var(--shape-sm); flex: 0 0 auto; object-fit: cover; background: var(--art-placeholder); }
 .upnext-row .text { flex: 1 1 auto; min-width: 0; }
 .upnext-row .t1 { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .upnext-row .t2 { color: var(--fg-muted); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -273,12 +273,12 @@
 }
 .right-panel .queue-section-sub { text-transform: none; letter-spacing: 0; }
 .right-panel .qrow { border-radius: var(--shape-md); margin: 0 8px; height: 56px; padding: 0 10px 0 6px; gap: 12px; transition: background-color var(--dur-short) var(--ease-emphasized); }
-.right-panel .qrow .art { width: 44px; height: 44px; border-radius: var(--shape-sm); background: var(--bg-sunken); }
+.right-panel .qrow .art { width: 44px; height: 44px; border-radius: var(--shape-sm); background: var(--art-placeholder); }
 .right-panel .qrow .t1 { font-weight: 600; }
 .right-panel .qrow.current { border-radius: var(--shape-lg); background: var(--state-selected); }
 .right-panel .qrow.current .t1 { font-weight: 800; color: var(--accent-text); }
 .sq-row { margin: 0 8px; padding: 8px 8px; border-radius: var(--shape-lg); transition: background-color var(--dur-short) var(--ease-emphasized); }
-.sq-row .art { width: 44px; height: 44px; border-radius: var(--shape-md); background: var(--bg-sunken); }
+.sq-row .art { width: 44px; height: 44px; border-radius: var(--shape-md); background: var(--art-placeholder); }
 /* The Queues page: the playing queue's card, then pinned and recent rows (no artwork). */
 /* The Queues page: the playing queue as a filled primary card, then Pinned and
    Recent as grouped lists (M3 Expressive: tight inner corners, round outer). */
@@ -401,7 +401,7 @@
   transition: background-color var(--dur-short) var(--ease-emphasized), border-radius var(--dur-spring) var(--spring-fast);
 }
 .qs-item:hover, .qs-item:focus-visible { background: var(--state-selected); border-radius: var(--shape-full); }
-.qs-item .art { width: 40px; height: 40px; border-radius: var(--shape-sm); flex: 0 0 auto; object-fit: cover; background: var(--bg-sunken); }
+.qs-item .art { width: 40px; height: 40px; border-radius: var(--shape-sm); flex: 0 0 auto; object-fit: cover; background: var(--art-placeholder); }
 .qs-name { display: block; font-weight: 700; }
 .qs-sub { display: block; font-size: var(--fs-sm); color: var(--fg-muted); }
 .qs-more { width: 36px; height: 36px; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 18px; background: transparent; color: var(--fg); -webkit-appearance: none; appearance: none; }
@@ -417,7 +417,7 @@
 .about-song { display: flex; flex-direction: column; gap: 16px; }
 .about-head { display: flex; flex-direction: column; gap: 2px; }
 .about-art { width: 100%; aspect-ratio: 1; height: auto; border-radius: var(--shape-lg); object-fit: cover; margin-bottom: 14px; box-shadow: var(--shadow-1); }
-.about-art.placeholder { display: flex; align-items: center; justify-content: center; background: var(--bg-sunken); color: var(--fg-faint); }
+.about-art.placeholder { display: flex; align-items: center; justify-content: center; color: var(--art-placeholder-fg); background: var(--art-placeholder); }
 .about-title { margin: 0; font-size: var(--fs-xl); font-weight: 800; letter-spacing: -0.01em; }
 .about-artist { color: var(--fg-muted); font-size: var(--fs-lg); }
 .about-heading { margin: 0; font-size: 30px; font-weight: 800; letter-spacing: -0.02em; }

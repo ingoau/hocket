@@ -6,13 +6,13 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
 import app.hocket.ui.a11y.Contrast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 
 /**
  * Seed-colour extraction and a compact tonal scheme builder, kept in the app (no Material Kolor):
@@ -40,12 +40,11 @@ object ArtworkColors {
         }
     }
 
-    /** Deterministic placeholder seed for an id, so items without artwork still get a stable hue. */
-    fun seedFor(id: String?): Color {
-        val h = abs((id ?: "").hashCode())
-        val hue = (h % 360).toFloat()
-        return Color(ColorUtils.HSLToColor(floatArrayOf(hue, 0.55f, 0.55f)))
-    }
+    /**
+     * The seed of a cover with no colour to take (no file, or none the palette can read): the
+     * theme's own colours stand in for it. Not null, which means the seed is still being worked out.
+     */
+    val NoArtwork: Color = Color.Unspecified
 
     fun scheme(seed: Color, dark: Boolean): ColorScheme = accessible(tonalScheme(seed, dark), dark)
 
@@ -151,3 +150,9 @@ object ArtworkColors {
         )
     }
 }
+
+/**
+ * A worked-out seed as a colour to theme from: null for [ArtworkColors.NoArtwork] (and for a seed
+ * not worked out yet), where the theme's own colours stand in.
+ */
+val Color?.fromArtwork: Color? get() = this?.takeIf { it.isSpecified }

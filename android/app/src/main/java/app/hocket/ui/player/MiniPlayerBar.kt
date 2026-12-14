@@ -70,6 +70,7 @@ import app.hocket.ui.a11y.LocalReducedMotion
 import app.hocket.ui.components.Artwork
 import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.theme.Motion
+import app.hocket.ui.theme.fromArtwork
 
 /**
  * The collapsed player, a floating card (Navic's detached style): square-ish rounded artwork, title
@@ -319,11 +320,12 @@ private const val MINI_CROSSFADE_STEPS = 5
 internal fun nowPlayingScheme(coverArt: String?): ColorScheme? {
     val dark = app.hocket.ui.theme.LocalDarkTheme.current
     val seed = nowPlayingSeed(coverArt)
-    return remember(seed, dark) { seed?.let { app.hocket.ui.theme.ArtworkColors.scheme(it, dark) } }
+    return remember(seed, dark) { seed.fromArtwork?.let { app.hocket.ui.theme.ArtworkColors.scheme(it, dark) } }
 }
 
 /**
- * The seed colour of what is playing ([coverArt]), or null with no artwork. While a new cover's
+ * The seed colour of what is playing ([coverArt]), [app.hocket.ui.theme.ArtworkColors.NoArtwork] for
+ * a cover with no colour (read it with [fromArtwork]), or null with nothing playing. While a new cover's
  * seed is worked out the last one holds (rather than dipping through the app's own colours and
  * back). The app's theme ([app.hocket.ui.theme.HocketTheme]) works it out for the playing track
  * and shares it ([app.hocket.ui.theme.LocalNowPlayingSeed]), so each cover's palette is read once;

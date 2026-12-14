@@ -27,7 +27,7 @@
 .cm-head { flex: 0 0 auto; height: 48px; display: flex; align-items: center; gap: 10px; padding: 2px 6px 8px; }
 .cm-covers { position: relative; width: 44px; height: 36px; flex: 0 0 auto; }
 .cm-covers .cm-cover { position: absolute; left: 0; top: 0; width: 36px; height: 36px; border-radius: 9px; object-fit: cover; }
-.cm-covers .cm-cover.placeholder { display: flex; align-items: center; justify-content: center; background: var(--bg-sunken); color: var(--fg-faint); }
+.cm-covers .cm-cover.placeholder { display: flex; align-items: center; justify-content: center; color: var(--art-placeholder-fg); background: var(--art-placeholder); }
 .cm-covers.round .cm-cover { border-radius: 50%; }
 .cm-covers.stacked .cm-cover { width: 26px; height: 26px; border-radius: 8px; box-shadow: 0 0 0 2px var(--surface-tonal); }
 .cm-covers.stacked.round .cm-cover { border-radius: 50%; }
@@ -38,7 +38,7 @@
    while it plays a thin accent ring that fills through the clip. Like the rest of the menu, no motion. */
 .cm-cover-btn { position: relative; flex: 0 0 auto; width: 36px; height: 36px; margin-right: 8px; padding: 0; border: 0; border-radius: 9px; background: none; color: #fff; cursor: default; overflow: hidden; }
 .cm-cover-btn .cm-cover-art, .cm-cover-btn .cm-cover { position: absolute; inset: 0; width: 36px; height: 36px; border-radius: 9px; object-fit: cover; }
-.cm-cover-btn .cm-cover.placeholder { display: flex; align-items: center; justify-content: center; background: var(--bg-sunken); color: var(--fg-faint); }
+.cm-cover-btn .cm-cover.placeholder { display: flex; align-items: center; justify-content: center; color: var(--art-placeholder-fg); background: var(--art-placeholder); }
 .cm-cover-scrim { position: absolute; inset: 0; border-radius: 9px; background: rgb(0 0 0 / 0.45); opacity: 0; }
 .cm-cover-glyph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; opacity: 0; }
 .cm-cover-btn:hover .cm-cover-scrim, .cm-cover-btn.active .cm-cover-scrim, .cm-cover-btn.on .cm-cover-scrim,

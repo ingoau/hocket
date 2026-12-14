@@ -34,7 +34,8 @@ import app.hocket.ui.a11y.Contrast
 import app.hocket.ui.a11y.LocalReducedMotion
 import app.hocket.core.ArtworkSizes
 import app.hocket.ui.LocalCoreClient
-import app.hocket.ui.theme.ArtworkColors
+import app.hocket.ui.components.artworkPlaceholderColour
+import app.hocket.ui.theme.LocalThemeDarkScheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
@@ -101,11 +102,13 @@ val LyricsBackgroundAnimated = SemanticsPropertyKey<Boolean>("LyricsBackgroundAn
 fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, modifier: Modifier = Modifier, tag: String = "lyrics.background") {
     val client = LocalCoreClient.current
     val reducedMotion = LocalReducedMotion.current
+    // No cover: the artwork placeholder's colour in the app's own dark scheme, so it reads as one.
+    val noCover = artworkPlaceholderColour(LocalThemeDarkScheme.current, dark = true).toArgb()
     // Started afresh for each cover (produceState keeps one state across keys: the last cover's
     // texture would stay until the new one is ready, another song's art behind this one's, #147).
     // One prepared before (the skip swipe's neighbour, say) is there from the first frame, so a
     // backdrop that takes over from another of the same cover never shows a frame of nothing.
-    val preparedState = remember(coverArt) { mutableStateOf<Pair<Bitmap, Float>?>(coverArt?.let { textures.get(it) }) }
+    val preparedState = remember(coverArt, noCover) { mutableStateOf<Pair<Bitmap, Float>?>(coverArt?.let { textures.get(it) }) }
     // Pin resumption to Main.immediate so returning from Dispatchers.Default never mutates
     // Compose state or sends snapshot apply notifications from a worker thread (which races
     // UnconfinedTestDispatcher / TestMonotonicFrameClock under Robolectric).
@@ -115,7 +118,7 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
             preparedState.value = withContext(Dispatchers.Default) {
                 val path = coverArt?.let { client.artworkPath(it, ArtworkSizes.LIST) }
                 val decoded = path?.let { BitmapFactory.decodeFile(it.removePrefix("file://"), BitmapFactory.Options().apply { inSampleSize = 2 }) }
-                val src = decoded ?: placeholderTexture(coverArt)
+                val src = decoded ?: placeholderTexture(noCover)
                 val scaled = Bitmap.createScaledBitmap(src, 48, 48, true)
                 if (scaled !== src) src.recycle()
                 val tex = kawaseBlur(scaled, passes = 4)
@@ -272,12 +275,5 @@ fun kawaseBlur(src: Bitmap, passes: Int): Bitmap {
     return current
 }
 
-private fun placeholderTexture(id: String?): Bitmap {
-    val bmp = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
-    val c = android.graphics.Canvas(bmp)
-    val p = android.graphics.Paint()
-    val c1 = ArtworkColors.seedFor(id).toArgb(); val c2 = ArtworkColors.seedFor((id ?: "") + "~").toArgb()
-    p.shader = android.graphics.LinearGradient(0f, 0f, 48f, 48f, c1, c2, Shader.TileMode.CLAMP)
-    c.drawRect(0f, 0f, 48f, 48f, p)
-    return bmp
-}
+private fun placeholderTexture(colour: Int): Bitmap =
+    Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(colour) }

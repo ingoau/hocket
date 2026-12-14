@@ -102,7 +102,8 @@ class SkipUiPerfTest {
     @Test
     fun measureHocketThemeSkipRecompositionStorm() {
         val core = TestCore(startPlaying = true)
-        // Distinct cover IDs whose placeholder hues are spread ~60°+ apart around the color wheel.
+        // Distinct cover IDs. None has a file here, so all take the theme's own colours
+        // (ArtworkColors.NoArtwork): skips exercise the player, not theme changes.
         val covers = listOf("crimson-sun", "deep-ocean-99", "forest-moss-777", "amber-desert-42", "violet-night-1234", "glacial-teal-8888")
 
         var listRecompositions = 0
@@ -131,7 +132,7 @@ class SkipUiPerfTest {
             }
         }
 
-        // Pre-warm artworkSeed LruCache for all covers so skips immediately receive distinct seeds
+        // Pre-warm artworkSeed LruCache for all covers so skips immediately receive their seeds
         // without async IO jitter skewing frame counts.
         for (i in covers.indices) {
             emitTrack(i)

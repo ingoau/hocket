@@ -119,6 +119,7 @@ import app.hocket.ui.player.isFlat
 import app.hocket.ui.player.rememberArtworkLayout
 import app.hocket.ui.player.soften
 import kotlin.math.roundToInt
+import app.hocket.ui.theme.fromArtwork
 
 /**
  * How a detail page looks, worked out from its artwork: [immersive] (the cover edge to edge at the
@@ -152,7 +153,7 @@ internal fun rememberDetailLook(coverArt: String?, round: Boolean, width: Dp): D
     val resolved = if (candidate) rememberArtworkLayout(coverArt, preference, appDark).value else null
     val layout = resolved?.layout?.takeIf { it.bottom.style != ArtworkStyle.Card }
     val immersive = candidate && (resolved == null || layout != null)
-    val seed by artworkSeed(coverArt)
+    val seed = artworkSeed(coverArt).value.fromArtwork
     val edge = layout?.bottom
     // Immersive: the colour the cover carries on in, under the scrim its text needs. A card: the
     // seed's container, softened towards the page.
@@ -162,7 +163,7 @@ internal fun rememberDetailLook(coverArt: String?, round: Boolean, width: Dp): D
             scrim.compositeOver(argb(edge.baseColor)) to edge.light
         }
         seed != null && !immersive -> {
-            val s = ArtworkColors.scheme(seed!!, appDark)
+            val s = ArtworkColors.scheme(seed, appDark)
             lerp(s.primaryContainer, s.surface, if (appDark) 0.5f else 0.45f) to !appDark
         }
         else -> app.background to !appDark
