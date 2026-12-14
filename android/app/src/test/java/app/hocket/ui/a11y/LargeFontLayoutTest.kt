@@ -105,6 +105,20 @@ class LargeFontLayoutTest {
         holds("queue")
     }
 
+    /** The line between the seek bar's times ("Playing on …") is taller than them and not cut off. */
+    @Test
+    fun theSeekStatusLineAtFontScaleTwo() {
+        start()
+        compose.onNodeWithTag("nowPlaying.sheet").performSemanticsAction(SemanticsActions.Expand)
+        compose.waitUntil(5_000) { exists("player.playPause") }
+        core.client.dispatch(app.hocket.core.Commands.handoffTo("laptop"))
+        core.client.requestSnapshot()
+        compose.waitUntil(5_000) { !core.client.ownsTransport.value }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("player.playingOn", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("player.playPause").performScrollTo()
+        holds("now playing, playing on another device")
+    }
+
     @Test
     fun theAlbumHeaderAtFontScaleTwo() {
         start()
