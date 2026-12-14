@@ -157,6 +157,40 @@ impl Actor {
                 self.engine_input(Input::SetCoordinatorUrl(url.clone()));
                 self.coordinator_url_changed_for_key(url.as_deref());
             }
+            keys::LYRICS_EXTERNAL_ENABLED => {
+                let enabled = self.settings.get_bool(key);
+                let was = self
+                    .external_lyrics_enabled
+                    .swap(enabled, std::sync::atomic::Ordering::AcqRel);
+                if was == enabled {
+                    return;
+                }
+                if enabled {
+                    self.lyrics_failed.clear();
+                    if let Some(track_id) = self.lyrics_for.clone() {
+                        self.refresh_lyrics(track_id);
+                    }
+                } else {
+                    // Cancel in-flight external-only upgrade tasks immediately;
+                    // combined server+external tasks check `external_lyrics_enabled`
+                    // before touching LRCLIB.
+                    self.lyrics_inflight.retain(|_, f| {
+                        if f.external_only {
+                            f.task.abort();
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    if let Err(e) = self.caches.clear_external_lyrics() {
+                        self.log("warn", format!("clear external lyrics: {e}"));
+                    }
+                    if let Some(track_id) = self.lyrics_for.clone() {
+                        let lyrics = self.cached_lyrics(&track_id);
+                        self.emit(Event::LyricsChanged { track_id, lyrics });
+                    }
+                }
+            }
             keys::DEVELOPER_MODE => {
                 crate::devlog::set_detailed(self.settings.get_bool(key));
             }

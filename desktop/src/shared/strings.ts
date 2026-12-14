@@ -34,12 +34,15 @@ const STRINGS = {
   "setup.ytm.signIn": "Sign in with Google",
   "setup.ytm.signingIn": "Signing in…",
   "setup.ytm.anonymous": "Continue without an account",
+  "setup.ytm.personalise": "Personalise recommendations",
+  "setup.ytm.personaliseHint": "Shares what you play with YouTube Music under an anonymous ID, so Home recommends for you.",
   "setup.ytm.cancelled": "Sign-in was closed before it finished.",
   "setup.ytm.who": "Signed in as {name}",
   "setup.ytm.anon": "Not signed in. Songs you add are saved on this device.",
   "setup.ytm.cap.search": "Search and radio",
   "setup.ytm.cap.lyrics": "Lyrics",
   "setup.ytm.cap.library": "Your library and playlists",
+  "setup.ytm.cap.personalised": "Personalised recommendations",
   "setup.ytm.cap.premium": "Premium quality (256 kbps)",
 
   // Server setup

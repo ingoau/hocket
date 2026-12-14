@@ -1741,7 +1741,7 @@ class FakeCore(
                     emit(Event.YtmSignInFailed(EventYtmSignInFailedInner(message)))
                     return
                 }
-                addYoutubeMusic(cookies != null)
+                addYoutubeMusic(cookies != null, setup.data.personalise)
             }
         }
     }
@@ -1793,13 +1793,18 @@ class FakeCore(
                 rate = true, playlists = true, smartPlaylists = caps.nativeApi, reportPlay = true, lyrics = true, radio = true, homeShelves = false, share = true),
             caps, lastSync, lastSyncTracks, reachable = true)
 
-    /** YouTube Music, anonymous or signed in (the fake has no YouTube Music library). */
-    private fun addYoutubeMusic(signedIn: Boolean) {
+    /**
+     * YouTube Music, anonymous or signed in (the fake has no YouTube Music library). Like the core,
+     * [personalise] null (a replay at start) keeps the anonymous account's choice.
+     */
+    private fun addYoutubeMusic(signedIn: Boolean, personalise: Boolean? = null) {
+        val was = account?.let { it.id == ANON_YTM && it.features.reportPlay } ?: false
+        val personalised = !signedIn && (personalise ?: was)
         val caps = ServerCapabilities(null, false, emptyList(), false, false, false, false, false, false, false, false)
         val ytm = AccountInfo(if (signedIn) "UCfakeChannel" else ANON_YTM, AccountKind.YoutubeMusic, "ytm", "https://music.youtube.com",
             if (signedIn) "Test User" else "", if (signedIn) "YouTube Music (Test User)" else "YouTube Music",
             ProviderCapabilities(librarySync = signedIn, search = true, browse = true, stream = true, download = false, transcode = false, coverArt = true, star = signedIn,
-                rate = false, playlists = signedIn, smartPlaylists = false, reportPlay = signedIn, lyrics = true, radio = true, homeShelves = true, share = true, libraryEdit = signedIn),
+                rate = false, playlists = signedIn, smartPlaylists = false, reportPlay = signedIn || personalised, lyrics = true, radio = true, homeShelves = true, share = true, libraryEdit = signedIn),
             caps, null, null, reachable = true)
         account = ytm
         emitAccount()

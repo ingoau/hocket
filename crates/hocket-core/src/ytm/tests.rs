@@ -150,10 +150,48 @@ fn next_parses_the_radio_queue_and_the_lyrics_id() {
 
 #[test]
 fn lyrics_parse_with_their_source() {
-    let (text, footer) = parse_lyrics(&fx("lyrics")).unwrap();
-    assert_eq!(text.lines().count(), 4);
-    assert!(text.starts_with("Like the legend of the phoenix"));
-    assert_eq!(footer.as_deref(), Some("Source: LyricFind"));
+    let plain = parse_lyrics(&fx("lyrics")).unwrap();
+    assert!(!plain.synced);
+    assert_eq!(plain.lines.len(), 4);
+    assert_eq!(plain.lines[0].text, "Like the legend of the phoenix");
+    assert_eq!(plain.lines[0].start_ms, None);
+    assert_eq!(plain.source.as_deref(), Some("Source: LyricFind"));
+
+    let timed = parse_lyrics(&fx("lyrics_timed")).unwrap();
+    assert!(timed.synced);
+    assert_eq!(timed.lines.len(), 4);
+    assert_eq!(timed.lines[0].text, "♪");
+    assert_eq!(timed.lines[0].start_ms, Some(0));
+    assert_eq!(timed.lines[0].end_ms, Some(30_000));
+    assert_eq!(timed.lines[1].text, "Like the legend of the phoenix");
+    assert_eq!(timed.lines[1].start_ms, Some(30_000));
+    assert_eq!(timed.lines[1].end_ms, Some(33_210));
+    assert_eq!(timed.source.as_deref(), Some("Source: LyricFind"));
+
+    // ANDROID_MUSIC also sends `timedLyricsData` without `cueRange` for tracks
+    // that only have plain-text lyrics, and inverted end times are ignored.
+    let untimed = parse_lyrics(&json!({
+        "timedLyricsData": [
+            {"lyricLine": "First line"},
+            {"lyricLine": "Second line"}
+        ],
+        "sourceMessage": "Source: LyricFind"
+    }))
+    .unwrap();
+    assert!(!untimed.synced);
+    assert_eq!(untimed.lines.len(), 2);
+    assert_eq!(untimed.lines[0].start_ms, None);
+    assert_eq!(untimed.source.as_deref(), Some("Source: LyricFind"));
+
+    let bad_end = parse_lyrics(&json!({
+        "timedLyricsData": [
+            {"lyricLine": "Line", "cueRange": {"startTimeMilliseconds": "5000", "endTimeMilliseconds": "3000"}}
+        ]
+    }))
+    .unwrap();
+    assert!(bad_end.synced);
+    assert_eq!(bad_end.lines[0].start_ms, Some(5000));
+    assert_eq!(bad_end.lines[0].end_ms, None);
 }
 
 #[test]
@@ -537,8 +575,20 @@ async fn lyrics_radio_and_home() {
     let p = provider_with(fake(players(&[])), false);
     let l = p.lyrics("4D7u5KF7SP8").await.unwrap();
     assert_eq!(l.len(), 1);
-    assert!(!l[0].synced);
+    assert!(l[0].synced);
     assert_eq!(l[0].line.len(), 4);
+    assert_eq!(l[0].line[1].start, Some(30_000));
+    assert_eq!(l[0].cue_line.len(), 4);
+    assert_eq!(l[0].cue_line[1].end, Some(33_210));
+    // Round-trip through the core's lyrics adapter to verify Line tier + end_ms.
+    let raw: Vec<crate::lyrics::raw::StructuredLyrics> =
+        serde_json::from_value(serde_json::to_value(&l).unwrap()).unwrap();
+    let adapted =
+        crate::lyrics::adapt_list("4D7u5KF7SP8", &raw, crate::api::LyricsSource::Server).unwrap();
+    assert_eq!(adapted.tier, crate::api::LyricsTier::Line);
+    assert_eq!(adapted.lines[1].start_ms, Some(30_000));
+    assert_eq!(adapted.lines[1].end_ms, Some(33_210));
+
     let radio = p.radio("4D7u5KF7SP8", 3).await.unwrap();
     assert_eq!(radio.len(), 3);
     assert!(radio.iter().all(|t| t.id != "4D7u5KF7SP8"));
@@ -546,6 +596,128 @@ async fn lyrics_radio_and_home() {
     assert_eq!(home[0].id, "quick-picks");
     assert!(!home[0].tracks.is_empty());
     assert!(p.capabilities().home_shelves);
+}
+
+#[tokio::test]
+async fn lyrics_falls_back_to_web_remix_and_handles_unsynced_timed_data() {
+    // 1. ANDROID_MUSIC returns HTTP 403 -> falls back to WEB_REMIX plain text.
+    let http = FakeYtmHttp::new(|r| {
+        if r.url.contains("sw.js_data") {
+            return Some(HttpResponse::json(200, SW_JS_DATA));
+        }
+        let body = r.json();
+        match endpoint(r) {
+            "next" => ok(&fx("next_radio")),
+            "browse" => {
+                if body["context"]["client"]["clientName"].as_str() == Some("ANDROID_MUSIC") {
+                    Some(HttpResponse::json(403, "{}"))
+                } else {
+                    ok(&fx("lyrics"))
+                }
+            }
+            _ => None,
+        }
+    });
+    let p = provider_with(http.clone(), false);
+    let l = p.lyrics("4D7u5KF7SP8").await.unwrap();
+    assert_eq!(l.len(), 1);
+    assert!(!l[0].synced);
+    assert_eq!(l[0].line.len(), 4);
+    assert_eq!(
+        http.endpoints().iter().filter(|e| *e == "browse").count(),
+        2
+    );
+
+    // 2. ANDROID_MUSIC returns empty JSON -> falls back to WEB_REMIX plain text.
+    let http = FakeYtmHttp::new(|r| {
+        if r.url.contains("sw.js_data") {
+            return Some(HttpResponse::json(200, SW_JS_DATA));
+        }
+        let body = r.json();
+        match endpoint(r) {
+            "next" => ok(&fx("next_radio")),
+            "browse" => {
+                if body["context"]["client"]["clientName"].as_str() == Some("ANDROID_MUSIC") {
+                    ok(&json!({}))
+                } else {
+                    ok(&fx("lyrics"))
+                }
+            }
+            _ => None,
+        }
+    });
+    let p = provider_with(http.clone(), false);
+    let l = p.lyrics("4D7u5KF7SP8").await.unwrap();
+    assert_eq!(l.len(), 1);
+    assert!(!l[0].synced);
+    assert_eq!(
+        http.endpoints().iter().filter(|e| *e == "browse").count(),
+        2
+    );
+
+    // 3. ANDROID_MUSIC returns unsynced timedLyricsData -> no redundant WEB_REMIX call.
+    let http = FakeYtmHttp::new(|r| {
+        if r.url.contains("sw.js_data") {
+            return Some(HttpResponse::json(200, SW_JS_DATA));
+        }
+        match endpoint(r) {
+            "next" => ok(&fx("next_radio")),
+            "browse" => ok(&json!({
+                "timedLyricsData": [
+                    {"lyricLine": "Is this the real life?"},
+                    {"lyricLine": "Is this just fantasy?"}
+                ]
+            })),
+            _ => None,
+        }
+    });
+    let p = provider_with(http.clone(), false);
+    let l = p.lyrics("4D7u5KF7SP8").await.unwrap();
+    assert_eq!(l.len(), 1);
+    assert!(!l[0].synced);
+    assert_eq!(l[0].line.len(), 2);
+    assert_eq!(
+        http.endpoints().iter().filter(|e| *e == "browse").count(),
+        1
+    );
+
+    // 4. Sparse cue indices and mixed timed/untimed lines round-trip cleanly.
+    let http = FakeYtmHttp::new(|r| {
+        if r.url.contains("sw.js_data") {
+            return Some(HttpResponse::json(200, SW_JS_DATA));
+        }
+        match endpoint(r) {
+            "next" => ok(&fx("next_radio")),
+            "browse" => ok(&json!({
+                "timedLyricsData": [
+                    {"lyricLine": "First", "cueRange": {"startTimeMilliseconds": "0", "endTimeMilliseconds": "2000"}},
+                    {"lyricLine": "Untimed interlude"},
+                    {"lyricLine": "No explicit end", "cueRange": {"startTimeMilliseconds": "5000"}},
+                    {"lyricLine": "Last", "cueRange": {"startTimeMilliseconds": "8000", "endTimeMilliseconds": "11000"}}
+                ]
+            })),
+            _ => None,
+        }
+    });
+    let p = provider_with(http, false);
+    let l = p.lyrics("4D7u5KF7SP8").await.unwrap();
+    assert!(l[0].synced);
+    assert_eq!(l[0].cue_line.len(), 2);
+    assert_eq!(l[0].cue_line[0].index, 0);
+    assert_eq!(l[0].cue_line[1].index, 3);
+    let raw: Vec<crate::lyrics::raw::StructuredLyrics> =
+        serde_json::from_value(serde_json::to_value(&l).unwrap()).unwrap();
+    let adapted =
+        crate::lyrics::adapt_list("4D7u5KF7SP8", &raw, crate::api::LyricsSource::Server).unwrap();
+    assert_eq!(adapted.tier, crate::api::LyricsTier::Line);
+    assert_eq!(adapted.lines[0].start_ms, Some(0));
+    assert_eq!(adapted.lines[0].end_ms, Some(2000));
+    assert_eq!(adapted.lines[1].start_ms, None);
+    assert_eq!(adapted.lines[1].end_ms, None);
+    assert_eq!(adapted.lines[2].start_ms, Some(5000));
+    assert_eq!(adapted.lines[2].end_ms, Some(8000));
+    assert_eq!(adapted.lines[3].start_ms, Some(8000));
+    assert_eq!(adapted.lines[3].end_ms, Some(11000));
 }
 
 #[tokio::test]
@@ -566,6 +738,144 @@ async fn anonymous_accounts_write_nothing() {
     assert!(matches!(e, ProviderError::Unsupported(_)));
     assert!(p.library_page(0, 10).await.is_err());
     assert!(http.endpoints().is_empty());
+}
+
+/// The fixtures' transport, answering history pings too.
+fn pingable(players_: Arc<Mutex<Vec<(&'static str, Value)>>>) -> FakeYtmHttp {
+    let base = fake(players_);
+    FakeYtmHttp::new(move |r| {
+        if r.url.contains("/api/stats/") {
+            return Some(HttpResponse::json(204, ""));
+        }
+        base.answer(r)
+    })
+}
+
+#[tokio::test]
+async fn anonymous_plays_stay_here_unless_personalised() {
+    let http = pingable(players(&[("WEB_REMIX", "player_visionos")]));
+    let p = provider_with(http.clone(), false);
+    assert!(!p.capabilities().report_play);
+    let e = p.report_play("4D7u5KF7SP8", None, true).await.unwrap_err();
+    assert!(matches!(e, ProviderError::Unsupported(_)));
+    assert!(http.log.lock().is_empty(), "nothing sent");
+}
+
+#[tokio::test]
+async fn personalised_anonymous_plays_ping_history_under_the_kept_visitor_id() {
+    let http = pingable(players(&[("WEB_REMIX", "player_visionos")]));
+    let p = provider_with(http.clone(), false);
+    p.innertube()
+        .pin_visitor(Some("CgtTQVZFRA".into()), Arc::new(|_| {}));
+    let js = Arc::new(Mutex::new(Vec::new()));
+    p.set_js_host(Some(Arc::new(FakeJs(js.clone()))));
+    assert!(p.capabilities().report_play);
+
+    // "Now playing" is not a play.
+    p.report_play("4D7u5KF7SP8", None, false).await.unwrap();
+    assert!(http.log.lock().is_empty());
+
+    p.report_play("4D7u5KF7SP8", None, true).await.unwrap();
+    let log = http.log.lock().clone();
+    assert!(
+        !log.iter().any(|r| r.url.contains("sw.js_data")),
+        "the kept id, not a new one"
+    );
+    // The web player with the JS host's signature timestamp and PO token:
+    // without them it answers with no tracking URLs.
+    assert!(
+        matches!(&js.lock()[..], [JsRequest::Prepare { video_id, visitor_data }]
+        if video_id == "4D7u5KF7SP8" && visitor_data == "CgtTQVZFRA")
+    );
+    let player = log.iter().find(|r| endpoint(r) == "player").unwrap().json();
+    assert_eq!(player["context"]["client"]["clientName"], "WEB_REMIX");
+    assert_eq!(
+        player["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"],
+        20_400
+    );
+    assert_eq!(player["serviceIntegrityDimensions"]["poToken"], "POT/+=");
+    // The ping names the visitor: YouTube files the play under it only then.
+    let ping = log
+        .iter()
+        .find(|r| r.url.contains("/api/stats/playback"))
+        .unwrap();
+    assert!(ping.url.contains("c=WEB_REMIX"), "{}", ping.url);
+    assert!(ping
+        .headers
+        .iter()
+        .any(|(k, v)| k == "X-Goog-Visitor-Id" && v == "CgtTQVZFRA"));
+    assert!(!ping.headers.iter().any(|(k, _)| k == "Cookie"));
+}
+
+struct DownJs;
+
+impl JsHost for DownJs {
+    fn solve(&self, _: JsRequest) -> futures::future::BoxFuture<'static, Result<JsAnswer, String>> {
+        Box::pin(async { Err("timed out".to_string()) })
+    }
+}
+
+#[tokio::test]
+async fn a_js_host_failure_leaves_the_play_to_retry() {
+    let http = pingable(players(&[("WEB_REMIX", "player_visionos")]));
+    let p = provider_with(http.clone(), false);
+    p.innertube()
+        .pin_visitor(Some("CgtTQVZFRA".into()), Arc::new(|_| {}));
+    // No JS host: no signature timestamp, so no plays to report.
+    assert!(!p.capabilities().report_play);
+    p.set_js_host(Some(Arc::new(DownJs)));
+    assert!(p.capabilities().report_play);
+    let e = p.report_play("4D7u5KF7SP8", None, true).await.unwrap_err();
+    // Transient: the outbox backs off and tries again, not a lost play.
+    assert!(matches!(e, ProviderError::Network(_)), "{e:?}");
+    assert!(!http
+        .log
+        .lock()
+        .iter()
+        .any(|r| r.url.contains("/api/stats/")));
+}
+
+#[tokio::test]
+async fn a_pinned_visitor_id_is_kept_for_good_and_its_first_fetch_saved() {
+    let http = fake(players(&[]));
+    let clock = Arc::new(crate::util::FixedClock::new(1_763_200_000_000.0));
+    let it = InnerTube::new(Arc::new(http.clone()), clock.clone(), None);
+    let saved = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = saved.clone();
+    it.pin_visitor(None, Arc::new(move |v| sink.lock().push(v)));
+    assert!(it.visitor_pinned());
+    let first = it.visitor_data().await.unwrap();
+    assert_eq!(
+        *saved.lock(),
+        vec![first.clone()],
+        "fetched once, and saved"
+    );
+    // Past the refetch age, and after a "not a bot" answer: still the same.
+    clock.advance(super::client::VISITOR_TTL_MS * 4.0);
+    it.reset_visitor();
+    assert_eq!(it.visitor_data().await.unwrap(), first);
+    let fetches = http
+        .log
+        .lock()
+        .iter()
+        .filter(|r| r.url.contains("sw.js_data"))
+        .count();
+    assert_eq!(fetches, 1);
+    assert_eq!(saved.lock().len(), 1);
+
+    // Unpinned, the id is refetched after its age.
+    let http = fake(players(&[]));
+    let it = InnerTube::new(Arc::new(http.clone()), clock.clone(), None);
+    it.visitor_data().await.unwrap();
+    clock.advance(super::client::VISITOR_TTL_MS + 1.0);
+    it.visitor_data().await.unwrap();
+    let fetches = http
+        .log
+        .lock()
+        .iter()
+        .filter(|r| r.url.contains("sw.js_data"))
+        .count();
+    assert_eq!(fetches, 2);
 }
 
 #[tokio::test]
