@@ -19,14 +19,18 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.onSizeChanged
 import app.hocket.core.windowEnd
 import androidx.compose.ui.geometry.Offset
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.core.Commands
 import app.hocket.core.api.Command
 import app.hocket.core.api.RepeatMode
+import app.hocket.ui.player.QueuesSheet
 import app.hocket.ui.queue.QueuePanel
 import app.hocket.ui.queue.RecentQueuesList
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -356,6 +360,34 @@ class QueueScreenTest {
         compose.onNodeWithText("Recent").assertIsDisplayed()
         // The undo history is out for now (issue #127).
         compose.onNodeWithContentDescription("Undo history").assertDoesNotExist()
+    }
+
+    @Test
+    fun queuesSheetOpensExpandedShowingSavedQueues() {
+        val core = TestCore()
+        var viewportHeight = 0f
+        compose.setThemedContent(core) {
+            Box(Modifier.fillMaxSize().onSizeChanged { viewportHeight = it.height.toFloat() }) {
+                QueuesSheet(onDismiss = {})
+            }
+        }
+        core.start()
+        compose.waitUntil(5_000) { core.client.started.value && core.client.savedQueues.value.any { it.pinned } && core.client.savedQueues.value.any { !it.pinned } }
+        compose.waitForIdle()
+        val pinned = core.client.savedQueues.value.first { it.pinned }
+        val recent = core.client.savedQueues.value.first { !it.pinned }
+        compose.onNodeWithTag("queueSwitcher.sheet").assertIsDisplayed()
+        compose.onNodeWithTag("queues.playing").assertIsDisplayed()
+        compose.onNodeWithText("Pinned").assertIsDisplayed()
+        compose.onNodeWithTag("savedQueue.${pinned.id}").assertIsDisplayed()
+        compose.onNodeWithText("Recent").assertIsDisplayed()
+        compose.onNodeWithTag("savedQueue.${recent.id}").assertIsDisplayed()
+        assertTrue("viewport should be measured", viewportHeight > 0f)
+        val sheet = compose.onNodeWithTag("queueSwitcher.sheet").fetchSemanticsNode().boundsInRoot
+        val recentNode = compose.onNodeWithTag("savedQueue.${recent.id}").fetchSemanticsNode()
+        val recentUnclippedBottom = recentNode.positionInRoot.y + recentNode.size.height
+        assertTrue("sheet should open taller than half the viewport (top=${sheet.top}, viewport=$viewportHeight)", sheet.top < viewportHeight / 2f)
+        assertTrue("recent queue row should fit unclipped without dragging (bottom=$recentUnclippedBottom, viewport=$viewportHeight)", recentUnclippedBottom <= viewportHeight)
     }
 
     @Test
