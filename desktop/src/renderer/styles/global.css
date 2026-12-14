@@ -549,7 +549,7 @@ html[data-resizing] body { pointer-events: none; }
 }
 
 .player .now { display: flex; align-items: center; gap: 14px; min-width: 0; }
-.player .now .art { width: 64px; height: 64px; border-radius: var(--shape-md); background: var(--bg-sunken); object-fit: cover; flex: 0 0 auto; box-shadow: var(--shadow-1); }
+.player .now .art { width: 64px; height: 64px; border-radius: var(--shape-md); background: var(--art-placeholder); object-fit: cover; flex: 0 0 auto; box-shadow: var(--shadow-1); }
 .art.placeholder { display: flex; align-items: center; justify-content: center; color: var(--art-placeholder-fg); background: var(--art-placeholder); }
 .automix-art { position: relative; overflow: hidden; display: block; }
 .automix-art > .automix-layer { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -671,7 +671,7 @@ html[data-resizing] body { pointer-events: none; }
 .queue-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .queue-tools { display: flex; justify-content: flex-end; padding: 2px 8px 0; flex: 0 0 auto; }
 .qrow.unavailable { opacity: 0.5; text-decoration: line-through; }
-.qrow .art { width: 30px; height: 30px; border-radius: 3px; background: var(--bg-elev); flex: 0 0 auto; }
+.qrow .art { width: 30px; height: 30px; border-radius: 3px; background: var(--art-placeholder); flex: 0 0 auto; }
 .qrow .text { min-width: 0; flex: 1; display: flex; flex-direction: column; }
 .qrow .t1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qrow .t2 { color: var(--fg-muted); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -742,7 +742,7 @@ button.qrow { width: 100%; }
 .tr.drop-after::after { bottom: -1px; }
 .sq-row { display: flex; gap: 10px; padding: 8px 10px; align-items: center; margin: 0 4px; border-radius: var(--shape-md); }
 .sq-row:hover { background: var(--bg-hover); }
-.sq-row .art { width: 40px; height: 40px; border-radius: var(--shape-sm); background: var(--bg-elev); }
+.sq-row .art { width: 40px; height: 40px; border-radius: var(--shape-sm); background: var(--art-placeholder); }
 
 /* Lyrics panel */
 .lyrics-pane { position: relative; height: 100%; }
