@@ -38,7 +38,17 @@ pub use external::{
 pub use lrc::{lrc_to_lyrics, parse_lrc, LrcDocument, LrcLine};
 pub use raw::{LyricsList, LyricsListResponse, StructuredLyrics};
 
-use crate::api::{Lyrics, LyricsSource, Ms};
+use crate::api::{Lyrics, LyricsSource, LyricsTier, Ms};
+
+/// Timing-precision rank (`Syllable > Line > Unsynced`), used when comparing
+/// cached or fetched lyrics across sources.
+pub fn tier_rank(tier: LyricsTier) -> u8 {
+    match tier {
+        LyricsTier::Unsynced => 0,
+        LyricsTier::Line => 1,
+        LyricsTier::Syllable => 2,
+    }
+}
 
 /// Adapts a parsed server response for a track.
 pub fn adapt_response(track_id: &str, response: &LyricsListResponse) -> Option<Lyrics> {

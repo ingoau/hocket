@@ -552,6 +552,34 @@ impl Outbox {
         })
     }
 
+    /// Drop `server_id`'s unsent plays (pending or failed, not in flight).
+    /// Anonymous YouTube Music's plays when it becomes a Google account:
+    /// they aren't that account's history.
+    pub fn cancel_scrobbles(&self, server_id: &str) -> DbResult<usize> {
+        let ids: Vec<String> = self
+            .pending()?
+            .into_iter()
+            .chain(self.failed()?)
+            .filter(|e| {
+                e.server_id == server_id
+                    && e.status != EntryStatus::Inflight
+                    && matches!(e.mutation, Mutation::Scrobble { .. })
+            })
+            .map(|e| e.id)
+            .collect();
+        let now = self.clock.now_ms();
+        self.db.with_conn(|c| {
+            let mut n = 0;
+            for id in &ids {
+                n += c.execute(
+                    "UPDATE outbox SET status = 'cancelled', finished_at = ?2 WHERE id = ?1 AND status IN ('pending','failed')",
+                    params![id, now],
+                )?;
+            }
+            Ok(n)
+        })
+    }
+
     /// Reset permanently failed entries to pending (user pressed retry).
     pub fn retry_failed(&self) -> DbResult<usize> {
         let now = self.clock.now_ms();
@@ -2865,5 +2893,33 @@ mod tests {
         assert_eq!(j["data"]["target"]["type"], "track");
         let back: Mutation = serde_json::from_value(j).unwrap();
         assert_eq!(back, m);
+    }
+
+    #[test]
+    fn cancel_scrobbles_drops_one_sources_unsent_plays_only() {
+        let (_db, _s, ob, _clock) = setup();
+        let play = |id: &str| Mutation::Scrobble {
+            track_id: id.into(),
+            played_at: 1.0,
+            submission: true,
+            history_id: None,
+        };
+        let anon = ob.enqueue("ytm", play("a"), None).unwrap();
+        let other = ob.enqueue("srv", play("b"), None).unwrap();
+        let reorder = ob
+            .enqueue(
+                "ytm",
+                Mutation::PlaylistReorder {
+                    playlist_id: "pl".into(),
+                    track_ids: vec![],
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(ob.cancel_scrobbles("ytm").unwrap(), 1);
+        let status = |id: &str| ob.entry(id).unwrap().unwrap().status;
+        assert_eq!(status(&anon), EntryStatus::Cancelled);
+        assert_eq!(status(&other), EntryStatus::Pending);
+        assert_eq!(status(&reorder), EntryStatus::Pending);
     }
 }
