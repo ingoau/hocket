@@ -208,7 +208,7 @@
 }
 
 /* ---- Covers fade in once they have loaded, over a placeholder (components/Artwork.tsx) ---- */
-img.art[data-art="loading"] { background-color: var(--bg-sunken); }
+img.art[data-art="loading"] { background-color: var(--art-placeholder); }
 img.art[data-art="in"] { animation: art-in var(--dur-short) var(--ease-emphasized); }
 @keyframes art-in { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { img.art[data-art="in"] { animation: none; } }
