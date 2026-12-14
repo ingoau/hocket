@@ -320,11 +320,12 @@ private const val MINI_CROSSFADE_STEPS = 5
 internal fun nowPlayingScheme(coverArt: String?): ColorScheme? {
     val dark = app.hocket.ui.theme.LocalDarkTheme.current
     val seed = nowPlayingSeed(coverArt)
-    return remember(seed, dark) { seed?.let { app.hocket.ui.theme.ArtworkColors.scheme(it, dark) } }
+    return remember(seed, dark) { seed.fromArtwork?.let { app.hocket.ui.theme.ArtworkColors.scheme(it, dark) } }
 }
 
 /**
- * The seed colour of what is playing ([coverArt]), or null with no artwork. While a new cover's
+ * The seed colour of what is playing ([coverArt]), [app.hocket.ui.theme.ArtworkColors.NoArtwork] for
+ * a cover with no colour (read it with [fromArtwork]), or null with nothing playing. While a new cover's
  * seed is worked out the last one holds (rather than dipping through the app's own colours and
  * back). The app's theme ([app.hocket.ui.theme.HocketTheme]) works it out for the playing track
  * and shares it ([app.hocket.ui.theme.LocalNowPlayingSeed]), so each cover's palette is read once;
@@ -344,7 +345,7 @@ fun resolveNowPlayingSeed(coverArt: String?, client: app.hocket.core.client.Core
     var last by remember { androidx.compose.runtime.mutableStateOf<Color?>(null) }
     // Nothing playing forgets it, so the next song never starts in a long-gone cover's colours.
     androidx.compose.runtime.SideEffect { if (coverArt == null) last = null else if (worked != null) last = worked }
-    return (worked ?: last.takeIf { coverArt != null }).fromArtwork
+    return worked ?: last.takeIf { coverArt != null }
 }
 
 /** The mini player's container in [scheme]: its primary container, a touch towards the surface. */

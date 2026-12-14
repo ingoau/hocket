@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -356,7 +357,7 @@ object ArtworkPathCache {
 fun ArtworkPlaceholder(modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     val dark = LocalDarkTheme.current
-    val tile = if (dark) lerp(scheme.secondaryContainer, Color.Black, 0.45f) else scheme.secondaryContainer
+    val tile = artworkPlaceholderColour(scheme, dark)
     val note = scheme.onSecondaryContainer.copy(alpha = if (dark) 0.45f else 0.5f)
     val icon = rememberVectorPainter(HocketIcons.Filled.MusicNote)
     Canvas(modifier.background(tile)) {
@@ -367,6 +368,10 @@ fun ArtworkPlaceholder(modifier: Modifier = Modifier) {
         }
     }
 }
+
+/** [ArtworkPlaceholder]'s tile in [scheme]: its tonal buttons' colour, taken darker in a dark theme. */
+fun artworkPlaceholderColour(scheme: ColorScheme, dark: Boolean): Color =
+    if (dark) lerp(scheme.secondaryContainer, Color.Black, 0.45f) else scheme.secondaryContainer
 
 /**
  * Artwork for something with no cover (a filter, a genre, a coverless queue): its icon in [accent]

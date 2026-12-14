@@ -1308,10 +1308,11 @@ private fun PlayerBackground(coverArt: String?, seed: Color?, moving: Boolean, v
     }
     // A live 90dp blur of full-screen artwork is costly on these devices: battery saver keeps the gradient alone.
     val noBlur = LocalCoreClient.current.batterySaver.collectAsStateWithLifecycle().value.has(app.hocket.core.api.SaverFeature.NoArtworkBlur)
+    val noCover = app.hocket.ui.components.artworkPlaceholderColour(app.hocket.ui.theme.LocalThemeDarkScheme.current, dark = true)
     Box(modifier.background(Color.Black)) {
         Crossfade(targetState = coverArt to seed, animationSpec = tween(if (instant) 0 else Motion.BACKGROUND_MS), label = "playerBackground") { (art, colour) ->
             Box(Modifier.fillMaxSize()) {
-                val c = colour ?: Color.DarkGray
+                val c = colour ?: noCover
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to c, 0.5f to c.darken(0.6f), 1f to Color(0xFF050505))))
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && art != null && !noBlur) {
                     Artwork(

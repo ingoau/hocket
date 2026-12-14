@@ -163,7 +163,7 @@ internal fun rememberDetailLook(coverArt: String?, round: Boolean, width: Dp): D
             scrim.compositeOver(argb(edge.baseColor)) to edge.light
         }
         seed != null && !immersive -> {
-            val s = ArtworkColors.scheme(seed!!, appDark)
+            val s = ArtworkColors.scheme(seed, appDark)
             lerp(s.primaryContainer, s.surface, if (appDark) 0.5f else 0.45f) to !appDark
         }
         else -> app.background to !appDark

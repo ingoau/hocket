@@ -47,7 +47,10 @@ val LocalDarkTheme = compositionLocalOf { false }
  */
 val LocalThemeDarkScheme = compositionLocalOf<ColorScheme> { darkColorScheme() }
 
-/** The playing track's cover and its seed colour, as the theme works them out; null above the theme or with no client. */
+/**
+ * The playing track's cover and its seed colour as the theme works them out ([ArtworkColors.NoArtwork]
+ * for a cover with no colour, read with [fromArtwork]); null above the theme or with no client.
+ */
 class NowPlayingSeed(val coverArt: String?, val seed: Color?)
 val LocalNowPlayingSeed = compositionLocalOf<NowPlayingSeed?> { null }
 
@@ -97,7 +100,9 @@ fun HocketTheme(client: CoreClient?, content: @Composable () -> Unit) {
     }
     // A preview only means something with colour from artwork off; turning it on drops one.
     LaunchedEffect(dynamicColour) { if (dynamicColour) seedState.seed = null }
-    val artworkSeed = if (dynamicColour) settledPlayingSeed else seedState.seed
+    // A coverless track's seed (ArtworkColors.NoArtwork) goes through the debounce like any other,
+    // so skipping through a mix doesn't churn the theme, and only then means the theme's own colours.
+    val artworkSeed = if (dynamicColour) settledPlayingSeed.fromArtwork else seedState.seed
     val themeDarkScheme = remember(accent) { accent?.let { ArtworkColors.scheme(it, dark = true) } ?: baseScheme(true, context) }
     val scheme: ColorScheme = remember(dark, accent, artworkSeed) {
         when {

@@ -26,7 +26,6 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsPropertyKey
@@ -35,6 +34,7 @@ import app.hocket.ui.a11y.Contrast
 import app.hocket.ui.a11y.LocalReducedMotion
 import app.hocket.core.ArtworkSizes
 import app.hocket.ui.LocalCoreClient
+import app.hocket.ui.components.artworkPlaceholderColour
 import app.hocket.ui.theme.LocalThemeDarkScheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -103,12 +103,12 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
     val client = LocalCoreClient.current
     val reducedMotion = LocalReducedMotion.current
     // No cover: the artwork placeholder's colour in the app's own dark scheme, so it reads as one.
-    val noCover = LocalThemeDarkScheme.current.let { lerp(it.secondaryContainer, Color.Black, 0.45f) }.toArgb()
+    val noCover = artworkPlaceholderColour(LocalThemeDarkScheme.current, dark = true).toArgb()
     // Started afresh for each cover (produceState keeps one state across keys: the last cover's
     // texture would stay until the new one is ready, another song's art behind this one's, #147).
     // One prepared before (the skip swipe's neighbour, say) is there from the first frame, so a
     // backdrop that takes over from another of the same cover never shows a frame of nothing.
-    val preparedState = remember(coverArt) { mutableStateOf<Pair<Bitmap, Float>?>(coverArt?.let { textures.get(it) }) }
+    val preparedState = remember(coverArt, noCover) { mutableStateOf<Pair<Bitmap, Float>?>(coverArt?.let { textures.get(it) }) }
     // Pin resumption to Main.immediate so returning from Dispatchers.Default never mutates
     // Compose state or sends snapshot apply notifications from a worker thread (which races
     // UnconfinedTestDispatcher / TestMonotonicFrameClock under Robolectric).
