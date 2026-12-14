@@ -45,6 +45,7 @@ async fn casting() -> (TestCore, FakeYtmHttp) {
         setup: AccountSetup::YoutubeMusic {
             cookies: None,
             js_host: false,
+            personalise: None,
         },
     })
     .await;

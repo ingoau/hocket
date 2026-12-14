@@ -86,7 +86,11 @@ impl Actor {
                 password,
                 name,
             } => self.sign_in_navidrome(url, username, password, name),
-            AccountSetup::YoutubeMusic { cookies, js_host } => {
+            AccountSetup::YoutubeMusic {
+                cookies,
+                js_host,
+                personalise,
+            } => {
                 // A Google sign-in's account id (its channel) is known once
                 // the session is checked: `on_ytm_probed` asks again.
                 let id = if cookies.is_some() {
@@ -103,7 +107,7 @@ impl Actor {
                     }
                     return;
                 }
-                self.add_youtube_music(cookies, js_host)
+                self.add_youtube_music(cookies, js_host, personalise)
             }
         }
     }
@@ -453,8 +457,8 @@ impl Actor {
         // account's audio and lyrics: they stop before anything is wiped.
         self.cancel_prefetch();
         self.cancel_prime();
-        for (_, (_, _, task)) in self.lyrics_inflight.drain() {
-            task.abort();
+        for (_, f) in self.lyrics_inflight.drain() {
+            f.task.abort();
         }
         // Nothing of the account's keeps working: its jobs (syncs,
         // downloads, the outbox flush) stop and go, with their problems.

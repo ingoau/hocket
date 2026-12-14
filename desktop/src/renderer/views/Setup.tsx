@@ -89,6 +89,7 @@ function YtmCard() {
   const [busy, setBusy] = useState<"signIn" | "anon" | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [startedAt, setStartedAt] = useState(0);
+  const [personalise, setPersonalise] = useState(false);
   // The core checks a Google sign-in before it becomes the account; one it couldn't use says why.
   const failed = useApp((s) => s.ytmSignInFailed);
   useEffect(() => {
@@ -120,7 +121,7 @@ function YtmCard() {
   const anonymous = () => {
     setBusy("anon");
     setSummary(true);
-    bridge().dispatch({ type: "signIn", data: { setup: { type: "youtubeMusic", data: { cookies: undefined, js_host: true } } } });
+    bridge().dispatch({ type: "signIn", data: { setup: { type: "youtubeMusic", data: { cookies: undefined, js_host: true, personalise } } } });
   };
   return (
     <section className="setup-card" aria-labelledby="setup-ytm-title" data-testid="setup-ytm">
@@ -128,6 +129,13 @@ function YtmCard() {
       <p className="setup-subtitle">{t("setup.ytm.subtitle")}</p>
       {error ? <div className="error" role="alert" data-testid="setup-error"><Icon name="warn" size={18} filled />{error}</div> : null}
       <button type="button" className="btn connect primary" disabled={!!busy} onClick={signIn} autoFocus data-testid="setup-ytm-signin">{busy === "signIn" ? <Icon name="spinner" size={20} className="spin" /> : null}{busy === "signIn" ? t("setup.ytm.signingIn") : t("setup.ytm.signIn")}</button>
+      <div className="setup-check">
+        <input type="checkbox" id="setup-ytm-personalise" checked={personalise} disabled={!!busy} onChange={(e) => setPersonalise(e.target.checked)} aria-describedby="setup-ytm-personalise-hint" data-testid="setup-ytm-personalise" />
+        <div>
+          <label htmlFor="setup-ytm-personalise">{t("setup.ytm.personalise")}</label>
+          <span className="setup-hint" id="setup-ytm-personalise-hint">{t("setup.ytm.personaliseHint")}</span>
+        </div>
+      </div>
       <button type="button" className="btn tonal" disabled={!!busy} onClick={anonymous} data-testid="setup-ytm-anon">{t("setup.ytm.anonymous")}</button>
     </section>
   );
@@ -209,6 +217,8 @@ function YtmSummary({ account }: { account: AccountInfo }) {
   const pct = synced ? 100 : sync?.total ? Math.min(100, Math.round((sync.done / sync.total) * 100)) : 0;
   const premium = account.capabilities.serverVersion === "premium";
   const caps: [string, boolean][] = [[t("setup.ytm.cap.search"), true], [t("setup.ytm.cap.lyrics"), true], [t("setup.ytm.cap.library"), signedIn], [t("setup.ytm.cap.premium"), premium]];
+  // Anonymous, finished plays go to YouTube Music only when personalised (a signed-in account's history is its own).
+  if (!signedIn) caps.push([t("setup.ytm.cap.personalised"), account.features.reportPlay]);
   const different = () => { leaving = true; bridge().dispatch({ type: "signOut" }); };
   return (
     <section className="setup-card setup-summary" aria-labelledby="setup-found" data-testid="setup-summary">
