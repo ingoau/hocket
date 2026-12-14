@@ -165,11 +165,11 @@ import app.hocket.ui.lyrics.LyricsPage
 import app.hocket.ui.lyrics.PlayerLyricLine
 import app.hocket.ui.queue.QueueList
 import app.hocket.ui.queue.recentOtherQueues
-import app.hocket.ui.theme.ArtworkColors
 import app.hocket.ui.theme.Motion
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import app.hocket.ui.theme.fromArtwork
 
 /**
  * The full player (#40's prototypes, made Material 3 Expressive). Top to bottom:
@@ -1656,7 +1656,11 @@ internal fun PlayerArtwork(
     val nextLabel = stringResource(R.string.action_next)
     val previousLabel = stringResource(R.string.action_previous)
     val showLabel = stringResource(R.string.player_show_artwork)
-    val togglePreview = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onPreviewToggle(seed ?: ArtworkColors.seedFor(coverArt)) }
+    // No cover, no colours of its own to preview.
+    val togglePreview = {
+        val s = seed.fromArtwork
+        if (s != null) { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onPreviewToggle(s) }
+    }
     val currentThumbMode = androidx.compose.runtime.rememberUpdatedState(thumbMode)
     // Pages one span apart: a card's width and margin between cards, the full width where an
     // immersive artwork is one of them (it fills the page edge to edge).

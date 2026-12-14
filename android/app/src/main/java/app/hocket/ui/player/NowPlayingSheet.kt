@@ -35,7 +35,6 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -113,6 +112,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.math.abs
 import kotlin.math.sign
+import app.hocket.ui.theme.fromArtwork
 
 enum class SheetValue { Collapsed, Expanded }
 
@@ -679,7 +679,7 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         val scene = sceneShown(Scene(trackCover, trackLayout?.layout.immersiveOrNull(), trackSeed), ready, held, holding = !holdOver && !carousel.committing)
         SideEffect { if (ready && (sheetOpen || trackLayout != null)) held = scene }
         val coverArt = scene.coverArt
-        val seed = scene.seed ?: coverArt?.let { ArtworkColors.seedFor(it) }
+        val seed = scene.seed.fromArtwork
         val artworkLayout = scene.layout
         val immersiveEdge = artworkLayout?.bottom
         val hero = remember { HeroGeometry() }
@@ -711,18 +711,19 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         // showing, snaps while hidden, and follows a skip swipe towards the neighbour's.
         val artworkMode = shownMode() == PlayerMode.Artwork
         val lightPlayer = immersiveEdge?.light == true && artworkMode
-        val targetScheme = remember(seed, lightPlayer) { playerSchemeFor(seed, lightPlayer) }
+        val themeDark = app.hocket.ui.theme.LocalThemeDarkScheme.current
+        val targetScheme = remember(seed, lightPlayer, themeDark) { playerSchemeFor(seed, lightPlayer, themeDark) }
         // Read as derived state: the swipe's offset changes every frame, the flag only twice a swipe.
         val carouselBusy by remember(carousel) { derivedStateOf { carousel.busy } }
         val playerScheme0 = animateColorScheme(targetScheme, animate = fullPlayerAccessible && !reducedMotion && !carouselBusy)
         val neighbourShown = when {
-            towards > 0f -> previousShown.let { (c, l, sd) -> Triple(sd ?: c?.let { ArtworkColors.seedFor(it) }, l, c) }
-            towards < 0f -> Triple(nextSeed ?: nextCover?.let { ArtworkColors.seedFor(it) }, nextLayout, nextCover)
+            towards > 0f -> previousShown.let { (c, l, sd) -> Triple(sd.fromArtwork, l, c) }
+            towards < 0f -> Triple(nextSeed.fromArtwork, nextLayout, nextCover)
             else -> null
         }
         val neighbourLight = neighbourShown?.second?.bottom?.light == true && artworkMode
         val neighbourSeed = neighbourShown?.first
-        val neighbourScheme = remember(neighbourShown != null, neighbourSeed, neighbourLight) { if (neighbourShown != null) playerSchemeFor(neighbourSeed, neighbourLight) else null }
+        val neighbourScheme = remember(neighbourShown != null, neighbourSeed, neighbourLight, themeDark) { if (neighbourShown != null) playerSchemeFor(neighbourSeed, neighbourLight, themeDark) else null }
         val playerScheme = if (neighbourScheme != null) lerpScheme(playerScheme0, neighbourScheme, towardsAmount) else playerScheme0
         val lightShown = if (neighbourShown != null && towardsAmount >= 0.5f) neighbourLight else lightPlayer
         // The open player is dark (its backdrop, the queue, the lyrics): light icons over it, on a
@@ -1037,8 +1038,9 @@ private const val SCHEME_STEPS = 32
  * continuation ([light]) dark text on the cover's colour: the one dark the core checked 4.5:1 for,
  * and translucent dark tonal buttons that take on the colour beneath instead of a pale container.
  */
-private fun playerSchemeFor(seed: Color?, light: Boolean): ColorScheme {
-    val scheme = seed?.let { ArtworkColors.scheme(it, dark = !light) } ?: darkColorScheme()
+private fun playerSchemeFor(seed: Color?, light: Boolean, themeDark: ColorScheme): ColorScheme {
+    // No cover's colour: the app's own, dark like the rest of the player.
+    val scheme = seed?.let { ArtworkColors.scheme(it, dark = !light) } ?: themeDark
     return if (!light) scheme else scheme.copy(
         onSurface = IMMERSIVE_DARK, onSurfaceVariant = IMMERSIVE_DARK, onBackground = IMMERSIVE_DARK,
         secondaryContainer = IMMERSIVE_DARK.copy(alpha = 0.12f), onSecondaryContainer = IMMERSIVE_DARK,
@@ -1335,7 +1337,10 @@ private fun Color.darken(factor: Float): Color = Color(red * factor, green * fac
 private fun animateColorScheme(target: ColorScheme, animate: Boolean): ColorScheme =
     app.hocket.ui.theme.animatedScheme(target, reducedMotion = !animate)
 
-/** Resolves the artwork's seed colour: palette from the cached file, else the id-derived placeholder hue. */
+/**
+ * Resolves the artwork's seed colour: palette from the cached file, else [ArtworkColors.NoArtwork]
+ * (the theme's own colours; read it with [fromArtwork]). Null while it is worked out.
+ */
 @Composable
 fun artworkSeed(coverArt: String?, client: app.hocket.core.client.CoreClient = LocalCoreClient.current): androidx.compose.runtime.State<Color?> {
     // Null while worked out; one worked out before (a neighbour's, say) is there from the first frame.
@@ -1343,7 +1348,7 @@ fun artworkSeed(coverArt: String?, client: app.hocket.core.client.CoreClient = L
     LaunchedEffect(state) {
         if (state.value != null || coverArt == null) return@LaunchedEffect
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-            val seed = ArtworkColors.seedFrom(client.artworkPath(coverArt, ArtworkSizes.LIST)) ?: ArtworkColors.seedFor(coverArt)
+            val seed = ArtworkColors.seedFrom(client.artworkPath(coverArt, ArtworkSizes.LIST)) ?: ArtworkColors.NoArtwork
             seeds.put(coverArt, seed)
             state.value = seed
         }

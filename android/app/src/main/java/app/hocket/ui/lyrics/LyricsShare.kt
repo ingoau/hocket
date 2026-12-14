@@ -127,6 +127,7 @@ import app.hocket.ui.player.artworkSeed
 import app.hocket.ui.theme.Motion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import app.hocket.ui.theme.fromArtwork
 
 /** Lines a card can hold: past this it stops reading as a quote. */
 internal const val MAX_SHARED_LINES = 6
@@ -642,7 +643,7 @@ internal fun LyricsCard(
                 LyricsBackground(track.coverArt, animated = false, visible = false, modifier = Modifier.matchParentSize(), tag = "lyrics.share.background")
             }
             CardBackground.Colour -> {
-                val seed = artworkSeed(track.coverArt).value ?: Color.DarkGray
+                val seed = artworkSeed(track.coverArt).value.fromArtwork ?: Color.DarkGray
                 Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to seed, 1f to lerp(seed, Color.Black, 0.55f))))
                 // The lyrics scrim's rule: enough black for white text over the brightest part (the top).
                 val scrim = remember(seed) { LyricsContrast.scrimAlpha(seed) }

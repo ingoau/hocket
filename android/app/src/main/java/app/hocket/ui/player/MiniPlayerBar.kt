@@ -70,6 +70,7 @@ import app.hocket.ui.a11y.LocalReducedMotion
 import app.hocket.ui.components.Artwork
 import app.hocket.ui.icons.HocketIcons
 import app.hocket.ui.theme.Motion
+import app.hocket.ui.theme.fromArtwork
 
 /**
  * The collapsed player, a floating card (Navic's detached style): square-ish rounded artwork, title
@@ -343,7 +344,7 @@ fun resolveNowPlayingSeed(coverArt: String?, client: app.hocket.core.client.Core
     var last by remember { androidx.compose.runtime.mutableStateOf<Color?>(null) }
     // Nothing playing forgets it, so the next song never starts in a long-gone cover's colours.
     androidx.compose.runtime.SideEffect { if (coverArt == null) last = null else if (worked != null) last = worked }
-    return worked ?: last.takeIf { coverArt != null }
+    return (worked ?: last.takeIf { coverArt != null }).fromArtwork
 }
 
 /** The mini player's container in [scheme]: its primary container, a touch towards the surface. */

@@ -136,6 +136,7 @@ import app.hocket.ui.nav.rememberArtworkShareSource
 import app.hocket.ui.screens.library.FilterMenuSheet
 import app.hocket.ui.screens.library.rememberSettledGeneration
 import kotlinx.coroutines.launch
+import app.hocket.ui.theme.fromArtwork
 
 /** Width of a Row-style cell (Navic's carousel width). */
 private val CellWidth = 150.dp
@@ -234,7 +235,7 @@ fun HomeScreen(nav: NavHostController) {
     val appScheme = MaterialTheme.colorScheme
     // (Not keyed on the app's scheme: it eases through new instances whenever the playing cover changes.)
     val slideSchemes = remember(slides, slideSeeds, dark, dynamicColour) {
-        if (dynamicColour) slides.mapIndexed { i, s -> ArtworkColors.scheme(slideSeeds[i] ?: ArtworkColors.seedFor(s.coverArt), dark) } else null
+        if (dynamicColour) slides.mapIndexed { i, _ -> slideSeeds[i].fromArtwork?.let { ArtworkColors.scheme(it, dark) } } else null
     }
     val pageScheme = slideSchemes?.getOrNull(pager.currentPage) ?: appScheme
     // A cold load reveals Spotlight with the rest, so the carousel and the sections come in together.
@@ -330,7 +331,7 @@ fun HomeScreen(nav: NavHostController) {
                         val step = order++
                         item(key = "spotlight", contentType = "spotlight") {
                             SpotlightCarousel(
-                                slides, pager, slideSchemes ?: slides.map { appScheme },
+                                slides, pager, slideSchemes?.map { it ?: appScheme } ?: slides.map { appScheme },
                                 onOpen = { s -> openSlide(nav, s) },
                                 onPlay = { s, shuffle -> playSlide(client, serverId, s, shuffle, namer) },
                                 onMenu = { s -> s.album?.let { sheets.album = it } ?: s.artist?.let { sheets.artist = it } ?: s.playlist?.let { sheets.playlist = it } },
