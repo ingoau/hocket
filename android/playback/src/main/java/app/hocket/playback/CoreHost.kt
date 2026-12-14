@@ -476,11 +476,12 @@ object CoreHost {
      * YouTube Music on this device: signed in with [cookies] from the sign-in WebView, or anonymous
      * (null). Held until the core's `YtmSignedIn` (dropped on `YtmSignInFailed` or a refusal), then
      * kept under one fixed key (its account id, a channel id, is only known once the core checked it).
+     * [personalise] (anonymous, from setup) is kept by the core: the replay at start leaves it null.
      */
-    fun ytmLogin(dispatch: (Command) -> Unit, cookies: String?) {
+    fun ytmLogin(dispatch: (Command) -> Unit, cookies: String?, personalise: Boolean? = null) {
         _credentialSaveError.value = null
         pendingLogin = YtmLogin.credential(cookies)
-        dispatch(Commands.addYoutubeMusic(cookies))
+        dispatch(Commands.addYoutubeMusic(cookies, personalise))
     }
 
     /** Clears the login bookkeeping between tests (the object is process-global). */

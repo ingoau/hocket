@@ -786,6 +786,7 @@ impl Actor {
                 result,
             } => self.on_ytm_probed(attempt, cookies, js_host, result),
             Internal::YtmJs { request, reply } => self.on_ytm_js(request, reply),
+            Internal::YtmVisitor { visitor } => self.on_ytm_visitor(visitor),
             Internal::RemoteStreamResolved {
                 source,
                 track_id,

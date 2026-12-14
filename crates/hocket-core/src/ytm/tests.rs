@@ -568,6 +568,144 @@ async fn anonymous_accounts_write_nothing() {
     assert!(http.endpoints().is_empty());
 }
 
+/// The fixtures' transport, answering history pings too.
+fn pingable(players_: Arc<Mutex<Vec<(&'static str, Value)>>>) -> FakeYtmHttp {
+    let base = fake(players_);
+    FakeYtmHttp::new(move |r| {
+        if r.url.contains("/api/stats/") {
+            return Some(HttpResponse::json(204, ""));
+        }
+        base.answer(r)
+    })
+}
+
+#[tokio::test]
+async fn anonymous_plays_stay_here_unless_personalised() {
+    let http = pingable(players(&[("WEB_REMIX", "player_visionos")]));
+    let p = provider_with(http.clone(), false);
+    assert!(!p.capabilities().report_play);
+    let e = p.report_play("4D7u5KF7SP8", None, true).await.unwrap_err();
+    assert!(matches!(e, ProviderError::Unsupported(_)));
+    assert!(http.log.lock().is_empty(), "nothing sent");
+}
+
+#[tokio::test]
+async fn personalised_anonymous_plays_ping_history_under_the_kept_visitor_id() {
+    let http = pingable(players(&[("WEB_REMIX", "player_visionos")]));
+    let p = provider_with(http.clone(), false);
+    p.innertube()
+        .pin_visitor(Some("CgtTQVZFRA".into()), Arc::new(|_| {}));
+    let js = Arc::new(Mutex::new(Vec::new()));
+    p.set_js_host(Some(Arc::new(FakeJs(js.clone()))));
+    assert!(p.capabilities().report_play);
+
+    // "Now playing" is not a play.
+    p.report_play("4D7u5KF7SP8", None, false).await.unwrap();
+    assert!(http.log.lock().is_empty());
+
+    p.report_play("4D7u5KF7SP8", None, true).await.unwrap();
+    let log = http.log.lock().clone();
+    assert!(
+        !log.iter().any(|r| r.url.contains("sw.js_data")),
+        "the kept id, not a new one"
+    );
+    // The web player with the JS host's signature timestamp and PO token:
+    // without them it answers with no tracking URLs.
+    assert!(
+        matches!(&js.lock()[..], [JsRequest::Prepare { video_id, visitor_data }]
+        if video_id == "4D7u5KF7SP8" && visitor_data == "CgtTQVZFRA")
+    );
+    let player = log.iter().find(|r| endpoint(r) == "player").unwrap().json();
+    assert_eq!(player["context"]["client"]["clientName"], "WEB_REMIX");
+    assert_eq!(
+        player["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"],
+        20_400
+    );
+    assert_eq!(player["serviceIntegrityDimensions"]["poToken"], "POT/+=");
+    // The ping names the visitor: YouTube files the play under it only then.
+    let ping = log
+        .iter()
+        .find(|r| r.url.contains("/api/stats/playback"))
+        .unwrap();
+    assert!(ping.url.contains("c=WEB_REMIX"), "{}", ping.url);
+    assert!(ping
+        .headers
+        .iter()
+        .any(|(k, v)| k == "X-Goog-Visitor-Id" && v == "CgtTQVZFRA"));
+    assert!(!ping.headers.iter().any(|(k, _)| k == "Cookie"));
+}
+
+struct DownJs;
+
+impl JsHost for DownJs {
+    fn solve(&self, _: JsRequest) -> futures::future::BoxFuture<'static, Result<JsAnswer, String>> {
+        Box::pin(async { Err("timed out".to_string()) })
+    }
+}
+
+#[tokio::test]
+async fn a_js_host_failure_leaves_the_play_to_retry() {
+    let http = pingable(players(&[("WEB_REMIX", "player_visionos")]));
+    let p = provider_with(http.clone(), false);
+    p.innertube()
+        .pin_visitor(Some("CgtTQVZFRA".into()), Arc::new(|_| {}));
+    // No JS host: no signature timestamp, so no plays to report.
+    assert!(!p.capabilities().report_play);
+    p.set_js_host(Some(Arc::new(DownJs)));
+    assert!(p.capabilities().report_play);
+    let e = p.report_play("4D7u5KF7SP8", None, true).await.unwrap_err();
+    // Transient: the outbox backs off and tries again, not a lost play.
+    assert!(matches!(e, ProviderError::Network(_)), "{e:?}");
+    assert!(!http
+        .log
+        .lock()
+        .iter()
+        .any(|r| r.url.contains("/api/stats/")));
+}
+
+#[tokio::test]
+async fn a_pinned_visitor_id_is_kept_for_good_and_its_first_fetch_saved() {
+    let http = fake(players(&[]));
+    let clock = Arc::new(crate::util::FixedClock::new(1_763_200_000_000.0));
+    let it = InnerTube::new(Arc::new(http.clone()), clock.clone(), None);
+    let saved = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = saved.clone();
+    it.pin_visitor(None, Arc::new(move |v| sink.lock().push(v)));
+    assert!(it.visitor_pinned());
+    let first = it.visitor_data().await.unwrap();
+    assert_eq!(
+        *saved.lock(),
+        vec![first.clone()],
+        "fetched once, and saved"
+    );
+    // Past the refetch age, and after a "not a bot" answer: still the same.
+    clock.advance(super::client::VISITOR_TTL_MS * 4.0);
+    it.reset_visitor();
+    assert_eq!(it.visitor_data().await.unwrap(), first);
+    let fetches = http
+        .log
+        .lock()
+        .iter()
+        .filter(|r| r.url.contains("sw.js_data"))
+        .count();
+    assert_eq!(fetches, 1);
+    assert_eq!(saved.lock().len(), 1);
+
+    // Unpinned, the id is refetched after its age.
+    let http = fake(players(&[]));
+    let it = InnerTube::new(Arc::new(http.clone()), clock.clone(), None);
+    it.visitor_data().await.unwrap();
+    clock.advance(super::client::VISITOR_TTL_MS + 1.0);
+    it.visitor_data().await.unwrap();
+    let fetches = http
+        .log
+        .lock()
+        .iter()
+        .filter(|r| r.url.contains("sw.js_data"))
+        .count();
+    assert_eq!(fetches, 2);
+}
+
 #[tokio::test]
 async fn likes_library_adds_and_playlist_create() {
     let http = fake(players(&[]));

@@ -2937,10 +2937,15 @@ pub enum AccountSetup {
     /// account id is the channel id once the sign-in is checked. `js_host`:
     /// the platform answers [`Event::YtmJsRequest`] (signature, `n`, PO token
     /// for the web client), which Premium's 256k AAC needs.
+    /// `personalise` (anonymous only): keep one visitor id for this install
+    /// and send it finished plays, so YouTube Music's Home recommends from
+    /// them. `None` keeps what this install chose (a replay at start).
     YoutubeMusic {
         cookies: Option<Secret>,
         #[serde(default)]
         js_host: bool,
+        #[serde(default)]
+        personalise: Option<bool>,
     },
 }
 

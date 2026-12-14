@@ -17,11 +17,24 @@ test.describe("YouTube Music setup", () => {
     await page.getByTestId("setup-ytm-anon").click();
     await expect(page.getByTestId("setup-summary")).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId("setup-ytm-who")).toContainText("Not signed in");
+    // Personalised recommendations are opt-in.
+    await expect(page.locator(".setup-cap", { hasText: "Personalised recommendations" })).not.toHaveClass(/\bok\b/);
     await page.getByTestId("setup-continue").click();
     await expect(page.getByTestId("app")).toBeVisible({ timeout: 15_000 });
     // Settings names the account's kind (not "Navidrome").
     await page.getByTestId("nav-settings").click();
     await expect(page.getByTestId("server-row-kind")).toHaveText(/^YouTube Music/);
+  });
+
+  test("without an account, personalised recommendations can be turned on", async ({ hocket }) => {
+    const { page } = hocket;
+    await page.getByTestId("setup-source-ytm").click();
+    const personalise = page.getByTestId("setup-ytm-personalise");
+    await expect(personalise).not.toBeChecked();
+    await personalise.check();
+    await page.getByTestId("setup-ytm-anon").click();
+    await expect(page.getByTestId("setup-summary")).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator(".setup-cap", { hasText: "Personalised recommendations" })).toHaveClass(/\bok\b/);
   });
 
   test("a Google sign-in the core can't use stops waiting and says why", async () => {

@@ -14,7 +14,7 @@ later. The spikes behind the YouTube Music choices are in [spikes/](spikes/READM
 | Client | A slim InnerTube client of our own in `hocket-core` (rustypipe is unmaintained and its stream extraction is broken). Streams come from the `VISIONOS` player client first, which needs no JS or PO token. |
 | YTM accounts | Anonymous, signed in, or signed in with Premium. Premium is detected, not chosen. Each device signs in to Google itself; cookies never leave the device. |
 | YTM library | Liked songs, library songs, uploads, saved albums and artists, and playlists are mirrored. The catalogue is fetched live and cached. |
-| Anonymous YTM | Stars and adds stay in a local saved list on the device. Nothing is synced. |
+| Anonymous YTM | Stars and adds stay in a local saved list on the device. Nothing is synced. Opt-in *Personalise recommendations* (setup) keeps one visitor id per install and sends it history pings, so YouTube Music's own Home recommends from what you play. |
 | Offline | YouTube Music tracks use the stream cache and pinned downloads. |
 | Write-back | Star means Like. Playlist edits, history, and library adds and removes are written back. There's no dislike, and ratings are hidden. |
 | Format | AAC. itag 140 (128k) through visionOS is the baseline and the fallback. For Premium, the web client tries itag 141 (256k), with the signature, `n` and PO token from the platform's JS host. If that fails, playback drops back to 140. |
@@ -71,8 +71,9 @@ later. The spikes behind the YouTube Music choices are in [spikes/](spikes/READM
 
 - `clients.rs`: every client profile in one table (`VISIONOS`, `ANDROID_VR`, `IOS`, `WEB_REMIX`,
   `TV`) and `PLAYER_CHAIN`.
-- `client.rs`: one call per InnerTube endpoint, with `visitorData` from `sw.js_data` and, signed
-  in, the cookies and `SAPISIDHASH` (`auth.rs`). `http.rs` is the transport.
+- `client.rs`: one call per InnerTube endpoint, with `visitorData` from `sw.js_data` (refetched
+  after 6 h, or pinned for good when personalised) and, signed in, the cookies and `SAPISIDHASH`
+  (`auth.rs`). `http.rs` is the transport.
 - `parse.rs`: pure parsers that walk for the item renderers rather than fixed paths.
 - `player.rs`: the client chain and the `JsHost` callback.
 - `provider.rs`: `YtmProvider`.
@@ -91,6 +92,17 @@ The actor side is `core/handlers/youtube_music.rs` (sign-in, the JS host bridge)
   (an allowed upgrade); its local saved list, pins, cache and queue items stay, since they name the
   `ytm` source. Signing in to a different Google account than the current one is refused until
   logout.
+- **Personalised anonymous.** `AccountSetup::YoutubeMusic { personalise: Some(true) }` without
+  cookies keeps one `visitorData` for the install (`InnerTube::pin_visitor`: no 6 h refetch, and a
+  "not a bot" answer doesn't replace it). The id is saved in `saved_state` `ytm:personalised`,
+  which a logout wipes; a Google sign-in, or `Some(false)` at setup, forgets it. `None` (the
+  platforms' replay at start) keeps the install's choice. With the JS host (it gives the ping's
+  signature timestamp; a failure is retried), finished plays then ping history under the id
+  (`report_play` capability on). A Google sign-in drops the anonymous plays still unsent. Requests
+  that start together each fetch an id: the first stored and saved is kept. Measured on 14 Dec
+  2026, a fresh visitor's home turned from generic shelves to "Song mixes", "Trending songs for
+  you", "Music videos for you" and others built from about ten pinged songs within minutes. The ping counts only when it names the visitor
+  (`X-Goog-Visitor-Id`); without it, nothing changes.
 - **Expired cookies.** A refused session toasts "sign in again" and emits `YtmSignInExpired`.
   Cookie rotation isn't handled.
 - **Where the cookies live.** Each platform keeps its sign-in OS-encrypted under one fixed key
@@ -178,7 +190,10 @@ The actor side is `core/handlers/youtube_music.rs` (sign-in, the JS host bridge)
 
 - **Writes.** Like/unlike for songs, albums save via their `OLAK5uy_…` playlist, artists
   subscribe, playlists create/rename/delete/add/remove/move; ratings and the play queue are no-ops.
-  History is a ping of the web player's `videostatsPlaybackUrl` on a finished scrobble. Signed in,
+  History is a ping of the web player's `videostatsPlaybackUrl` on a finished scrobble, signed in
+  or personalised anonymous. The `player` call carries the JS host's signature timestamp and PO
+  token: without the current timestamp the web player answers "The page needs to be reloaded" with
+  no tracking URLs. Signed in,
   "Add to library" on a song is a like (the web app's own add needs per-item menu tokens a
   reference lacks). Capability flags hide ratings and dislike.
 - **Lyrics** come from the YouTube Music lyrics tab (plain text) before LRCLIB.

@@ -34,6 +34,7 @@ async fn add_ytm(t: &TestCore, cookies: Option<&str>) {
         setup: AccountSetup::YoutubeMusic {
             cookies: cookies.map(|c| Secret(c.into())),
             js_host: false,
+            personalise: None,
         },
     })
     .await;
@@ -567,6 +568,7 @@ async fn a_logout_during_the_google_sign_in_check_stays_logged_out() {
         setup: AccountSetup::YoutubeMusic {
             cookies: Some(Secret("SAPISID=abc; SID=x".into())),
             js_host: false,
+            personalise: None,
         },
     });
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -590,6 +592,106 @@ async fn a_logout_during_the_google_sign_in_check_stays_logged_out() {
         .with_conn(|c| Ok(c.query_row("SELECT count(*) FROM accounts", [], |r| r.get(0))?))
         .unwrap();
     assert_eq!(rows, 0, "no account saved");
+}
+
+fn personalised_state(t: &TestCore) -> Option<serde_json::Value> {
+    t.open_db().saved_state_get("ytm:personalised").unwrap()
+}
+
+async fn sign_in_anonymous(t: &TestCore, personalise: Option<bool>) {
+    t.run(Command::SignIn {
+        setup: AccountSetup::YoutubeMusic {
+            cookies: None,
+            // Plays need the JS host's signature timestamp.
+            js_host: true,
+            personalise,
+        },
+    })
+    .await;
+}
+
+async fn reports_plays(t: &TestCore) -> bool {
+    accounts(t)
+        .await
+        .into_iter()
+        .find(|a| a.kind == AccountKind::YoutubeMusic)
+        .unwrap()
+        .features
+        .report_play
+}
+
+async fn search(t: &TestCore, id: &str) {
+    let _ = t
+        .query(Query::Search {
+            server_id: String::new(),
+            query: "daft punk get lucky".into(),
+            limit: 10,
+            include_server: true,
+            request_id: id.into(),
+        })
+        .await;
+    t.wait_until(10_000.0, |t| {
+        t.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, Event::SearchResults { results } if results.from_server))
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn personalised_anonymous_keeps_one_visitor_id_until_turned_off_or_logged_out() {
+    let http = ytm();
+    let t = TestCore::start_with_ytm("pers", navidrome(), Arc::new(http.clone())).await;
+    let visitor_fetches = || {
+        http.log
+            .lock()
+            .iter()
+            .filter(|r| r.url.contains("sw.js_data"))
+            .count()
+    };
+
+    sign_in_anonymous(&t, Some(true)).await;
+    assert!(reports_plays(&t).await, "finished plays go to its history");
+    search(&t, "r1").await;
+    t.wait_until(5_000.0, |t| {
+        personalised_state(t).is_some_and(|v| v["visitor"].is_string())
+    })
+    .await;
+    let saved = personalised_state(&t).unwrap()["visitor"].clone();
+    assert_eq!(visitor_fetches(), 1);
+
+    // The platform's replay at start doesn't say: the install's choice and
+    // its id hold, and the id isn't fetched again.
+    sign_in_anonymous(&t, None).await;
+    assert!(reports_plays(&t).await);
+    search(&t, "r2").await;
+    assert_eq!(visitor_fetches(), 1, "the saved id");
+    assert_eq!(personalised_state(&t).unwrap()["visitor"], saved);
+
+    // Turned off at setup: the id goes, and plays stay on this device.
+    sign_in_anonymous(&t, Some(false)).await;
+    assert!(!reports_plays(&t).await);
+    assert!(personalised_state(&t).is_none());
+
+    // A logout forgets it too.
+    sign_in_anonymous(&t, Some(true)).await;
+    assert!(personalised_state(&t).is_some());
+    t.run(Command::SignOut).await;
+    assert!(personalised_state(&t).is_none());
+
+    // So does signing in to Google: that account has its own history.
+    sign_in_anonymous(&t, Some(true)).await;
+    assert!(personalised_state(&t).is_some());
+    add_ytm(&t, Some("SAPISID=abc; SID=x")).await;
+    t.wait_until(10_000.0, |t| {
+        t.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, Event::YtmSignedIn { account_id } if account_id == "UCme"))
+    })
+    .await;
+    assert!(personalised_state(&t).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
