@@ -46,6 +46,10 @@ pub struct FakeState {
     pub sonic: HashMap<String, Vec<SonicMatch>>,
     pub scrobbles: Vec<ScrobbleRecord>,
     pub play_queue: Option<PlayQueue>,
+    /// Public links, by id (`createShare` adds one).
+    pub shares: BTreeMap<String, Share>,
+    /// Each link's contents label, sent as its description when it has none.
+    pub share_contents: BTreeMap<String, String>,
     pub scan_status: ScanStatus,
     pub version: String,
     /// Bytes served for any media download, keyed by song id.
@@ -746,7 +750,120 @@ impl SubsonicApi for FakeServer {
             }
             let mut st = self.state.lock();
             st.next_id += 1;
-            Ok(format!("https://navidrome.example/share/{}", st.next_id))
+            let id = format!("share-{}", st.next_id);
+            let url = format!("https://navidrome.example/share/{}", st.next_id);
+            // What the link plays, as Navidrome lists it: an album as the album (a directory),
+            // a song as itself, a playlist as its songs.
+            let entry: Vec<Child> = ids
+                .iter()
+                .flat_map(|id| {
+                    if let Some(song) = st.songs.get(id) {
+                        return vec![song.clone()];
+                    }
+                    if let Some(songs) = st.playlist_songs.get(id) {
+                        return songs
+                            .iter()
+                            .filter_map(|s| st.songs.get(s).cloned())
+                            .collect();
+                    }
+                    st.albums
+                        .get(id)
+                        .map(|a| Child {
+                            id: a.id.clone(),
+                            is_dir: true,
+                            title: a.name.clone(),
+                            album: Some(a.name.clone()),
+                            artist: a.artist.clone(),
+                            artist_id: a.artist_id.clone(),
+                            // Navidrome names an album's cover after it.
+                            cover_art: a.cover_art.clone().or(Some(format!("al-{id}"))),
+                            song_count: Some(
+                                st.songs
+                                    .values()
+                                    .filter(|s| s.album_id.as_deref() == Some(id.as_str()))
+                                    .count() as u32,
+                            ),
+                            ..Default::default()
+                        })
+                        .into_iter()
+                        .collect()
+                })
+                .collect();
+            // Navidrome's contents label, which stands in for a missing description.
+            let label = entry
+                .iter()
+                .map(|e| e.title.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = if label.chars().count() > 30 {
+                format!("{}...", label.chars().take(30).collect::<String>())
+            } else {
+                label
+            };
+            st.share_contents.insert(id.clone(), label);
+            let now = now_ms();
+            st.shares.insert(
+                id.clone(),
+                Share {
+                    id,
+                    url: Some(url.clone()),
+                    username: Some(self.username.clone()),
+                    created: Some(iso_from_ms(now)),
+                    // Navidrome's default: a year.
+                    expires: Some(iso_from_ms(now + 365.0 * 86_400_000.0)),
+                    entry,
+                    ..Default::default()
+                },
+            );
+            Ok(url)
+        })
+    }
+
+    fn shares(&self) -> ApiFuture<'_, Vec<Share>> {
+        Box::pin(async move {
+            self.gate("getShares")?;
+            let st = self.state.lock();
+            Ok(st
+                .shares
+                .values()
+                .map(|s| Share {
+                    description: s
+                        .description
+                        .clone()
+                        .or_else(|| st.share_contents.get(&s.id).cloned()),
+                    ..s.clone()
+                })
+                .collect())
+        })
+    }
+
+    fn update_share(&self, id: &str, update: ShareUpdate) -> ApiFuture<'_, ()> {
+        let id = id.to_string();
+        Box::pin(async move {
+            self.gate("updateShare")?;
+            let mut st = self.state.lock();
+            let share = st
+                .shares
+                .get_mut(&id)
+                .ok_or_else(|| SubsonicError::NotFound(id.clone()))?;
+            share.description = Some(update.description).filter(|d| !d.is_empty());
+            if let Some(ms) = update.expires_ms {
+                share.expires = Some(iso_from_ms(ms));
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_share(&self, id: &str) -> ApiFuture<'_, ()> {
+        let id = id.to_string();
+        Box::pin(async move {
+            self.gate("deleteShare")?;
+            self.state
+                .lock()
+                .shares
+                .remove(&id)
+                .map(|_| ())
+                .ok_or(SubsonicError::NotFound(id))
         })
     }
 
@@ -1190,6 +1307,13 @@ impl SubsonicApi for FakeServer {
             Ok(())
         })
     }
+}
+
+/// The wall clock, epoch ms.
+fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_millis() as f64)
 }
 
 /// Epoch ms as the UTC RFC 3339 timestamp Navidrome sends

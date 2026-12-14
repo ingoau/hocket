@@ -26,6 +26,18 @@ import { loadAmll } from "../lib/amll";
 import { LYRICS_SCALE, LYRICS_SIZES, setLyricsSize, useLyricsSize, type LyricsSize } from "../lib/lyrics-size";
 import { SK } from "@shared/settings-keys";
 import { usePlainLyrics } from "../lib/media";
+import { openItemsMenu } from "./ContextMenu";
+import { openLyricsCard } from "./LyricsCardDialog";
+
+/**
+ * A right-click on lyric line [index] of [lines]: a menu to share it as an image (the card dialog
+ * starts on it, unless the song has changed by the time the item is picked).
+ */
+function lineMenu(e: { clientX: number; clientY: number; preventDefault(): void }, lines: readonly AmllLine[], index: number): void {
+  const trackId = useApp.getState().nowPlaying?.track.id;
+  if (!trackId || index < 0 || index >= lines.length) return;
+  openItemsMenu(e, [{ id: "lyricsShareCard", label: t("lyrics.shareCard"), icon: "image", enabled: true, run: () => openLyricsCard({ trackId, lines, line: index }) }]);
+}
 
 export function LyricsView({ lyrics, variant }: { lyrics: Lyrics; variant: "compact" | "large" }) {
   const stamp = useApp((s) => s.transport.position);
@@ -67,6 +79,11 @@ export function LyricsView({ lyrics, variant }: { lyrics: Lyrics; variant: "comp
       // is the same audio position the core uses: line start plus offset.
       if (line) bridge().dispatch({ type: "seekTo", data: { position_ms: Math.max(0, line.startTime) } });
     };
+    const onContextMenu = (e: Event) => {
+      const ev = e as LyricLineMouseEvent;
+      ev.preventDefault();
+      lineMenu(ev, mappedRef.current.lines, ev.lineIndex);
+    };
     loadAmll().then((amll) => {
       if (!alive) return;
       p = new amll.DomLyricPlayer();
@@ -74,12 +91,14 @@ export function LyricsView({ lyrics, variant }: { lyrics: Lyrics; variant: "comp
       el.replaceChildren(p.getElement());
       player.current = p;
       p.addEventListener("line-click", onClick);
+      p.addEventListener("line-contextmenu", onContextMenu);
       setLoaded((n) => n + 1);
     }, (err: unknown) => console.error("[lyrics] the lyric player failed to load", err));
     return () => {
       alive = false;
       if (!p) return;
       p.removeEventListener("line-click", onClick);
+      p.removeEventListener("line-contextmenu", onContextMenu);
       p.dispose();
       player.current = undefined;
     };
@@ -189,12 +208,18 @@ function LyricsList({ lines, synced, visuallyHidden = false, variant, size }: { 
     // The list's own scroll only (scrollIntoView would move every scrolling box around it too).
     list.scrollTop += li.getBoundingClientRect().top - list.getBoundingClientRect().top - (list.clientHeight - li.offsetHeight) / 2;
   }, [active, visuallyHidden]);
+  // A right-click on a line: share it as an image.
+  const onContextMenu = (e: React.MouseEvent<HTMLOListElement>) => {
+    const li = (e.target as HTMLElement).closest<HTMLElement>("li[data-line]");
+    if (!li || !ref.current?.contains(li)) return;
+    lineMenu(e, lines, Number(li.dataset.line));
+  };
   const bgText = (i: number) => lines[i]?.words.map((w) => w.word).join("").trim() ?? "";
   // A background line belongs to the active main line it follows.
   let owner = -1;
   const owners = lines.map((l, i) => (l.isBG ? owner : (owner = i)));
   return (
-    <ol ref={ref} className={visuallyHidden ? "sr-only" : `lyrics-static ${variant}`} style={visuallyHidden ? undefined : { fontSize: `calc(${variant === "large" ? 24 : 15}px * ${size})` }} aria-label={t("a11y.lyricsList")} tabIndex={visuallyHidden ? undefined : 0} onWheel={reading} onPointerDown={reading} onKeyDown={reading} data-testid={visuallyHidden ? "lyrics-sr-list" : "lyrics-plain"}>
+    <ol ref={ref} className={visuallyHidden ? "sr-only" : `lyrics-static ${variant}`} style={visuallyHidden ? undefined : { fontSize: `calc(${variant === "large" ? 24 : 15}px * ${size})` }} aria-label={t("a11y.lyricsList")} tabIndex={visuallyHidden ? undefined : 0} onWheel={reading} onPointerDown={reading} onKeyDown={reading} onContextMenu={visuallyHidden ? undefined : onContextMenu} data-testid={visuallyHidden ? "lyrics-sr-list" : "lyrics-plain"}>
       {lines.map((l, i) => {
         const current = synced && (i === active || (l.isBG && owners[i] === active));
         return (

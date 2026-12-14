@@ -1,6 +1,7 @@
 // A toast the renderer raises itself (Unpinned …, Hid …), through the same list the core's toasts use.
 // [undo] runs when its Undo button is pressed. It re-applies just that one change to the current
 // value, so edits made since (here or on another device) are kept.
+import type { ToastKind } from "@core/api";
 import { t } from "@shared/strings";
 import { useApp } from "../store/app";
 import { noteUndo } from "./palette-telemetry";
@@ -13,16 +14,35 @@ export const UI_UNDO = "ui-undo";
 
 /** Returns the toast's id, for taking it down early (the store's dismissToast). */
 export function showToast(message: string, undo?: () => void): string {
-  const id = `ui-${Date.now()}-${++seq}`;
-  if (undo) undos.set(id, undo);
-  // Forget it after the toast could have gone (held toasts last longer, so be generous).
-  setTimeout(() => undos.delete(id), 120_000);
+  return raise(message, "info", undo);
+}
+
+/** A toast saying something failed: it stays until it is dismissed. */
+export function showError(message: string): string {
+  return raise(message, "error");
+}
+
+function raise(message: string, kind: ToastKind, undo?: () => void): string {
+  // Straight after a busy toast, the answer takes its place.
+  const id = handoffs.pop() ?? `ui-${Date.now()}-${++seq}`;
+  if (undo) {
+    undos.set(id, undo);
+    // Kept as long as its toast is up, however long a hold (or a hidden window) keeps it there.
+    const stop = useApp.subscribe((s) => {
+      if (s.toasts.some((x) => x.id === id && x.actionCommand === UI_UNDO)) return;
+      if (undos.get(id) === undo) undos.delete(id);
+      stop();
+    });
+  }
   useApp.getState().applyEvent({
     type: "toast",
-    data: { toast: { id, message, actionLabel: undo ? t("toast.undo") : undefined, actionCommand: undo ? UI_UNDO : undefined, durationMs: 5000 } },
+    data: { toast: { id, message, actionLabel: undo ? t("toast.undo") : undefined, actionCommand: undo ? UI_UNDO : undefined, durationMs: 5000, kind } },
   } as never);
   return id;
 }
+
+/** Busy toasts that have just ended, whose place the next toast raised takes (so it turns into the answer). */
+const handoffs: string[] = [];
 
 /** A renderer toast that shows a spinner: it says work is under way, and stays until that work ends. */
 export interface BusyToast {
@@ -31,7 +51,8 @@ export interface BusyToast {
 
 /**
  * Runs [work] with a spinner toast saying [message], shown only if it takes longer than a beat (a cached
- * answer never flashes it). The toast goes when [work] settles, making way for whatever toast that raises.
+ * answer never flashes it). When [work] settles, a toast raised straight after ("Link copied") takes
+ * its place, in place; with none, it goes.
  */
 export async function withBusyToast<T>(message: string, work: () => Promise<T>): Promise<T> {
   const id = `ui-busy-${Date.now()}-${++seq}`;
@@ -44,7 +65,16 @@ export async function withBusyToast<T>(message: string, work: () => Promise<T>):
     return await work();
   } finally {
     clearTimeout(timer);
-    if (shown) useApp.getState().dismissToast(id);
+    if (shown) {
+      handoffs.push(id);
+      // The caller's toast comes in the continuation after this await; past that, nothing came.
+      setTimeout(() => {
+        const at = handoffs.indexOf(id);
+        if (at < 0) return;
+        handoffs.splice(at, 1);
+        useApp.getState().dismissToast(id);
+      }, 0);
+    }
   }
 }
 

@@ -182,6 +182,7 @@ async function confirmLogOut(name: string): Promise<void> {
 
 function General() {
   const server = useApp((s) => s.account);
+  const navigate = useApp((s) => s.navigate);
   const cap = useSetting(SK.queueSavedCap, 10);
   const set = useApp((s) => s.setSetting);
   const bridgeOn = useSetting(SK.ratingsLoveBridgeEnabled, false);
@@ -211,6 +212,9 @@ function General() {
           </div>
         </div>
       ) : null}
+      <Row anchor="shares" title={t("settings.shares")} desc={t("settings.sharesDesc")}>
+        <button type="button" className="btn" onClick={() => navigate({ view: "shares" })} data-testid="open-shares"><Icon name="share" size={16} /> {t("settings.sharesOpen")}</button>
+      </Row>
       <Toggle anchor="offlineMode" settingKey={SK.networkOfflineMode} title={t("settings.offlineMode")} desc={t("settings.offlineModeDesc")} />
       <Row anchor="syncInterval" title={t("settings.syncInterval")} desc={t("settings.syncIntervalDesc")} settingKey={SK.librarySyncIntervalMinutes}>
         <Select value={syncMinutes} aria-label={t("settings.syncInterval")} onChange={(e) => set(SK.librarySyncIntervalMinutes, Number(e.target.value))} data-testid="setting-syncInterval">

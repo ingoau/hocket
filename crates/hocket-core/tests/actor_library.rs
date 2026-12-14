@@ -475,6 +475,36 @@ impl LyricsHttp for FakeLyricsHttp {
     }
 }
 
+struct ControllableLyricsHttp {
+    response: parking_lot::Mutex<Result<String, String>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl ControllableLyricsHttp {
+    fn ok(body: &str) -> Arc<Self> {
+        Arc::new(Self {
+            response: parking_lot::Mutex::new(Ok(body.to_string())),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    fn set_err(&self, msg: &str) {
+        *self.response.lock() = Err(msg.to_string());
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl LyricsHttp for ControllableLyricsHttp {
+    fn get(&self, _url: &str) -> BoxFuture<'_, Result<String, LyricsError>> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let res = self.response.lock().clone();
+        Box::pin(async move { res.map_err(LyricsError::Network) })
+    }
+}
+
 fn syllable_entry() -> StructuredLyrics {
     StructuredLyrics {
         lang: "eng".into(),
@@ -648,6 +678,337 @@ async fn lyrics_degrade_honestly_across_tiers_and_external_is_opt_in() {
     .await;
     let l0 = lyrics_of(&t, "t0").await.unwrap();
     assert_eq!(l0.offset_ms, 250);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_lyrics_upgrade_unsynced_server_lyrics() {
+    let server = seeded_server(3, 180.0);
+    {
+        let mut st = server.state.lock();
+        st.lyrics
+            .insert("t0".into(), vec![plain_entry("Server plain")]);
+        st.lyrics
+            .insert("t1".into(), vec![plain_entry("Cached first")]);
+    }
+    let external = r#"{"plainLyrics":"From outside","syncedLyrics":"[00:01.00] Synced line one\n[00:03.00] Synced line two"}"#;
+    let t = synced_with_http(
+        "lyrics-upgrade",
+        server,
+        Arc::new(FakeLyricsHttp(external.into())),
+    )
+    .await;
+
+    // 1. Cached as unsynced server lyrics while external is off; enabling
+    // external while playing upgrades them via LRCLIB without re-querying the server.
+    t.run(Command::PlayTracks {
+        tracks: TrackRef::list("srv", ["t1"]),
+        start_index: 0,
+        label: "Sel".into(),
+        shuffle: false,
+        start_position_ms: 0,
+    })
+    .await;
+    t.run_for(500.0).await;
+    let initial = lyrics_of(&t, "t1").await.unwrap();
+    assert_eq!(initial.source, LyricsSource::Server);
+    assert_eq!(initial.tier, LyricsTier::Unsynced);
+
+    let server_calls = t.server.calls_to("getLyricsBySongId");
+    t.events.clear();
+    t.run(Command::SetExternalLyricsEnabled { enabled: true })
+        .await;
+    t.core.settle().await;
+    assert_eq!(
+        t.server.calls_to("getLyricsBySongId"),
+        server_calls,
+        "fresh server lyrics are not re-fetched just to ask LRCLIB"
+    );
+    assert_eq!(lyrics_announced(&t, "t1"), vec![Some(LyricsTier::Line)]);
+    let upgraded = lyrics_of(&t, "t1").await.unwrap();
+    assert_eq!(upgraded.source, LyricsSource::External);
+    assert_eq!(upgraded.tier, LyricsTier::Line);
+
+    // 2. Cold fetch with external enabled upgrades unsynced server lyrics in one pass.
+    let l0 = lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(l0.source, LyricsSource::External);
+    assert_eq!(l0.tier, LyricsTier::Line);
+
+    // 3. Once the server gains synced lyrics, a forced refetch replaces external.
+    t.server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![syllable_entry()]);
+    t.run(Command::FetchLyrics {
+        track_id: "t0".into(),
+    })
+    .await;
+    t.core.settle().await;
+    let l0 = lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(l0.source, LyricsSource::Server);
+    assert_eq!(l0.tier, LyricsTier::Syllable);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsynced_external_does_not_override_unsynced_server_lyrics() {
+    let server = seeded_server(2, 180.0);
+    server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![plain_entry("Server plain")]);
+    let external = r#"{"plainLyrics":"External plain"}"#;
+    let t = synced_with_http(
+        "lyrics-tie",
+        server,
+        Arc::new(FakeLyricsHttp(external.into())),
+    )
+    .await;
+    t.run(Command::SetExternalLyricsEnabled { enabled: true })
+        .await;
+    let l0 = lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(l0.source, LyricsSource::Server);
+    assert_eq!(l0.tier, LyricsTier::Unsynced);
+    assert_eq!(l0.lines[0].text, "Server plain");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_lyrics_consent_checked_live_during_slow_server_fetch() {
+    let server = seeded_server(2, 180.0);
+    {
+        let mut st = server.state.lock();
+        st.lyrics
+            .insert("t0".into(), vec![plain_entry("Server plain 0")]);
+        st.lyrics
+            .insert("t1".into(), vec![plain_entry("Server plain 1")]);
+    }
+    let http = ControllableLyricsHttp::ok(
+        r#"{"plainLyrics":"Outside","syncedLyrics":"[00:01.00] Synced line"}"#,
+    );
+    let t = synced_with_http("lyrics-consent", server, http.clone()).await;
+    t.server.set_delay(
+        "getLyricsBySongId",
+        Some(std::time::Duration::from_millis(500)),
+    );
+
+    // 1. Disabling external lyrics while the server request is in flight must
+    // not send metadata to LRCLIB once the server responds.
+    t.run(Command::SetExternalLyricsEnabled { enabled: true })
+        .await;
+    let calls_before = t.server.calls_to("getLyricsBySongId");
+    t.dispatch(Command::PlayTracks {
+        tracks: TrackRef::list("srv", ["t0"]),
+        start_index: 0,
+        label: "Sel".into(),
+        shuffle: false,
+        start_position_ms: 0,
+    });
+    // Wait deterministically until the server has received the request and is
+    // parked inside its 500ms delay.
+    while t.server.calls_to("getLyricsBySongId") == calls_before {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    t.run(Command::SetExternalLyricsEnabled { enabled: false })
+        .await;
+    t.core.settle().await;
+    assert_eq!(
+        http.calls(),
+        0,
+        "revoked consent before server reply must not query LRCLIB"
+    );
+    let l0 = lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(l0.source, LyricsSource::Server);
+    assert_eq!(l0.tier, LyricsTier::Unsynced);
+
+    // 2. Enabling external lyrics while a server fetch is in flight must still
+    // upgrade the track without needing a second play or forced refetch.
+    let calls_before = t.server.calls_to("getLyricsBySongId");
+    t.dispatch(Command::PlayTracks {
+        tracks: TrackRef::list("srv", ["t1"]),
+        start_index: 0,
+        label: "Sel".into(),
+        shuffle: false,
+        start_position_ms: 0,
+    });
+    while t.server.calls_to("getLyricsBySongId") == calls_before {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    t.run(Command::SetExternalLyricsEnabled { enabled: true })
+        .await;
+    t.core.settle().await;
+    assert_eq!(http.calls(), 1);
+    let l1 = lyrics_of(&t, "t1").await.unwrap();
+    assert_eq!(l1.source, LyricsSource::External);
+    assert_eq!(l1.tier, LyricsTier::Line);
+
+    // 3. Disabling external lyrics purges cached external entries and restores
+    // the server copy immediately for the playing track.
+    t.events.clear();
+    t.run(Command::SetExternalLyricsEnabled { enabled: false })
+        .await;
+    t.core.settle().await;
+    assert_eq!(lyrics_announced(&t, "t1"), vec![Some(LyricsTier::Unsynced)]);
+    let reverted = lyrics_of(&t, "t1").await.unwrap();
+    assert_eq!(reverted.source, LyricsSource::Server);
+    assert_eq!(reverted.tier, LyricsTier::Unsynced);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redundant_external_enable_does_not_clear_backoff_and_prefetch_upgrades_silently() {
+    let server = seeded_server(3, 180.0);
+    {
+        let mut st = server.state.lock();
+        st.lyrics
+            .insert("t0".into(), vec![plain_entry("Server plain 0")]);
+        st.lyrics
+            .insert("t1".into(), vec![plain_entry("Server plain 1")]);
+    }
+    let http = ControllableLyricsHttp::ok(
+        r#"{"plainLyrics":"Outside","syncedLyrics":"[00:01.00] Synced line"}"#,
+    );
+    let t = synced_with_http("lyrics-noop-prefetch", server, http.clone()).await;
+
+    // Warm t0 and t1 as unsynced server lyrics while external is off.
+    assert_eq!(
+        lyrics_of(&t, "t0").await.unwrap().tier,
+        LyricsTier::Unsynced
+    );
+    assert_eq!(
+        lyrics_of(&t, "t1").await.unwrap().tier,
+        LyricsTier::Unsynced
+    );
+
+    // Enable external while playing t0 with t1 upcoming: t0 upgrades (announced)
+    // and t1 is prefetched silently (1 LRCLIB call each, no announcement for t1).
+    t.events.clear();
+    t.run(Command::SetExternalLyricsEnabled { enabled: true })
+        .await;
+    t.run(Command::PlayTracks {
+        tracks: TrackRef::list("srv", ["t0", "t1"]),
+        start_index: 0,
+        label: "Sel".into(),
+        shuffle: false,
+        start_position_ms: 0,
+    })
+    .await;
+    t.run_for(500.0).await;
+    assert_eq!(
+        http.calls(),
+        2,
+        "one upgrade for t0, one silent prefetch for t1"
+    );
+    assert!(
+        lyrics_announced(&t, "t1").is_empty(),
+        "prefetch stays silent"
+    );
+    assert_eq!(
+        lyrics_of(&t, "t1").await.unwrap().source,
+        LyricsSource::External
+    );
+
+    // A failed fetch puts t2 in backoff; a redundant SetExternalLyricsEnabled(true)
+    // must be a no-op and leave that backoff intact.
+    http.set_err("lrclib down");
+    assert!(lyrics_of(&t, "t2").await.is_none());
+    let calls_after_fail = http.calls();
+    t.run(Command::SetExternalLyricsEnabled { enabled: true })
+        .await;
+    t.core.settle().await;
+    assert!(lyrics_of(&t, "t2").await.is_none());
+    assert_eq!(
+        http.calls(),
+        calls_after_fail,
+        "redundant enable must not clear retry backoff"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_upgrade_still_refreshes_server_lyrics_after_server_ttl() {
+    let server = seeded_server(2, 180.0);
+    server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![plain_entry("Server plain")]);
+    let http = ControllableLyricsHttp::ok(
+        r#"{"plainLyrics":"Outside","syncedLyrics":"[00:01.00] Synced external"}"#,
+    );
+    let t = synced_with_http("lyrics-srv-ttl", server, http.clone()).await;
+    t.run(Command::SetExternalLyricsEnabled { enabled: true })
+        .await;
+    let initial = lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(initial.source, LyricsSource::External);
+    assert_eq!(initial.tier, LyricsTier::Line);
+    assert_eq!(http.calls(), 1);
+
+    // Server gains syllable-synced lyrics; advancing past the 1-hour server
+    // TTL (well before the 30-day external TTL) refreshes from the server
+    // without a forced refetch and without re-querying LRCLIB.
+    t.server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![syllable_entry()]);
+    t.clock.advance(TWO_HOURS);
+    t.events.clear();
+    let cached = lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(cached.source, LyricsSource::External, "shown immediately");
+    t.core.settle().await;
+    assert_eq!(lyrics_announced(&t, "t0"), vec![Some(LyricsTier::Syllable)]);
+    assert_eq!(http.calls(), 1, "external copy stays fresh; not re-queried");
+    let upgraded = lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(upgraded.source, LyricsSource::Server);
+    assert_eq!(upgraded.tier, LyricsTier::Syllable);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forced_refetch_reports_external_failure_while_keeping_cached_lyrics() {
+    let server = seeded_server(2, 180.0);
+    server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![plain_entry("Server plain")]);
+    let http = ControllableLyricsHttp::ok(
+        r#"{"plainLyrics":"Outside","syncedLyrics":"[00:01.00] Synced external"}"#,
+    );
+    let t = synced_with_http("lyrics-ext-fail", server, http.clone()).await;
+    t.run(Command::SetExternalLyricsEnabled { enabled: true })
+        .await;
+    let initial = lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(initial.source, LyricsSource::External);
+    assert_eq!(initial.tier, LyricsTier::Line);
+
+    // LRCLIB fails while server still returns plain text: forced refetch must
+    // report failure rather than "Lyrics are up to date", while keeping the
+    // cached synced copy.
+    http.set_err("lrclib down");
+    t.events.clear();
+    t.run(Command::FetchLyrics {
+        track_id: "t0".into(),
+    })
+    .await;
+    t.core.settle().await;
+    let toasts: Vec<String> = t
+        .events
+        .all()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Toast { toast } => Some(toast.message),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        toasts.iter().any(|m| m.contains("Couldn't refetch")),
+        "expected failure toast, got {toasts:?}"
+    );
+    assert!(
+        !toasts.iter().any(|m| m.contains("up to date")),
+        "must not claim up to date on external failure: {toasts:?}"
+    );
+    let kept = lyrics_of(&t, "t0").await.unwrap();
+    assert_eq!(kept.source, LyricsSource::External);
+    assert_eq!(kept.tier, LyricsTier::Line);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1016,6 +1377,7 @@ async fn a_stale_lyrics_answer_leaves_the_newer_fetch_alone() {
             refresh: false,
             same: false,
             forced: false,
+            checked_external: false,
             generation: 0,
         })
         .unwrap();
@@ -2587,4 +2949,119 @@ async fn share_links_make_squigly_links_per_song_and_whole_album() {
         .lock()
         .iter()
         .all(|u| u.starts_with("https://api.deezer.com/")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shares_list_update_and_revoke_the_accounts_links() {
+    let t = synced("shares", seeded_server(8, 180.0)).await;
+    let shares = |q: Query| {
+        let t = &t;
+        async move {
+            match t.query(q).await {
+                QueryResult::Shares(shares) => shares,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    };
+    assert!(shares(Query::Shares).await.is_empty());
+
+    // One link to a song, one to an album (al0 is t0..t3).
+    let make = |kind: ShareKind, id: &str| ActionTarget::Tracks {
+        tracks: match kind {
+            ShareKind::Song => vec![TrackRef::new("srv", id)],
+            _ => ["t0", "t1", "t2", "t3"]
+                .iter()
+                .map(|t| TrackRef::new("srv", *t))
+                .collect(),
+        },
+    };
+    for (kind, id) in [(ShareKind::Song, "t5"), (ShareKind::Album, "al0")] {
+        let QueryResult::ShareLinks(links) = t
+            .query(Query::ShareLinks {
+                target: make(kind, id),
+                whole_albums: true,
+                service: ShareService::Navidrome,
+            })
+            .await
+        else {
+            panic!("no links");
+        };
+        assert_eq!(links.len(), 1);
+    }
+
+    let before = t.server.calls_to("getShares");
+    let list = shares(Query::Shares).await;
+    assert_eq!(t.server.calls_to("getShares"), before + 1);
+    assert_eq!(list.len(), 2);
+    let song = list
+        .iter()
+        .find(|s| s.contents == ShareContents::Song)
+        .unwrap();
+    assert_eq!(song.title, "Track 5");
+    assert_eq!(song.artist.as_deref(), Some("Artist ar0"));
+    assert_eq!(song.song_count, 1);
+    assert!(song.url.starts_with("https://navidrome.example/share/"));
+    assert_eq!(song.description, "");
+    assert_eq!(song.visit_count, 0);
+    assert_eq!(song.last_visited, None);
+    let album = list
+        .iter()
+        .find(|s| s.contents == ShareContents::Album)
+        .unwrap();
+    assert_eq!(album.title, "Album al0");
+    assert_eq!(album.song_count, 4);
+    assert!(album.cover_art.is_some());
+    let (created, expires) = (album.created.unwrap(), album.expires.unwrap());
+    assert!(expires > created, "a new link expires later");
+
+    // A new description and a later expiry; the answer is the list after the change.
+    let later = expires + 30.0 * 86_400_000.0;
+    let list = shares(Query::UpdateShare {
+        id: album.id.clone(),
+        description: "  For Sam  ".into(),
+        expires: Some(later),
+    })
+    .await;
+    assert_eq!(t.server.calls_to("updateShare"), 1);
+    let updated = list.iter().find(|s| s.id == album.id).unwrap();
+    assert_eq!(updated.description, "For Sam");
+    assert!((updated.expires.unwrap() - later).abs() < 1_000.0);
+    // Without an expiry, the description changes and the expiry stays.
+    let list = shares(Query::UpdateShare {
+        id: album.id.clone(),
+        description: String::new(),
+        expires: None,
+    })
+    .await;
+    let updated = list.iter().find(|s| s.id == album.id).unwrap();
+    assert_eq!(updated.description, "");
+    assert!((updated.expires.unwrap() - later).abs() < 1_000.0);
+
+    // Revoking answers with what is left.
+    let list = shares(Query::DeleteShare {
+        id: song.id.clone(),
+    })
+    .await;
+    assert_eq!(t.server.calls_to("deleteShare"), 1);
+    assert_eq!(
+        list.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        vec![album.id.clone()]
+    );
+
+    // A refusal is no answer, and changes nothing.
+    t.server
+        .fail_next(SubsonicError::NotFound("gone".into()), 1);
+    assert!(t
+        .core
+        .query(Query::DeleteShare {
+            id: album.id.clone()
+        })
+        .await
+        .is_err());
+    assert_eq!(shares(Query::Shares).await.len(), 1);
+    // An unreachable server is no answer either.
+    t.server.set_offline(true);
+    let before = t.server.calls_to("getShares");
+    assert!(t.core.query(Query::Shares).await.is_err());
+    assert_eq!(t.server.calls_to("getShares"), before + 1);
 }

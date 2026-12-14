@@ -51,6 +51,13 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
     /** Answers the other devices' diagnostics requests for the current client. */
     private var diagnosticsAnswers: Job? = null
 
+    override fun attachBaseContext(base: android.content.Context) {
+        super.attachBaseContext(base)
+        // First of all (before content providers, the service or the core open a file): a profile
+        // switch or reset asked for before the last restart happens now.
+        app.hocket.profiles.DeveloperProfiles.install(base.dataDir)
+    }
+
     override fun onCreate() {
         super.onCreate()
         // Log capture from the start (the same dir CoreHost gives the core), and uncaught exceptions

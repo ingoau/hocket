@@ -981,7 +981,8 @@
         "actionLabel": "Undo",
         "actionCommand": "{\"type\":\"undo\"}",
         "durationMs": 5000,
-        "undoEntryId": null
+        "undoEntryId": null,
+        "kind": "info"
       }
     }
   },

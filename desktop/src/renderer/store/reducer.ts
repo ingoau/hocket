@@ -214,16 +214,22 @@ export function reduce(state: CoreState, e: Event): CoreState {
       // so the length stops growing long before the user stops mutating.
       const top = e.data.state.history[0];
       const fresh = top && e.data.state.canUndo && !state.announcedUndo.includes(top.id) && top.id !== state.undo.history[0]?.id;
-      const toasts = fresh && top.replacesQueue ? [...state.toasts, { id: `undo-${top.id}`, message: top.label, actionLabel: "Undo", actionCommand: JSON.stringify({ type: "undo" }), durationMs: 5000 }].slice(-4) : state.toasts;
+      // Its Undo names its entry: it takes the queue back to before it, along with anything done
+      // since (the core's UndoEntry walks back to it), and once that entry is gone it does nothing
+      // rather than undo something else.
+      const toasts = fresh && top.replacesQueue ? addToast(state.toasts, { id: UNDO_TOAST, message: top.label, actionLabel: "Undo", actionCommand: JSON.stringify({ type: "undoEntry", data: { id: top.id } }), durationMs: 5000 }) : state.toasts;
       const announced = fresh ? [...state.announcedUndo, top.id].slice(-500) : state.announcedUndo;
       const replacing = e.data.state.history.filter((h) => h.replacesQueue && !state.queueReplacingUndo.includes(h.id)).map((h) => h.id);
       const queueReplacingUndo = replacing.length ? [...state.queueReplacingUndo, ...replacing].slice(-500) : state.queueReplacingUndo;
       return { ...state, undo: e.data.state, toasts, announcedUndo: announced, queueReplacingUndo };
     }
-    case "toast":
-      // "Undid …/Redid …" only for an entry that replaced the queue.
-      if (e.data.toast.undoEntryId && !state.queueReplacingUndo.includes(e.data.toast.undoEntryId)) return state;
-      return { ...state, toasts: [...state.toasts.filter((t) => t.id !== e.data.toast.id), e.data.toast].slice(-4) };
+    case "toast": {
+      const toast = e.data.toast;
+      // "Undid …/Redid …" only for an entry that replaced the queue, in the undo slot: it takes the
+      // place of the Undo it answers, which would otherwise still offer to undo.
+      if (toast.undoEntryId && !state.queueReplacingUndo.includes(toast.undoEntryId)) return state;
+      return { ...state, toasts: addToast(state.toasts, toast.undoEntryId ? { ...toast, id: UNDO_TOAST } : toast) };
+    }
     case "playerNotice":
       return { ...state, playerNotice: e.data.message || e.data.code ? { message: e.data.message ?? undefined, code: e.data.code ?? undefined, detail: e.data.detail ?? undefined } : undefined };
     case "jobsChanged":
@@ -348,6 +354,25 @@ export function patchSearch(r: SearchResults, items: LibraryItemState[]): Search
       return track === h.track ? h : { ...h, track };
     }),
   };
+}
+
+/** The slot the queue-replacing Undo toast and the core's "Undid …/Redid …" share: one replaces the other. */
+export const UNDO_TOAST = "undo";
+
+/** Toasts kept at once; the oldest goes when another comes. */
+const MAX_TOASTS = 4;
+
+/**
+ * Adds [toast] as the newest. It replaces one under the same id (its slot) and, when neither has an
+ * action, one saying the same thing (pressing a refused shortcut three times shows one toast, its
+ * time started again). Two with actions both stay: "Removed 1 song from the stash" twice is two
+ * different songs, each with its own Undo.
+ */
+export function addToast(toasts: Toast[], toast: Toast): Toast[] {
+  const kind = toast.kind ?? "info";
+  const same = (t: Toast) => !t.actionCommand && !toast.actionCommand && t.message === toast.message && (t.kind ?? "info") === kind;
+  const rest = toasts.filter((t) => t.id !== toast.id && !same(t));
+  return [...rest, toast].slice(-MAX_TOASTS);
 }
 
 export function dismissToast(state: CoreState, id: string): CoreState {

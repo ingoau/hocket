@@ -349,6 +349,7 @@ async fn signing_in_to_another_account_is_refused_until_logout() {
         setup: AccountSetup::YoutubeMusic {
             cookies: None,
             js_host: false,
+            personalise: None,
         },
     })
     .await;

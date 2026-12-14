@@ -118,6 +118,15 @@ impl SettingsStore for DbSettingsStore {
 /// Live home shelves by account, with when they were fetched.
 pub(crate) type LiveHome = Arc<Mutex<HashMap<String, (f64, Vec<crate::api::HomeShelf>)>>>;
 
+/// One running lyrics fetch (`Actor::lyrics_inflight`).
+pub(crate) struct LyricsInflight {
+    pub announce: bool,
+    pub generation: u64,
+    /// True when the task skips the music server and only checks LRCLIB.
+    pub external_only: bool,
+    pub task: tokio::task::AbortHandle,
+}
+
 pub(crate) struct Actor {
     pub cfg: CoreConfig,
     pub clock: Arc<dyn Clock>,
@@ -315,11 +324,11 @@ pub(crate) struct Actor {
     pub media_art: Option<(String, u32, Option<String>)>,
     /// Track the last lyrics fetch was announced for (now-playing changes).
     pub lyrics_for: Option<TrackId>,
-    /// Lyrics fetches running, by `(source, track)`: whether the result is
-    /// announced, the fetch's generation (its `LyricsFetched` carries it: an
-    /// answer from a fetch since replaced is ignored) and how to stop it once
-    /// the track is no longer wanted.
-    pub lyrics_inflight: HashMap<(ServerId, TrackId), (bool, u64, tokio::task::AbortHandle)>,
+    /// Lyrics fetches running, by `(source, track)`.
+    pub lyrics_inflight: HashMap<(ServerId, TrackId), LyricsInflight>,
+    /// Live copy of `lyrics.external.enabled`, checked by in-flight lyrics
+    /// tasks immediately before sending track metadata to LRCLIB.
+    pub external_lyrics_enabled: Arc<std::sync::atomic::AtomicBool>,
     /// The last lyrics fetch generation handed out.
     pub lyrics_generation: u64,
     /// Lyrics fetches that failed on the network, until when (ms) they are
@@ -554,6 +563,9 @@ impl Actor {
             .ok()
             .flatten()
             .unwrap_or(false);
+        let external_lyrics_enabled = Arc::new(std::sync::atomic::AtomicBool::new(
+            settings.get_bool(crate::settings::keys::LYRICS_EXTERNAL_ENABLED),
+        ));
         let now = clock.now_ms();
         let reader = db.reader();
         let mut actor = Actor {
@@ -668,6 +680,7 @@ impl Actor {
             media_art: None,
             lyrics_for: None,
             lyrics_inflight: HashMap::new(),
+            external_lyrics_enabled,
             lyrics_generation: 0,
             lyrics_failed: HashMap::new(),
             lyrics_cleared_at: None,
@@ -800,6 +813,7 @@ impl Actor {
                 result,
             } => self.on_ytm_probed(attempt, cookies, js_host, result),
             Internal::YtmJs { request, reply } => self.on_ytm_js(request, reply),
+            Internal::YtmVisitor { visitor } => self.on_ytm_visitor(visitor),
             Internal::RemoteStreamResolved {
                 source,
                 track_id,
@@ -868,6 +882,7 @@ impl Actor {
                 refresh,
                 same,
                 forced,
+                checked_external,
                 generation,
             } => self.on_lyrics_fetched(
                 server_id,
@@ -879,6 +894,7 @@ impl Actor {
                     refresh,
                     same,
                     forced,
+                    checked_external,
                 },
                 generation,
             ),
@@ -900,7 +916,7 @@ impl Actor {
                 error,
             } => {
                 if let Some(e) = error {
-                    self.toast(format!("Export failed: {e}"), None);
+                    self.toast_error(format!("Couldn't export: {e}"));
                 } else {
                     self.emit(Event::NspExported {
                         filter_id,
@@ -928,7 +944,10 @@ impl Actor {
                     ids: vec![id],
                 });
             }
-            Internal::Toast { message } => self.toast(message, None),
+            Internal::Toast { message, kind } => match kind {
+                ToastKind::Info => self.toast(message, None),
+                ToastKind::Error => self.toast_error(message),
+            },
             Internal::StreamCacheChanged { tracks } => self.on_stream_cache_changed(tracks),
             Internal::PrefetchDone {
                 track_id,
@@ -1552,12 +1571,27 @@ impl Actor {
         self.toast_for(message, action, None);
     }
 
+    /// A toast saying something failed (as opposed to a request turned down, which is a plain [`Self::toast`]).
+    pub(crate) fn toast_error(&mut self, message: impl Into<String>) {
+        self.emit_toast(message.into(), None, None, ToastKind::Error);
+    }
+
     /// A toast reporting on an undo entry (the "Undid …" / "Redid …" pair).
     pub(crate) fn toast_for(
         &mut self,
         message: impl Into<String>,
         action: Option<(String, Command)>,
         undo_entry_id: Option<String>,
+    ) {
+        self.emit_toast(message.into(), action, undo_entry_id, ToastKind::Info);
+    }
+
+    fn emit_toast(
+        &mut self,
+        message: String,
+        action: Option<(String, Command)>,
+        undo_entry_id: Option<String>,
+        kind: ToastKind,
     ) {
         let (action_label, action_command) = match action {
             Some((l, c)) => (Some(l), serde_json::to_string(&c).ok()),
@@ -1566,11 +1600,12 @@ impl Actor {
         self.emit(Event::Toast {
             toast: Toast {
                 id: crate::util::new_id(),
-                message: message.into(),
+                message,
                 action_label,
                 action_command,
                 duration_ms: 5_000,
                 undo_entry_id,
+                kind,
             },
         });
     }

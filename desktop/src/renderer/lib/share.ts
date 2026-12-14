@@ -4,7 +4,7 @@
 import type { ActionTarget, ShareLink, ShareService } from "@core/api";
 import { t } from "@shared/strings";
 import { bridge } from "../core/bridge";
-import { showToast, withBusyToast } from "./ui-toast";
+import { showError, showToast, withBusyToast } from "./ui-toast";
 import type { MenuFacts } from "./menu-model";
 import { useApp } from "../store/app";
 
@@ -82,7 +82,7 @@ export function shareTarget(target: ActionTarget, facts: MenuFacts): ActionTarge
 
 function copied(url: string | undefined): void {
   if (!url) {
-    showToast(t("toast.shareFailed"));
+    showError(t("toast.shareFailed"));
     return;
   }
   bridge().clipboard.writeText(url);
@@ -121,7 +121,7 @@ export async function openGenius(facts: MenuFacts): Promise<void> {
   }
   const url = geniusSearch(title, artist);
   if (!url) {
-    showToast(t("toast.shareFailed"));
+    showError(t("toast.shareFailed"));
     return;
   }
   bridge().shell.openExternal(url);
@@ -130,10 +130,10 @@ export async function openGenius(facts: MenuFacts): Promise<void> {
 /** Hand the track's original file to the system share sheet (or a save dialog, off macOS). */
 export async function shareAudioFile(trackId: string | undefined): Promise<void> {
   if (!trackId) {
-    showToast(t("toast.shareFailed"));
+    showError(t("toast.shareFailed"));
     return;
   }
   const result = await bridge().shareAudio(trackId);
   if (result === "saved") showToast(t("toast.shareSaved"));
-  else if (result === "failed") showToast(t("toast.shareFailed"));
+  else if (result === "failed") showError(t("toast.shareFailed"));
 }

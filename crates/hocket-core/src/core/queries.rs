@@ -449,6 +449,26 @@ impl Actor {
                 self.share_links_query(target, whole_albums, service, reply);
                 return;
             }
+            Query::Shares => {
+                self.shares_query(None, reply);
+                return;
+            }
+            Query::UpdateShare {
+                id,
+                description,
+                expires,
+            } => {
+                let update = crate::subsonic::ShareUpdate {
+                    description,
+                    expires_ms: expires,
+                };
+                self.shares_query(Some(ShareChange::Update(id, update)), reply);
+                return;
+            }
+            Query::DeleteShare { id } => {
+                self.shares_query(Some(ShareChange::Delete(id)), reply);
+                return;
+            }
             Query::ExportAudio { track_id } => {
                 self.export_audio_query(track_id, reply);
                 return;
@@ -509,6 +529,36 @@ impl Actor {
                 Some(WhereClause::new("0=1", vec![]))
             }
         }
+    }
+
+    /// `Query::Shares`, after `change` when there is one. No answer offline, signed out, or
+    /// when the server refuses: the platform shows the list as not loaded.
+    fn shares_query(&mut self, change: Option<ShareChange>, reply: oneshot::Sender<QueryResult>) {
+        let api = if self.is_offline() {
+            None
+        } else {
+            self.account_source().and_then(|s| self.subsonic_for(&s))
+        };
+        let Some(api) = api else {
+            return;
+        };
+        self.spawn(async move {
+            let changed = match change {
+                None => Ok(()),
+                Some(ShareChange::Update(id, update)) => api.update_share(&id, update).await,
+                Some(ShareChange::Delete(id)) => api.delete_share(&id).await,
+            };
+            if let Err(e) = changed {
+                tracing::debug!(target: "hocket_core", error = %e, "share change failed");
+                return;
+            }
+            match api.shares().await {
+                Ok(shares) => {
+                    let _ = reply.send(QueryResult::Shares(public_shares(shares)));
+                }
+                Err(e) => tracing::debug!(target: "hocket_core", error = %e, "getShares failed"),
+            }
+        });
     }
 
     fn share_links_query(
@@ -1628,6 +1678,113 @@ mod tests {
         ));
         assert!(!pin_matches_original(std::path::Path::new("t.flac"), None));
     }
+
+    /// Navidrome's shapes: an album's link lists the album (a directory), a playlist's its songs,
+    /// and a link without a description comes with the contents label instead.
+    #[test]
+    fn public_shares_read_navidromes_shapes() {
+        use crate::api::ShareContents;
+        use crate::subsonic::{Child, Share};
+        let song = |id: &str, title: &str, album: &str| Child {
+            id: id.into(),
+            title: title.into(),
+            album: Some(format!("Album {album}")),
+            album_id: Some(album.into()),
+            artist: Some("X".into()),
+            cover_art: Some(format!("al-{album}")),
+            ..Default::default()
+        };
+        let album = Child {
+            id: "al1".into(),
+            is_dir: true,
+            title: "Arrivals".into(),
+            album: Some("Arrivals".into()),
+            artist: Some("Silver Harbour".into()),
+            cover_art: Some("al-al1".into()),
+            song_count: Some(11),
+            ..Default::default()
+        };
+        let share = |id: &str, created: &str, description: &str, entry: Vec<Child>| Share {
+            id: id.into(),
+            url: Some(format!("https://music.example/share/{id}")),
+            description: Some(description.into()),
+            created: Some(created.into()),
+            entry,
+            ..Default::default()
+        };
+        let got = super::public_shares(vec![
+            share("a", "2026-01-01T00:00:00Z", "Arrivals", vec![album.clone()]),
+            share(
+                "p",
+                "2026-03-01T00:00:00Z",
+                "One Song Title, Another Song Ti...",
+                vec![
+                    song("s1", "One Song Title", "a"),
+                    song("s2", "Another Song Title", "b"),
+                    song("s3", "Third", "b"),
+                ],
+            ),
+            share(
+                "s",
+                "2026-02-01T00:00:00Z",
+                "For Sam",
+                vec![song("s1", "One", "a")],
+            ),
+            share(
+                "w",
+                "2025-01-01T00:00:00Z",
+                "",
+                vec![song("s1", "One", "a"), song("s2", "Two", "a")],
+            ),
+            Share {
+                url: None,
+                ..share("gone", "2026-04-01T00:00:00Z", "", vec![])
+            },
+        ]);
+        let ids: Vec<_> = got.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["p", "s", "a", "w"],
+            "newest first, none without a URL"
+        );
+        let by = |id: &str| got.iter().find(|s| s.id == id).unwrap();
+
+        let a = by("a");
+        assert_eq!(
+            (a.contents, a.title.as_str()),
+            (ShareContents::Album, "Arrivals")
+        );
+        assert_eq!((a.song_count, a.others), (11, 0));
+        assert_eq!(a.artist.as_deref(), Some("Silver Harbour"));
+        assert_eq!(
+            a.description, "",
+            "the album's name stands in for no description"
+        );
+
+        let p = by("p");
+        assert_eq!(
+            (p.contents, p.title.as_str()),
+            (ShareContents::Songs, "One Song Title")
+        );
+        assert_eq!((p.song_count, p.others), (3, 2));
+        assert_eq!(
+            p.description, "",
+            "a cut-short contents label is no description"
+        );
+
+        let s = by("s");
+        assert_eq!(
+            (s.contents, s.description.as_str()),
+            (ShareContents::Song, "For Sam")
+        );
+
+        let w = by("w");
+        assert_eq!(
+            (w.contents, w.title.as_str()),
+            (ShareContents::Album, "Album a")
+        );
+        assert_eq!(w.song_count, 2);
+    }
 }
 
 fn most_played(db: &crate::db::Db, artist_id: &str, count: u32) -> Vec<Track> {
@@ -1635,6 +1792,105 @@ fn most_played(db: &crate::db::Db, artist_id: &str, count: u32) -> Vec<Track> {
     tracks.sort_by_key(|t| std::cmp::Reverse(t.play_count));
     tracks.truncate(count as usize);
     tracks
+}
+
+/// What [`Query::UpdateShare`] or [`Query::DeleteShare`] does before the list is read.
+enum ShareChange {
+    Update(String, crate::subsonic::ShareUpdate),
+    Delete(String),
+}
+
+/// The server's shares as [`PublicShare`]s, newest first. A share without a URL is left out:
+/// there is nothing to copy or open.
+pub(crate) fn public_shares(shares: Vec<crate::subsonic::Share>) -> Vec<PublicShare> {
+    use crate::subsonic::parse_iso_ms;
+    let mut out: Vec<PublicShare> = shares
+        .into_iter()
+        .filter_map(|s| {
+            let url = s.url.filter(|u| !u.is_empty())?;
+            let entry = &s.entry;
+            let first = entry.first();
+            // Songs all from one album share as that album.
+            let one_album = entry.len() > 1
+                && !entry.iter().any(|e| e.is_dir)
+                && first
+                    .and_then(|f| f.album_id.as_deref())
+                    .is_some_and(|a| entry.iter().all(|e| e.album_id.as_deref() == Some(a)));
+            let contents = match entry.as_slice() {
+                [e] if e.is_dir => ShareContents::Album,
+                [_] => ShareContents::Song,
+                _ if one_album => ShareContents::Album,
+                _ => ShareContents::Songs,
+            };
+            // An album entry's title is the album's name, its artist the album's.
+            let (title, artist) = match first {
+                Some(f) if one_album => (
+                    f.album.clone().unwrap_or_default(),
+                    f.display_album_artist.clone().or(f.artist.clone()),
+                ),
+                Some(f) => (f.title.clone(), f.artist.clone()),
+                None => (String::new(), None),
+            };
+            let song_count = entry
+                .iter()
+                .map(|e| {
+                    if e.is_dir {
+                        e.song_count.unwrap_or(0)
+                    } else {
+                        1
+                    }
+                })
+                .sum();
+            let others = match contents {
+                ShareContents::Songs => entry.len().saturating_sub(1) as u32,
+                _ => 0,
+            };
+            Some(PublicShare {
+                id: s.id,
+                url,
+                description: own_description(s.description.as_deref(), entry),
+                contents,
+                title,
+                artist: artist.filter(|a| !a.trim().is_empty()),
+                others,
+                song_count,
+                cover_art: first
+                    .and_then(|f| f.cover_art.clone())
+                    .filter(|c| !c.is_empty()),
+                created: s.created.as_deref().and_then(parse_iso_ms),
+                expires: s.expires.as_deref().and_then(parse_iso_ms),
+                last_visited: s.last_visited.as_deref().and_then(parse_iso_ms),
+                visit_count: s.visit_count,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.created
+            .unwrap_or(0.0)
+            .total_cmp(&a.created.unwrap_or(0.0))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
+}
+
+/// The description someone gave the link. Navidrome sends a link without one its contents
+/// label (the items' names joined with ", ", cut to 30 characters and marked with "..."), which
+/// is no description.
+fn own_description(description: Option<&str>, entry: &[crate::subsonic::Child]) -> String {
+    let d = description.unwrap_or_default().trim();
+    let label = entry
+        .iter()
+        .map(|e| e.title.trim())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let cut = d.trim_end_matches("...").trim_end_matches('…').trim_end();
+    let is_label = !label.is_empty()
+        && (d == label || (cut.len() < d.len() && !cut.is_empty() && label.starts_with(cut)));
+    if is_label {
+        String::new()
+    } else {
+        d.to_owned()
+    }
 }
 
 /// One item [`Query::ShareLinks`] makes a link to, and the account it belongs to.

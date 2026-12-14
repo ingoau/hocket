@@ -20,6 +20,7 @@ import { ReportDialog } from "./ReportDialog";
 import { SignInAgainDialog } from "./SignInAgain";
 import { trapTab, useReturnFocus } from "../lib/focus";
 import { usePresence } from "../lib/presence";
+import { LyricsCardDialog } from "./LyricsCardDialog";
 import { EditPlaylistDialog, MoveToFolderDialog, PlaylistCoverDialog, SortPlaylistDialog } from "./PlaylistDialogs";
 
 export function Dialogs() {
@@ -54,7 +55,7 @@ export function Dialogs() {
   const popoverStyle = playerTop !== undefined ? ({ "--popover-bottom": `${Math.max(0, window.innerHeight - playerTop)}px` } as React.CSSProperties) : undefined;
   return (
     <div className={`overlay ${dialog.kind === "connect" ? "overlay-popover" : ""} ${closing ? "closing" : ""}`} style={popoverStyle} inert={closing} onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div {...exitProps} className={`dialog ${dialog.kind === "trackInfo" ? "dialog-wide" : ""} ${dialog.kind === "shareLinks" ? "dialog-share" : ""} ${dialog.kind === "report" ? "dialog-report" : ""} ${dialog.kind === "connect" ? "dialog-popover connect-popover" : ""} ${motion}`} role={dialog.kind === "confirm" ? "alertdialog" : "dialog"} aria-modal="true" aria-labelledby="dialog-title" aria-describedby={dialog.kind === "confirm" ? "dialog-message" : undefined} onKeyDown={onKey} data-testid={`dialog-${dialog.kind}`}>
+      <div {...exitProps} className={`dialog ${dialog.kind === "trackInfo" ? "dialog-wide" : ""} ${dialog.kind === "shareLinks" ? "dialog-share" : ""} ${dialog.kind === "report" ? "dialog-report" : ""} ${dialog.kind === "lyricsCard" ? "dialog-lyrics-card" : ""} ${dialog.kind === "connect" ? "dialog-popover connect-popover" : ""} ${motion}`} role={dialog.kind === "confirm" ? "alertdialog" : "dialog"} aria-modal="true" aria-labelledby="dialog-title" aria-describedby={dialog.kind === "confirm" ? "dialog-message" : undefined} onKeyDown={onKey} data-testid={`dialog-${dialog.kind}`}>
         {dialog.kind === "prompt" ? <Prompt {...dialog} /> : null}
         {dialog.kind === "newPlaylist" ? <NewPlaylist tracks={dialog.tracks} initial={dialog.initial} folder={dialog.folder} newFolder={dialog.newFolder} /> : null}
         {dialog.kind === "editPlaylist" ? <EditPlaylistDialog playlistId={dialog.playlistId} /> : null}
@@ -69,17 +70,18 @@ export function Dialogs() {
         {dialog.kind === "report" ? <ReportDialog allDevices={dialog.allDevices} /> : null}
         {dialog.kind === "signInAgain" ? <SignInAgainDialog /> : null}
         {dialog.kind === "shareLinks" ? <ShareLinksDialog links={dialog.links} /> : null}
+        {dialog.kind === "lyricsCard" ? <LyricsCardDialog track={dialog.track} lines={dialog.lines} selected={dialog.selected} /> : null}
       </div>
     </div>
   );
 }
 
-function Prompt({ title, label, initial, confirmLabel, onConfirm }: { title: string; label: string; initial?: string; confirmLabel?: string; onConfirm: (v: string) => void }) {
+function Prompt({ title, label, initial, confirmLabel, allowEmpty, onConfirm }: { title: string; label: string; initial?: string; confirmLabel?: string; allowEmpty?: boolean; onConfirm: (v: string) => void }) {
   const close = useApp((s) => s.closeDialog);
   const [value, setValue] = useState(initial ?? "");
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!value.trim()) return;
+    if (!allowEmpty && !value.trim()) return;
     onConfirm(value.trim());
     close();
   };
@@ -92,7 +94,7 @@ function Prompt({ title, label, initial, confirmLabel, onConfirm }: { title: str
       </label>
       <div className="buttons">
         <button type="button" className="btn" onClick={close}>{t("dialog.cancel")}</button>
-        <button type="submit" className="btn primary" disabled={!value.trim()}>{confirmLabel ?? t("dialog.ok")}</button>
+        <button type="submit" className="btn primary" disabled={!allowEmpty && !value.trim()}>{confirmLabel ?? t("dialog.ok")}</button>
       </div>
     </form>
   );

@@ -353,7 +353,7 @@
 }
 .lo-btn { width: 36px; border-radius: 18px; }
 .lo-reset, .lo-action { padding: 0 12px; border-radius: var(--shape-full); background: transparent; color: var(--accent-text); }
-.lo-actions { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
+.lo-actions { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; flex-wrap: wrap; gap: 0 4px; }
 .lo-action { gap: 6px; margin-left: -4px; }
 .lo-btn:hover, .lo-reset:hover, .lo-action:hover { filter: brightness(0.96); }
 .lyrics-options-pop .lyrics-size { gap: 4px; }
@@ -549,11 +549,8 @@
 .dialog .buttons .btn { height: 40px; padding: 0 20px; }
 
 /* ---- Snackbars ----------------------------------------------------------- */
-.toasts { bottom: calc(var(--player-h) + 20px); }
-.toast { min-height: 48px; padding: 6px 6px 6px 20px; border-radius: var(--shape-lg); font-weight: 500; box-shadow: var(--shadow-2), var(--shadow); }
-.toast:not(:has(.btn)) { padding-right: 20px; }
-.toast.fade-in { animation: toast-in var(--dur-spring-long) var(--spring-bouncy); }
-.toast .btn { height: 36px; padding: 0 16px; }
+.toast { font-weight: 500; box-shadow: var(--shadow-2), var(--shadow); }
+.toast .btn:not(.icon) { height: 36px; padding: 0 16px; }
 
 /* ---- Forced colours -------------------------------------------------------
    Borders and fills above are dropped by the system palette; restore the

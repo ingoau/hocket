@@ -104,6 +104,7 @@ val SETTINGS_INDEX: List<SettingEntry> = listOf(
     SettingEntry("ratings.loveThreshold", SettingsCategory.Library, R.string.settings_love_threshold, keywords = R.string.settings_search_kw_rating),
     SettingEntry("open.filters", SettingsCategory.Library, R.string.nav_filters),
     SettingEntry("open.stats", SettingsCategory.Library, R.string.nav_stats),
+    SettingEntry("open.shares", SettingsCategory.Library, R.string.shares_title, R.string.shares_settings_body, R.string.settings_search_kw_shares),
     SettingEntry("network.offlineMode", SettingsCategory.Data, R.string.settings_offline_mode, R.string.settings_offline_mode_body, R.string.settings_search_kw_offline),
     SettingEntry("network.dataSaver", SettingsCategory.Data, R.string.settings_data_saver, R.string.settings_data_saver_body, R.string.settings_search_kw_data),
     SettingEntry("downloads.wifiOnly", SettingsCategory.Data, R.string.settings_downloads_wifi_only, R.string.settings_downloads_wifi_only_body, R.string.settings_search_kw_data),
@@ -141,6 +142,7 @@ val SETTINGS_INDEX: List<SettingEntry> = listOf(
     SettingEntry("backup.import", SettingsCategory.Backup, R.string.settings_import_config, keywords = R.string.settings_search_kw_backup),
     SettingEntry("backup.diagnostics", SettingsCategory.Backup, R.string.settings_copy_diagnostics, keywords = R.string.settings_search_kw_diagnostics),
     SettingEntry("developer.mode", SettingsCategory.Advanced, R.string.settings_developer_mode, R.string.settings_developer_mode_body, R.string.settings_search_kw_diagnostics),
+    SettingEntry("developer.tools", SettingsCategory.Advanced, R.string.settings_developer_tools, R.string.settings_developer_tools_search, R.string.settings_search_kw_profiles),
     SettingEntry("developer.open", SettingsCategory.Advanced, R.string.settings_developer_diagnostics, R.string.settings_developer_diagnostics_body, R.string.settings_search_kw_diagnostics),
 )
 

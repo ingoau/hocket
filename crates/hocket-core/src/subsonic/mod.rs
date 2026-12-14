@@ -236,6 +236,12 @@ pub trait SubsonicApi: Send + Sync + 'static {
     fn delete_playlist(&self, id: &str) -> ApiFuture<'_, ()>;
     /// `createShare`: a public URL for these song, album or playlist ids. The URL needs no login.
     fn create_share(&self, ids: &[String]) -> ApiFuture<'_, String>;
+    /// `getShares`: the user's public links, with what each plays and how often it was opened.
+    fn shares(&self) -> ApiFuture<'_, Vec<Share>>;
+    /// `updateShare`: change a link's description or expiry.
+    fn update_share(&self, id: &str, update: ShareUpdate) -> ApiFuture<'_, ()>;
+    /// `deleteShare`: revoke a link.
+    fn delete_share(&self, id: &str) -> ApiFuture<'_, ()>;
     /// `search3`. An empty query with paging is the full-library sync path.
     fn search3(&self, query: &str, page: Search3Page) -> ApiFuture<'_, SearchResult3>;
     fn lyrics_by_song_id(&self, id: &str) -> ApiFuture<'_, Vec<StructuredLyrics>>;

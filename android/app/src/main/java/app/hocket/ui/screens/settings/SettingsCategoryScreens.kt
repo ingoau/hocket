@@ -519,7 +519,7 @@ fun LyricsSettingsScreen(nav: NavHostController) {
     }
 }
 
-/** Library & ratings: the love bridge, smart filters, listening stats. */
+/** Library & ratings: the love bridge, smart filters, listening stats, shared links. */
 @Composable
 fun LibrarySettingsScreen(nav: NavHostController) {
     val loveBridge = setting(SettingKeys.RATINGS_LOVE_BRIDGE_ENABLED)
@@ -538,6 +538,7 @@ fun LibrarySettingsScreen(nav: NavHostController) {
             }
             item { SettingRow(stringResource(R.string.nav_filters), onClick = { nav.navigate(Route.Filters) }, tag = "open.filters") { Chevron() } }
             item { SettingRow(stringResource(R.string.nav_stats), onClick = { nav.navigate(Route.Stats) }, tag = "open.stats") { Chevron() } }
+            item { SettingRow(stringResource(R.string.shares_title), stringResource(R.string.shares_settings_body), onClick = { nav.navigate(Route.Shares) }, tag = "open.shares") { Chevron() } }
         }
     }
 }

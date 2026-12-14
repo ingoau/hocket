@@ -3,7 +3,7 @@
 // `dispatch`/`query` which go straight to the bridge.
 import { useMemo } from "react";
 import { create } from "zustand";
-import type { ActionTarget, Command, Event, MenuItem as LayoutItem, MenuScreen, Query, Setting, ShareLink, TrackRef } from "@core/api";
+import type { ActionTarget, Command, Event, MenuItem as LayoutItem, MenuScreen, Query, Setting, ShareLink, TrackRef, TrackSummary } from "@core/api";
 import type { AppMeta, AppPrefs, CredentialStorage, LoginProblem, WindowState } from "@shared/bridge-types";
 import type { CoordinatorJoinLink } from "@shared/deep-link";
 import { expectResult, snapshotOf, type ResultData } from "@shared/core-handle";
@@ -17,9 +17,10 @@ import { ticker } from "./position";
 import { BACKGROUND_FPS, perfForWindow } from "../lib/kawarp-budget";
 import { SK } from "@shared/settings-keys";
 import type { MenuFacts } from "../lib/menu-model";
+import type { CardLine } from "../lib/lyrics-card";
 import { LEAVE_OFFLINE_MODE_GRACE_MS, leavingOfflineMode, offlineReason, ownsPlayback, type OfflineReason } from "../lib/offline";
 
-export type ViewName = "home" | "recentlyAdded" | "albums" | "artists" | "playlists" | "songs" | "genres" | "downloads" | "filters" | "stats" | "settings" | "developer" | "album" | "artist" | "playlist" | "genre" | "filter" | "search";
+export type ViewName = "home" | "recentlyAdded" | "albums" | "artists" | "playlists" | "songs" | "genres" | "downloads" | "filters" | "stats" | "shares" | "settings" | "developer" | "album" | "artist" | "playlist" | "genre" | "filter" | "search";
 
 export interface Route {
   view: ViewName;
@@ -81,7 +82,8 @@ export interface ContextMenuState {
 }
 
 export type DialogState =
-  | { kind: "prompt"; title: string; label: string; initial?: string; confirmLabel?: string; onConfirm: (value: string) => void }
+  /** `allowEmpty`: an empty answer is one (a description cleared); otherwise it can't be confirmed. */
+  | { kind: "prompt"; title: string; label: string; initial?: string; confirmLabel?: string; allowEmpty?: boolean; onConfirm: (value: string) => void }
   | { kind: "confirm"; title: string; message: string; confirmLabel?: string; destructive?: boolean; onConfirm: () => void }
   | { kind: "sleepTimer" }
   | { kind: "connect" }
@@ -101,7 +103,9 @@ export type DialogState =
   | { kind: "report"; allDevices: boolean }
   | { kind: "signInAgain" }
   /** Several shared links: how to put them together, then Copy. */
-  | { kind: "shareLinks"; links: ShareLink[] };
+  | { kind: "shareLinks"; links: ShareLink[] }
+  /** Share lyrics as an image: the song, its lyric lines (the lyrics view's) and the ones chosen to start with. */
+  | { kind: "lyricsCard"; track: TrackSummary; lines: CardLine[]; selected: number[] };
 
 /** The Add to playlist picker opened on its own (a "+" button, the shortcut), beside what opened it. */
 export interface PlaylistPickerState {

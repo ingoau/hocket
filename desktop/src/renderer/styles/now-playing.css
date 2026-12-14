@@ -348,4 +348,6 @@
 }
 
 /* While the player is open, snackbars drop in from the top instead of covering the transport. */
-.app:has(.fullscreen.np) .toasts { bottom: auto; top: 16px; }
+.app:has(.fullscreen.np) .toasts { left: 16px; bottom: auto; top: 16px; width: min(var(--toast-w), calc(100vw - 32px)); --toast-dir: 1; --toast-enter-y: -24px; }
+/* Hung from the top: the cards behind peek out below the front one. */
+.app:has(.fullscreen.np) .toast-slot { top: 0; bottom: auto; transform-origin: 50% 100%; }

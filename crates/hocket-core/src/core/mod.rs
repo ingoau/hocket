@@ -119,6 +119,11 @@ pub enum Internal {
         js_host: bool,
         result: Result<(String, String, bool), (ErrorKind, String)>,
     },
+    /// Personalised anonymous YouTube Music fetched its visitor id: save it
+    /// (`Actor::on_ytm_visitor`).
+    YtmVisitor {
+        visitor: String,
+    },
     /// A provider's live home shelves arrived.
     LiveHomeFetched {
         account_id: AccountId,
@@ -201,6 +206,8 @@ pub enum Internal {
         same: bool,
         /// Asked for (`FetchLyrics`): a failure is reported.
         forced: bool,
+        /// Whether this fetch checked external lyrics (after consent check).
+        checked_external: bool,
         /// The fetch's generation (`Actor::lyrics_inflight`).
         generation: u64,
     },
@@ -247,9 +254,10 @@ pub enum Internal {
     PlaylistRefreshed {
         playlist: crate::api::Playlist,
     },
-    /// A user action failed asynchronously right after it was issued.
+    /// A user action failed, or was turned down, asynchronously right after it was issued.
     Toast {
         message: String,
+        kind: crate::api::ToastKind,
     },
     /// The stream reader cached a track, or cache entries were evicted or
     /// removed after their reader let go: these tracks' offline state

@@ -24,9 +24,12 @@ object Commands {
     fun setPowerSave(enabled: Boolean) = Command.SetPowerSave(CommandSetPowerSaveInner(enabled))
     fun addNavidrome(url: String, username: String, password: String, name: String? = null) =
         Command.SignIn(CommandSignInInner(AccountSetup.Navidrome(AccountSetupNavidromeInner(url, username, password, name))))
-    /** YouTube Music on this device: signed in with [cookies] (a `Cookie:` header for music.youtube.com), or anonymous. */
-    fun addYoutubeMusic(cookies: String?) =
-        Command.SignIn(CommandSignInInner(AccountSetup.YoutubeMusic(AccountSetupYoutubeMusicInner(cookies, true))))
+    /**
+     * YouTube Music on this device: signed in with [cookies] (a `Cookie:` header for music.youtube.com), or anonymous.
+     * [personalise] (anonymous): send plays to YouTube Music for recommendations; null keeps the install's choice.
+     */
+    fun addYoutubeMusic(cookies: String?, personalise: Boolean? = null) =
+        Command.SignIn(CommandSignInInner(AccountSetup.YoutubeMusic(AccountSetupYoutubeMusicInner(cookies, true, personalise))))
     fun setInLibrary(tracks: List<TrackRef>, added: Boolean) = Command.SetInLibrary(CommandSetInLibraryInner(tracks, added))
     /** Log out: everything account-scoped goes (see [Queries.signOutPreview] for what is lost). */
     val signOut: Command get() = Command.SignOut
@@ -283,6 +286,10 @@ object Queries {
     fun shareLinks(target: ActionTarget, wholeAlbums: Boolean = false, service: ShareService = ShareService.Navidrome) =
         Query.ShareLinks(QueryShareLinksInner(target, wholeAlbums, service))
     fun exportAudio(trackId: TrackId) = Query.ExportAudio(QueryExportAudioInner(trackId))
+    /** The account's public links; [updateShare] and [deleteShare] answer with the list after. */
+    val shares: Query get() = Query.Shares
+    fun updateShare(id: String, description: String, expires: EpochMs? = null) = Query.UpdateShare(QueryUpdateShareInner(id, description, expires))
+    fun deleteShare(id: String) = Query.DeleteShare(QueryDeleteShareInner(id))
 }
 
 /** The fixed artwork sizes the core caches. Never request anything else. */

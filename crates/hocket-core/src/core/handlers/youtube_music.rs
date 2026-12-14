@@ -16,6 +16,17 @@ use crate::ytm::http::{ReqwestYtmHttp, YtmHttp};
 use crate::ytm::player::{JsAnswer, JsHost, JsRequest};
 use crate::ytm::{YtmProvider, ANON};
 
+/// `saved_state` key of personalised anonymous YouTube Music: present while
+/// it's on. Account state: a logout wipes it.
+pub(crate) const PERSONALISED_KEY: &str = "ytm:personalised";
+
+/// Personalised anonymous YouTube Music ([`PERSONALISED_KEY`]).
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct Personalised {
+    /// This install's visitor id, once fetched.
+    visitor: Option<String>,
+}
+
 /// How long the platform has to answer a JS host request.
 const JS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -74,7 +85,12 @@ impl Actor {
         }
     }
 
-    pub(crate) fn add_youtube_music(&mut self, cookies: Option<Secret>, js_host: bool) {
+    pub(crate) fn add_youtube_music(
+        &mut self,
+        cookies: Option<Secret>,
+        js_host: bool,
+        personalise: Option<bool>,
+    ) {
         let Some(http) = self.ytm_http() else { return };
         let parsed = cookies.as_ref().and_then(|c| Cookies::parse(c.expose()));
         if cookies.is_some() && parsed.is_none() {
@@ -86,6 +102,7 @@ impl Actor {
         let Some(parsed) = parsed else {
             self.pending_ytm_sign_in = None;
             let it = Arc::new(InnerTube::new(http, self.clock.clone(), None));
+            self.set_up_personalised(&it, personalise);
             self.install_youtube_music(
                 ANON.into(),
                 "YouTube Music".into(),
@@ -156,7 +173,16 @@ impl Actor {
                 let it = Arc::new(InnerTube::new(http, self.clock.clone(), parsed));
                 // Signed in from anonymous, the anonymous account goes. Its
                 // local saved list stays, and so do pins, the cache and
-                // queue items: they name the one `ytm` source.
+                // queue items: they name the one `ytm` source. Its visitor
+                // id goes, and so do its unsent plays: the Google account
+                // has its own history.
+                let was_anonymous = self.account.as_ref().map(|a| a.info.id.as_str()) == Some(ANON);
+                self.forget_personalised();
+                if was_anonymous {
+                    if let Err(e) = self.outbox.cancel_scrobbles(crate::ytm::SOURCE) {
+                        self.log("warn", format!("dropping anonymous plays: {e}"));
+                    }
+                }
                 self.install_youtube_music(channel.clone(), name, it, premium, js_host, cookies);
                 self.emit(Event::YtmSignedIn {
                     account_id: channel,
@@ -178,7 +204,7 @@ impl Actor {
                     );
                     return;
                 }
-                self.toast("Your YouTube Music sign-in expired. Sign in again.", None);
+                self.toast_error("Your YouTube Music sign-in expired. Sign in again.");
                 self.emit(Event::YtmSignInFailed {
                     message: "Your YouTube Music sign-in expired. Sign in again.".into(),
                 });
@@ -187,7 +213,7 @@ impl Actor {
                 }
             }
             Err((kind, detail)) => {
-                self.toast(format!("Couldn't reach YouTube Music: {detail}"), None);
+                self.toast_error(format!("Couldn't reach YouTube Music: {detail}"));
                 self.emit(Event::Error {
                     kind,
                     message: "Couldn't reach YouTube Music".into(),
@@ -201,10 +227,77 @@ impl Actor {
         }
     }
 
+    /// Personalised anonymous YouTube Music: this install's choice, made at
+    /// setup (`Some`) or kept from then (`None`, a replay at start), and
+    /// its visitor id, pinned on `it` so recommendations follow it.
+    fn set_up_personalised(&mut self, it: &InnerTube, personalise: Option<bool>) {
+        let saved = self
+            .db
+            .saved_state_get::<Personalised>(PERSONALISED_KEY)
+            .ok()
+            .flatten();
+        let on = personalise.unwrap_or(saved.is_some());
+        if !on {
+            if saved.is_some() {
+                self.forget_personalised();
+            }
+            return;
+        }
+        let saved = saved.unwrap_or_default();
+        if let Err(e) = self
+            .db
+            .saved_state_set(PERSONALISED_KEY, &saved, self.clock.as_ref())
+        {
+            self.log("warn", format!("saving personalised YouTube Music: {e}"));
+        }
+        let tx = self.tx.clone();
+        it.pin_visitor(
+            saved.visitor,
+            Arc::new(move |visitor| {
+                let _ = tx.send(ActorMsg::Internal(Internal::YtmVisitor { visitor }));
+            }),
+        );
+    }
+
+    /// Save a personalised anonymous account's first visitor id, unless it
+    /// has since gone (logged out, signed in to Google, or personalisation
+    /// turned off).
+    pub(crate) fn on_ytm_visitor(&mut self, visitor: String) {
+        let anonymous = self.account.as_ref().map(|a| a.info.id.as_str()) == Some(ANON);
+        let saved = self
+            .db
+            .saved_state_get::<Personalised>(PERSONALISED_KEY)
+            .ok()
+            .flatten();
+        // Off, or already saved: the first id kept is the install's (a
+        // client replaced by a newer sign-in may still answer late).
+        if !anonymous || !saved.is_some_and(|s| s.visitor.is_none()) {
+            return;
+        }
+        let value = Personalised {
+            visitor: Some(visitor),
+        };
+        if let Err(e) = self
+            .db
+            .saved_state_set(PERSONALISED_KEY, &value, self.clock.as_ref())
+        {
+            self.log("warn", format!("saving the YouTube Music visitor id: {e}"));
+        }
+    }
+
+    fn forget_personalised(&mut self) {
+        if let Err(e) = self.db.saved_state_delete(PERSONALISED_KEY) {
+            self.log(
+                "warn",
+                format!("forgetting personalised YouTube Music: {e}"),
+            );
+        }
+    }
+
     /// A Google sign-in didn't go through: say so, and tell the platform
     /// (its setup waits for the sign-in).
     pub(crate) fn ytm_sign_in_failed(&mut self, message: &str) {
-        self.toast(message, None);
+        self.toast_error(message);
         self.emit(Event::YtmSignInFailed {
             message: message.to_string(),
         });

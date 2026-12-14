@@ -356,7 +356,7 @@ impl Actor {
             .settings
             .get_bool(crate::settings::keys::CONNECT_ALLOW_INSECURE_COORDINATOR);
         if let Err(e) = auth::coordinator_url_check(&url, allow) {
-            self.toast(format!("That coordinator address can't be used: {e}"), None);
+            self.toast_error(format!("That coordinator address can't be used: {e}"));
             return;
         }
         let key = match join_key {
@@ -366,7 +366,7 @@ impl Actor {
                     key: k.to_hex(),
                 }),
                 None => {
-                    self.toast("That join link's key isn't valid.".to_string(), None);
+                    self.toast_error("That join link's key isn't valid.");
                     return;
                 }
             },

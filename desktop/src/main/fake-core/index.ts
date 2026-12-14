@@ -12,7 +12,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { join } from "node:path";
 import type {
   TrackRef, HomeShelf,
-  ActionTarget, ListSource, RowSelection, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PlaylistSort, PreviewClip, PreviewState, Problem, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, ShareLink, ShareService, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
+  ActionTarget, ListSource, RowSelection, Album, AlbumResumePoint, BatterySaver, Artist, AudioSettings, RatingTarget, ReportAttachment, ReportUploadStatus, AutoplaySettings, Command, ConfigDocument, ConnectionState, CoreConfig, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, Event, Filter, FilterNode, FilterRule, Job, Lyrics, MediaSessionAction, OfflineState, MediaSessionState, OutputDevice, Pin, PlayHistoryEntry, PlayerNoticeCode, PlaylistSort, PreviewClip, PreviewState, Problem, PublicShare, Query, QueryResult, QueueContext, QueueEntry, QueueItem, QueueSource, QueueView, RelatedTrack, RepeatMode, ResumeOffer, RoomDiagnosticsStatus, RoomDiagnosticsUnavailable, SavedQueue, SearchResults, AccountInfo, SessionDocument, Setting, ShareLink, ShareService, Shortcut, SleepTimer, Snapshot, SortOrder, StashItem, StorageSummary, Toast, Track, TrackSummary, TransitionSettings, TransportState, UndoEntry, UndoState, LyricHit,
 } from "@core/api";
 import type { CoreHandle } from "@shared/core-handle";
 import { accountIdFor } from "../account-id";
@@ -133,12 +133,12 @@ export function safeArtworkId(id: string): string {
  * YouTube Music, anonymous or signed in. The fake has no YouTube Music library (search, home
  * and the catalogue are the real core's).
  */
-function ytmAccount(signedIn: boolean): AccountInfo {
+function ytmAccount(signedIn: boolean, personalised = false): AccountInfo {
   return {
     id: signedIn ? "UCfakeChannel" : "ytm:anon",
     kind: "youtubeMusic",
     source: "ytm",
-    features: { librarySync: signedIn, search: true, browse: true, stream: true, download: false, transcode: false, coverArt: true, star: signedIn, rate: false, playlists: signedIn, smartPlaylists: false, reportPlay: signedIn, lyrics: true, radio: true, homeShelves: true, share: true, libraryEdit: signedIn },
+    features: { librarySync: signedIn, search: true, browse: true, stream: true, download: false, transcode: false, coverArt: true, star: signedIn, rate: false, playlists: signedIn, smartPlaylists: false, reportPlay: signedIn || personalised, lyrics: true, radio: true, homeShelves: true, share: true, libraryEdit: signedIn },
     url: "https://music.youtube.com",
     username: signedIn ? "Test User" : "",
     name: signedIn ? "YouTube Music (Test User)" : "YouTube Music",
@@ -245,9 +245,9 @@ export class FakeCore implements CoreHandle {
     void SEEK_STEP_MS;
     if (existsSync(stateFile) && process.env.HOCKET_FAKE_CORE_FRESH !== "1") {
       try {
-        const saved = JSON.parse(readFileSync(stateFile, "utf8")) as { server?: { url: string; username: string; name: string }; ytm?: { signedIn: boolean } };
+        const saved = JSON.parse(readFileSync(stateFile, "utf8")) as { server?: { url: string; username: string; name: string }; ytm?: { signedIn: boolean; personalised?: boolean } };
         if (saved.server) this.addServer(saved.server.url, saved.server.username, saved.server.name, true);
-        else if (saved.ytm) this.account = ytmAccount(saved.ytm.signedIn);
+        else if (saved.ytm) this.account = ytmAccount(saved.ytm.signedIn, saved.ytm.personalised);
       } catch {
         /* ignore corrupt state */
       }
@@ -342,13 +342,13 @@ export class FakeCore implements CoreHandle {
             this.later(300, () => {
               const existing = this.account?.kind === "youtubeMusic" && this.account.id !== "ytm:anon" ? this.account.id : undefined;
               const message = existing ? "Your YouTube Music sign-in expired. Sign in again." : "Google didn't accept that sign-in. Try signing in again.";
-              this.toast(message);
+              this.toast(message, "error");
               this.emit({ type: "ytmSignInFailed", data: { message } });
               if (existing) this.emit({ type: "ytmSignInExpired", data: { account_id: existing } });
             });
             return;
           }
-          this.addYoutubeMusic(signedIn);
+          this.addYoutubeMusic(signedIn, setup.data.personalise);
           return;
         }
         const a = setup.data;
@@ -365,7 +365,7 @@ export class FakeCore implements CoreHandle {
             if (this.account !== account) return;
             if (a.password === "wrong") {
               const detail = "authentication failed: Wrong username or password";
-              this.toast(`Wrong username or password: ${detail}`);
+              this.toast(`Wrong username or password: ${detail}`, "error");
               this.emit({ type: "error", data: { kind: "auth", message: "Wrong username or password", detail, account_id: id } });
             } else account.reachable = true;
             this.emitAccount();
@@ -876,7 +876,7 @@ export class FakeCore implements CoreHandle {
         const url = cmd.data.url || undefined;
         const invalid = url === undefined ? undefined : coordinatorUrlCheck(url, true);
         if (invalid) {
-          this.toast(`Couldn't change connect.coordinatorUrl: ${invalid}`);
+          this.toast(`Couldn't change “Coordinator URL”: ${invalid}`, "error");
           return;
         }
         // A different address forgets the join key (it belonged to the old coordinator).
@@ -892,7 +892,7 @@ export class FakeCore implements CoreHandle {
         const url = cmd.data.url.trim();
         const invalid = coordinatorUrlCheck(url, this.settings.get("connect.allowInsecureCoordinator")?.value === "true");
         if (invalid) {
-          this.toast(`That coordinator address can't be used: ${invalid}`);
+          this.toast(`That coordinator address can't be used: ${invalid}`, "error");
           return;
         }
         this.connection = { ...this.connection, coordinatorUrl: url, joinKey: !!cmd.data.join_key };
@@ -1271,11 +1271,16 @@ export class FakeCore implements CoreHandle {
     this.emit({ type: "storageChanged", data: { storage: this.storage() } });
   }
 
-  /** Signs in to YouTube Music (anonymous to Google keeps nothing here: the fake has no YouTube Music data). */
-  private addYoutubeMusic(signedIn: boolean): void {
+  /**
+   * Signs in to YouTube Music (anonymous to Google keeps nothing here: the fake has no YouTube Music data).
+   * Like the core, `personalise` undefined (a replay at start) keeps the anonymous account's choice.
+   */
+  private addYoutubeMusic(signedIn: boolean, personalise?: boolean): void {
     this.later(300, () => {
-      this.account = ytmAccount(signedIn);
-      this.persistState({ ytm: { signedIn } });
+      const was = this.account?.id === "ytm:anon" && this.account.features.reportPlay;
+      const personalised = !signedIn && (personalise ?? was);
+      this.account = ytmAccount(signedIn, personalised);
+      this.persistState({ ytm: { signedIn, personalised } });
       this.emitAccount();
       // Like the core: the answer tied to this sign-in, after its AccountChanged.
       this.emit({ type: "ytmSignedIn", data: { account_id: this.account.id } });
@@ -1290,7 +1295,7 @@ export class FakeCore implements CoreHandle {
     if (!silent && username.toLowerCase() === "wrong") {
       // Like the core: a failed probe is Error + toast only; no ServersChanged, no job, no problem.
       this.later(600, () => {
-        this.toast("Couldn't reach the server: authentication failed: Wrong username or password");
+        this.toast("Couldn't reach the server: authentication failed: Wrong username or password", "error");
         this.emit({ type: "error", data: { kind: "auth", message: "server probe failed", detail: "authentication failed: Wrong username or password" } });
       });
       return;
@@ -1341,7 +1346,7 @@ export class FakeCore implements CoreHandle {
   }
 
   /** Remember the account across restarts, as the core's database does (never the password). */
-  private persistState(state: { server?: { url: string; username: string; name: string }; ytm?: { signedIn: boolean } }): void {
+  private persistState(state: { server?: { url: string; username: string; name: string }; ytm?: { signedIn: boolean; personalised?: boolean } }): void {
     try {
       writeFileSync(join(this.config.dataDir, "fake-core-state.json"), JSON.stringify(state));
     } catch {
@@ -2194,8 +2199,8 @@ export class FakeCore implements CoreHandle {
     this.emit({ type: "toast", data: { toast } });
   }
 
-  private toast(message: string): void {
-    const toast: Toast = { id: newId("toast"), message, actionLabel: undefined, actionCommand: undefined, durationMs: 4000 };
+  private toast(message: string, kind: Toast["kind"] = "info"): void {
+    const toast: Toast = { id: newId("toast"), message, actionLabel: undefined, actionCommand: undefined, durationMs: 4000, kind };
     this.emit({ type: "toast", data: { toast } });
   }
 
@@ -3307,6 +3312,49 @@ export class FakeCore implements CoreHandle {
     }
   }
 
+  /** The account's public links (`Query.Shares`), seeded from the library on first ask. */
+  private publicShares: PublicShare[] | undefined;
+
+  private shares(): PublicShare[] {
+    if (!this.publicShares) {
+      const lib = this.lib;
+      const day = 86_400_000;
+      const now = Date.now();
+      const albums = lib?.albums ?? [];
+      const tracks = lib ? [...lib.tracksById.values()] : [];
+      const album = (i: number, over: Partial<PublicShare>): PublicShare | undefined => {
+        const a = albums[i];
+        return a ? { id: `share-al-${i}`, url: `https://navidrome.example/share/al${i}`, description: "", contents: "album", title: a.name, artist: a.artist ?? undefined, others: 0, songCount: a.songCount, coverArt: a.coverArt ?? undefined, created: now - 3 * day, expires: now + 362 * day, visitCount: 0, ...over } : undefined;
+      };
+      const song = (i: number, over: Partial<PublicShare>): PublicShare | undefined => {
+        const t = tracks[i];
+        return t ? { id: `share-t-${i}`, url: `https://navidrome.example/share/t${i}`, description: "", contents: "song", title: t.title, artist: t.artist ?? undefined, others: 0, songCount: 1, coverArt: t.coverArt ?? undefined, created: now - 9 * day, expires: now + 5 * day, visitCount: 0, ...over } : undefined;
+      };
+      this.publicShares = [
+        album(0, { description: "For Sam's road trip", visitCount: 12, lastVisited: now - 2 * 3_600_000, created: now - day }),
+        song(3, { visitCount: 1, lastVisited: now - 4 * day }),
+        album(2, { created: now - 20 * day, expires: now + 345 * day }),
+        song(7, { created: now - 400 * day, expires: now - 35 * day, visitCount: 4, lastVisited: now - 60 * day }),
+        album(5, { created: now - 500 * day, expires: now - 135 * day, visitCount: 27, lastVisited: now - 200 * day }),
+      ].filter((s): s is PublicShare => !!s);
+    }
+    return this.publicShares;
+  }
+
+  private updateShare(id: string, description: string, expires: number | undefined): PublicShare[] {
+    const s = this.shares().find((x) => x.id === id);
+    if (!s) throw new Error(`no share ${id}`);
+    s.description = description.trim();
+    if (expires !== undefined && expires !== null) s.expires = expires;
+    return this.shares();
+  }
+
+  private deleteShare(id: string): PublicShare[] {
+    if (!this.shares().some((x) => x.id === id)) throw new Error(`no share ${id}`);
+    this.publicShares = this.shares().filter((x) => x.id !== id);
+    return this.publicShares;
+  }
+
   /** As the core's `shareLinks`: one link per item, songs making up a whole album (two or more) as the album. */
   private shareLinks(target: ActionTarget, wholeAlbums: boolean, service: ShareService): ShareLink[] {
     const lib = this.lib;
@@ -3682,6 +3730,12 @@ export class FakeCore implements CoreHandle {
         return { type: "text", data: JSON.stringify(this.configDocument(q.data.include_secrets), null, 2) };
       case "shareLinks":
         return { type: "shareLinks", data: this.shareLinks(this.resolveRows(q.data.target), q.data.whole_albums, q.data.service) };
+      case "shares":
+        return { type: "shares", data: [...this.shares()] };
+      case "updateShare":
+        return { type: "shares", data: [...this.updateShare(q.data.id, q.data.description, q.data.expires)] };
+      case "deleteShare":
+        return { type: "shares", data: [...this.deleteShare(q.data.id)] };
       case "exportAudio":
         return { type: "audioFile", data: undefined };
       case "reportUpload":

@@ -99,7 +99,7 @@ test("developer mode gates the shortcut; the page previews, saves and passes axe
     const target = join(dir, "bundle.txt");
     await stubDialogs(app, target);
     await page.getByTestId("developer-save").click();
-    await expect(page.getByText("Saved bundle.txt")).toBeVisible();
+    await expect(page.getByTestId("toast").filter({ hasText: "Saved bundle.txt" })).toBeVisible();
     const text = readFileSync(target, "utf8");
     expect(text).toMatch(/^Hocket diagnostics\n/);
     expect(text).toContain("e2e-renderer-marker");

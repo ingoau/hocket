@@ -28,4 +28,5 @@
     <exclude domain="sharedpref" path="hocket-media-control.xml" />
     <exclude domain="sharedpref" path="hocket-widget.xml" />
     <exclude domain="sharedpref" path="hocket-shortcuts.xml" />
+    <exclude domain="root" path="hocket-profiles/" />
 </full-backup-content>
