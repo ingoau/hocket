@@ -53,6 +53,8 @@ pub fn download_cover_sizes(platform: crate::api::Platform) -> &'static [u32] {
         Platform::Coordinator => &[],
     }
 }
+/// Failed fetches in a row that end a [`Caches::keep_download_covers`] pass.
+const KEEP_COVERS_MAX_FAILURES: u32 = 3;
 /// How long [`Caches::enforce_image_budget`] trusts its last count of kept
 /// covers' bytes.
 const KEPT_BYTES_STALE_MS: f64 = 60_000.0;
@@ -465,19 +467,20 @@ impl Caches {
     }
 
     /// Covers of what is downloaded ((account, image id)): of each finished
-    /// track, its album (album views ask for the album's cover, which can
-    /// differ from the song's) and each pin. The image budget never evicts them.
+    /// track, its album's (a song's cover is shown as its album's, see
+    /// `Db::album_cover_for`; the song's own only when it has no album
+    /// cover), and each pin's. One per album, not per song. The image budget
+    /// never evicts them.
     pub fn kept_covers(&self) -> DbResult<std::collections::HashSet<(String, String)>> {
         self.db.with_conn(|c| {
             let mut st = c.prepare_cached(
-                "SELECT DISTINCT t.server_id, t.cover_art FROM pin_tracks pt
+                "SELECT DISTINCT t.server_id,
+                        CASE WHEN a.cover_art IS NOT NULL AND a.cover_art != ''
+                             THEN a.cover_art ELSE t.cover_art END AS cover
+                   FROM pin_tracks pt
                    JOIN tracks t ON t.server_id = pt.server_id AND t.id = pt.track_id
-                  WHERE pt.state = 'done' AND t.cover_art IS NOT NULL
-                 UNION
-                 SELECT a.server_id, a.cover_art FROM pin_tracks pt
-                   JOIN tracks t ON t.server_id = pt.server_id AND t.id = pt.track_id
-                   JOIN albums a ON a.server_id = t.server_id AND a.id = t.album_id
-                  WHERE pt.state = 'done' AND a.cover_art IS NOT NULL
+                   LEFT JOIN albums a ON a.server_id = t.server_id AND a.id = t.album_id
+                  WHERE pt.state = 'done' AND cover IS NOT NULL AND cover != ''
                  UNION
                  SELECT server_id, cover_art FROM pins WHERE cover_art IS NOT NULL",
             )?;
@@ -488,9 +491,10 @@ impl Caches {
 
     /// Fetches the covers of [provider]'s downloads at each of [sizes] that
     /// is not cached yet, one at a time, so downloaded music shows its art
-    /// offline. Returns how many were fetched. A missing image is skipped;
-    /// any other failure (the server gone) ends the pass, to be picked up by
-    /// the next one. A call while a pass runs for the same account returns 0
+    /// offline. Returns how many were fetched. A missing image or a single
+    /// failed fetch is skipped; [`KEEP_COVERS_MAX_FAILURES`] failures in a
+    /// row (the server gone, offline mode on) end the pass, and the next
+    /// one picks up what is still missing. A call while a pass runs for the same account returns 0
     /// at once, and that pass looks again for what is missing once done.
     pub async fn keep_download_covers(&self, provider: Arc<dyn Provider>, sizes: &[u32]) -> usize {
         let source = provider.source().to_string();
@@ -521,13 +525,23 @@ impl Caches {
                     return fetched;
                 }
             };
+            let mut failed_in_a_row = 0;
             for (id, size) in wanted {
                 match self.artwork_path(provider.clone(), &id, size).await {
-                    Ok(Some(_)) => fetched += 1,
-                    Ok(None) => {}
+                    Ok(Some(_)) => {
+                        fetched += 1;
+                        failed_in_a_row = 0;
+                    }
+                    Ok(None) => failed_in_a_row = 0,
                     Err(e) => {
-                        tracing::debug!(target: "hocket_core", id = %id, size, error = %e, "download cover fetch failed; stopping");
-                        return fetched;
+                        // One cover failing (a timeout, a 5xx) skips that
+                        // cover; several in a row means the server is gone.
+                        failed_in_a_row += 1;
+                        if failed_in_a_row >= KEEP_COVERS_MAX_FAILURES {
+                            tracing::debug!(target: "hocket_core", id = %id, size, error = %e, "download cover fetches failing; stopping");
+                            return fetched;
+                        }
+                        tracing::debug!(target: "hocket_core", id = %id, size, error = %e, "download cover fetch failed; skipping");
                     }
                 }
             }
@@ -1475,9 +1489,60 @@ mod tests {
         assert_eq!(caches.keep_download_covers(p, &[64, 320, 640]).await, 0);
         assert_eq!(
             server.calls_to("getCoverArt"),
-            1,
-            "one failure ends the pass"
+            KEEP_COVERS_MAX_FAILURES as usize,
+            "failures in a row end the pass"
         );
+    }
+
+    #[tokio::test]
+    async fn a_cover_pass_skips_one_failed_cover() {
+        let (_dir, db, caches, _clock, server) = fixture();
+        download_with_cover(&db);
+        server.set_media("kept", vec![0u8; 10]);
+        server.fail_next(SubsonicError::Network("reset".into()), 1);
+        let p: Arc<dyn Provider> = Arc::new(server.provider());
+        assert_eq!(caches.keep_download_covers(p, &[64, 320, 640]).await, 2);
+        assert!(caches.artwork_cached("srv", "kept", 64).unwrap().is_none());
+        assert!(caches.artwork_cached("srv", "kept", 320).unwrap().is_some());
+        assert!(caches.artwork_cached("srv", "kept", 640).unwrap().is_some());
+    }
+
+    /// Two songs of one album downloaded: the album's cover is kept once,
+    /// not each song's; a song with no album cover keeps its own.
+    #[tokio::test]
+    async fn download_covers_are_kept_per_album() {
+        let (_dir, db, caches, _clock, _server) = fixture();
+        db.with_conn(|c| {
+            c.execute_batch(
+                "INSERT INTO albums(id, server_id, name, cover_art) VALUES ('a1', 'srv', 'A', 'al-a1');
+                 INSERT INTO albums(id, server_id, name) VALUES ('a2', 'srv', 'B');
+                 INSERT INTO tracks(id, server_id, title, album_id, cover_art) VALUES
+                   ('s1', 'srv', 'S1', 'a1', 'mf-s1'),
+                   ('s2', 'srv', 'S2', 'a1', 'mf-s2'),
+                   ('s3', 'srv', 'S3', 'a2', 'mf-s3');
+                 INSERT INTO pins(server_id, target_kind, target_id, label, created_at) VALUES ('srv', 'album', 'a1', 'A', 0);
+                 INSERT INTO pin_tracks(server_id, target_kind, target_id, track_id, state) VALUES
+                   ('srv', 'album', 'a1', 's1', 'done'),
+                   ('srv', 'album', 'a1', 's2', 'done'),
+                   ('srv', 'album', 'a1', 's3', 'done');",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let kept: std::collections::BTreeSet<String> = caches
+            .kept_covers()
+            .unwrap()
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect();
+        assert_eq!(
+            kept,
+            ["al-a1", "mf-s3"].map(String::from).into_iter().collect()
+        );
+        assert_eq!(db.album_cover_for("mf-s1"), "al-a1");
+        assert_eq!(db.album_cover_for("mf-s3"), "mf-s3", "no album cover");
+        assert_eq!(db.album_cover_for("al-a1"), "al-a1");
+        assert_eq!(db.album_cover_for("unknown"), "unknown");
     }
 
     fn lyrics(track: &str, source: LyricsSource) -> Lyrics {

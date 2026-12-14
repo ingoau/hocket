@@ -221,6 +221,38 @@ pub trait StreamUpstream: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<UpstreamResponse, String>>;
 }
 
+/// A [`StreamUpstream`] behind offline mode's
+/// [`OfflineGate`](crate::subsonic::transport::OfflineGate): no fetch starts
+/// while it is on, and a body being read ends when it comes on.
+pub struct GatedUpstream {
+    inner: Arc<dyn StreamUpstream>,
+    gate: crate::subsonic::transport::OfflineGate,
+}
+
+impl GatedUpstream {
+    pub fn new(
+        inner: Arc<dyn StreamUpstream>,
+        gate: crate::subsonic::transport::OfflineGate,
+    ) -> Self {
+        Self { inner, gate }
+    }
+}
+
+impl StreamUpstream for GatedUpstream {
+    fn fetch(
+        &self,
+        request: UpstreamRequest,
+    ) -> BoxFuture<'static, Result<UpstreamResponse, String>> {
+        let gate = self.gate.clone();
+        let fut = self.inner.fetch(request);
+        Box::pin(async move {
+            let mut resp = gate.guard(fut, || "offline mode".to_string()).await?;
+            resp.body = gate.guard_stream(resp.body, || "offline mode".to_string());
+            Ok(resp)
+        })
+    }
+}
+
 /// Production upstream: reqwest + rustls, no redirects (a redirect would
 /// carry the auth query elsewhere), no overall timeout (a track streams for
 /// as long as it plays) and no read timeout either: the reader applies

@@ -587,6 +587,27 @@ impl Db {
         })
     }
 
+    /// The cover to show and keep for [cover_id]: its album's when it is a
+    /// song's cover and the song's album has one, else [cover_id] itself.
+    /// Art is per album, so an album's songs share one cached image (a
+    /// Navidrome song's `mf-` cover is its album's art under another id).
+    pub fn album_cover_for(&self, cover_id: &str) -> String {
+        self.with_conn(|c| {
+            Ok(c.query_row(
+                "SELECT a.cover_art FROM tracks t
+                   JOIN albums a ON a.server_id = t.server_id AND a.id = t.album_id
+                  WHERE t.cover_art = ?1 AND a.cover_art IS NOT NULL AND a.cover_art != ''
+                  LIMIT 1",
+                [cover_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?)
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| cover_id.to_string())
+    }
+
     /// Tracks by reference, in the order requested; missing ones are skipped.
     pub fn tracks_by_refs(&self, refs: &[api::TrackRef]) -> DbResult<Vec<Track>> {
         if refs.is_empty() {

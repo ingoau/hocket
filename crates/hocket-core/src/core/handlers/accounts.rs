@@ -166,7 +166,10 @@ impl Actor {
             &format!("hocket/{}", self.cfg.app_version),
             std::time::Duration::from_secs(30),
         ) {
-            Ok(t) => Arc::new(t),
+            Ok(t) => Arc::new(crate::subsonic::transport::GatedTransport::new(
+                Arc::new(t),
+                self.offline_gate.clone(),
+            )),
             Err(e) => {
                 self.error(ErrorKind::Internal, "http client", Some(e.to_string()));
                 return;
@@ -1314,6 +1317,12 @@ impl Actor {
     /// moved, or offline mode was switched. Nothing happens when it is the
     /// same as before (a platform may report the same state again).
     pub(crate) fn apply_network(&mut self) {
+        // Offline mode cuts the server off at the network edge, so nothing
+        // (a call site without its own check, a fetch in flight) gets out.
+        self.offline_gate.set_offline(
+            self.settings
+                .get_bool(crate::settings::keys::NETWORK_OFFLINE_MODE),
+        );
         let next = self.effective_network();
         if self.network == next {
             self.apply_job_holds();

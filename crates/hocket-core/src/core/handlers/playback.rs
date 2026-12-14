@@ -2230,6 +2230,8 @@ impl Actor {
     /// the cache misses. Same convention as `Query::Artwork`.
     fn media_session_artwork(&mut self, queue: &QueueView) -> Option<String> {
         let cover = queue.current.as_ref()?.track.cover_art.clone()?;
+        // One cover per album (as `Query::Artwork`).
+        let cover = self.reader.album_cover_for(&cover);
         let size = self.media_art_size();
         if let Some((id, s, path)) = &self.media_art {
             if id == &cover && *s == size {
@@ -2305,6 +2307,7 @@ impl Actor {
         else {
             return;
         };
+        let cover = self.reader.album_cover_for(&cover);
         let size = self.media_art_size();
         let Some(server_id) = self.playback.track.as_ref().map(|t| t.server_id.clone()) else {
             return;

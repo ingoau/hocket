@@ -850,6 +850,9 @@ impl Actor {
         display: bool,
         reply: oneshot::Sender<QueryResult>,
     ) {
+        // A song's cover is its album's: one image per album, fetched and
+        // kept once, whichever of its songs asks.
+        let id = self.reader.album_cover_for(&id);
         // Cover ids are an account's: the one whose library uses it.
         let sid = self
             .db

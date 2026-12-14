@@ -65,6 +65,35 @@ pub trait RangeFetcher: Send + Sync + 'static {
     fn fetch(&self, url: String, headers: HashMap<String, String>, start: u64) -> FetchFuture;
 }
 
+/// A [`RangeFetcher`] behind offline mode's
+/// [`OfflineGate`](crate::subsonic::transport::OfflineGate).
+pub struct GatedFetcher {
+    inner: Arc<dyn RangeFetcher>,
+    gate: crate::subsonic::transport::OfflineGate,
+}
+
+impl GatedFetcher {
+    pub fn new(
+        inner: Arc<dyn RangeFetcher>,
+        gate: crate::subsonic::transport::OfflineGate,
+    ) -> Self {
+        Self { inner, gate }
+    }
+}
+
+impl RangeFetcher for GatedFetcher {
+    fn fetch(&self, url: String, headers: HashMap<String, String>, start: u64) -> FetchFuture {
+        let gate = self.gate.clone();
+        let fut = self.inner.fetch(url, headers, start);
+        let offline = || FetchError::Network("offline mode".into());
+        Box::pin(async move {
+            let mut resp = gate.guard(fut, offline).await?;
+            resp.body = gate.guard_stream(resp.body, offline);
+            Ok(resp)
+        })
+    }
+}
+
 /// Real fetcher over `reqwest`.
 pub struct ReqwestFetcher {
     client: reqwest::Client,
