@@ -207,6 +207,7 @@ impl Provider for NavidromeProvider {
             max_range: None,
             content_length: None,
             variant: String::new(),
+            follow_redirects: false,
         };
         Box::pin(async move { Ok(stream) })
     }

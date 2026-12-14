@@ -869,6 +869,7 @@ impl Actor {
                     max_range: None,
                     content_length: None,
                     variant: String::new(),
+                    follow_redirects: false,
                 };
                 api.download_to_file(&stream, &dest).await.ok()?;
                 Some(QueryResult::Path(Some(dest.to_string_lossy().into_owned())))

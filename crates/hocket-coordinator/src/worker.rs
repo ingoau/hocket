@@ -726,6 +726,7 @@ impl Worker {
             max_range: None,
             content_length: None,
             variant: String::new(),
+            follow_redirects: false,
         };
         self.api
             .download_to_file(&stream, path)
