@@ -133,12 +133,12 @@ export function safeArtworkId(id: string): string {
  * YouTube Music, anonymous or signed in. The fake has no YouTube Music library (search, home
  * and the catalogue are the real core's).
  */
-function ytmAccount(signedIn: boolean): AccountInfo {
+function ytmAccount(signedIn: boolean, personalised = false): AccountInfo {
   return {
     id: signedIn ? "UCfakeChannel" : "ytm:anon",
     kind: "youtubeMusic",
     source: "ytm",
-    features: { librarySync: signedIn, search: true, browse: true, stream: true, download: false, transcode: false, coverArt: true, star: signedIn, rate: false, playlists: signedIn, smartPlaylists: false, reportPlay: signedIn, lyrics: true, radio: true, homeShelves: true, share: true, libraryEdit: signedIn },
+    features: { librarySync: signedIn, search: true, browse: true, stream: true, download: false, transcode: false, coverArt: true, star: signedIn, rate: false, playlists: signedIn, smartPlaylists: false, reportPlay: signedIn || personalised, lyrics: true, radio: true, homeShelves: true, share: true, libraryEdit: signedIn },
     url: "https://music.youtube.com",
     username: signedIn ? "Test User" : "",
     name: signedIn ? "YouTube Music (Test User)" : "YouTube Music",
@@ -245,9 +245,9 @@ export class FakeCore implements CoreHandle {
     void SEEK_STEP_MS;
     if (existsSync(stateFile) && process.env.HOCKET_FAKE_CORE_FRESH !== "1") {
       try {
-        const saved = JSON.parse(readFileSync(stateFile, "utf8")) as { server?: { url: string; username: string; name: string }; ytm?: { signedIn: boolean } };
+        const saved = JSON.parse(readFileSync(stateFile, "utf8")) as { server?: { url: string; username: string; name: string }; ytm?: { signedIn: boolean; personalised?: boolean } };
         if (saved.server) this.addServer(saved.server.url, saved.server.username, saved.server.name, true);
-        else if (saved.ytm) this.account = ytmAccount(saved.ytm.signedIn);
+        else if (saved.ytm) this.account = ytmAccount(saved.ytm.signedIn, saved.ytm.personalised);
       } catch {
         /* ignore corrupt state */
       }
@@ -348,7 +348,7 @@ export class FakeCore implements CoreHandle {
             });
             return;
           }
-          this.addYoutubeMusic(signedIn);
+          this.addYoutubeMusic(signedIn, setup.data.personalise);
           return;
         }
         const a = setup.data;
@@ -1271,11 +1271,16 @@ export class FakeCore implements CoreHandle {
     this.emit({ type: "storageChanged", data: { storage: this.storage() } });
   }
 
-  /** Signs in to YouTube Music (anonymous to Google keeps nothing here: the fake has no YouTube Music data). */
-  private addYoutubeMusic(signedIn: boolean): void {
+  /**
+   * Signs in to YouTube Music (anonymous to Google keeps nothing here: the fake has no YouTube Music data).
+   * Like the core, `personalise` undefined (a replay at start) keeps the anonymous account's choice.
+   */
+  private addYoutubeMusic(signedIn: boolean, personalise?: boolean): void {
     this.later(300, () => {
-      this.account = ytmAccount(signedIn);
-      this.persistState({ ytm: { signedIn } });
+      const was = this.account?.id === "ytm:anon" && this.account.features.reportPlay;
+      const personalised = !signedIn && (personalise ?? was);
+      this.account = ytmAccount(signedIn, personalised);
+      this.persistState({ ytm: { signedIn, personalised } });
       this.emitAccount();
       // Like the core: the answer tied to this sign-in, after its AccountChanged.
       this.emit({ type: "ytmSignedIn", data: { account_id: this.account.id } });
@@ -1341,7 +1346,7 @@ export class FakeCore implements CoreHandle {
   }
 
   /** Remember the account across restarts, as the core's database does (never the password). */
-  private persistState(state: { server?: { url: string; username: string; name: string }; ytm?: { signedIn: boolean } }): void {
+  private persistState(state: { server?: { url: string; username: string; name: string }; ytm?: { signedIn: boolean; personalised?: boolean } }): void {
     try {
       writeFileSync(join(this.config.dataDir, "fake-core-state.json"), JSON.stringify(state));
     } catch {

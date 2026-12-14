@@ -34,6 +34,7 @@ pub fn fx(name: &str) -> Value {
         "home" => include_str!("fixtures/home.json"),
         "next_radio" => include_str!("fixtures/next_radio.json"),
         "lyrics" => include_str!("fixtures/lyrics.json"),
+        "lyrics_timed" => include_str!("fixtures/lyrics_timed.json"),
         "playlist_mixed" => include_str!("fixtures/playlist_mixed.json"),
         "player_visionos" => include_str!("fixtures/player_visionos.json"),
         "player_android_vr" => include_str!("fixtures/player_android_vr.json"),
@@ -90,7 +91,13 @@ pub fn fake(players: Arc<Mutex<Vec<(&'static str, Value)>>>) -> FakeYtmHttp {
                 "MPREb_K8qWMWVqXGi" => ok(&fx("album")),
                 "UCRr1xG_2WIDs18a6cIiCxeA" => ok(&fx("artist")),
                 "FEmusic_home" => ok(&fx("home")),
-                "MPLYt_K8qWMWVqXGi-8" => ok(&fx("lyrics")),
+                "MPLYt_K8qWMWVqXGi-8" => {
+                    if body["context"]["client"]["clientName"].as_str() == Some("ANDROID_MUSIC") {
+                        ok(&fx("lyrics_timed"))
+                    } else {
+                        ok(&fx("lyrics"))
+                    }
+                }
                 "VLPLmixed" | "VLLM" => ok(&fx("playlist_mixed")),
                 "FEmusic_liked_videos" => ok(&fx("search_songs")),
                 "FEmusic_liked_albums" => ok(&fx("search_albums")),
