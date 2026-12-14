@@ -457,8 +457,8 @@ impl Actor {
         // account's audio and lyrics: they stop before anything is wiped.
         self.cancel_prefetch();
         self.cancel_prime();
-        for (_, (_, _, task)) in self.lyrics_inflight.drain() {
-            task.abort();
+        for (_, f) in self.lyrics_inflight.drain() {
+            f.task.abort();
         }
         // Nothing of the account's keeps working: its jobs (syncs,
         // downloads, the outbox flush) stop and go, with their problems.

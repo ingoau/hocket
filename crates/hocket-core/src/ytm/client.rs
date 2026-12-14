@@ -11,7 +11,7 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
 
 use super::auth::Cookies;
-use super::clients::{ClientProfile, WEB_REMIX};
+use super::clients::{ClientProfile, ANDROID_MUSIC, WEB_REMIX};
 use super::http::{HttpMethod, HttpRequest, HttpResponse, YtmHttp};
 use crate::provider::{ProviderError, ProviderResult};
 use crate::util::Clock;
@@ -303,6 +303,18 @@ impl InnerTube {
             body["params"] = p.into();
         }
         self.web("browse", body).await
+    }
+
+    /// `browse` as the Android Music app, which answers lyrics pages with
+    /// `timedLyricsData` (line timestamps when available).
+    pub async fn browse_android_music(&self, browse_id: &str) -> ProviderResult<Value> {
+        self.call(
+            ANDROID_MUSIC,
+            "browse",
+            json!({ "browseId": browse_id }),
+            false,
+        )
+        .await
     }
 
     pub async fn continuation(&self, token: &str) -> ProviderResult<Value> {

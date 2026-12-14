@@ -206,6 +206,8 @@ pub enum Internal {
         same: bool,
         /// Asked for (`FetchLyrics`): a failure is reported.
         forced: bool,
+        /// Whether this fetch checked external lyrics (after consent check).
+        checked_external: bool,
         /// The fetch's generation (`Actor::lyrics_inflight`).
         generation: u64,
     },
