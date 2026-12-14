@@ -1463,6 +1463,80 @@ async fn reqwest_image_download_retries_once() {
     assert_eq!(seen.lock().len(), 6, "a track keeps its three retries");
 }
 
+/// Offline mode coming on mid-download ends it at once, and the bytes so far
+/// are kept: once back online the next call resumes them.
+#[tokio::test]
+async fn reqwest_download_cut_by_offline_mode_resumes() {
+    use super::transport::{HttpTransport, OfflineGate, ReqwestTransport, TransportError};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let seen2 = seen.clone();
+    tokio::spawn(async move {
+        let mut first = true;
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            seen2
+                .lock()
+                .push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+            if first {
+                first = false;
+                // Four of ten bytes, then the body stalls.
+                let _ = sock.write_all(SHORT_200.as_bytes()).await;
+                let _ = sock.flush().await;
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    drop(sock);
+                });
+            } else {
+                let _ = sock.write_all(REST_206.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        }
+    });
+    let gate = OfflineGate::new();
+    let tr = ReqwestTransport::new("hocket-test", std::time::Duration::from_secs(20))
+        .unwrap()
+        .with_download_retries(2, std::time::Duration::ZERO)
+        .with_offline_gate(gate.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("t.flac");
+    let url = Url::parse(&format!("http://{addr}/rest/download?id=1")).unwrap();
+    let g = gate.clone();
+    let progress: super::transport::ProgressFn = Arc::new(move |n, _| {
+        if n >= 4 {
+            g.set_offline(true);
+        }
+    });
+    let e = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tr.download(url.clone(), &dest, Some(progress)),
+    )
+    .await
+    .expect("cut at once, not after the stall")
+    .unwrap_err();
+    assert!(matches!(e, TransportError::Offline), "{e}");
+    assert!(!dest.exists());
+    // Refused outright while offline: no request.
+    assert!(matches!(
+        tr.download(url.clone(), &dest, None).await,
+        Err(TransportError::Offline)
+    ));
+    assert_eq!(seen.lock().len(), 1);
+
+    gate.set_offline(false);
+    let out = tr.download(url, &dest, None).await.unwrap();
+    assert_eq!(out.bytes, 10);
+    assert_eq!(std::fs::read(&dest).unwrap(), b"FLACABCDEF");
+    assert!(
+        seen.lock()[1].contains("range: bytes=4-"),
+        "{}",
+        seen.lock()[1]
+    );
+}
+
 /// Without in-place retries the partial survives the failed call and the
 /// next call resumes it; a `206` for other bytes (or a `200`) restarts.
 #[tokio::test]

@@ -45,7 +45,7 @@ use crate::util::{now_ms, Clock};
 /// queues); 18 records the server file each download was
 /// fetched from; 19 drops dedup links and Mixed playlists and moves the
 /// Hocket library's saved songs into the local saved list; 20 keeps one
-/// account and drops the others' rows.
+/// account and drops the others' rows; 21 indexes tracks by cover id.
 pub const MIGRATIONS: &[(u32, &str, &str)] = &[
     (13, "0013_catalogue", include_str!("schema.sql")),
     (
@@ -83,10 +83,15 @@ pub const MIGRATIONS: &[(u32, &str, &str)] = &[
         "0020_single_account",
         include_str!("migrations/0020_single_account.sql"),
     ),
+    (
+        21,
+        "0021_cover_index",
+        include_str!("migrations/0021_cover_index.sql"),
+    ),
 ];
 
 /// Current schema version (the last migration number).
-pub const SCHEMA_VERSION: u32 = 20;
+pub const SCHEMA_VERSION: u32 = 21;
 
 /// `saved_state` keys a logout keeps: this device's own state, not the
 /// account's ([`Db::wipe_account_data`]). The version-10 restore's parked

@@ -140,6 +140,9 @@ pub(crate) struct Actor {
     tick_wake: Arc<Notify>,
 
     pub db: Db,
+    /// Offline mode's cut-off for every server-facing client; follows
+    /// `network.offlineMode` ([`Self::apply_network`]).
+    pub offline_gate: crate::subsonic::transport::OfflineGate,
     /// Read-only handle onto the WAL read pool so hot-path lookups (skips,
     /// queue summaries) never contend on the single SQLite writer mutex.
     pub reader: Db,
@@ -462,6 +465,7 @@ impl Actor {
             &cache_dir,
             cfg.platform,
         );
+        let offline_gate = crate::subsonic::transport::OfflineGate::new();
         let stream_reader = if cfg.platform == Platform::Coordinator {
             None
         } else {
@@ -482,6 +486,9 @@ impl Actor {
             });
             downloads.set_change_notify(notify.clone());
             upstream.map(|u| {
+                let u: Arc<dyn super::stream_reader::StreamUpstream> = Arc::new(
+                    super::stream_reader::GatedUpstream::new(u, offline_gate.clone()),
+                );
                 super::stream_reader::StreamReader::new(downloads.clone(), clock.clone(), u, notify)
             })
         };
@@ -526,7 +533,13 @@ impl Actor {
                         (ext.clone() as Arc<dyn PlaybackBackend>, None, Some(ext))
                     }
                     AudioMode::Native => (
-                        native_backend(&rt, &audio, sink, stream_reader.clone()),
+                        native_backend(
+                            &rt,
+                            &audio,
+                            sink,
+                            stream_reader.clone(),
+                            offline_gate.clone(),
+                        ),
                         None,
                         None,
                     ),
@@ -589,6 +602,7 @@ impl Actor {
             prime: Default::default(),
             cache: Default::default(),
             caches,
+            offline_gate,
             scrobbler: Scrobbler::new(clock.clone()),
             sleep: SleepTimerMachine::new(clock.clone()),
             autoplay: Some(Box::new(autoplay)),
@@ -1755,11 +1769,15 @@ fn native_backend(
     audio: &AudioSettings,
     sink: crate::audio::backend::ReportSink,
     reader: Option<super::stream_reader::StreamReader>,
+    offline_gate: crate::subsonic::transport::OfflineGate,
 ) -> Arc<dyn PlaybackBackend> {
     use crate::audio::native::{
         NativeBackend, NativeConfig, OutputConfig, RangeFetcher, ReqwestFetcher,
     };
-    let http: Arc<dyn RangeFetcher> = Arc::new(ReqwestFetcher::default());
+    let http: Arc<dyn RangeFetcher> = Arc::new(crate::audio::native::GatedFetcher::new(
+        Arc::new(ReqwestFetcher::default()),
+        offline_gate,
+    ));
     let fetcher: Arc<dyn RangeFetcher> = match reader {
         Some(reader) => Arc::new(super::stream_reader::CoreStreamFetcher {
             reader,
@@ -1794,6 +1812,7 @@ fn native_backend(
     _audio: &AudioSettings,
     _sink: crate::audio::backend::ReportSink,
     _reader: Option<super::stream_reader::StreamReader>,
+    _offline_gate: crate::subsonic::transport::OfflineGate,
 ) -> Arc<dyn PlaybackBackend> {
     tracing::error!(
         "AudioMode::Native requested but the native-audio feature is off; playback disabled"

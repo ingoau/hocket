@@ -145,6 +145,7 @@ impl From<transport::TransportError> for SubsonicError {
         match e {
             transport::TransportError::Network(m) => SubsonicError::Network(m),
             transport::TransportError::Timeout => SubsonicError::Network("timeout".into()),
+            transport::TransportError::Offline => SubsonicError::Network("offline mode".into()),
             transport::TransportError::Io(e) => SubsonicError::Io(e.to_string()),
             transport::TransportError::TooLarge => {
                 SubsonicError::Protocol("response body too large".into())

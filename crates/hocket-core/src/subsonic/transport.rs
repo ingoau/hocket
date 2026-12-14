@@ -30,6 +30,9 @@ pub enum TransportError {
     /// The response body exceeded [`MAX_BODY_BYTES`].
     #[error("response body larger than {MAX_BODY_BYTES} bytes")]
     TooLarge,
+    /// Offline mode is on: [`OfflineGate`] refused or cut the request.
+    #[error("offline mode")]
+    Offline,
 }
 
 /// Cap on a buffered API response body (`execute`). `search3` pages are a
@@ -150,6 +153,96 @@ impl HttpRequest {
     }
 }
 
+/// Offline mode's cut-off: while it is closed nothing reaches the server.
+/// Shared by every server-facing client (the Subsonic transport, the stream
+/// reader's upstream, the native player's fetcher), so offline mode is one
+/// switch at the network edge rather than a check at each call site. Closing
+/// it also cuts what is in flight (a download, a streaming body).
+#[derive(Clone)]
+pub struct OfflineGate {
+    tx: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl Default for OfflineGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for OfflineGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OfflineGate")
+            .field("offline", &self.is_offline())
+            .finish()
+    }
+}
+
+impl OfflineGate {
+    /// An open gate (online).
+    pub fn new() -> Self {
+        Self {
+            tx: Arc::new(tokio::sync::watch::channel(false).0),
+        }
+    }
+
+    pub fn set_offline(&self, offline: bool) {
+        self.tx
+            .send_if_modified(|o| std::mem::replace(o, offline) != offline);
+    }
+
+    pub fn is_offline(&self) -> bool {
+        *self.tx.borrow()
+    }
+
+    /// Resolves once offline mode is on (at once if it already is).
+    pub async fn closed(&self) {
+        let mut rx = self.tx.subscribe();
+        // The sender lives as long as `self`, so this only ends on `true`.
+        let _ = rx.wait_for(|o| *o).await;
+    }
+
+    /// Runs [fut] unless offline mode is on, and drops it (cutting the
+    /// connection) if offline mode comes on before it finishes; [offline]
+    /// makes the error either way.
+    pub async fn guard<T, E>(
+        &self,
+        fut: impl std::future::Future<Output = Result<T, E>>,
+        offline: impl FnOnce() -> E,
+    ) -> Result<T, E> {
+        if self.is_offline() {
+            return Err(offline());
+        }
+        tokio::select! {
+            r = fut => r,
+            _ = self.closed() => Err(offline()),
+        }
+    }
+
+    /// Ends [body] with one error as soon as offline mode comes on.
+    pub fn guard_stream<T: Send + 'static, E: Send + 'static>(
+        &self,
+        body: futures::stream::BoxStream<'static, Result<T, E>>,
+        offline: impl Fn() -> E + Send + Sync + 'static,
+    ) -> futures::stream::BoxStream<'static, Result<T, E>> {
+        use futures::StreamExt;
+        let gate = self.clone();
+        let cut: BoxFuture<'static, ()> = Box::pin(async move { gate.closed().await });
+        let offline = Arc::new(offline);
+        futures::stream::unfold(Some((body, cut)), move |state| {
+            let offline = offline.clone();
+            async move {
+                let (mut body, mut cut) = state?;
+                tokio::select! {
+                    biased;
+                    _ = &mut cut => Some((Err(offline()), None)),
+                    item = body.next() => item.map(|i| (i, Some((body, cut)))),
+                }
+            }
+        })
+        .boxed()
+    }
+}
+
 /// Bytes-downloaded progress callback for [`HttpTransport::download`].
 pub type ProgressFn = Arc<dyn Fn(u64, Option<u64>) + Send + Sync>;
 
@@ -238,6 +331,9 @@ pub struct ReqwestTransport {
     download_root: Option<PathBuf>,
     download_retries: u32,
     retry_backoff: std::time::Duration,
+    /// Offline mode: nothing starts while it is closed, and closing it cuts
+    /// what is in flight (a download's partial file is kept to resume).
+    gate: OfflineGate,
 }
 
 impl ReqwestTransport {
@@ -282,6 +378,7 @@ impl ReqwestTransport {
             download_root: None,
             download_retries: 3,
             retry_backoff: std::time::Duration::from_secs(1),
+            gate: OfflineGate::new(),
         })
     }
 
@@ -289,6 +386,12 @@ impl ReqwestTransport {
     /// (the app's data + cache directories' common parent, typically).
     pub fn with_download_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.download_root = Some(root.into());
+        self
+    }
+
+    /// Put every request behind offline mode's [gate].
+    pub fn with_offline_gate(mut self, gate: OfflineGate) -> Self {
+        self.gate = gate;
         self
     }
 
@@ -337,9 +440,14 @@ impl ReqwestTransport {
                 req = req.header(header::IF_RANGE, v);
             }
         }
-        let resp = match req.send().await {
+        let sent = self
+            .gate
+            .guard(async { req.send().await.map_err(map_reqwest) }, || {
+                TransportError::Offline
+            });
+        let resp = match sent.await {
             Ok(r) => r,
-            Err(e) => return Err((map_reqwest(e), partial)),
+            Err(e) => return Err((e, partial)),
         };
         let status = resp.status().as_u16();
         let headers = resp.headers();
@@ -417,9 +525,14 @@ impl ReqwestTransport {
         };
         let mut written = base;
         let result: Result<(), TransportError> = async {
-            let mut stream = resp.bytes_stream();
+            // Offline mode ends the body with an error rather than dropping
+            // this future, so the bytes so far are kept to resume.
+            let mut stream = self.gate.guard_stream(
+                resp.bytes_stream().map(|c| c.map_err(map_reqwest)).boxed(),
+                || TransportError::Offline,
+            );
             while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(map_reqwest)?;
+                let chunk = chunk?;
                 file.write_all(&chunk).await?;
                 written += chunk.len() as u64;
                 if let Some(p) = progress {
@@ -432,8 +545,10 @@ impl ReqwestTransport {
         .await;
         drop(file);
         if let Err(e) = result {
-            let resumable = matches!(e, TransportError::Network(_) | TransportError::Timeout)
-                && written > 0
+            let resumable = matches!(
+                e,
+                TransportError::Network(_) | TransportError::Timeout | TransportError::Offline
+            ) && written > 0
                 && total.is_some_and(|t| written < t);
             if resumable {
                 let p = Partial {
@@ -580,7 +695,7 @@ async fn read_capped(resp: reqwest::Response) -> Result<Bytes, TransportError> {
 
 impl HttpTransport for ReqwestTransport {
     fn execute(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
-        Box::pin(async move {
+        let call = async move {
             let resp = self.build(&request).send().await.map_err(map_reqwest)?;
             let status = resp.status().as_u16();
             let content_type = resp
@@ -594,7 +709,8 @@ impl HttpTransport for ReqwestTransport {
                 content_type,
                 body,
             })
-        })
+        };
+        Box::pin(self.gate.guard(call, || TransportError::Offline))
     }
 
     fn download(
@@ -631,6 +747,9 @@ impl ReqwestTransport {
             if let Some(parent) = dest.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
+            if self.gate.is_offline() {
+                return Err(TransportError::Offline);
+            }
             let mut partial = claim_partial(&dest).await;
             let mut attempt = 0;
             loop {
@@ -643,7 +762,17 @@ impl ReqwestTransport {
                         let transient =
                             matches!(e, TransportError::Network(_) | TransportError::Timeout);
                         if transient && attempt < retries {
-                            tokio::time::sleep(self.retry_backoff * 2u32.pow(attempt)).await;
+                            let wait = tokio::time::sleep(self.retry_backoff * 2u32.pow(attempt));
+                            let cut = tokio::select! {
+                                _ = wait => false,
+                                _ = self.gate.closed() => true,
+                            };
+                            if cut {
+                                if let Some(p) = p {
+                                    stash_partial(&dest, p).await;
+                                }
+                                return Err(TransportError::Offline);
+                            }
                             attempt += 1;
                             partial = p;
                             continue;
@@ -895,5 +1024,54 @@ mod tests {
         assert_eq!(parse_content_range("bytes 100-499/1000"), None);
         assert_eq!(parse_content_range("bytes 100-1000/1000"), None);
         assert_eq!(parse_content_range("bytes */1000"), None);
+    }
+}
+
+#[cfg(test)]
+mod offline_gate_tests {
+    use super::*;
+    use futures::StreamExt;
+
+    #[tokio::test]
+    async fn closed_gate_refuses_and_cuts_in_flight() {
+        let gate = OfflineGate::new();
+        let ok: Result<u8, &str> = gate.guard(async { Ok(1) }, || "off").await;
+        assert_eq!(ok, Ok(1));
+        // In flight when offline mode comes on: dropped.
+        let g = gate.clone();
+        let pending = tokio::spawn(async move {
+            g.guard(futures::future::pending::<Result<u8, &str>>(), || "off")
+                .await
+        });
+        tokio::task::yield_now().await;
+        gate.set_offline(true);
+        assert_eq!(pending.await.unwrap(), Err("off"));
+        // Refused outright while on.
+        let r: Result<u8, &str> = gate.guard(async { Ok(1) }, || "off").await;
+        assert_eq!(r, Err("off"));
+        gate.set_offline(false);
+        let r: Result<u8, &str> = gate.guard(async { Ok(1) }, || "off").await;
+        assert_eq!(r, Ok(1));
+    }
+
+    #[tokio::test]
+    async fn closed_gate_ends_a_body() {
+        let gate = OfflineGate::new();
+        let (tx, rx) = futures::channel::mpsc::unbounded::<Result<u8, &'static str>>();
+        let mut body = gate.guard_stream(rx.boxed(), || "off");
+        tx.unbounded_send(Ok(1)).unwrap();
+        assert_eq!(body.next().await, Some(Ok(1)));
+        gate.set_offline(true);
+        tx.unbounded_send(Ok(2)).unwrap();
+        assert_eq!(body.next().await, Some(Err("off")));
+        assert_eq!(body.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn an_open_gate_passes_a_body_through() {
+        let gate = OfflineGate::new();
+        let body = futures::stream::iter([Ok::<u8, &str>(1), Ok(2)]).boxed();
+        let got: Vec<_> = gate.guard_stream(body, || "off").collect().await;
+        assert_eq!(got, vec![Ok(1), Ok(2)]);
     }
 }

@@ -22,5 +22,5 @@ pub mod ring;
 pub use crate::audio::decoder;
 pub use crate::audio::resample;
 pub use engine::{NativeBackend, NativeConfig};
-pub use http::{MemoryFetcher, RangeFetcher, ReqwestFetcher};
+pub use http::{GatedFetcher, MemoryFetcher, RangeFetcher, ReqwestFetcher};
 pub use output::{list_output_devices, OutputConfig};
