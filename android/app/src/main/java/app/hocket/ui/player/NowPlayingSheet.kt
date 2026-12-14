@@ -858,7 +858,11 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                     // Pause the 15 fps AGSL warp shader while paused or occluded by an opaque
                     // immersive artwork layout; keep the offscreen cached still frame visible.
                     val animateBackdrop = settledOpen && playing && !(artworkMode && artworkLayout != null && !swiping)
-                    PlayerBackground(coverArt, seed, moving = animateBackdrop, visible = true, modifier = Modifier.fillMaxSize().graphicsLayer { alpha = backgroundAlpha(state.progress) })
+                    // A skip swipe's commit swaps in the backdrop already showing (the neighbour's,
+                    // below, at full strength until the strip is back under the new song): no
+                    // crossfade from the song swiped away, which would show again once the
+                    // neighbour's goes.
+                    PlayerBackground(coverArt, seed, moving = animateBackdrop, visible = true, snap = carousel.swapping, modifier = Modifier.fillMaxSize().graphicsLayer { alpha = backgroundAlpha(state.progress) })
                 }
                 // While the artwork is swiped, the neighbour's backdrop fades in with the swipe.
                 if (swiping && neighbourShown != null) {
@@ -1283,18 +1287,18 @@ private fun FlyingArtwork(
  * is on and battery saver off; otherwise a still. Before Android 13 (Metrolist): the artwork heavily
  * blurred (Android 12, unless battery saver turns artwork blur off) over a gradient from the artwork's colour to near black (the whole backdrop
  * before Android 12, and what shows while the image loads), under a dark scrim. Crossfades on a
- * track change.
+ * track change, unless [snap] (the new song's backdrop is already showing over it).
  */
 @Composable
-private fun PlayerBackground(coverArt: String?, seed: Color?, moving: Boolean, visible: Boolean = moving, modifier: Modifier) {
-    val reduced = LocalReducedMotion.current
+private fun PlayerBackground(coverArt: String?, seed: Color?, moving: Boolean, visible: Boolean = moving, snap: Boolean = false, modifier: Modifier) {
+    val instant = LocalReducedMotion.current || snap
     if (Build.VERSION.SDK_INT >= 33) {
         val client = LocalCoreClient.current
         val settings by client.settings.collectAsStateWithLifecycle()
         val saver by client.batterySaver.collectAsStateWithLifecycle()
         val animated = settings[app.hocket.core.SettingKeys.DISPLAY_ANIMATED_BACKGROUND]?.value?.trim() != "false" && !saver.has(app.hocket.core.api.SaverFeature.StillBackground)
         Box(modifier.background(Color.Black)) {
-            Crossfade(targetState = coverArt, animationSpec = tween(if (reduced) 0 else Motion.BACKGROUND_MS), label = "playerBackground") { art ->
+            Crossfade(targetState = coverArt, animationSpec = tween(if (instant) 0 else Motion.BACKGROUND_MS), label = "playerBackground") { art ->
                 app.hocket.ui.lyrics.LyricsBackground(art, animated = animated && moving, visible = visible, modifier = Modifier.fillMaxSize())
             }
         }
@@ -1303,7 +1307,7 @@ private fun PlayerBackground(coverArt: String?, seed: Color?, moving: Boolean, v
     // A live 90dp blur of full-screen artwork is costly on these devices: battery saver keeps the gradient alone.
     val noBlur = LocalCoreClient.current.batterySaver.collectAsStateWithLifecycle().value.has(app.hocket.core.api.SaverFeature.NoArtworkBlur)
     Box(modifier.background(Color.Black)) {
-        Crossfade(targetState = coverArt to seed, animationSpec = tween(if (reduced) 0 else Motion.BACKGROUND_MS), label = "playerBackground") { (art, colour) ->
+        Crossfade(targetState = coverArt to seed, animationSpec = tween(if (instant) 0 else Motion.BACKGROUND_MS), label = "playerBackground") { (art, colour) ->
             Box(Modifier.fillMaxSize()) {
                 val c = colour ?: Color.DarkGray
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to c, 0.5f to c.darken(0.6f), 1f to Color(0xFF050505))))
