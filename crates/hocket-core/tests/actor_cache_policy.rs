@@ -339,10 +339,11 @@ async fn pinning_a_fully_cached_track_keeps_the_cached_file() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fully_cached_original_serves_a_transcoded_request() {
     let t = started("original", 3).await;
-    // Metered transcodes to 96k Opus.
+    // Metered transcodes to 96k mp3 (Opus would be swapped for mp3 on
+    // desktop, which can't decode it).
     t.run(Command::SetSetting {
         key: "transcoding.profiles".into(),
-        value: r#"{"metered":{"format":"opus","maxBitRate":96,"cannotDecode":[]}}"#.into(),
+        value: r#"{"metered":{"format":"mp3","maxBitRate":96,"cannotDecode":[]}}"#.into(),
     })
     .await;
     let media: Vec<u8> = (0..150_000u32).map(|i| (i % 199) as u8).collect();
@@ -362,9 +363,9 @@ async fn a_fully_cached_original_serves_a_transcoded_request() {
     assert!(s1.transcoded);
     read_from(&t, &s1.url, 0).await.unwrap();
     let call = t.upstream.calls().last().cloned().unwrap();
-    assert!(call.url.as_str().contains("format=opus"), "{}", call.url);
+    assert!(call.url.as_str().contains("format=mp3"), "{}", call.url);
     wait_offline(&t, "t1", OfflineState::Cached).await;
-    assert_eq!(row_of(&t, "t1").profile, "opus-96");
+    assert_eq!(row_of(&t, "t1").profile, "mp3-96");
     // The original arriving later makes the transcode redundant.
     t.run(network(NetworkKind::Wifi, false)).await;
     let o1 = source(&t, "t1").await;
