@@ -67,7 +67,7 @@ use crate::api::{
     self, MediaSource, NetworkKind, OfflineState, Pin, PinTarget, Platform, StorageSummary,
     TranscodingProfile,
 };
-use crate::audio::formats::default_cannot_decode;
+use crate::audio::formats::{default_cannot_decode, needs_transcode};
 use crate::db::{Db, DbError, DbResult};
 use crate::jobs::{JobContext, JobError, JobResult, JobRunner, JobSpec, RetryAction};
 use crate::provider::{Provider, ResolvedStream, StreamRequest};
@@ -1792,11 +1792,14 @@ impl Downloads {
     /// jobs for the pins that lost files. Run at startup and from hourly
     /// housekeeping.
     pub fn reconcile_downloads(&self) -> Result<(Vec<TrackKey>, Vec<JobSpec>), DownloadError> {
-        let done: Vec<(String, String, Option<String>, f64)> = self.db.with_conn(|c| {
+        let done: Vec<(String, String, Option<String>, f64, Option<String>)> =
+            self.db.with_conn(|c| {
             let mut st = c.prepare_cached(
-                "SELECT DISTINCT server_id, track_id, path, bytes FROM pin_tracks WHERE state = 'done'",
+                "SELECT DISTINCT server_id, track_id, path, bytes, suffix FROM pin_tracks WHERE state = 'done'",
             )?;
-            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            let rows = st.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })?;
         // A downloads folder that is missing altogether (storage not mounted
@@ -1804,13 +1807,18 @@ impl Downloads {
         let mut roots: HashMap<String, bool> = HashMap::new();
         let lost: Vec<(String, String, Option<String>)> = done
             .into_iter()
-            .filter(|(sid, _, _, _)| {
+            .filter(|(sid, ..)| {
                 *roots
                     .entry(sid.clone())
                     .or_insert_with(|| self.downloads_dir(sid).is_dir())
             })
-            .filter(|(_, _, path, bytes)| !path.as_deref().is_some_and(|p| file_intact(p, *bytes)))
-            .map(|(sid, tid, path, _)| (sid, tid, path))
+            // A file this platform can't decode (an original fetched before
+            // it was known to need a transcode) is fetched again too.
+            .filter(|(_, _, path, bytes, suffix)| {
+                !path.as_deref().is_some_and(|p| file_intact(p, *bytes))
+                    || !self.decodes(suffix.as_deref())
+            })
+            .map(|(sid, tid, path, ..)| (sid, tid, path))
             .collect();
         if lost.is_empty() {
             return Ok((vec![], vec![]));
@@ -1855,7 +1863,7 @@ impl Downloads {
         })?;
         let mut changed: Vec<TrackKey> = vec![];
         for (sid, tid, path) in lost {
-            tracing::warn!(track = %tid, path = ?path, "downloaded file missing or damaged; fetching it again");
+            tracing::warn!(track = %tid, path = ?path, "downloaded file missing, damaged or undecodable here; fetching it again");
             // A truncated file is no longer anyone's: remove it now rather
             // than leave it if the pin goes before the fetch.
             if let Some(p) = &path {
@@ -1941,6 +1949,37 @@ impl Downloads {
 
     fn profile_for_downloads(&self) -> Option<TranscodingProfile> {
         self.inner.policy.read().default.clone()
+    }
+
+    /// The profile a pin fetches a track with `suffix` in: the default
+    /// profile when the pin transcodes, else the original. A file this
+    /// platform can't decode is always fetched transcoded, into a format
+    /// it can.
+    fn download_profile(
+        &self,
+        suffix: Option<&str>,
+        transcode: bool,
+    ) -> Option<TranscodingProfile> {
+        let profile = if transcode {
+            self.profile_for_downloads()
+                .filter(|p| p.format.is_some() || p.max_bit_rate.is_some())
+        } else {
+            None
+        };
+        let undecodable = !self.decodes(suffix);
+        let mut profile = match profile {
+            Some(p) => p,
+            None if undecodable => TranscodingProfile {
+                format: None,
+                max_bit_rate: None,
+                cannot_decode: vec![],
+            },
+            None => return None,
+        };
+        if undecodable || profile.format.is_some() {
+            profile.format = Some(self.playable_format(profile.format.take()));
+        }
+        Some(profile)
     }
 
     /// Fetch one track for a pin. Checks free space first; records the
@@ -2151,12 +2190,7 @@ impl Downloads {
             .db
             .track_ref(&api::TrackRef::new(server_id, track_id))?
             .ok_or_else(|| DownloadError::UnknownTrack(track_id.into()))?;
-        let profile = if transcode {
-            self.profile_for_downloads()
-                .filter(|p| p.format.is_some() || p.max_bit_rate.is_some())
-        } else {
-            None
-        };
+        let profile = self.download_profile(track.suffix.as_deref(), transcode);
         let needed = track.size_bytes.unwrap_or(0.0);
         let dir = self.downloads_dir(server_id);
         std::fs::create_dir_all(&dir)?;
@@ -2313,10 +2347,12 @@ impl Downloads {
         DownloadError,
     > {
         let want = profile_key(profile);
+        // The original serves any profile, unless this platform can't play it.
+        let original_ok = self.decodes(track.suffix.as_deref());
         let mut rows: Vec<CacheRow> = self
             .cache_rows(server_id, &track.id)?
             .into_iter()
-            .filter(|r| r.complete && (r.profile == want || r.profile.is_empty()))
+            .filter(|r| r.complete && (r.profile == want || (r.profile.is_empty() && original_ok)))
             .collect();
         rows.sort_by_key(|r| r.profile != want);
         let mut changed = vec![];
@@ -2904,6 +2940,23 @@ impl Downloads {
         self.effective_profile(track.suffix.as_deref())
     }
 
+    /// Whether this platform's engine plays a file with `suffix` as it is.
+    fn decodes(&self, suffix: Option<&str>) -> bool {
+        !needs_transcode(suffix, &default_cannot_decode(self.inner.platform))
+    }
+
+    /// The format to transcode to: `format` when this platform decodes it,
+    /// mp3 when it doesn't (Opus on desktop, as the default metered profile
+    /// asks: a lossy format stays lossy, so its bitrate cap still saves
+    /// data), and the platform's own target when the profile names none.
+    fn playable_format(&self, format: Option<String>) -> String {
+        match format {
+            Some(f) if self.decodes(Some(&f)) => f,
+            Some(_) => LOSSY_FALLBACK_FORMAT.into(),
+            None => default_transcode_format(self.inner.platform).into(),
+        }
+    }
+
     pub fn effective_profile(&self, suffix: Option<&str>) -> Option<TranscodingProfile> {
         let network = self.inner.network.read().clone();
         let mut profile = self
@@ -2931,8 +2984,8 @@ impl Downloads {
                 .iter()
                 .any(|c| c.eq_ignore_ascii_case(s))
         });
-        if undecodable && profile.format.is_none() {
-            profile.format = Some(default_transcode_format(self.inner.platform).into());
+        if undecodable || profile.format.is_some() {
+            profile.format = Some(self.playable_format(profile.format.take()));
         }
         if profile.format.is_none() && profile.max_bit_rate.is_none() && !undecodable {
             return None;
@@ -2967,7 +3020,13 @@ impl Downloads {
         let sid = &track.server_id;
         let summary = crate::subsonic::convert::summary_of(track);
         let gain_db = self.gain(sid, &track.id)?.unwrap_or(0.0);
-        if let Some(p) = self.downloaded_path(sid, &track.id)? {
+        // A download in a format this platform can't decode (an original
+        // fetched before it was known to need a transcode) streams instead,
+        // until housekeeping fetches it again.
+        let downloaded = self
+            .downloaded_path(sid, &track.id)?
+            .filter(|p| self.decodes(p.extension().and_then(|e| e.to_str())));
+        if let Some(p) = downloaded {
             let ct = self.db.with_conn(|c| {
                 Ok(c.query_row("SELECT content_type FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND state = 'done' LIMIT 1", params![sid, track.id], |r| r.get::<_, Option<String>>(0)).optional()?.flatten())
             })?;
@@ -3314,6 +3373,9 @@ fn remote_profile(
     }
     Some(profile)
 }
+
+/// What a profile's format becomes on a platform that can't decode it.
+const LOSSY_FALLBACK_FORMAT: &str = "mp3";
 
 fn default_transcode_format(platform: Platform) -> &'static str {
     match platform {
@@ -4867,7 +4929,7 @@ mod tests {
         f.dl.set_transcoding_profile(
             None,
             TranscodingProfile {
-                format: Some("opus".into()),
+                format: Some("mp3".into()),
                 max_bit_rate: Some(128),
                 cannot_decode: vec![],
             },
@@ -4875,7 +4937,7 @@ mod tests {
         let target = PinTarget::Track { id: "t2".into() };
         run_job(&f, f.dl.pin("srv", &target, true).unwrap().unwrap()).await;
         let p = f.dl.downloaded_path("srv", "t2").unwrap().unwrap();
-        assert_eq!(p.extension().unwrap(), "opus");
+        assert_eq!(p.extension().unwrap(), "mp3");
         assert!(f.dl.pins("srv").unwrap()[0].transcoded);
         assert!(f.server.calls().contains(&"download".to_string()));
     }
@@ -5122,7 +5184,7 @@ mod tests {
         );
         let policy = TranscodingPolicy {
             metered: Some(TranscodingProfile {
-                format: Some("opus".into()),
+                format: Some("mp3".into()),
                 max_bit_rate: Some(96),
                 cannot_decode: vec![],
             }),
@@ -5135,8 +5197,8 @@ mod tests {
             network_id: None,
         }));
         let s = f.dl.resolve(&f.server.provider(), "k1", &track).unwrap();
-        assert!(s.transcoded && s.url.contains("format=opus") && s.url.contains("maxBitRate=96"));
-        assert_eq!(s.mime_type.as_deref(), Some("audio/ogg"));
+        assert!(s.transcoded && s.url.contains("format=mp3") && s.url.contains("maxBitRate=96"));
+        assert_eq!(s.mime_type.as_deref(), Some("audio/mpeg"));
         // A metered Wi-Fi (a phone hotspot) is metered too.
         f.dl.set_network(Some(api::NetworkState {
             kind: NetworkKind::Wifi,
@@ -5144,7 +5206,7 @@ mod tests {
             network_id: None,
         }));
         let s = f.dl.resolve(&f.server.provider(), "k1", &track).unwrap();
-        assert!(s.transcoded && s.url.contains("format=opus"));
+        assert!(s.transcoded && s.url.contains("format=mp3"));
         // wifi with no profile → original
         f.dl.set_network(Some(api::NetworkState {
             kind: NetworkKind::Wifi,
@@ -5563,6 +5625,63 @@ mod tests {
             "the profile's format wins"
         );
         assert!(p.cannot_decode.iter().any(|c| c == "opus"));
+        // A profile asking for Opus (the default metered one) gets mp3, a
+        // lossy format desktop decodes, for every track.
+        f.dl.set_transcoding_profile(
+            None,
+            TranscodingProfile {
+                format: Some("opus".into()),
+                max_bit_rate: Some(128),
+                cannot_decode: vec![],
+            },
+        );
+        for suffix in ["opus", "flac"] {
+            let p = f.dl.effective_profile(Some(suffix)).unwrap();
+            assert_eq!(p.format.as_deref(), Some("mp3"), "{suffix}");
+            assert_eq!(p.max_bit_rate, Some(128), "{suffix}");
+        }
+        // Pins: an original desktop can't decode is fetched transcoded even
+        // when the pin keeps originals; other originals stay as they are.
+        f.dl.set_transcoding_policy(TranscodingPolicy::default());
+        let p = f.dl.download_profile(Some("opus"), false).unwrap();
+        assert_eq!(p.format.as_deref(), Some("flac"));
+        assert_eq!(f.dl.download_profile(Some("mp3"), false), None);
+    }
+
+    /// An Opus download fetched as the original before desktop knew to
+    /// transcode it streams instead, and housekeeping fetches it again in a
+    /// format desktop decodes.
+    #[tokio::test]
+    async fn an_undecodable_download_is_fetched_again_transcoded() {
+        let f = fixture();
+        let target = PinTarget::Track { id: "t1".into() };
+        run_job(&f, f.dl.pin("srv", &target, false).unwrap().unwrap()).await;
+        let orig = f.dl.downloaded_path("srv", "t1").unwrap().unwrap();
+        // What an older build left: the raw Opus file.
+        let opus = orig.with_extension("opus");
+        std::fs::rename(&orig, &opus).unwrap();
+        f.db.with_conn(|c| {
+            c.execute(
+                "UPDATE pin_tracks SET path = ?1, suffix = 'opus' WHERE track_id = 't1'",
+                params![opus.to_string_lossy()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let mut track = f.db.track("t1").unwrap().unwrap();
+        track.suffix = Some("opus".into());
+        f.db.upsert_tracks(&[track.clone()], &[], 1).unwrap();
+        let s = f.dl.resolve(&f.server.provider(), "k", &track).unwrap();
+        assert!(!s.local && s.transcoded, "streams transcoded: {}", s.url);
+        let (lost, specs) = f.dl.reconcile_downloads().unwrap();
+        assert_eq!(lost, vec![("srv".to_string(), "t1".to_string())]);
+        assert!(!opus.exists(), "the undecodable file is gone");
+        run_job(&f, specs.into_iter().next().unwrap()).await;
+        let p = f.dl.downloaded_path("srv", "t1").unwrap().unwrap();
+        assert_eq!(p.extension().unwrap(), "flac");
+        assert!(f.dl.reconcile_downloads().unwrap().0.is_empty());
+        let s = f.dl.resolve(&f.server.provider(), "k", &track).unwrap();
+        assert!(s.local, "plays the new download");
     }
 
     #[test]
