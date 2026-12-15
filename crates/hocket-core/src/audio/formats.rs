@@ -6,12 +6,12 @@
 //! where those defaults come from. Suffixes are the lower-case file suffixes
 //! Navidrome reports in `Track.suffix`.
 //!
-//! ## Desktop (Symphonia 0.5.5, feature `native-audio`)
+//! ## Desktop (Symphonia 0.6, feature `native-audio`)
 //!
 //! The pinned Symphonia provides, with the `all` feature set enabled in the
 //! workspace: MP1/2/3, AAC (LC, in MP4/M4A and ADTS), FLAC, Ogg Vorbis, PCM
 //! (WAV, AIFF, CAF), ADPCM, ALAC (M4A/CAF) and Matroska/WebM demuxing. It has
-//! **no Opus, WavPack, APE, DSD or Musepack decoder** in 0.5.x — Opus is
+//! **no Opus, WavPack, APE, DSD or Musepack decoder** in 0.6.x — Opus is
 //! demuxed from Ogg but not decoded. The design note's "ALAC and WavPack
 //! behind feature flags" is half true for this version: ALAC is in, WavPack
 //! is not, so the desktop list is APE, DSD, WavPack, Opus, Musepack, and the
@@ -51,9 +51,10 @@ pub const ANDROID_NATIVE: &[&str] = &[
     "mp3", "aac", "m4a", "mp4", "flac", "ogg", "oga", "opus", "wav", "mka", "webm", "amr", "3gp",
 ];
 
-/// The default `cannot_decode` list used to seed a
-/// [`crate::api::TranscodingProfile`] for `platform`. The coordinator never
-/// plays audio and gets an empty list.
+/// What `platform` can't decode natively. The core adds these to every
+/// [`crate::api::TranscodingProfile`]'s `cannot_decode` list before it
+/// streams or downloads, so a track in one of them is fetched transcoded.
+/// The coordinator never plays audio and gets an empty list.
 pub fn default_cannot_decode(platform: Platform) -> Vec<String> {
     let list: &[&str] = match platform {
         Platform::Android => ANDROID_CANNOT_DECODE,

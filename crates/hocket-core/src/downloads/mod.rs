@@ -67,6 +67,7 @@ use crate::api::{
     self, MediaSource, NetworkKind, OfflineState, Pin, PinTarget, Platform, StorageSummary,
     TranscodingProfile,
 };
+use crate::audio::formats::default_cannot_decode;
 use crate::db::{Db, DbError, DbResult};
 use crate::jobs::{JobContext, JobError, JobResult, JobRunner, JobSpec, RetryAction};
 use crate::provider::{Provider, ResolvedStream, StreamRequest};
@@ -332,29 +333,6 @@ fn target_from(kind: &str, id: &str) -> PinTarget {
         "album" => PinTarget::Album { id: id.into() },
         "playlist" => PinTarget::Playlist { id: id.into() },
         _ => PinTarget::Track { id: id.into() },
-    }
-}
-
-/// Which codecs a platform can't decode natively (design: desktop ≈ APE/DSD,
-/// Android ExoPlayer has its own constraints).
-pub fn platform_cannot_decode(platform: Platform) -> Vec<String> {
-    match platform {
-        Platform::Android => vec![
-            "ape".into(),
-            "dsf".into(),
-            "dff".into(),
-            "wv".into(),
-            "tak".into(),
-            "shn".into(),
-        ],
-        Platform::Linux | Platform::MacOs | Platform::Windows => vec![
-            "ape".into(),
-            "dsf".into(),
-            "dff".into(),
-            "tak".into(),
-            "shn".into(),
-        ],
-        Platform::Coordinator => vec![],
     }
 }
 
@@ -2938,7 +2916,7 @@ impl Downloads {
                 max_bit_rate: None,
                 cannot_decode: vec![],
             });
-        for c in platform_cannot_decode(self.inner.platform) {
+        for c in default_cannot_decode(self.inner.platform) {
             if !profile
                 .cannot_decode
                 .iter()
@@ -5555,6 +5533,38 @@ mod tests {
         );
     }
 
+    /// Desktop's engine has no Opus decoder, so an Opus track is streamed
+    /// transcoded (to FLAC unless the profile names a format), whatever
+    /// case the server reports its suffix in. Formats it decodes stay raw.
+    #[test]
+    fn desktop_transcodes_what_its_engine_cannot_decode() {
+        let f = fixture();
+        for suffix in ["opus", "OPUS", "wv", "ape"] {
+            let p =
+                f.dl.effective_profile(Some(suffix))
+                    .unwrap_or_else(|| panic!("{suffix} needs a transcode"));
+            assert_eq!(p.format.as_deref(), Some("flac"), "{suffix}");
+        }
+        for suffix in ["flac", "mp3", "m4a", "ogg"] {
+            assert_eq!(f.dl.effective_profile(Some(suffix)), None, "{suffix}");
+        }
+        f.dl.set_transcoding_profile(
+            None,
+            TranscodingProfile {
+                format: Some("mp3".into()),
+                max_bit_rate: None,
+                cannot_decode: vec![],
+            },
+        );
+        let p = f.dl.effective_profile(Some("opus")).unwrap();
+        assert_eq!(
+            p.format.as_deref(),
+            Some("mp3"),
+            "the profile's format wins"
+        );
+        assert!(p.cannot_decode.iter().any(|c| c == "opus"));
+    }
+
     #[test]
     fn storage_summary_and_thresholds() {
         let f = fixture();
@@ -5571,12 +5581,6 @@ mod tests {
         })
         .unwrap();
         assert!(f.dl.over_warn_threshold().unwrap());
-        assert_eq!(platform_cannot_decode(Platform::Coordinator).len(), 0);
-        assert!(platform_cannot_decode(Platform::Android).contains(&"wv".to_string()));
-        assert!(
-            !platform_cannot_decode(Platform::Linux).contains(&"wv".to_string()),
-            "Symphonia decodes WavPack on desktop"
-        );
         assert!(file_url(Path::new("/a/b c.flac")).starts_with("file:///a/b%20c.flac"));
     }
 

@@ -334,7 +334,7 @@ Desktop playback does not go through Web Audio. `decodeAudioData` holds the whol
 | Normalisation | Same chain, so queue-wide levelling doesn't fight ReplayGain. |
 | Output | Device selection per platform. Bit-perfect and sample-rate switching are reachable here in a way they never were through Chromium. |
 | Gapless | On by default with a toggle. It's the natural behaviour of one continuous output stream; encoder padding is trimmed using LAME and iTunes headers, and FLAC has nothing to trim. |
-| Formats | Transcoding profiles carry a "can't decode natively" list rather than only a bitrate preference, and vary per network *and per platform*. Symphonia covers ALAC and WavPack behind feature flags, so on desktop the list shrinks to roughly APE and DSD; Android still has ExoPlayer's constraints. |
+| Formats | Transcoding profiles carry a "can't decode natively" list rather than only a bitrate preference, and vary per network *and per platform*. Symphonia covers ALAC but not Opus, WavPack, APE or DSD, so desktop fetches those transcoded; Android still has ExoPlayer's constraints. Both lists live in `audio/formats.rs`. |
 | Errors | Inline in the player bar, auto-skip after a couple of consecutive failures, detail logged to the problems list. A failed track never scrobbles and doesn't count as played. |
 
 
