@@ -375,6 +375,9 @@ struct Inner {
 /// `(server_id, track_id)`: a track whose offline state may have changed.
 pub type TrackKey = (String, String);
 
+/// A finished download: server, track, path, bytes and suffix.
+type DoneRow = (String, String, Option<String>, f64, Option<String>);
+
 /// A parked partial download nobody resumed in this long is swept at startup.
 const RESUME_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 86_400);
 
@@ -1792,8 +1795,7 @@ impl Downloads {
     /// jobs for the pins that lost files. Run at startup and from hourly
     /// housekeeping.
     pub fn reconcile_downloads(&self) -> Result<(Vec<TrackKey>, Vec<JobSpec>), DownloadError> {
-        let done: Vec<(String, String, Option<String>, f64, Option<String>)> =
-            self.db.with_conn(|c| {
+        let done: Vec<DoneRow> = self.db.with_conn(|c| {
             let mut st = c.prepare_cached(
                 "SELECT DISTINCT server_id, track_id, path, bytes, suffix FROM pin_tracks WHERE state = 'done'",
             )?;
@@ -2511,10 +2513,12 @@ impl Downloads {
     ) -> DbResult<Option<u64>> {
         let want = profile_key(profile);
         let now = self.source_tag(server_id, track_id)?;
+        // A raw entry is no use to a pin when this platform can't play it.
+        let original_ok = self.original_plays_here(server_id, track_id)?;
         Ok(self
             .cache_rows(server_id, track_id)?
             .into_iter()
-            .filter(|r| !r.complete && (r.profile == want || r.profile.is_empty()))
+            .filter(|r| !r.complete && (r.profile == want || (r.profile.is_empty() && original_ok)))
             .filter(|r| tag_fits(r.source_tag.as_deref(), now.as_deref(), refresh))
             .filter(|r| self.readers_of(&r.path) > 0 && !self.is_doomed(&r.path))
             .map(|r| r.bytes)
@@ -2529,12 +2533,8 @@ impl Downloads {
         track_id: &str,
         transcode: bool,
     ) -> DbResult<bool> {
-        let profile = if transcode {
-            self.profile_for_downloads()
-                .filter(|p| p.format.is_some() || p.max_bit_rate.is_some())
-        } else {
-            None
-        };
+        let suffix = self.track_suffix(server_id, track_id)?;
+        let profile = self.download_profile(suffix.as_deref(), transcode);
         Ok(self
             .filling_cache_bytes(server_id, track_id, profile.as_ref(), false)?
             .is_some())
@@ -2943,6 +2943,34 @@ impl Downloads {
     /// Whether this platform's engine plays a file with `suffix` as it is.
     fn decodes(&self, suffix: Option<&str>) -> bool {
         !needs_transcode(suffix, &default_cannot_decode(self.inner.platform))
+    }
+
+    /// Whether this platform plays the track's original file.
+    fn original_plays_here(&self, server_id: &str, track_id: &str) -> DbResult<bool> {
+        Ok(self.decodes(self.track_suffix(server_id, track_id)?.as_deref()))
+    }
+
+    fn track_suffix(&self, server_id: &str, track_id: &str) -> DbResult<Option<String>> {
+        self.db.with_conn(|c| {
+            Ok(c.query_row(
+                "SELECT suffix FROM tracks WHERE server_id = ?1 AND id = ?2",
+                params![server_id, track_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+        })
+    }
+
+    /// Whether this platform plays a cache entry kept in `profile` (a
+    /// profile key: `""` for the original, else `<format>-<bitrate>`).
+    /// Only a transcode's named format is judged: `raw` is the server's
+    /// choice.
+    fn cached_transcode_plays_here(&self, profile: &str) -> bool {
+        match profile.split_once('-') {
+            Some((format, _)) if format != "raw" => self.decodes(Some(format)),
+            _ => true,
+        }
     }
 
     /// The format to transcode to: `format` when this platform decodes it,
@@ -5640,6 +5668,25 @@ mod tests {
             assert_eq!(p.format.as_deref(), Some("mp3"), "{suffix}");
             assert_eq!(p.max_bit_rate, Some(128), "{suffix}");
         }
+        // An Opus transcode cached by an older build doesn't stand in for
+        // another transcode: desktop can't play it.
+        let opus = opus96();
+        let tp =
+            f.dl.cache_path_unique("srv", "t2", Some(&opus), Some("opus"));
+        std::fs::create_dir_all(tp.parent().unwrap()).unwrap();
+        std::fs::write(&tp, vec![0u8; 300]).unwrap();
+        f.dl.cache_put("srv", "t2", Some(&opus), &tp, 300.0, Some("audio/ogg"))
+            .unwrap();
+        let mp3 = TranscodingProfile {
+            format: Some("mp3".into()),
+            max_bit_rate: Some(96),
+            cannot_decode: vec![],
+        };
+        assert!(f
+            .dl
+            .cache_lookup("srv", "t2", Some(&mp3), false)
+            .unwrap()
+            .is_none());
         // Pins: an original desktop can't decode is fetched transcoded even
         // when the pin keeps originals; other originals stay as they are.
         f.dl.set_transcoding_policy(TranscodingPolicy::default());

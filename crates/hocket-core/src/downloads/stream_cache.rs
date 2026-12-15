@@ -389,7 +389,11 @@ impl Downloads {
         rows.retain(|r| {
             r.profile == want
                 || (r.profile.is_empty() && original_ok)
-                || (!r.profile.is_empty() && (offline || !want.is_empty()))
+                // Another transcode, unless in a format this platform
+                // can't decode (Opus cached on desktop by an older build).
+                || (!r.profile.is_empty()
+                    && (offline || !want.is_empty())
+                    && self.cached_transcode_plays_here(&r.profile))
         });
         rows.sort_by_key(|r| (r.profile != want, !r.profile.is_empty()));
         let mut changed = vec![];
