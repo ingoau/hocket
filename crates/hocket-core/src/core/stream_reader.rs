@@ -888,14 +888,15 @@ impl StreamReader {
                 .filter(|(_, h)| now - *h.last_used.lock() > HANDLE_IDLE_MS)
                 .map(|(k, _)| *k)
                 .collect();
-            let idle = keys
+            // Annotated so the loop below knows the type: left to inference,
+            // macOS builds overflow on objc2's `&Retained<T>: IntoIterator`.
+            let idle: Vec<Arc<Handle>> = keys
                 .into_iter()
                 .filter_map(|k| handles.open.remove(&k))
                 .collect();
             if handles.open.len() + handles.opening >= MAX_HANDLES {
                 drop(handles);
                 for h in &idle {
-                    let h: &Arc<Handle> = h;
                     h.cancel.cancel();
                 }
                 return Err(StreamError::TooManyHandles);
