@@ -97,6 +97,7 @@ async fn offline_skips_are_cleared_when_the_network_returns() {
     t.run(network(NetworkKind::Offline)).await;
     queue(&t, "t0", &["t1", "t2", "t3"]).await;
     assert_eq!(t.current_track_id().await.as_deref(), Some("t0"));
+    let before_skips = t.snapshot().await.undo;
     t.run(Command::Next).await;
     t.run_for(1000.0).await;
     assert_eq!(t.current_track_id().await.as_deref(), Some("t2"));
@@ -126,6 +127,17 @@ async fn offline_skips_are_cleared_when_the_network_returns() {
         .count();
     assert!(offline_notices >= 1);
 
+    // Transport skips stay out of history. Record a deliberate edit while
+    // both offline marks are present so Undo will restore that snapshot.
+    assert_eq!(t.snapshot().await.undo, before_skips);
+    let current = t.current_track_id().await;
+    t.run(Command::PlayLater {
+        tracks: TrackRef::list(&t.server_id, ["t4"]),
+        keys: vec![],
+    })
+    .await;
+    assert!(marks(&t).await.iter().any(|(id, _)| id == "t4"));
+
     // Back online: the marks go, without an undo entry of their own.
     let before = undo_len(&t.snapshot().await);
     t.run(network(NetworkKind::Wifi)).await;
@@ -140,8 +152,9 @@ async fn offline_skips_are_cleared_when_the_network_returns() {
     // Undo restores a snapshot taken offline: its marks are cleared again.
     t.run(Command::Undo).await;
     t.run_for(500.0).await;
-    assert_eq!(t.current_track_id().await.as_deref(), Some("t2"));
+    assert_eq!(t.current_track_id().await, current);
     let m = marks(&t).await;
+    assert!(!m.iter().any(|(id, _)| id == "t4"));
     assert!(marked(&m).is_empty(), "{m:?}");
 
     // Next plays the not-cached track, from the server.
