@@ -3065,3 +3065,56 @@ async fn shares_list_update_and_revoke_the_accounts_links() {
     assert!(t.core.query(Query::Shares).await.is_err());
     assert_eq!(t.server.calls_to("getShares"), before + 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn playlist_picker_is_one_reversible_edit_including_duplicate_tracks() {
+    let server = seeded_server(6, 180.0);
+    server.add_playlist("p1", "One", "alice", &["t0", "t1"], false);
+    server.add_playlist("p2", "Two", "alice", &["t2", "t3"], false);
+    let t = synced("pl-group", server).await;
+    t.run(Command::EditPlaylists {
+        edits: vec![
+            Command::PlaylistAdd {
+                playlist_id: "p1".into(),
+                tracks: TrackRef::list(&t.server_id, ["t1", "t1"]),
+                at_index: None,
+            },
+            Command::PlaylistRemove {
+                playlist_id: "p2".into(),
+                indices: vec![0],
+            },
+        ],
+    })
+    .await;
+    t.run_for(500.0).await;
+    assert_eq!(t.snapshot().await.undo.history.len(), 1);
+    t.run(Command::Undo).await;
+    t.run_for(500.0).await;
+    assert_eq!(t.server.playlist_song_ids("p1"), ["t0", "t1"]);
+    assert_eq!(t.server.playlist_song_ids("p2"), ["t2", "t3"]);
+    t.run(Command::Redo).await;
+    t.run_for(500.0).await;
+    assert_eq!(t.server.playlist_song_ids("p1"), ["t0", "t1", "t1", "t1"]);
+    assert_eq!(t.server.playlist_song_ids("p2"), ["t3"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undo_download_and_removal_without_recording_retries() {
+    let t = synced("download-undo", seeded_server(6, 180.0)).await;
+    let target = PinTarget::Track { id: "t1".into() };
+    for _ in 0..2 {
+        t.run(Command::Pin {
+            target: target.clone(),
+            transcode: false,
+        })
+        .await;
+    }
+    assert_eq!(t.snapshot().await.undo.history.len(), 1);
+    t.run(Command::Undo).await;
+    assert!(matches!(t.query(Query::Pins).await, QueryResult::Pins(p) if p.is_empty()));
+    t.run(Command::Redo).await;
+    assert!(matches!(t.query(Query::Pins).await, QueryResult::Pins(p) if p.len() == 1));
+    t.run(Command::Unpin { target }).await;
+    t.run(Command::Undo).await;
+    assert!(matches!(t.query(Query::Pins).await, QueryResult::Pins(p) if p.len() == 1));
+}

@@ -9,6 +9,7 @@
 import { Menu, app, type MenuItemConstructorOptions } from "electron";
 
 export interface AppMenuHandlers {
+  history(action: "undo" | "redo"): void;
   showMain(): void;
   openSettings(): void;
   /** Turn offline mode (network.offlineMode) on or off. */
@@ -16,9 +17,11 @@ export interface AppMenuHandlers {
   quit(): void;
 }
 
-/** What the menu reflects from the core: offline mode's checkbox. */
+/** Global history actions stay separate from native text editing. */
 export interface AppMenuState {
   offlineMode: boolean;
+  undoLabel?: string;
+  redoLabel?: string;
 }
 
 export function appMenuTemplate(handlers: AppMenuHandlers, state: AppMenuState = { offlineMode: false }): MenuItemConstructorOptions[] {
@@ -41,6 +44,9 @@ export function appMenuTemplate(handlers: AppMenuHandlers, state: AppMenuState =
     {
       label: "Edit",
       submenu: [
+        { label: state.undoLabel ? `Undo ${state.undoLabel}` : "Undo Hocket Action", enabled: state.undoLabel !== undefined, click: () => handlers.history("undo") },
+        { label: state.redoLabel ? `Redo ${state.redoLabel}` : "Redo Hocket Action", enabled: state.redoLabel !== undefined, click: () => handlers.history("redo") },
+        { type: "separator" },
         { role: "undo" },
         { role: "redo" },
         { type: "separator" },
@@ -69,7 +75,7 @@ export function installAppMenu(handlers: AppMenuHandlers): (state: AppMenuState)
   const build = () => Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(handlers, current)));
   build();
   return (state) => {
-    if (state.offlineMode === current.offlineMode) return;
+    if (state.offlineMode === current.offlineMode && state.undoLabel === current.undoLabel && state.redoLabel === current.redoLabel) return;
     current = state;
     build();
   };

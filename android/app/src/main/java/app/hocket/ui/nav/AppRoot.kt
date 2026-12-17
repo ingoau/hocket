@@ -96,6 +96,7 @@ import app.hocket.BuildConfig
 import app.hocket.HocketApp
 import androidx.compose.ui.platform.LocalContext
 import app.hocket.R
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import app.hocket.ui.icons.HocketIcons
@@ -371,11 +372,26 @@ private const val LOADING_WORDS_AFTER_MS = 3_000L
 @Composable
 private fun ToastCollector(host: SnackbarHostState) {
     val client = LocalCoreClient.current
+    val undoLabel = stringResource(R.string.action_undo)
     val authPrefix = stringResource(R.string.error_auth)
     val networkPrefix = stringResource(R.string.error_network)
     val offlineSkipping = stringResource(R.string.player_notice_offline_skipping)
     val offlineNothing = stringResource(R.string.player_notice_offline_nothing)
     LaunchedEffect(client) {
+        launch {
+            // Seed from the startup snapshot. A restored history isn't a new edit.
+            client.started.first { it }
+            val announced = client.undo.value.history.mapTo(linkedSetOf()) { it.id }
+            client.undo.collectLatest { state ->
+                val entry = state.history.firstOrNull() ?: return@collectLatest
+                if (!state.canUndo || entry.replacesQueue != true || !announced.add(entry.id)) return@collectLatest
+                if (announced.size > 100) announced.remove(announced.first())
+                val target = app.hocket.ui.components.SnackbarRedirect.host ?: host
+                if (target.showSnackbar(entry.label, actionLabel = undoLabel, duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
+                    client.dispatch(app.hocket.core.Commands.undoEntry(entry.id))
+                }
+            }
+        }
         // The core's offline notices (going offline mid-queue) also show as a snackbar: the mini
         // player's notice line is easy to miss when the queue silently skips.
         launch {
@@ -390,10 +406,32 @@ private fun ToastCollector(host: SnackbarHostState) {
             }
         }
         launch {
+            var historyMessage: kotlinx.coroutines.Job? = null
             client.toasts.collect { toast ->
                 val target = app.hocket.ui.components.SnackbarRedirect.host ?: host
-                val result = target.showSnackbar(toast.message, actionLabel = toast.actionLabel, duration = if (toast.durationMs > 6000u) SnackbarDuration.Long else SnackbarDuration.Short)
-                if (result == SnackbarResult.ActionPerformed) toast.actionCommand?.let { client.dispatch(HocketJson.decodeCommand(it)) }
+                suspend fun show() {
+                    val result = target.showSnackbar(toast.message, actionLabel = toast.actionLabel, duration = if (toast.durationMs > 6000u) SnackbarDuration.Long else SnackbarDuration.Short)
+                    if (result == SnackbarResult.ActionPerformed) toast.actionCommand?.let { client.dispatch(HocketJson.decodeCommand(it)) }
+                }
+                if (toast.undoEntryId == null) {
+                    show()
+                } else {
+                    historyMessage?.cancel()
+                    historyMessage = launch {
+                        // UndoChanged follows the toast. Once the stack changes again,
+                        // the generic Undo/Redo command would target another edit.
+                        val id = toast.undoEntryId
+                        val redo = toast.actionCommand?.let(HocketJson::decodeCommand) == app.hocket.core.api.Command.Redo
+                        val state = client.undo.first { (it.history.firstOrNull()?.id != id) == redo }
+                        val message = launch { show() }
+                        val watcher = launch {
+                            client.undo.first { it != state }
+                            message.cancel()
+                        }
+                        message.join()
+                        watcher.cancel()
+                    }
+                }
             }
         }
         launch {
@@ -832,7 +870,14 @@ private fun MainShell(snackbar: SnackbarHostState) {
                                     icon = { NavItemIcon(item, isSelected) },
                                     label = { Text(item.label(), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                                     railExpanded = railState.targetValue == WideNavigationRailValue.Expanded,
-                                    modifier = Modifier.testTag("navRail." + item.id),
+                                    modifier = Modifier.testTag("navRail." + item.id)
+                                        .navItemQuickMenuAnchor(
+                                            state = shellQuickMenu,
+                                            item = item,
+                                            navItems = items,
+                                            data = shellQuickData,
+                                            enabled = item == NavItem.Home && quickMenusEnabled && !covered && !stashOpen && !selecting,
+                                        ),
                                 )
                             }
                         }

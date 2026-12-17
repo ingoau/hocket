@@ -165,12 +165,13 @@ async function main(): Promise<void> {
   // Offline mode's checkbox in the tray and the macOS app menu: set through the core, shown as the
   // core has it (settingChanged), so the settings page and the banner stay in step with it.
   let offlineMode = false;
+  let historyLabels: Pick<AppMenuState, "undoLabel" | "redoLabel"> = {};
   let updateAppMenu: (state: AppMenuState) => void = () => {};
   const setOfflineMode = (on: boolean) => core.dispatch({ type: "setSetting", data: { key: SK.networkOfflineMode, value: JSON.stringify(on) } });
   const showOfflineMode = (on: boolean) => {
     offlineMode = on;
     tray.setOfflineMode(on);
-    updateAppMenu({ offlineMode: on });
+    updateAppMenu({ offlineMode: on, ...historyLabels });
   };
 
   const mediaSession = new MediaSessionHost({
@@ -312,6 +313,14 @@ async function main(): Promise<void> {
     }
     if (event.type === "nowPlayingChanged") lastNowPlaying = event.data.entry ? `${event.data.entry.track.title} · ${event.data.entry.track.artist ?? ""}` : undefined;
     const snapshot = snapshotOf(event);
+    const history = event.type === "undoChanged" ? event.data.state : snapshot?.undo;
+    if (history) {
+      historyLabels = {
+        undoLabel: history.canUndo ? history.undoLabel ?? "" : undefined,
+        redoLabel: history.canRedo ? history.redoLabel ?? "" : undefined,
+      };
+      updateAppMenu({ offlineMode, ...historyLabels });
+    }
     // Every snapshot (an imported configuration answers with one) is the core's word on offline mode
     // and also populates the tray since Started/Snapshot no longer re-emit nowPlayingChanged/transportChanged.
     if (snapshot) {
@@ -389,8 +398,8 @@ async function main(): Promise<void> {
   };
   setInterval(() => reportNetwork(net.isOnline()), 30_000).unref();
 
-  updateAppMenu = installAppMenu({ showMain: () => windows.showMain(), openSettings: () => sendUiAction("ui.settings"), setOfflineMode: (on) => setOfflineMode(on), quit: () => shutdown() });
-  updateAppMenu({ offlineMode });
+  updateAppMenu = installAppMenu({ history: (type) => core.dispatch({ type }), showMain: () => windows.showMain(), openSettings: () => sendUiAction("ui.settings"), setOfflineMode: (on) => setOfflineMode(on), quit: () => shutdown() });
+  updateAppMenu({ offlineMode, ...historyLabels });
   installUpdater({ onStatus: (s) => console.log(`[updater] ${s}`) });
 
   const sendUiAction = (id: string) => {

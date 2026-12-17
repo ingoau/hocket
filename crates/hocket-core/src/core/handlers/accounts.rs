@@ -511,6 +511,7 @@ impl Actor {
         self.outbox_entries.clear();
         self.pending_submits.clear();
         self.pending_cas.clear();
+        self.resume_undo = None;
         self.finished_downloads.clear();
         self.download_progress.clear();
         self.lyrics_failed.clear();

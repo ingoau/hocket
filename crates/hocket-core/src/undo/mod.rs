@@ -30,6 +30,7 @@
 //! bounded by estimated serialised bytes, not entry count. A new action
 //! clears the redo stack.
 
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::collections::HashMap;
 
@@ -74,8 +75,12 @@ pub struct CasMutation {
     pub command: Command,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RemoteTarget {
+    Download {
+        source: String,
+        target: crate::api::PinTarget,
+    },
     Track {
         id: String,
     },
@@ -95,8 +100,10 @@ pub enum RemoteTarget {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RemoteValue {
+    /// None when unpinned, otherwise the original transcoding preference.
+    Download(Option<bool>),
     Rating(u32),
     Loved(bool),
     /// Present at `index` (or anywhere when `None`).
@@ -115,7 +122,7 @@ pub enum RemoteValue {
 }
 
 /// One item of a remote mutation: what it was, what the command set.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemoteItem {
     pub target: RemoteTarget,
     pub prior: RemoteValue,
@@ -128,6 +135,13 @@ impl RemoteItem {
         use RemoteTarget as T;
         use RemoteValue as V;
         Some(match (&self.target, to) {
+            (T::Download { target, .. }, V::Download(Some(transcode))) => Command::Pin {
+                target: target.clone(),
+                transcode: *transcode,
+            },
+            (T::Download { target, .. }, V::Download(None)) => Command::Unpin {
+                target: target.clone(),
+            },
             (T::Track { id }, V::Rating(r)) => Command::SetRating {
                 targets: vec![RatingTarget::Track {
                     id: id.clone(),
@@ -303,7 +317,7 @@ pub trait UndoableCommand: Send + Sync {
 }
 
 /// Tier 1: a document snapshot before and after.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionUndo {
     pub kind: String,
     pub label: String,
@@ -386,6 +400,23 @@ impl UndoableCommand for SessionUndo {
         estimate_session_doc_bytes(&self.before) + estimate_session_doc_bytes(&self.after)
     }
     fn coalesce(&mut self, next: &dyn UndoableCommand) -> bool {
+        // Separate gestures must remain independently reversible, even on rapid toggles.
+        if replaces_queue(&self.kind)
+            || matches!(
+                self.kind.as_str(),
+                "shuffle"
+                    | "repeat"
+                    | "autoplay"
+                    | "removeFromQueue"
+                    | "addToQueue"
+                    | "moveQueueItem"
+                    | "playNext"
+                    | "playLater"
+                    | "insertTracks"
+            )
+        {
+            return false;
+        }
         match next.as_any().downcast_ref::<SessionUndo>() {
             Some(n) => {
                 self.after = n.after.clone();
@@ -401,7 +432,7 @@ impl UndoableCommand for SessionUndo {
 }
 
 /// Tier 2: per-item prior state with compare-and-swap inverses.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemoteUndo {
     pub kind: String,
     pub label: String,
@@ -440,9 +471,21 @@ impl UndoableCommand for RemoteUndo {
     }
     fn size_bytes(&self) -> usize {
         // Roughly what the three fields cost in JSON.
-        self.items.len() * 96 + self.label.len() + self.kind.len()
+        let order_bytes = self
+            .items
+            .iter()
+            .flat_map(|item| [&item.prior, &item.set])
+            .map(|v| match v {
+                RemoteValue::Order(ids) => ids.iter().map(|id| id.len() + 3).sum::<usize>(),
+                _ => 0,
+            })
+            .sum::<usize>();
+        self.items.len() * 96 + self.label.len() + self.kind.len() + order_bytes
     }
     fn coalesce(&mut self, next: &dyn UndoableCommand) -> bool {
+        if self.kind != "rate" {
+            return false;
+        }
         let Some(n) = next.as_any().downcast_ref::<RemoteUndo>() else {
             return false;
         };
@@ -461,12 +504,47 @@ impl UndoableCommand for RemoteUndo {
     }
 }
 
+// Persist concrete commands, keeping the in-memory command interface independent
+// of the storage format. Borrow large queue snapshots while serialising.
+#[derive(Serialize, Deserialize)]
+enum StoredCommand<S, R> {
+    Session(S),
+    Remote(R),
+}
+
+impl Serialize for dyn UndoableCommand {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let cmd: StoredCommand<&SessionUndo, &RemoteUndo> =
+            if let Some(session) = self.as_any().downcast_ref() {
+                StoredCommand::Session(session)
+            } else if let Some(remote) = self.as_any().downcast_ref() {
+                StoredCommand::Remote(remote)
+            } else {
+                return Err(serde::ser::Error::custom("unknown undo command"));
+            };
+        cmd.serialize(serializer)
+    }
+}
+
+fn load_command<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Box<dyn UndoableCommand>, D::Error> {
+    Ok(
+        match StoredCommand::<Box<SessionUndo>, Box<RemoteUndo>>::deserialize(deserializer)? {
+            StoredCommand::Session(s) => s,
+            StoredCommand::Remote(r) => r,
+        },
+    )
+}
+
+#[derive(Serialize, Deserialize)]
 struct Entry {
     id: String,
     kind: String,
     device_id: DeviceId,
     at: EpochMs,
     target: ActionTarget,
+    #[serde(deserialize_with = "load_command")]
     command: Box<dyn UndoableCommand>,
     note: Option<String>,
     bytes: usize,
@@ -496,6 +574,8 @@ pub fn replaces_queue(kind: &str) -> bool {
 /// What the actor performs after `undo` / `redo`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UndoResult {
+    pub preserve_pointer: bool,
+    pub replaces_queue: bool,
     pub entry_id: String,
     pub label: String,
     pub tier: UndoTier,
@@ -510,6 +590,7 @@ pub fn can_undo_entry(entry: &UndoEntry, this_device: &str) -> bool {
     entry.device_id == this_device
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct UndoStack {
     device_id: DeviceId,
     max_bytes: usize,
@@ -518,6 +599,10 @@ pub struct UndoStack {
     redo: Vec<Entry>,
     cleared_selection: Option<ActionTarget>,
     seq: u64,
+    /// While remote comparisons are in flight a reverse operation could race
+    /// the first write and overwrite its pending result.
+    #[serde(skip)]
+    pub(crate) pending: bool,
 }
 
 impl UndoStack {
@@ -530,7 +615,12 @@ impl UndoStack {
             redo: vec![],
             cleared_selection: None,
             seq: 0,
+            pending: false,
         }
+    }
+
+    pub(crate) fn belongs_to(&self, device: &str) -> bool {
+        self.device_id == device
     }
 
     pub fn with_coalesce_window(mut self, window_ms: f64) -> UndoStack {
@@ -563,7 +653,25 @@ impl UndoStack {
             .sum()
     }
 
+    /// Adopting another queue invalidates whole-document snapshots on both stacks.
+    pub(crate) fn invalidate_queue(&mut self) -> bool {
+        let len = self.undo.len() + self.redo.len();
+        self.undo
+            .retain(|e| e.command.tier() != UndoTier::SessionState);
+        self.redo
+            .retain(|e| e.command.tier() != UndoTier::SessionState);
+        len != self.undo.len() + self.redo.len()
+    }
+
+    pub(crate) fn next_undo_through(&self, id: &str) -> Option<String> {
+        if !self.undo.iter().any(|e| e.id == id) {
+            return None;
+        }
+        self.undo.last().map(|e| e.id.clone())
+    }
+
     pub fn clear(&mut self) {
+        self.pending = false;
         self.undo.clear();
         self.redo.clear();
     }
@@ -635,17 +743,17 @@ impl UndoStack {
 
     /// Whether this device may undo the top entry.
     pub fn can_undo(&self) -> bool {
-        self.undo
-            .last()
-            .map(|e| e.device_id == self.device_id)
-            .unwrap_or(false)
+        self.undo.last().is_some_and(|e| {
+            e.device_id == self.device_id
+                && (!self.pending || e.command.tier() == UndoTier::SessionState)
+        })
     }
 
     pub fn can_redo(&self) -> bool {
-        self.redo
-            .last()
-            .map(|e| e.device_id == self.device_id)
-            .unwrap_or(false)
+        self.redo.last().is_some_and(|e| {
+            e.device_id == self.device_id
+                && (!self.pending || e.command.tier() == UndoTier::SessionState)
+        })
     }
 
     pub fn undo(&mut self) -> Option<UndoResult> {
@@ -654,6 +762,16 @@ impl UndoStack {
         }
         let entry = self.undo.pop()?;
         let result = UndoResult {
+            preserve_pointer: entry
+                .command
+                .as_any()
+                .downcast_ref::<SessionUndo>()
+                .is_some_and(|s| {
+                    !replaces_queue(&s.kind)
+                        && s.before.current.as_ref().map(|i| &i.key)
+                            == s.after.current.as_ref().map(|i| &i.key)
+                }),
+            replaces_queue: replaces_queue(&entry.kind),
             entry_id: entry.id.clone(),
             label: entry.command.label(),
             tier: entry.command.tier(),
@@ -671,6 +789,16 @@ impl UndoStack {
         }
         let entry = self.redo.pop()?;
         let result = UndoResult {
+            preserve_pointer: entry
+                .command
+                .as_any()
+                .downcast_ref::<SessionUndo>()
+                .is_some_and(|s| {
+                    !replaces_queue(&s.kind)
+                        && s.before.current.as_ref().map(|i| &i.key)
+                            == s.after.current.as_ref().map(|i| &i.key)
+                }),
+            replaces_queue: replaces_queue(&entry.kind),
             entry_id: entry.id.clone(),
             label: entry.command.label(),
             tier: entry.command.tier(),
@@ -839,6 +967,45 @@ mod tests {
         s.push(session_cmd("b", 1, 3), ActionTarget::None, 5000.0);
         assert_eq!(s.redo_len(), 0);
         assert!(!s.can_redo());
+    }
+
+    #[test]
+    fn persisted_history_restores_both_stacks_and_sequence() {
+        let mut stack = UndoStack::new("dev", DEFAULT_MAX_BYTES);
+        stack.push(session_cmd("shuffle", 1, 2), ActionTarget::None, 1.0);
+        let id = stack.push(
+            Box::new(RemoteUndo::new(
+                "rate",
+                "Rate",
+                vec![rating_item("a", 1, 3)],
+            )),
+            tracks(&["a"]),
+            2.0,
+        );
+        stack.undo();
+        let json = serde_json::to_string(&stack).unwrap();
+        let mut loaded: UndoStack = serde_json::from_str(&json).unwrap();
+        assert!(loaded.belongs_to("dev"));
+        assert!(!loaded.belongs_to("peer"));
+        assert_eq!(loaded.state(), stack.state());
+        assert_eq!(loaded.redo(), stack.redo());
+        assert_eq!(loaded.undo(), stack.undo());
+        assert_eq!(loaded.undo(), stack.undo());
+        assert_ne!(
+            loaded.push(session_cmd("play", 1, 3), ActionTarget::None, 3.0),
+            id
+        );
+    }
+
+    #[test]
+    fn rapid_shuffle_toggles_are_two_steps() {
+        let mut stack = UndoStack::new("dev", DEFAULT_MAX_BYTES);
+        stack.push(session_cmd("shuffle", 1, 2), ActionTarget::None, 1000.0);
+        stack.push(session_cmd("shuffle", 2, 3), ActionTarget::None, 1010.0);
+        assert_eq!(stack.undo().unwrap().label, "shuffle 2->3");
+        assert_eq!(stack.undo().unwrap().label, "shuffle 1->2");
+        assert_eq!(stack.redo().unwrap().label, "shuffle 1->2");
+        assert_eq!(stack.redo().unwrap().label, "shuffle 2->3");
     }
 
     #[test]

@@ -89,6 +89,8 @@ import androidx.compose.ui.unit.dp
 import app.hocket.R
 import app.hocket.core.ArtworkSizes
 import app.hocket.core.Commands
+import app.hocket.core.api.Command
+import app.hocket.core.api.CommandEditPlaylistsInner
 import app.hocket.core.PlaylistFolders
 import app.hocket.core.PlaylistNamer
 import app.hocket.core.ref
@@ -118,6 +120,27 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Stable
 class AppSnackbar(val host: SnackbarHostState, private val scope: CoroutineScope) {
     fun launch(block: suspend CoroutineScope.() -> Unit) { scope.launch(block = block) }
+
+    suspend fun showUndo(client: CoreClient, entry: String?, text: String, label: String, target: SnackbarHostState = host) {
+        if (entry == null) {
+            target.showSnackbar(text, duration = SnackbarDuration.Short)
+            return
+        }
+        kotlinx.coroutines.coroutineScope {
+            val message = launch {
+                if (target.showSnackbar(text, actionLabel = label, duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed &&
+                    client.undo.value.history.firstOrNull()?.id == entry) {
+                    client.dispatch(Commands.undoEntry(entry))
+                }
+            }
+            val watcher = launch {
+                client.undo.first { !it.canUndo || it.history.firstOrNull()?.id != entry }
+                message.cancel()
+            }
+            message.join()
+            watcher.cancel()
+        }
+    }
 
     /** The message [showOnce] has up (or about to be), so a repeat doesn't queue behind it. */
     private var once: String? = null
@@ -220,13 +243,12 @@ fun PlaylistPickerBody(
         if (commands.isEmpty()) return
         val text = e.outcome(data!!.playlists.associate { it.id to namer.name(it) })?.let { outcomeText(resources, it) }
         val before = client.undo.value.history.map { it.id }.toSet()
-        commands.forEach(client::dispatch)
+        client.dispatch(Command.EditPlaylists(CommandEditPlaylistsInner(commands)))
         if (snackbar != null && text != null) snackbar.launch {
-            // Undo takes back everything Done did: every history entry it added, oldest last.
+            // The picker produces a single entry, even for changes across playlists.
             val after = withTimeoutOrNull(2_000) { client.undo.first { u -> u.history.any { it.id !in before } } }
-            val first = after?.history?.lastOrNull { it.id !in before }?.id
-            val result = snackbar.host.showSnackbar(text, actionLabel = first?.let { undoLabel }, duration = SnackbarDuration.Short)
-            if (result == SnackbarResult.ActionPerformed && first != null) client.dispatch(Commands.undoEntry(first))
+            val first = after?.history?.firstOrNull { it.id !in before }?.id
+            snackbar.showUndo(client, first, text, undoLabel)
         }
     }
 

@@ -131,12 +131,16 @@ async fn play_album_then_next_previous_and_undo() {
     assert_eq!(t.current_track_id().await.as_deref(), Some("t1"));
     assert!(t.backend.current().unwrap().1 < 2_000);
 
-    // Undo the Next: back to t0 with the queue intact.
-    let undo = t.snapshot().await.undo;
-    assert!(undo.can_undo);
+    // Transport skips leave the history alone. Each shuffle toggle is its own edit.
+    assert_eq!(t.snapshot().await.undo, snap.undo);
+    t.run(Command::SetShuffle { enabled: true }).await;
+    t.run(Command::SetShuffle { enabled: false }).await;
+    t.run(Command::Undo).await;
+    assert!(t.queue().await.shuffle);
     t.run(Command::Undo).await;
     t.run_for(500.0).await;
-    assert_eq!(t.current_track_id().await.as_deref(), Some("t0"));
+    assert!(!t.queue().await.shuffle);
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t1"));
     assert!(t
         .events
         .all()
@@ -1521,4 +1525,70 @@ async fn a_remote_renderer_reloads_at_the_position_and_pauses_on_the_way_back() 
         QueryResult::Source(Some(s)) => assert!(!s.url.starts_with("https://"), "{}", s.url),
         other => panic!("no source: {other:?}"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undo_play_restores_paused_track_and_position() {
+    let t = synced_core("paused-undo").await;
+    t.run(Command::PlayContext {
+        args: album_args(&t.server_id, "al0"),
+    })
+    .await;
+    t.run_for(14000.0).await;
+    t.run(Command::Pause).await;
+    let position = t.snapshot().await.transport.position.position_ms;
+    t.run(Command::PlayContext {
+        args: album_args(&t.server_id, "al1"),
+    })
+    .await;
+    t.run_for(500.0).await;
+    assert!(t.backend.is_playing());
+    t.run(Command::Undo).await;
+    t.run_for(500.0).await;
+    assert!(!t.backend.is_playing());
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t0"));
+    assert_eq!(t.snapshot().await.transport.position.position_ms, position);
+    t.run(Command::Redo).await;
+    t.run_for(500.0).await;
+    assert!(t.backend.is_playing());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_and_redo_survive_a_restart() {
+    let t = synced_core("history-restart").await;
+    t.run(Command::PlayContext {
+        args: album_args(&t.server_id, "al0"),
+    })
+    .await;
+    t.run(Command::SetShuffle { enabled: true }).await;
+    t.run(Command::Undo).await;
+    let history = t.snapshot().await.undo;
+    assert!(history.can_undo && history.can_redo);
+    let t = t.restart("history-restart").await;
+    assert_eq!(t.snapshot().await.undo, history);
+    t.run(Command::Redo).await;
+    assert!(t.queue().await.shuffle);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undo_queue_edit_preserves_a_later_skip() {
+    let t = synced_core("skip-undo").await;
+    t.run(Command::PlayContext {
+        args: album_args(&t.server_id, "al0"),
+    })
+    .await;
+    t.run(Command::PlayLater {
+        tracks: TrackRef::list(&t.server_id, ["t5"]),
+        keys: vec![],
+    })
+    .await;
+    t.run(Command::Next).await;
+    t.run_for(500.0).await;
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t1"));
+    t.run(Command::Undo).await;
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t1"));
+    assert_eq!(t.queue().await.total_upcoming, 2);
+    t.run(Command::Redo).await;
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t1"));
+    assert_eq!(t.queue().await.total_upcoming, 3);
 }

@@ -62,12 +62,37 @@ impl Resolver for DbResolver<'_> {
     }
 }
 
+// A skip or natural advance moves the pointer without creating a history
+// entry. Preserve that movement when the restored list still has the song.
+fn keep_playback_pointer(doc: &mut SessionDocument, live: &SessionDocument) {
+    let Some(key) = live.current.as_ref().map(|item| &item.key) else {
+        return;
+    };
+    if doc.current.as_ref().is_some_and(|item| &item.key == key) {
+        return;
+    }
+    let Some(index) = doc
+        .history
+        .iter()
+        .chain(&doc.current)
+        .chain(&doc.upcoming)
+        .position(|item| &item.key == key)
+    else {
+        return;
+    };
+    doc.history.extend(doc.current.take());
+    doc.history.append(&mut doc.upcoming);
+    doc.upcoming = doc.history.split_off(index + 1);
+    doc.current = doc.history.pop();
+}
+
 impl Actor {
     // -- session setup ----------------------------------------------------------
 
     /// Open (or create) the session for the account's scope and build the
     /// Connect engine around it.
     pub(crate) fn open_session(&mut self) {
+        self.flush_persistence(true);
         let scope = self.session_scope();
         let doc = match self.db.saved_state_get_raw(&format!("session:{scope}")) {
             Ok(Some(json)) => match crate::session::load(&json) {
@@ -83,6 +108,22 @@ impl Actor {
             },
             _ => crate::session::new_document(&scope, crate::util::new_id(), self.now()),
         };
+        self.undo = self
+            .db
+            .saved_state_get::<(String, crate::undo::UndoStack)>(&format!("undo:{scope}"))
+            .ok()
+            .flatten()
+            .filter(|(session, stack)| {
+                session == &doc.session_id && stack.belongs_to(&self.cfg.device_id)
+            })
+            .map(|(_, stack)| stack)
+            .unwrap_or_else(|| {
+                crate::undo::UndoStack::new(
+                    self.cfg.device_id.clone(),
+                    crate::undo::DEFAULT_MAX_BYTES,
+                )
+            });
+        self.undo_dirty = false;
         let persisted = self
             .db
             .saved_state_get::<PersistedConnectState>(&format!("connect:{scope}"))
@@ -169,6 +210,10 @@ impl Actor {
         }
         // Plays still waiting for a scrobble verdict when the app stopped.
         self.resume_pending_scrobbles(&scope);
+        self.resume_undo = None;
+        self.emit(Event::UndoChanged {
+            state: self.undo.state(),
+        });
         // Albums resume from this session's saved queues (a rescope opens another's).
         self.emit_album_resumes();
     }
@@ -409,6 +454,13 @@ impl Actor {
         if let SessionOp::PlayNext { queued, .. } = &mut op {
             *queued = self.settings.get_bool(crate::settings::keys::QUEUE_SECTION);
         }
+        if matches!(op, SessionOp::Next | SessionOp::Previous) {
+            self.playback.want_playing = true;
+            self.skip_op = true;
+            self.local_op(op);
+            self.skip_op = false;
+            return;
+        }
         let label = command_label(&cmd);
         self.undoable_op(op, &label, command_kind(&cmd));
     }
@@ -450,21 +502,17 @@ impl Actor {
         // the position it was at. `same_session_state` ignores transport, so
         // mutating `before` in place avoids a second full document clone.
         before.transport.position.position_ms = self.position_for_undo();
+        before.transport.position.is_playing = self.transport_state().position.is_playing;
         if matches!(
             op,
             SessionOp::PlayContext { .. }
                 | SessionOp::PlayTracks { .. }
-                | SessionOp::Next
-                | SessionOp::Previous
                 | SessionOp::JumpToQueueItem { .. }
                 | SessionOp::RestoreSavedQueue { .. }
         ) {
             self.playback.want_playing = true;
         }
-        self.skip_op = matches!(op, SessionOp::Next | SessionOp::Previous);
-        let applied = self.local_op(op);
-        self.skip_op = false;
-        if !applied {
+        if !self.local_op(op) {
             return;
         }
         let Some(after_ref) = self.doc() else {
@@ -473,7 +521,11 @@ impl Actor {
         if crate::connect::same_session_state(&before, after_ref) {
             return;
         }
-        let after = after_ref.clone();
+        let mut after = after_ref.clone();
+        if crate::undo::replaces_queue(kind) {
+            after.transport.position.is_playing = after.current.is_some()
+                && (kind != "clearQueue" || before.transport.position.is_playing);
+        }
         let now = self.now();
         let id = self.undo.push(
             Box::new(SessionUndo::new(kind, label, before.clone(), after)),
@@ -488,9 +540,7 @@ impl Actor {
             });
             self.engine_input(Input::Tick);
         }
-        self.emit(Event::UndoChanged {
-            state: self.undo.state(),
-        });
+        self.undo_changed();
     }
 
     // -- engine outputs ---------------------------------------------------------
@@ -646,9 +696,7 @@ impl Actor {
                         now,
                         entry.device_id,
                     );
-                    self.emit(Event::UndoChanged {
-                        state: self.undo.state(),
-                    });
+                    self.undo_changed();
                 }
             }
             Output::LibraryEditReceived {
@@ -691,6 +739,22 @@ impl Actor {
             self.on_offline_clear_refused(&document);
         }
         let old = self.last_doc.replace(document.clone());
+        // A reconnect can adopt edits missed while offline, without receiving
+        // their live shared undo entries. Never replay stale snapshots over them.
+        if cause != DocChange::Local
+            && old.as_ref().is_some_and(|d| {
+                d.history != document.history
+                    || d.current != document.current
+                    || d.upcoming != document.upcoming
+                    || d.context != document.context
+                    || d.shuffle != document.shuffle
+                    || d.repeat != document.repeat
+                    || d.autoplay != document.autoplay
+            })
+            && self.undo.invalidate_queue()
+        {
+            self.undo_changed();
+        }
         let effects = match cause {
             DocChange::Local => self.pending_effects.take().unwrap_or_default(),
             _ => vec![],
@@ -800,7 +864,10 @@ impl Actor {
                         .unwrap_or(0);
                     if owns {
                         let keep_playing = match cause {
-                            DocChange::Local => self.playback.want_playing || self.playback.playing,
+                            DocChange::Local => self
+                                .playback
+                                .restore_playing
+                                .unwrap_or(self.playback.want_playing || self.playback.playing),
                             _ => self.playback.playing || self.playback.awaiting_transition,
                         };
                         load = Some((item, position, keep_playing));
@@ -1380,9 +1447,16 @@ impl Actor {
     }
 
     pub(crate) fn undo_to(&mut self, id: String) {
-        let results = self.undo.undo_to(&id);
-        for r in results {
+        while let Some(next) = self.undo.next_undo_through(&id) {
+            if self.undo.pending {
+                self.resume_undo = Some((next, id));
+                break;
+            }
+            let Some(r) = self.undo.undo() else { break };
             self.perform_undo_action(r, false);
+            if next == id {
+                break;
+            }
         }
     }
 
@@ -1391,6 +1465,12 @@ impl Actor {
         match result.action {
             UndoAction::RestoreDocument(doc, own_deletions) => {
                 let mut doc = *doc;
+                if let Some(live) = self.doc() {
+                    doc.scope.clone_from(&live.scope);
+                    if result.preserve_pointer {
+                        keep_playback_pointer(&mut doc, live);
+                    }
+                }
                 // An undo's snapshot holds the outgoing track's position
                 // (`undoable_op`). It travels on the op too, so the device that
                 // plays (maybe not this one) resumes there. A redo's snapshot
@@ -1401,18 +1481,29 @@ impl Actor {
                 } else {
                     doc.transport.position.position_ms
                 };
-                if let (Some(cur), false) = (&doc.current, redo) {
+                if let (Some(cur), false) = (
+                    &doc.current,
+                    redo || self.doc().and_then(|d| d.current.as_ref()).map(|i| &i.key)
+                        == doc.current.as_ref().map(|i| &i.key),
+                ) {
                     self.playback.restore_position = Some((cur.key.clone(), start_position_ms));
                 }
+                self.playback.restore_playing = result
+                    .replaces_queue
+                    .then_some(doc.transport.position.is_playing);
                 if let Some(live) = self.doc() {
                     doc.transport = live.transport.clone();
                     restore_saved_set(&mut doc, live, &own_deletions, redo, self.session_now());
                 }
-                self.playback.want_playing = self.playback.playing;
+                self.playback.want_playing = self
+                    .playback
+                    .restore_playing
+                    .unwrap_or(self.playback.playing);
                 self.local_op(SessionOp::Replace {
                     document: doc,
                     start_position_ms,
                 });
+                self.playback.restore_playing = None;
                 // A snapshot taken offline carries offline marks.
                 self.clear_offline_skips();
             }
@@ -1433,17 +1524,13 @@ impl Actor {
                 Some(result.entry_id.clone()),
             );
         }
-        self.emit(Event::UndoChanged {
-            state: self.undo.state(),
-        });
+        self.undo_changed();
     }
 
     pub(crate) fn restore_selection(&mut self) {
         if let Some(t) = self.undo.restore_selection() {
             self.selection = t;
-            self.emit(Event::UndoChanged {
-                state: self.undo.state(),
-            });
+            self.undo_changed();
         }
     }
 

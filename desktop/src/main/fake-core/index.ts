@@ -697,6 +697,30 @@ export class FakeCore implements CoreHandle {
         this.refreshPlaylist(p);
         return;
       }
+      case "editPlaylists": {
+        const edits = cmd.data.edits.filter((edit) => edit.type === "playlistAdd" || edit.type === "playlistRemove");
+        const changed = this.lib?.playlists.filter((p) => !p.playlist.isSmart && edits.some((edit) => edit.data.playlist_id === p.playlist.id)) ?? [];
+        if (!changed.length) return;
+        const prior = changed.map((p) => ({ p, ids: [...p.trackIds] }));
+        const apply = () => {
+          for (const edit of edits) {
+            const p = changed.find((item) => item.playlist.id === edit.data.playlist_id);
+            if (!p) continue;
+            if (edit.type === "playlistAdd") p.trackIds.splice(edit.data.at_index ?? p.trackIds.length, 0, ...edit.data.tracks.map((track) => track.id));
+            else p.trackIds = p.trackIds.filter((_, i) => !edit.data.indices.includes(i));
+            this.refreshPlaylist(p);
+          }
+        };
+        apply();
+        this.pushUndo("Edit playlists", () => {
+          for (const { p, ids } of prior) {
+            p.trackIds = [...ids];
+            this.refreshPlaylist(p);
+          }
+          return undefined;
+        }, apply, clone(this.selection));
+        return;
+      }
       case "playlistAdd":
         this.playlistAdd(cmd.data.playlist_id, cmd.data.tracks.map((r) => r.id), cmd.data.at_index);
         return;
@@ -2124,7 +2148,7 @@ export class FakeCore implements CoreHandle {
     const now = Date.now();
     const top = this.undoStack[this.undoStack.length - 1];
     // Coalesce rapid repeats of the same label (dragging a rating, holding a key).
-    if (top && top.label === label && top.replacesQueue === replacesQueue && now - top.at < 800) {
+    if (top && label.startsWith("Rate ") && top.label === label && top.replacesQueue === replacesQueue && now - top.at < 800) {
       top.redo = redo;
       top.at = now;
     } else {

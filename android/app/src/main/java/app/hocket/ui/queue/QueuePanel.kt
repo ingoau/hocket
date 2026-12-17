@@ -117,8 +117,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -303,8 +301,7 @@ private fun rememberUndoable(): (String, () -> Unit) -> Unit {
                 val after = withTimeoutOrNull(2_000) { client.undo.first { u -> u.history.any { it.id !in before } } }
                 val entry = after?.history?.firstOrNull { it.id !in before }?.id
                 val host = SnackbarRedirect.host ?: snackbar.host
-                val result = host.showSnackbar(text, actionLabel = entry?.let { undoLabel }, duration = SnackbarDuration.Short)
-                if (result == SnackbarResult.ActionPerformed && entry != null) client.dispatch(Commands.undoEntry(entry))
+                snackbar.showUndo(client, entry, text, undoLabel, host)
             }
         }
     }

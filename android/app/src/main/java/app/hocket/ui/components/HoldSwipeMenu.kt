@@ -104,6 +104,8 @@ internal data class HoldSwipeMenuItem(
     val contentDescription: String = label,
     val stateDescription: String? = null,
     val testTag: String? = null,
+    val enabled: Boolean = true,
+    val keepOpen: Boolean = false,
     val onSelect: () -> Unit,
 )
 
@@ -295,11 +297,12 @@ internal class HoldSwipeMenuState {
         if (pos.y > menuRect.bottom || pos.y < menuRect.top - topOverhangPx) return null
         // Exact row match first.
         for ((index, rect) in itemBounds) {
-            if (pos.y >= rect.top && pos.y <= rect.bottom) return index
+            if (pos.y >= rect.top && pos.y <= rect.bottom) return index.takeIf { itemAt(it)?.enabled == true }
         }
         // Within the menu's padded frame (or small top overhang): snap to the closest row so
         // there are no dead bands between the outer padding and the rows.
         return itemBounds.minByOrNull { (_, rect) -> abs(pos.y - rect.center.y) }?.key
+            ?.takeIf { itemAt(it)?.enabled == true }
     }
 }
 
@@ -406,8 +409,8 @@ internal fun Modifier.holdSwipeMenuAnchor(
                         val selected = state.hoveredIndex
                         if (selected != null) {
                             val item = state.itemAt(selected)
-                            state.close()
-                            if (item != null) {
+                            if (item?.keepOpen == true) state.settleOpen() else state.close()
+                            if (item?.enabled == true) {
                                 haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                                 item.onSelect()
                             }
@@ -535,7 +538,7 @@ internal fun HoldSwipeMenuOverlay(
                         onTapItem = { item ->
                             haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                             item.onSelect()
-                            if (spec.closeOnTap) state.close()
+                            if (spec.closeOnTap && !item.keepOpen) state.close()
                         },
                     )
                 }
@@ -651,7 +654,11 @@ private fun HoldSwipeMenuCard(
                     Column(Modifier.fillMaxWidth()) {
                         spec.items.forEachIndexed { index, item ->
                             val rowHovered = hovered == index
-                            val itemAlpha = if (item.active || rowHovered || spec.closeOnTap) 1f else 0.82f
+                            val itemAlpha = when {
+                                !item.enabled -> 0.38f
+                                item.active || rowHovered || spec.closeOnTap -> 1f
+                                else -> 0.82f
+                            }
                             val rowColor = spec.contentColor.copy(alpha = itemAlpha)
                             val interactionSource = remember(item.key) { MutableInteractionSource() }
                             Row(
@@ -678,7 +685,7 @@ private fun HoldSwipeMenuCard(
                                     }
                                     .clip(RoundedCornerShape(ITEM_CORNER))
                                     .clickable(
-                                        enabled = isOpen && !state.dragging,
+                                        enabled = item.enabled && isOpen && !state.dragging,
                                         interactionSource = interactionSource,
                                         indication = ripple(color = spec.contentColor),
                                         role = Role.Button,

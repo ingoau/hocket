@@ -164,7 +164,7 @@ internal fun navItemHasQuickMenu(
     return when (item) {
         NavItem.Library -> data.resolvedPins.isNotEmpty()
         NavItem.Search -> data.recentSearches.isNotEmpty()
-        NavItem.Home -> HOME_JUMP_CANDIDATES.any { it !in navItems }
+        NavItem.Home -> true
         NavItem.RecentQueues -> data.recentQueueItems.isNotEmpty()
         NavItem.Devices -> data.deviceItems.size > 1
         NavItem.Playlists -> data.playlists.isNotEmpty()
@@ -355,9 +355,34 @@ internal fun shellQuickMenuSpec(
             }
             NavItem.Home -> {
                 val jumps = HOME_JUMP_CANDIDATES.filter { it !in navItems }.take(HOME_JUMPS_MENU_LIMIT)
-                if (jumps.isEmpty()) return null
+                val history by client.undo.collectAsStateWithLifecycle()
+                val undo = stringResource(R.string.action_undo)
+                val redo = stringResource(R.string.action_redo)
                 HoldSwipeMenuSpec(
-                    items = jumps.map { place ->
+                    items = listOf(
+                        HoldSwipeMenuItem(
+                            key = "undo",
+                            label = undo,
+                            icon = HocketIcons.AutoMirrored.Filled.Undo,
+                            subtitle = history.undoLabel,
+                            stateDescription = history.undoLabel,
+                            enabled = history.canUndo,
+                            keepOpen = true,
+                            testTag = "navBar.home.menu.undo",
+                            onSelect = { client.dispatch(Command.Undo) },
+                        ),
+                        HoldSwipeMenuItem(
+                            key = "redo",
+                            label = redo,
+                            icon = HocketIcons.AutoMirrored.Filled.Redo,
+                            subtitle = history.redoLabel,
+                            stateDescription = history.redoLabel,
+                            enabled = history.canRedo,
+                            keepOpen = true,
+                            testTag = "navBar.home.menu.redo",
+                            onSelect = { client.dispatch(Command.Redo) },
+                        ),
+                    ) + jumps.map { place ->
                         val label = place.label()
                         HoldSwipeMenuItem(
                             key = place.id,
