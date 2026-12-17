@@ -6,6 +6,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -242,6 +243,26 @@ class QuickMenusTest {
 
         swipeUpAndSelect("navBar.search", "navBar.search.menu.0")
         compose.waitUntil(5_000) { searchText() == "ambient" }
+    }
+
+    @Test
+    fun homeHistoryStaysOpenAcrossUndoAndRedo() {
+        startShell()
+        val initial = core.client.queue.value.shuffle
+        core.client.dispatch(Commands.setShuffle(!initial))
+        core.client.dispatch(Commands.setShuffle(initial))
+        compose.waitUntil(5_000) { core.client.undo.value.history.size >= 2 }
+        compose.onNodeWithTag("navBar.home").performTouchInput { longClick() }
+        val undo = compose.onNodeWithTag("navBar.home.menu.undo")
+        val redo = compose.onNodeWithTag("navBar.home.menu.redo")
+        redo.assertIsNotEnabled()
+        for (button in listOf(undo, redo)) {
+            for (expected in listOf(!initial, initial)) {
+                button.performSemanticsAction(SemanticsActions.OnClick)
+                compose.waitUntil(5_000) { core.client.queue.value.shuffle == expected }
+            }
+        }
+        redo.assertIsNotEnabled()
     }
 
     /**

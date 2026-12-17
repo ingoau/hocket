@@ -304,7 +304,7 @@ private fun rememberUndoable(): (String, () -> Unit) -> Unit {
                 val entry = after?.history?.firstOrNull { it.id !in before }?.id
                 val host = SnackbarRedirect.host ?: snackbar.host
                 val result = host.showSnackbar(text, actionLabel = entry?.let { undoLabel }, duration = SnackbarDuration.Short)
-                if (result == SnackbarResult.ActionPerformed && entry != null) client.dispatch(Commands.undoEntry(entry))
+                if (result == SnackbarResult.ActionPerformed && entry != null && client.undo.value.history.firstOrNull()?.id == entry) client.dispatch(Commands.undoEntry(entry))
             }
         }
     }

@@ -5,7 +5,7 @@ vi.mock("electron", () => ({ app: { name: "Hocket" }, Menu: { setApplicationMenu
 import type { MenuItemConstructorOptions } from "electron";
 import { appMenuTemplate } from "./menu";
 
-const noop = { showMain() {}, openSettings() {}, setOfflineMode() {}, quit() {} };
+const noop = { history() {}, showMain() {}, openSettings() {}, setOfflineMode() {}, quit() {} };
 
 function roles(label: string): string[] {
   const menu = appMenuTemplate(noop).find((m) => m.label === label);
@@ -17,6 +17,16 @@ describe("macOS app menu", () => {
   // performs editing keys that an Edit menu item claims.
   it("gives text fields every standard editing key", () => {
     expect(roles("Edit")).toEqual(expect.arrayContaining(["undo", "redo", "cut", "copy", "paste", "delete", "selectAll"]));
+  });
+
+  it("labels global history independently of text editing", () => {
+    const history = vi.fn();
+    const menu = appMenuTemplate({ ...noop, history }, { offlineMode: false, undoLabel: "Shuffle on" });
+    const edit = menu.find((m) => m.label === "Edit")?.submenu as MenuItemConstructorOptions[];
+    expect(edit[0]).toMatchObject({ label: "Undo Shuffle on", enabled: true });
+    expect(edit[1]?.enabled).toBe(false);
+    (edit[0]?.click as () => void)();
+    expect(history).toHaveBeenCalledWith("undo");
   });
 
   it("adds no accelerators beyond Settings and Quit", () => {

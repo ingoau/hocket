@@ -365,6 +365,7 @@ pub(crate) struct Actor {
     pub in_flight: usize,
     pub flush_in_flight: bool,
     pub doc_dirty_since: Option<f64>,
+    pub undo_dirty: bool,
     pub position_saved_at: f64,
     pub last_engine_tick: f64,
     pub last_outbox_retry: f64,
@@ -698,6 +699,7 @@ impl Actor {
             in_flight: 0,
             flush_in_flight: false,
             doc_dirty_since: None,
+            undo_dirty: false,
             position_saved_at: now,
             last_engine_tick: 0.0,
             last_outbox_retry: now,
@@ -1392,6 +1394,14 @@ impl Actor {
 
     // -- persistence ----------------------------------------------------------
 
+    pub(crate) fn undo_changed(&mut self) {
+        self.undo_dirty = true;
+        self.mark_doc_dirty();
+        self.emit(Event::UndoChanged {
+            state: self.undo.state(),
+        });
+    }
+
     pub(crate) fn mark_doc_dirty(&mut self) {
         if self.doc_dirty_since.is_none() {
             self.doc_dirty_since = Some(self.now());
@@ -1437,6 +1447,21 @@ impl Actor {
                 return;
             }
         };
+        let undo_json = if self.undo_dirty {
+            match serde_json::to_string(&(&engine.document().session_id, &self.undo)) {
+                Ok(json) => Some(json),
+                Err(e) => {
+                    self.error(
+                        ErrorKind::Internal,
+                        "serialise history",
+                        Some(e.to_string()),
+                    );
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         // One transaction: the document and the sync base it was classified
         // against are never seen apart after a crash.
         let now = self.now();
@@ -1444,7 +1469,7 @@ impl Actor {
             for (key, json) in [
                 (format!("session:{scope}"), &doc_json),
                 (format!("connect:{scope}"), &state_json),
-            ] {
+            ].into_iter().chain(undo_json.as_ref().map(|json| (format!("undo:{scope}"), json))) {
                 tx.execute(
                     "INSERT INTO saved_state(key, json, updated_at) VALUES (?1, ?2, ?3)
                      ON CONFLICT(key) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
@@ -1455,6 +1480,9 @@ impl Actor {
         });
         if let Err(e) = r {
             self.error(ErrorKind::Storage, "save session", Some(e.to_string()));
+            self.mark_doc_dirty();
+        } else {
+            self.undo_dirty = false;
         }
     }
 

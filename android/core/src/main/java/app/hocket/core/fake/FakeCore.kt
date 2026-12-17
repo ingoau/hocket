@@ -102,8 +102,9 @@ class FakeCore(
     private var epoch = 1u
     private var playedMs = 0L
     private val savedQueues = ArrayList<SavedQueue>()
-    private val undoStack = ArrayList<Pair<UndoEntry, () -> Unit>>()
-    private val redoStack = ArrayList<Pair<UndoEntry, () -> Unit>>()
+    private data class HistoryStep(val entry: UndoEntry, val inverse: () -> Unit, val forward: (() -> Unit)?)
+    private val undoStack = ArrayList<HistoryStep>()
+    private val redoStack = ArrayList<HistoryStep>()
     private val jobs = ArrayList<Job>()
     private val problems = ArrayList<Problem>()
     private val pins = ArrayList<Pin>()
@@ -496,7 +497,7 @@ class FakeCore(
         for (i in list.indices) if (list[i].ordinal != i.toUInt()) list[i] = list[i].copy(ordinal = i.toUInt())
     }
 
-    private fun undoState() = UndoState(undoStack.isNotEmpty(), undoStack.lastOrNull()?.first?.label, redoStack.isNotEmpty(), redoStack.lastOrNull()?.first?.label, undoStack.asReversed().map { it.first })
+    private fun undoState() = UndoState(undoStack.isNotEmpty(), undoStack.lastOrNull()?.entry?.label, redoStack.isNotEmpty(), redoStack.lastOrNull()?.entry?.label, undoStack.asReversed().map { it.entry })
 
     private fun mediaSessionState(): MediaSessionState {
         val t = current?.let { library.track(it.trackId) }
@@ -670,8 +671,8 @@ class FakeCore(
     private fun capabilities(meetsFloor: Boolean = true) = ServerCapabilities(if (meetsFloor) "0.63.1" else "0.58.0", true,
         listOf("transcodeOffset", "formPost", "songLyrics", "sonicSimilarity"), true, true, true, true, false, true, true, meetsFloor)
 
-    private fun pushUndo(label: String, inverse: () -> Unit) {
-        undoStack += UndoEntry(newId("undo"), label, deviceId, now(), null) to inverse
+    private fun pushUndo(label: String, forward: (() -> Unit)? = null, inverse: () -> Unit) {
+        undoStack += HistoryStep(UndoEntry(newId("undo"), label, deviceId, now(), null), inverse, forward)
         if (undoStack.size > 50) undoStack.removeAt(0)
         redoStack.clear()
         emitUndo()
@@ -1106,7 +1107,7 @@ class FakeCore(
             Command.Undo -> undo()
             Command.Redo -> redo()
             is Command.UndoEntry -> {
-                val idx = undoStack.indexOfFirst { it.first.id == c.data.id }
+                val idx = undoStack.indexOfFirst { it.entry.id == c.data.id }
                 if (idx >= 0) { while (undoStack.size > idx) undo(emitToast = false); toast("Undone") }
             }
             Command.RestoreSelection -> toast("Selection restored")
@@ -1122,6 +1123,36 @@ class FakeCore(
                 val i = library.playlists.indexOfFirst { it.id == c.data.playlist_id }
                 if (i >= 0) library.playlists[i] = library.playlists[i].copy(name = c.data.name, comment = c.data.comment ?: library.playlists[i].comment, public = c.data.public ?: library.playlists[i].public)
                 emitLibrary(listOf(c.data.playlist_id), "playlists")
+            }
+            is Command.EditPlaylists -> {
+                val prior = mutableMapOf<String, List<String>>()
+                for (edit in c.data.edits) {
+                    val id = when (edit) {
+                        is Command.PlaylistAdd -> edit.data.playlist_id
+                        is Command.PlaylistRemove -> edit.data.playlist_id
+                        else -> continue
+                    }
+                    val list = library.playlistTracks.getOrPut(id) { mutableListOf() }
+                    if (id !in prior) prior[id] = list.toList()
+                    when (edit) {
+                        is Command.PlaylistAdd -> list.addAll(edit.data.at_index?.toInt()?.coerceAtMost(list.size) ?: list.size, edit.data.tracks.map { it.id })
+                        is Command.PlaylistRemove -> edit.data.indices.sortedDescending().forEach { if (it.toInt() in list.indices) list.removeAt(it.toInt()) }
+                    }
+                    library.refreshPlaylist(id)
+                }
+                val after = prior.keys.associateWith { library.playlistTracks.getValue(it).toList() }
+                if (prior == after) return
+                fun restore(snapshot: Map<String, List<String>>) {
+                    for ((id, tracks) in snapshot) {
+                        val list = library.playlistTracks.getValue(id)
+                        list.clear()
+                        list.addAll(tracks)
+                        library.refreshPlaylist(id)
+                    }
+                    emitLibrary(prior.keys.toList(), "playlists")
+                }
+                pushUndo("Edit playlists", forward = { restore(after) }) { restore(prior) }
+                emitLibrary(prior.keys.toList(), "playlists")
             }
             is Command.PlaylistAdd -> {
                 val list = library.playlistTracks.getOrPut(c.data.playlist_id) { mutableListOf() }
@@ -1448,19 +1479,19 @@ class FakeCore(
     }
 
     private fun undo(emitToast: Boolean = true) {
-        val (entry, inverse) = undoStack.removeLastOrNull() ?: return
-        val redoCapture = captureSession()
-        inverse()
-        redoStack += entry to { restoreSession(redoCapture) }
+        val step = undoStack.removeLastOrNull() ?: return
+        val entry = step.entry
+        val forward = step.forward ?: captureSession().let { snapshot -> { restoreSession(snapshot) } }
+        step.inverse()
+        redoStack += step.copy(forward = forward)
         emitUndo()
         if (emitToast) toast("Undid: ${entry.label}", "Redo", Command.Redo)
     }
 
     private fun redo() {
-        val (entry, apply) = redoStack.removeLastOrNull() ?: return
-        val undoCapture = captureSession()
-        apply()
-        undoStack += entry to { restoreSession(undoCapture) }
+        val step = redoStack.removeLastOrNull() ?: return
+        checkNotNull(step.forward).invoke()
+        undoStack += step
         emitUndo()
     }
 

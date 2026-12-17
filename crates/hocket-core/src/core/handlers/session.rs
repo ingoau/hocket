@@ -68,6 +68,7 @@ impl Actor {
     /// Open (or create) the session for the account's scope and build the
     /// Connect engine around it.
     pub(crate) fn open_session(&mut self) {
+        self.flush_persistence(true);
         let scope = self.session_scope();
         let doc = match self.db.saved_state_get_raw(&format!("session:{scope}")) {
             Ok(Some(json)) => match crate::session::load(&json) {
@@ -83,6 +84,22 @@ impl Actor {
             },
             _ => crate::session::new_document(&scope, crate::util::new_id(), self.now()),
         };
+        self.undo = self
+            .db
+            .saved_state_get::<(String, crate::undo::UndoStack)>(&format!("undo:{scope}"))
+            .ok()
+            .flatten()
+            .filter(|(session, stack)| {
+                session == &doc.session_id && stack.belongs_to(&self.cfg.device_id)
+            })
+            .map(|(_, stack)| stack)
+            .unwrap_or_else(|| {
+                crate::undo::UndoStack::new(
+                    self.cfg.device_id.clone(),
+                    crate::undo::DEFAULT_MAX_BYTES,
+                )
+            });
+        self.undo_dirty = false;
         let persisted = self
             .db
             .saved_state_get::<PersistedConnectState>(&format!("connect:{scope}"))
@@ -409,6 +426,13 @@ impl Actor {
         if let SessionOp::PlayNext { queued, .. } = &mut op {
             *queued = self.settings.get_bool(crate::settings::keys::QUEUE_SECTION);
         }
+        if matches!(op, SessionOp::Next | SessionOp::Previous) {
+            self.playback.want_playing = true;
+            self.skip_op = true;
+            self.local_op(op);
+            self.skip_op = false;
+            return;
+        }
         let label = command_label(&cmd);
         self.undoable_op(op, &label, command_kind(&cmd));
     }
@@ -450,21 +474,17 @@ impl Actor {
         // the position it was at. `same_session_state` ignores transport, so
         // mutating `before` in place avoids a second full document clone.
         before.transport.position.position_ms = self.position_for_undo();
+        before.transport.position.is_playing = self.transport_state().position.is_playing;
         if matches!(
             op,
             SessionOp::PlayContext { .. }
                 | SessionOp::PlayTracks { .. }
-                | SessionOp::Next
-                | SessionOp::Previous
                 | SessionOp::JumpToQueueItem { .. }
                 | SessionOp::RestoreSavedQueue { .. }
         ) {
             self.playback.want_playing = true;
         }
-        self.skip_op = matches!(op, SessionOp::Next | SessionOp::Previous);
-        let applied = self.local_op(op);
-        self.skip_op = false;
-        if !applied {
+        if !self.local_op(op) {
             return;
         }
         let Some(after_ref) = self.doc() else {
@@ -473,7 +493,11 @@ impl Actor {
         if crate::connect::same_session_state(&before, after_ref) {
             return;
         }
-        let after = after_ref.clone();
+        let mut after = after_ref.clone();
+        if crate::undo::replaces_queue(kind) {
+            after.transport.position.is_playing = after.current.is_some()
+                && (kind != "clearQueue" || before.transport.position.is_playing);
+        }
         let now = self.now();
         let id = self.undo.push(
             Box::new(SessionUndo::new(kind, label, before.clone(), after)),
@@ -488,9 +512,7 @@ impl Actor {
             });
             self.engine_input(Input::Tick);
         }
-        self.emit(Event::UndoChanged {
-            state: self.undo.state(),
-        });
+        self.undo_changed();
     }
 
     // -- engine outputs ---------------------------------------------------------
@@ -646,9 +668,7 @@ impl Actor {
                         now,
                         entry.device_id,
                     );
-                    self.emit(Event::UndoChanged {
-                        state: self.undo.state(),
-                    });
+                    self.undo_changed();
                 }
             }
             Output::LibraryEditReceived {
@@ -800,7 +820,10 @@ impl Actor {
                         .unwrap_or(0);
                     if owns {
                         let keep_playing = match cause {
-                            DocChange::Local => self.playback.want_playing || self.playback.playing,
+                            DocChange::Local => self
+                                .playback
+                                .restore_playing
+                                .unwrap_or(self.playback.want_playing || self.playback.playing),
                             _ => self.playback.playing || self.playback.awaiting_transition,
                         };
                         load = Some((item, position, keep_playing));
@@ -1404,15 +1427,22 @@ impl Actor {
                 if let (Some(cur), false) = (&doc.current, redo) {
                     self.playback.restore_position = Some((cur.key.clone(), start_position_ms));
                 }
+                self.playback.restore_playing = result
+                    .replaces_queue
+                    .then_some(doc.transport.position.is_playing);
                 if let Some(live) = self.doc() {
                     doc.transport = live.transport.clone();
                     restore_saved_set(&mut doc, live, &own_deletions, redo, self.session_now());
                 }
-                self.playback.want_playing = self.playback.playing;
+                self.playback.want_playing = self
+                    .playback
+                    .restore_playing
+                    .unwrap_or(self.playback.playing);
                 self.local_op(SessionOp::Replace {
                     document: doc,
                     start_position_ms,
                 });
+                self.playback.restore_playing = None;
                 // A snapshot taken offline carries offline marks.
                 self.clear_offline_skips();
             }
@@ -1433,17 +1463,13 @@ impl Actor {
                 Some(result.entry_id.clone()),
             );
         }
-        self.emit(Event::UndoChanged {
-            state: self.undo.state(),
-        });
+        self.undo_changed();
     }
 
     pub(crate) fn restore_selection(&mut self) {
         if let Some(t) = self.undo.restore_selection() {
             self.selection = t;
-            self.emit(Event::UndoChanged {
-                state: self.undo.state(),
-            });
+            self.undo_changed();
         }
     }
 

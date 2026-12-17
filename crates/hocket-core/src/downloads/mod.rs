@@ -994,7 +994,11 @@ impl Downloads {
     }
 
     /// The stored pin's `transcoded`, when `target` is pinned.
-    fn pin_transcoded(&self, server_id: &str, target: &PinTarget) -> DbResult<Option<bool>> {
+    pub(crate) fn pin_transcoded(
+        &self,
+        server_id: &str,
+        target: &PinTarget,
+    ) -> DbResult<Option<bool>> {
         self.db.with_conn(|c| {
             Ok(c.query_row(
                 "SELECT transcoded FROM pins WHERE server_id = ?1 AND target_kind = ?2 AND target_id = ?3",

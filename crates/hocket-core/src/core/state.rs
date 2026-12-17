@@ -85,6 +85,8 @@ pub(crate) struct Playback {
     pub loaded: bool,
     /// Position to land on the next time this key is loaded (undo, restore).
     pub restore_position: Option<(QueueKey, Ms)>,
+    /// Explicit playback state during a local queue replacement undo/redo.
+    pub restore_playing: Option<bool>,
     /// This device's volume slider position (0–1).
     pub volume: f64,
     /// This device is muted; `volume` is the level it goes back to.

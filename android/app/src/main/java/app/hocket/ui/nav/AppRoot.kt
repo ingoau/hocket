@@ -96,6 +96,7 @@ import app.hocket.BuildConfig
 import app.hocket.HocketApp
 import androidx.compose.ui.platform.LocalContext
 import app.hocket.R
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import app.hocket.ui.icons.HocketIcons
@@ -371,11 +372,27 @@ private const val LOADING_WORDS_AFTER_MS = 3_000L
 @Composable
 private fun ToastCollector(host: SnackbarHostState) {
     val client = LocalCoreClient.current
+    val undoLabel = stringResource(R.string.action_undo)
     val authPrefix = stringResource(R.string.error_auth)
     val networkPrefix = stringResource(R.string.error_network)
     val offlineSkipping = stringResource(R.string.player_notice_offline_skipping)
     val offlineNothing = stringResource(R.string.player_notice_offline_nothing)
     LaunchedEffect(client) {
+        launch {
+            // Seed from the startup snapshot. A restored history isn't a new edit.
+            client.started.first { it }
+            var previous = client.undo.value
+            client.undo.collectLatest { state ->
+                val prior = previous
+                previous = state
+                val entry = state.history.firstOrNull() ?: return@collectLatest
+                if (!state.canUndo || entry.replacesQueue != true || prior.history.any { it.id == entry.id }) return@collectLatest
+                val target = app.hocket.ui.components.SnackbarRedirect.host ?: host
+                if (target.showSnackbar(entry.label, actionLabel = undoLabel, duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
+                    client.dispatch(app.hocket.core.Commands.undoEntry(entry.id))
+                }
+            }
+        }
         // The core's offline notices (going offline mid-queue) also show as a snackbar: the mini
         // player's notice line is easy to miss when the queue silently skips.
         launch {

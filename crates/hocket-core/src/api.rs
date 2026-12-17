@@ -3318,6 +3318,10 @@ pub enum Command {
         comment: Option<String>,
         public: Option<bool>,
     },
+    /// One picker confirmation. Only PlaylistAdd and PlaylistRemove are accepted.
+    EditPlaylists {
+        edits: Vec<Command>,
+    },
     /// Songs of another source are left out.
     PlaylistAdd {
         playlist_id: PlaylistId,

@@ -425,9 +425,7 @@ impl Actor {
             self.selection.clone(),
             now,
         );
-        self.emit(Event::UndoChanged {
-            state: self.undo.state(),
-        });
+        self.undo_changed();
     }
 
     pub(crate) fn set_rating(&mut self, targets: Vec<RatingTarget>, rating: u32) {
@@ -1142,11 +1140,66 @@ impl Actor {
         });
     }
 
+    pub(crate) fn edit_playlists(&mut self, edits: Vec<Command>) {
+        let mut before = std::collections::BTreeMap::new();
+        for edit in &edits {
+            let id = match edit {
+                Command::PlaylistAdd { playlist_id, .. }
+                | Command::PlaylistRemove { playlist_id, .. } => playlist_id,
+                _ => return,
+            };
+            before
+                .entry(id.clone())
+                .or_insert_with(|| self.playlist_order(id));
+        }
+        for edit in edits {
+            match edit {
+                Command::PlaylistAdd {
+                    playlist_id,
+                    tracks,
+                    at_index,
+                } => self.add_playlist_tracks(playlist_id, tracks, at_index, false),
+                Command::PlaylistRemove {
+                    playlist_id,
+                    indices,
+                } => self.playlist_remove_inner(playlist_id, indices, false),
+                _ => unreachable!(),
+            }
+        }
+        let items: Vec<_> = before
+            .into_iter()
+            .filter_map(|(id, prior)| {
+                let set = self.playlist_order(&id);
+                (prior != set).then_some(RemoteItem {
+                    target: RemoteTarget::Playlist { id },
+                    prior: RemoteValue::Order(prior),
+                    set: RemoteValue::Order(set),
+                })
+            })
+            .collect();
+        let label = if items.len() == 1 {
+            "Edit playlist".into()
+        } else {
+            format!("Edit {} playlists", items.len())
+        };
+        self.push_remote_undo("editPlaylists", label, items);
+    }
+
     pub(crate) fn playlist_add(
         &mut self,
         playlist_id: PlaylistId,
         tracks: Vec<TrackRef>,
         at_index: Option<u32>,
+    ) {
+        self.add_playlist_tracks(playlist_id, tracks, at_index, true);
+    }
+
+    fn add_playlist_tracks(
+        &mut self,
+        playlist_id: PlaylistId,
+        tracks: Vec<TrackRef>,
+        at_index: Option<u32>,
+        record_undo: bool,
     ) {
         let Some(source) = self
             .db
@@ -1172,7 +1225,7 @@ impl Actor {
         match self.songs_on(&source, &tracks) {
             Ok(copies) => {
                 let track_ids = copies.into_iter().map(|t| t.id).collect();
-                self.playlist_add_inner(playlist_id, track_ids, at_index, true);
+                self.playlist_add_inner(playlist_id, track_ids, at_index, record_undo);
             }
             Err(missing) => self.toast_not_on(&source, missing),
         }
@@ -1452,7 +1505,37 @@ impl Actor {
                 if self.playlist_order(id) != *expect {
                     return CasResult::Skipped;
                 }
+                // A picker edit can change multiplicities. Reconcile those first, then
+                // restore order, since a pure reorder deliberately preserves membership.
+                let mut counts = std::collections::HashMap::new();
+                for id in track_ids {
+                    *counts.entry(id).or_insert(0usize) += 1;
+                }
+                let mut remove = Vec::new();
+                for (i, id) in expect.iter().enumerate() {
+                    match counts.get_mut(id) {
+                        Some(n) if *n > 0 => *n -= 1,
+                        _ => remove.push(i as u32),
+                    }
+                }
+                let mut add = Vec::new();
+                for id in track_ids {
+                    if let Some(n) = counts.get_mut(id).filter(|n| **n > 0) {
+                        *n -= 1;
+                        add.push(id.clone());
+                    }
+                }
+                if !remove.is_empty() {
+                    remove.reverse();
+                    self.playlist_remove_inner(playlist_id.clone(), remove, false);
+                }
+                if !add.is_empty() {
+                    self.playlist_add_inner(playlist_id.clone(), add, None, false);
+                }
                 self.reorder_playlist_inner(playlist_id.clone(), track_ids.clone(), None);
+                if self.playlist_order(id) != *track_ids {
+                    return CasResult::Failed;
+                }
                 CasResult::Applied
             }
             _ => CasResult::Failed,
@@ -1473,6 +1556,7 @@ impl Actor {
             .iter()
             .filter_map(|m| announced_item(&m.target))
             .collect();
+        self.undo.pending = true;
         self.pending_cas.insert(
             entry_id.to_string(),
             PendingCas {
@@ -1487,6 +1571,11 @@ impl Actor {
             return;
         }
         for m in mutations {
+            if let RemoteTarget::Download { source, target } = &m.target {
+                let result = self.apply_download_change(source, target, &m);
+                self.record_cas(entry_id, result);
+                continue;
+            }
             // The account the target belongs to answers the CAS.
             let api = self
                 .remote_target_owner(&m.target)
@@ -1590,6 +1679,7 @@ impl Actor {
         let Some(p) = self.pending_cas.remove(entry_id) else {
             return;
         };
+        self.undo.pending = !self.pending_cas.is_empty();
         // Undone (or skipped: the mirror may have learnt the server's value).
         self.announce_items(&p.items);
         let note = p.outcome.note();
@@ -1605,9 +1695,7 @@ impl Actor {
             ("Redo".to_string(), Command::Redo)
         };
         self.toast_for(message, Some(action), Some(entry_id.to_string()));
-        self.emit(Event::UndoChanged {
-            state: self.undo.state(),
-        });
+        self.undo_changed();
     }
 
     // -- downloads -----------------------------------------------------------------------
@@ -1663,6 +1751,7 @@ impl Actor {
     /// The account an undo target belongs to.
     fn remote_target_owner(&self, target: &RemoteTarget) -> Option<String> {
         match target {
+            RemoteTarget::Download { source, .. } => Some(source.clone()),
             RemoteTarget::Track { id } => self.db.track(id).ok().flatten().map(|t| t.server_id),
             RemoteTarget::Album { id } => {
                 self.source_of_context(&ContextKind::Album { id: id.clone() })
@@ -1693,30 +1782,89 @@ impl Actor {
                 .settings
                 .get_bool(crate::settings::keys::DOWNLOADS_TRANSCODE);
         for sid in sources {
-            // The user's pin (or retry) tries every track again, and the
-            // core's own retries do too from now on.
-            if let Err(e) = self.downloads.reset_failures(&sid, &target) {
-                self.log("warn", format!("resetting download failures: {e}"));
+            self.change_download(sid, target.clone(), Some(transcode));
+        }
+    }
+
+    fn change_download(&mut self, source: String, target: PinTarget, desired: Option<bool>) {
+        let prior = self.downloads.pin_transcoded(&source, &target).ok();
+        if !self.set_download(&source, &target, desired) {
+            return;
+        }
+        if let (Some(before), Some(after)) =
+            (prior, self.downloads.pin_transcoded(&source, &target).ok())
+        {
+            if before != after {
+                let label = if after.is_some() {
+                    "Download"
+                } else {
+                    "Remove download"
+                };
+                self.push_remote_undo(
+                    "download",
+                    label.into(),
+                    vec![RemoteItem {
+                        target: RemoteTarget::Download { source, target },
+                        prior: RemoteValue::Download(before),
+                        set: RemoteValue::Download(after),
+                    }],
+                );
             }
-            // A paused download of it carries on (a retry of a paused pin).
-            for job in self
-                .downloads
-                .unfinished_jobs(&sid, &target)
-                .unwrap_or_default()
-            {
-                let _ = self.jobs.resume(&job);
+        }
+    }
+
+    fn apply_download_change(
+        &mut self,
+        sid: &str,
+        target: &PinTarget,
+        m: &CasMutation,
+    ) -> CasResult {
+        let Some(current) = self.downloads.pin_transcoded(sid, target).ok() else {
+            return CasResult::Failed;
+        };
+        if RemoteValue::Download(current) != m.expect {
+            return CasResult::Skipped;
+        }
+        let desired = match &m.command {
+            Command::Pin { transcode, .. } => Some(*transcode),
+            Command::Unpin { .. } => None,
+            _ => return CasResult::Failed,
+        };
+        if self.set_download(sid, target, desired) {
+            CasResult::Applied
+        } else {
+            CasResult::Failed
+        }
+    }
+
+    fn set_download(&mut self, sid: &str, target: &PinTarget, desired: Option<bool>) -> bool {
+        let Some(transcode) = desired else {
+            return self.remove_download(sid, target);
+        };
+
+        // The user's pin (or retry) tries every track again, and the
+        // core's own retries do too from now on.
+        if let Err(e) = self.downloads.reset_failures(sid, target) {
+            self.log("warn", format!("resetting download failures: {e}"));
+        }
+        // A paused download of it carries on (a retry of a paused pin).
+        for job in self
+            .downloads
+            .unfinished_jobs(sid, target)
+            .unwrap_or_default()
+        {
+            let _ = self.jobs.resume(&job);
+        }
+        match self.downloads.pin(sid, target, transcode) {
+            Ok(Some(spec)) => {
+                if let Err(e) = self.jobs.submit(spec) {
+                    self.error(ErrorKind::Storage, "download job", Some(e.to_string()));
+                }
             }
-            match self.downloads.pin(&sid, &target, transcode) {
-                Ok(Some(spec)) => {
-                    if let Err(e) = self.jobs.submit(spec) {
-                        self.error(ErrorKind::Storage, "download job", Some(e.to_string()));
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    self.toast_error(format!("Couldn't pin: {e}"));
-                    return;
-                }
+            Ok(None) => {}
+            Err(e) => {
+                self.toast_error(format!("Couldn't pin: {e}"));
+                return false;
             }
         }
         let pins = self.pins();
@@ -1726,6 +1874,7 @@ impl Actor {
             self.toast("Downloads are past your storage warning threshold", None);
         }
         self.emit(Event::StorageChanged { storage });
+        true
     }
 
     pub(crate) fn unpin(&mut self, target: PinTarget) {
@@ -1741,28 +1890,33 @@ impl Actor {
         let Some(sid) = held.or_else(|| self.pin_owner(&target)) else {
             return;
         };
+        self.change_download(sid, target, None);
+    }
+
+    fn remove_download(&mut self, sid: &str, target: &PinTarget) -> bool {
         // A paused job would otherwise outlive its pin and keep holding its
         // tracks from a later pin of the same target.
         for job in self
             .downloads
-            .unfinished_jobs(&sid, &target)
+            .unfinished_jobs(sid, target)
             .unwrap_or_default()
         {
             let _ = self.jobs.cancel(&job);
         }
-        if let Err(e) = self.downloads.unpin(&sid, &target) {
+        if let Err(e) = self.downloads.unpin(sid, target) {
             self.toast_error(format!("Couldn't remove the download: {e}"));
-            return;
+            return false;
         }
         let pins = self.pins();
         self.emit(Event::PinsChanged { pins });
         let storage = self.storage_summary();
         self.emit(Event::StorageChanged { storage });
         self.emit(Event::LibraryChanged {
-            server_id: sid,
+            server_id: sid.to_owned(),
             tables: vec!["tracks".into()],
             ids: vec![],
         });
+        true
     }
 
     /// Files the player is reading (or has loaded) are removed once

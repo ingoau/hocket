@@ -140,6 +140,7 @@ impl Actor {
                 comment,
                 public,
             } => self.rename_playlist(playlist_id, name, comment, public),
+            Command::EditPlaylists { edits } => self.edit_playlists(edits),
             Command::PlaylistAdd {
                 playlist_id,
                 tracks,
