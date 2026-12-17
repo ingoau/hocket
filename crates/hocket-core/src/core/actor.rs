@@ -284,6 +284,7 @@ pub(crate) struct Actor {
     /// The shared play-log exchange with the current room.
     pub(crate) plays_sync: super::handlers::plays::PlaysSync,
     pub pending_cas: HashMap<String, PendingCas>,
+    pub resume_undo: Option<(String, String)>,
     pub outbox_entries: HashMap<String, String>,
 
     pub playback: Playback,
@@ -654,6 +655,7 @@ impl Actor {
             pending_submits: HashMap::new(),
             plays_sync: Default::default(),
             pending_cas: HashMap::new(),
+            resume_undo: None,
             outbox_entries: HashMap::new(),
             playback: Playback {
                 volume,

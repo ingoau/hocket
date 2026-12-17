@@ -588,7 +588,7 @@ impl Db {
     /// What belongs to `from`'s room (its sync base, its play-log marks)
     /// is dropped: `to` is another room.
     pub fn move_session_state(&self, from: &str, to: &str, now: f64) -> DbResult<()> {
-        const MOVED: &[&str] = &["session", "position", "stash", "pendingScrobbles"];
+        const MOVED: &[&str] = &["session", "position", "stash", "pendingScrobbles", "undo"];
         const DROPPED: &[&str] = &["connect", "playLogMarks"];
         self.with_tx(|tx| {
             for prefix in MOVED {

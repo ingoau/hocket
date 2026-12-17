@@ -574,6 +574,7 @@ pub fn replaces_queue(kind: &str) -> bool {
 /// What the actor performs after `undo` / `redo`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UndoResult {
+    pub preserve_pointer: bool,
     pub replaces_queue: bool,
     pub entry_id: String,
     pub label: String,
@@ -652,6 +653,23 @@ impl UndoStack {
             .sum()
     }
 
+    /// Adopting another queue invalidates whole-document snapshots on both stacks.
+    pub(crate) fn invalidate_queue(&mut self) -> bool {
+        let len = self.undo.len() + self.redo.len();
+        self.undo
+            .retain(|e| e.command.tier() != UndoTier::SessionState);
+        self.redo
+            .retain(|e| e.command.tier() != UndoTier::SessionState);
+        len != self.undo.len() + self.redo.len()
+    }
+
+    pub(crate) fn next_undo_through(&self, id: &str) -> Option<String> {
+        if !self.undo.iter().any(|e| e.id == id) {
+            return None;
+        }
+        self.undo.last().map(|e| e.id.clone())
+    }
+
     pub fn clear(&mut self) {
         self.pending = false;
         self.undo.clear();
@@ -725,21 +743,17 @@ impl UndoStack {
 
     /// Whether this device may undo the top entry.
     pub fn can_undo(&self) -> bool {
-        !self.pending
-            && self
-                .undo
-                .last()
-                .map(|e| e.device_id == self.device_id)
-                .unwrap_or(false)
+        self.undo.last().is_some_and(|e| {
+            e.device_id == self.device_id
+                && (!self.pending || e.command.tier() == UndoTier::SessionState)
+        })
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.pending
-            && self
-                .redo
-                .last()
-                .map(|e| e.device_id == self.device_id)
-                .unwrap_or(false)
+        self.redo.last().is_some_and(|e| {
+            e.device_id == self.device_id
+                && (!self.pending || e.command.tier() == UndoTier::SessionState)
+        })
     }
 
     pub fn undo(&mut self) -> Option<UndoResult> {
@@ -748,6 +762,15 @@ impl UndoStack {
         }
         let entry = self.undo.pop()?;
         let result = UndoResult {
+            preserve_pointer: entry
+                .command
+                .as_any()
+                .downcast_ref::<SessionUndo>()
+                .is_some_and(|s| {
+                    !replaces_queue(&s.kind)
+                        && s.before.current.as_ref().map(|i| &i.key)
+                            == s.after.current.as_ref().map(|i| &i.key)
+                }),
             replaces_queue: replaces_queue(&entry.kind),
             entry_id: entry.id.clone(),
             label: entry.command.label(),
@@ -766,6 +789,15 @@ impl UndoStack {
         }
         let entry = self.redo.pop()?;
         let result = UndoResult {
+            preserve_pointer: entry
+                .command
+                .as_any()
+                .downcast_ref::<SessionUndo>()
+                .is_some_and(|s| {
+                    !replaces_queue(&s.kind)
+                        && s.before.current.as_ref().map(|i| &i.key)
+                            == s.after.current.as_ref().map(|i| &i.key)
+                }),
             replaces_queue: replaces_queue(&entry.kind),
             entry_id: entry.id.clone(),
             label: entry.command.label(),

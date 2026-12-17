@@ -1502,9 +1502,17 @@ impl Actor {
                     track_ids,
                 },
             ) => {
-                if self.playlist_order(id) != *expect {
-                    return CasResult::Skipped;
-                }
+                let live = self.playlist_order(id);
+                let rebased;
+                let track_ids = if live == *expect {
+                    track_ids
+                } else {
+                    let Some(order) = rebase_membership(expect, track_ids, &live) else {
+                        return CasResult::Skipped;
+                    };
+                    rebased = order;
+                    &rebased
+                };
                 // A picker edit can change multiplicities. Reconcile those first, then
                 // restore order, since a pure reorder deliberately preserves membership.
                 let mut counts = std::collections::HashMap::new();
@@ -1512,7 +1520,7 @@ impl Actor {
                     *counts.entry(id).or_insert(0usize) += 1;
                 }
                 let mut remove = Vec::new();
-                for (i, id) in expect.iter().enumerate() {
+                for (i, id) in live.iter().enumerate() {
                     match counts.get_mut(id) {
                         Some(n) if *n > 0 => *n -= 1,
                         _ => remove.push(i as u32),
@@ -1658,6 +1666,13 @@ impl Actor {
     pub(crate) fn on_cas_result(&mut self, entry_id: String, result: CasResult) {
         self.record_cas(&entry_id, result);
         self.finish_cas(&entry_id);
+        if !self.undo.pending {
+            if let Some((next, target)) = self.resume_undo.take() {
+                if self.undo.next_undo_through(&target).as_ref() == Some(&next) {
+                    self.undo_to(target);
+                }
+            }
+        }
         if let Some(sid) = self.account_id() {
             self.emit(Event::LibraryChanged {
                 server_id: sid,
@@ -2977,6 +2992,74 @@ pub(crate) struct LyricsOutcome {
     pub forced: bool,
     /// Whether this fetch checked external lyrics (after consent check).
     pub checked_external: bool,
+}
+
+// A picker changes counts, not the relative order of other songs. Preserve
+// unrelated server edits and refuse a conflict on any affected song.
+fn rebase_membership(
+    expected: &[String],
+    wanted: &[String],
+    live: &[String],
+) -> Option<Vec<String>> {
+    let mut counts = std::collections::HashMap::new();
+    for (i, list) in [expected, wanted, live].into_iter().enumerate() {
+        for id in list {
+            counts.entry(id).or_insert([0usize; 3])[i] += 1;
+        }
+    }
+    let mut changed = false;
+    for &[old, new, current] in counts.values() {
+        if old == new {
+            continue;
+        }
+        if old != current {
+            return None;
+        }
+        changed = true;
+    }
+    if !changed {
+        return None;
+    } // A pure reorder still needs an exact match.
+    let mut seen = std::collections::HashMap::new();
+    let mut result: Vec<_> = live
+        .iter()
+        .filter(|id| {
+            let [old, new, _] = counts[*id];
+            let n = seen.entry(*id).or_insert(0usize);
+            *n += 1;
+            new >= old || *n <= new
+        })
+        .cloned()
+        .collect();
+    seen.clear();
+    for (i, id) in wanted.iter().enumerate() {
+        let [old, new, _] = counts[id];
+        let n = seen.entry(id).or_insert(0usize);
+        *n += 1;
+        if new > old && *n > old {
+            if i >= expected.len() {
+                result.push(id.clone());
+            } else {
+                result.insert(i.min(result.len()), id.clone());
+            }
+        }
+    }
+    Some(result)
+}
+
+#[test]
+fn membership_rebase_preserves_unrelated_server_edits() {
+    let ids = |s: &str| s.chars().map(|c| c.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        rebase_membership(&ids("a"), &[], &ids("xya")),
+        Some(ids("xy"))
+    );
+    assert_eq!(
+        rebase_membership(&ids("xa"), &ids("x"), &ids("xaz")),
+        Some(ids("xz"))
+    );
+    assert_eq!(rebase_membership(&ids("xa"), &ids("x"), &ids("xaa")), None);
+    assert_eq!(rebase_membership(&ids("xa"), &ids("ax"), &ids("xaz")), None);
 }
 
 fn rate_label(rating: u32, n: usize) -> String {

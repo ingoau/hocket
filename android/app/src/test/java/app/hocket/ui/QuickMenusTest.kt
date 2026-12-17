@@ -246,6 +246,20 @@ class QuickMenusTest {
     }
 
     @Test
+    fun homeSwipeIgnoresDisabledRedoAndSettlesAfterUndo() {
+        startShell()
+        val initial = core.client.queue.value.shuffle
+        core.client.dispatch(Commands.setShuffle(!initial))
+        compose.waitUntil(5_000) { core.client.undo.value.canUndo }
+        swipeUpAndSelect("navBar.home", "navBar.home.menu.redo")
+        assertFalse(exists("navBar.home.menu"))
+        swipeUpAndSelect("navBar.home", "navBar.home.menu.undo")
+        compose.waitUntil(5_000) { core.client.queue.value.shuffle == initial }
+        compose.onNodeWithTag("navBar.home.menu.redo").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { core.client.queue.value.shuffle == !initial }
+    }
+
+    @Test
     fun homeHistoryStaysOpenAcrossUndoAndRedo() {
         startShell()
         val initial = core.client.queue.value.shuffle

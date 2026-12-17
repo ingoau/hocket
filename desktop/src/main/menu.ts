@@ -44,8 +44,8 @@ export function appMenuTemplate(handlers: AppMenuHandlers, state: AppMenuState =
     {
       label: "Edit",
       submenu: [
-        { label: state.undoLabel ? `Undo ${state.undoLabel}` : "Undo Hocket Action", enabled: !!state.undoLabel, click: () => handlers.history("undo") },
-        { label: state.redoLabel ? `Redo ${state.redoLabel}` : "Redo Hocket Action", enabled: !!state.redoLabel, click: () => handlers.history("redo") },
+        { label: state.undoLabel ? `Undo ${state.undoLabel}` : "Undo Hocket Action", enabled: state.undoLabel !== undefined, click: () => handlers.history("undo") },
+        { label: state.redoLabel ? `Redo ${state.redoLabel}` : "Redo Hocket Action", enabled: state.redoLabel !== undefined, click: () => handlers.history("redo") },
         { type: "separator" },
         { role: "undo" },
         { role: "redo" },

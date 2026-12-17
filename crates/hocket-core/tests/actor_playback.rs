@@ -1569,3 +1569,26 @@ async fn history_and_redo_survive_a_restart() {
     t.run(Command::Redo).await;
     assert!(t.queue().await.shuffle);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undo_queue_edit_preserves_a_later_skip() {
+    let t = synced_core("skip-undo").await;
+    t.run(Command::PlayContext {
+        args: album_args(&t.server_id, "al0"),
+    })
+    .await;
+    t.run(Command::PlayLater {
+        tracks: TrackRef::list(&t.server_id, ["t5"]),
+        keys: vec![],
+    })
+    .await;
+    t.run(Command::Next).await;
+    t.run_for(500.0).await;
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t1"));
+    t.run(Command::Undo).await;
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t1"));
+    assert_eq!(t.queue().await.total_upcoming, 2);
+    t.run(Command::Redo).await;
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t1"));
+    assert_eq!(t.queue().await.total_upcoming, 3);
+}

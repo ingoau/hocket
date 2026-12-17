@@ -316,8 +316,8 @@ async function main(): Promise<void> {
     const history = event.type === "undoChanged" ? event.data.state : snapshot?.undo;
     if (history) {
       historyLabels = {
-        undoLabel: history.canUndo ? history.undoLabel : undefined,
-        redoLabel: history.canRedo ? history.redoLabel : undefined,
+        undoLabel: history.canUndo ? history.undoLabel ?? "" : undefined,
+        redoLabel: history.canRedo ? history.redoLabel ?? "" : undefined,
       };
       updateAppMenu({ offlineMode, ...historyLabels });
     }

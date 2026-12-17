@@ -1133,6 +1133,7 @@ class FakeCore(
                         else -> continue
                     }
                     val list = library.playlistTracks.getOrPut(id) { mutableListOf() }
+                    if (library.playlists.none { it.id == id && !it.isSmart }) continue
                     if (id !in prior) prior[id] = list.toList()
                     when (edit) {
                         is Command.PlaylistAdd -> list.addAll(edit.data.at_index?.toInt()?.coerceAtMost(list.size) ?: list.size, edit.data.tracks.map { it.id })
