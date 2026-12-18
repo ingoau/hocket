@@ -83,6 +83,10 @@ pub(crate) struct Playback {
     pub consecutive_skips: u32,
     /// Something is loaded in the backend.
     pub loaded: bool,
+    /// The loaded item played out with nothing after it (the end of the
+    /// queue): the backend let it go, so play, seek and restart load it
+    /// again rather than drive a player that holds nothing.
+    pub finished: bool,
     /// Position to land on the next time this key is loaded (undo, restore).
     pub restore_position: Option<(QueueKey, Ms)>,
     /// Explicit playback state during a local queue replacement undo/redo.

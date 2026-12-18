@@ -778,6 +778,77 @@ async fn an_adopted_item_the_backend_never_starts_is_loaded_explicitly() {
     assert!(t.backend.is_playing());
 }
 
+/// The last song in the queue plays out and the backend lets it go: Play
+/// loads it again from the top, and a seek first (Previous too) sets where
+/// it starts, rather than driving a player that holds nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_after_the_queue_ends_plays_the_last_song_again() {
+    let t = synced_core("ended").await;
+    let sid = t.server_id.clone();
+    t.run(Command::PlayTracks {
+        tracks: TrackRef::list(&sid, ["t0"]),
+        start_index: 0,
+        label: "Sel".into(),
+        shuffle: false,
+        // Resumed just short of the end, as a restored position can be.
+        start_position_ms: 199_000,
+    })
+    .await;
+    t.run_for(2_000.0).await;
+    assert!(!t.backend.is_playing(), "the queue ended");
+    assert!(t.backend.current().is_none(), "the backend let the song go");
+    assert!(!t.snapshot().await.transport.position.is_playing);
+
+    let reloaded = |t: &TestCore| {
+        t.backend.log().iter().find_map(|c| match c {
+            ScriptedCall::Load {
+                position_ms,
+                play: true,
+                ..
+            } => Some(*position_ms),
+            _ => None,
+        })
+    };
+
+    // Play: the song again, from the top.
+    t.backend.clear_log();
+    t.run(Command::TogglePlay).await;
+    t.run_for(500.0).await;
+    assert_eq!(reloaded(&t), Some(0), "{:?}", t.backend.log());
+    assert!(t.backend.is_playing());
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t0"));
+    assert!(t.snapshot().await.transport.position.is_playing);
+
+    // Again, with a seek while it stands finished: it starts there.
+    t.run_for(200_000.0).await;
+    assert!(!t.backend.is_playing(), "the queue ended again");
+    t.run(Command::SeekTo {
+        position_ms: 30_000,
+    })
+    .await;
+    assert_eq!(t.snapshot().await.transport.position.position_ms, 30_000);
+    t.backend.clear_log();
+    t.run(Command::Play).await;
+    t.run_for(500.0).await;
+    let at = reloaded(&t).expect("reloaded on play");
+    assert!((30_000..31_000).contains(&at), "{at}");
+    assert!(t.backend.is_playing());
+
+    // Previous on the finished song rewinds it, paused, as it does any
+    // paused song; Play then starts it from the top.
+    t.run_for(200_000.0).await;
+    assert!(!t.backend.is_playing(), "the queue ended again");
+    t.backend.clear_log();
+    t.run(Command::Previous).await;
+    t.run_for(500.0).await;
+    assert_eq!(t.snapshot().await.transport.position.position_ms, 0);
+    assert!(!t.backend.is_playing());
+    t.run(Command::Play).await;
+    t.run_for(500.0).await;
+    assert_eq!(reloaded(&t), Some(0), "{:?}", t.backend.log());
+    assert!(t.backend.is_playing());
+}
+
 /// Play next on a song already in "continue playing" moves it up to play next instead of adding
 /// it a second time (#37).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
