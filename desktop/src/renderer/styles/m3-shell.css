@@ -245,24 +245,43 @@
 /* The side panel's lyrics behave and look like the fullscreen player's (the same springs, blur,
    scale and word sweep; see LyricsView), on the theme's pane instead of a dark blur. AMLL dims a
    word through its mask: 0.2 for the lines around the current one, 0.4 for the current line's
-   words still to come, 1 once sung, easing between them as a line becomes current. On the pane
-   0.2 reads as nearly invisible grey, so here the same levels are mapped linearly onto
-   --lyrics-dim..1, where --lyrics-dim is the lowest alpha of --fg that still reaches 4.5:1 on the
-   pane (global.css, checked in contrast.test.ts). AMLL sets its alphas inline on the line, so the
-   remap is taken one level down (the main line reads them, the words redefine them), which keeps
-   AMLL's own easing. */
+   words still to come, 1 once sung. On the pane 0.2 reads as nearly invisible grey, so here the
+   same levels are mapped linearly onto --lyrics-dim..1, where --lyrics-dim is the lowest alpha of
+   --fg that still reaches 4.5:1 on the pane (global.css, checked in contrast.test.ts). AMLL sets
+   its alphas on the line, so the remap is taken one level down (the main line reads them, the
+   words redefine them).
+   Lines far from the current one are a single main line, masked at 0.2 throughout. The ones near it
+   (two either side) are two layers: AMLL clones the line into a dim copy (opacity 0.2, no masks,
+   none of the words' float animations) and turns the main line into a bright layer (masked 1 sung
+   / 0.4 to come, taking the same --lyrics-dim..1 remap). While the line is not current the bright
+   layer is hidden (opacity 0) and the copy shows; here it sits at --lyrics-dim, important so it
+   holds through AMLL's own animations. While the line is current AMLL hides the copy (it would
+   show still under the floating sung words) and shows the bright layer, crossfading the two. Both
+   are held here (important: after a seek AMLL animates the bright layer in from 0 and the copy
+   out from 0.2, which would drop the line nearly out of sight), and the copy fades out only once
+   the bright layer has faded in (the delay), so the line never dips below --lyrics-dim on the
+   way; as a line stops being current, the bright layer likewise waits for the copy to come back
+   before fading out (words left unsung, after a seek, would dip otherwise). AMLL blends both layers plus-lighter, which suits white text on dark artwork but adds dark
+   text into a light pane until it disappears. */
 .amll-host.compact [class*="_lyricMainLine"] { --amll-bright: var(--bright-mask-alpha, 1); --amll-dark: var(--dark-mask-alpha, 1); }
 .amll-host.compact [class*="_lyricMainLine"] > span {
   --bright-mask-alpha: clamp(0, calc(var(--lyrics-dim) + (1 - var(--lyrics-dim)) * (var(--amll-bright) - 0.2) / 0.8), 1);
   --dark-mask-alpha: clamp(0, calc(var(--lyrics-dim) + (1 - var(--lyrics-dim)) * (var(--amll-dark) - 0.2) / 0.8), 1);
 }
+.amll-host.compact :is([class*="_lyricMainLineBright"], [class*="_lyricMainLineDim"]) { mix-blend-mode: normal; }
+.amll-host.compact :not([class*="_gradientMask"]) > [class*="_lyricMainLineDim"] { opacity: var(--lyrics-dim) !important; }
+.amll-host.compact :not([class*="_gradientMask"]) > [class*="_lyricMainLineBright"] { transition: opacity 0.3s ease-out 0.15s; }
+.amll-host.compact [class*="_gradientMask"] > [class*="_lyricMainLineBright"] { opacity: 1 !important; }
+.amll-host.compact [class*="_gradientMask"] > [class*="_lyricMainLineDim"] { opacity: 0 !important; transition: opacity 0.3s ease-out 0.3s; }
+/* AMLL draws the current line's group at 0.85 (its inline opacity), which would take its words to
+   come below the floor: it is drawn whole. */
+.amll-host.compact [class*="_lyricLineWrapper"]:has([class*="_lyricLine"][class*="_gradientMask"]) { opacity: 1 !important; }
 /* Background vocals are already smaller: they keep the dimmed level instead of AMLL's extra 40%
-   opacity, and AMLL's own fades by distance or once the song has ended (inline opacity) would take
-   the lines below that floor too. */
+   opacity. */
 .amll-host.compact :is([class*="_lyricBgLine"], [class*="_lyricSubLine"]) { opacity: 1; }
-.amll-host.compact [class*="_lyricMainLine"] { opacity: 1 !important; }
-/* Line-synced lines (no word spans, so no masks) are dimmed by AMLL through the group's inline
-   opacity instead, 0.2 around the current line: the same floor applies, the current one whole. */
+/* Line-synced lines (no word spans, so no masks, nor the two layers) are dimmed by AMLL through the
+   group's inline opacity instead, 0.2 for all but the current line: the same floor applies, the
+   current one whole. */
 .amll-host.compact [class*="_lyricLineWrapper"]:not(:has([class*="_lyricMainLine"] > span)) { opacity: var(--lyrics-dim) !important; }
 .amll-host.compact [class*="_lyricLineWrapper"]:not(:has([class*="_lyricMainLine"] > span)):has([class*="_lyricLine"][class*="_active"]) { opacity: 1 !important; }
 .right-panel .lyrics-static { padding: 8px 20px 16px; }

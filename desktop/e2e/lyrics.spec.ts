@@ -163,8 +163,16 @@ test.describe("lyrics", () => {
       document.body.append(probe);
       const resolve = (v: string) => { probe.style.opacity = v.trim(); return Number(getComputedStyle(probe).opacity); };
       const lines = Array.from(root.querySelectorAll<HTMLElement>(sel)).filter((l) => l.textContent?.trim());
-      const word = (l: HTMLElement) => l.querySelector<HTMLElement>('[class*="_lyricMainLine"] > span')!;
-      const inactive = lines.filter((l) => !/_active\b/.test(l.className)).map((l) => resolve(getComputedStyle(word(l)).getPropertyValue("--dark-mask-alpha")));
+      // Near the current line the words are a bright layer (at its opacity) over a dim copy.
+      const effective = (l: HTMLElement) => {
+        const main = l.querySelector<HTMLElement>('[class*="_lyricMainLine"]:not([class*="_lyricMainLineDim"])')!;
+        const mask = resolve(getComputedStyle(main.querySelector(":scope > span")!).getPropertyValue("--dark-mask-alpha"));
+        if (!/_lyricMainLineBright\b/.test(main.className)) return mask;
+        const dim = l.querySelector('[class*="_lyricMainLineDim"]');
+        const bright = Number(getComputedStyle(main).opacity) * mask;
+        return bright + (dim ? Number(getComputedStyle(dim).opacity) : 0) * (1 - bright);
+      };
+      const inactive = lines.filter((l) => !/_active\b/.test(l.className)).map(effective);
       const out = { inactive: Math.min(...inactive), dim: Number(getComputedStyle(root).getPropertyValue("--lyrics-dim")) };
       probe.remove();
       return out;
