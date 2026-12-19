@@ -306,11 +306,23 @@ fn a_flat_edge_says_how_deep_its_frame_runs() {
             e.metrics.frame
         );
     }
-    // A hairline of another colour round the frame's outside: still the frame's depth.
-    let mut c = c;
+    // A hairline of another colour outside a 20 px frame (deep enough that the strip the edge is
+    // judged on, inside the outer row, is all frame): still the frame's depth.
+    let mut c = Canvas::new(S, S, [0; 3]);
+    for y in 20..S - 20 {
+        for x in 20..S - 20 {
+            let i = (y * S + x) * 4;
+            c.set(x, y, [art.px[i], art.px[i + 1], art.px[i + 2]]);
+        }
+    }
     c.fill(S - 2, 0, 2, S, [255, 255, 255]);
-    let frame = c.auto().right.metrics.frame;
-    assert!((0.03..=0.045).contains(&frame), "{frame}");
+    let right = c.auto().right;
+    assert_eq!(right.reason, "extend:flat", "{right:?}");
+    assert!(
+        (0.07..=0.085).contains(&right.metrics.frame),
+        "{}",
+        right.metrics.frame
+    );
     // A plain band down the right: as deep as the band.
     let mut c = noise();
     c.fill(S - 60, 0, 60, S, [30, 60, 120]);
