@@ -2,7 +2,9 @@ package app.hocket.ui
 
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isRoot
@@ -22,6 +24,9 @@ import app.hocket.core.api.QueryResult
 import app.hocket.ui.components.ArtworkPathCache
 import app.hocket.ui.nav.AppRoot
 import app.hocket.ui.nav.LocalFakeCoreBanner
+import app.hocket.ui.nav.LocalPanelSurface
+import app.hocket.ui.screens.home.SpotlightCarousel
+import app.hocket.ui.screens.home.SpotlightSlide
 import app.hocket.ui.screens.home.SPOTLIGHT_MAX
 import app.hocket.ui.screens.home.SlideKind
 import app.hocket.ui.screens.home.loadSpotlight
@@ -82,6 +87,29 @@ class SpotlightTest {
         // With nothing to resume there's no Resume slide.
         val none = loadSpotlight(core.client, serverId, emptyList(), null, stats, 1)
         assertTrue(none.none { it.kind == SlideKind.Resume })
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun artworkBlendsIntoThePanelGutter() {
+        val core = TestCore(startPlaying = false)
+        val slide = SpotlightSlide(SlideKind.NewlyAdded, album = core.fake.library.albums.first())
+        core.start()
+        compose.setThemedContent(core) {
+            // A distinctive gutter colour makes the fade independent of the current theme.
+            CompositionLocalProvider(LocalPanelSurface provides Color.Magenta) {
+                SpotlightCarousel(listOf(slide), rememberPagerState { 1 }, emptyList(),
+                    onOpen = {}, onPlay = { _, _ -> }, onMenu = {})
+            }
+        }
+        val image = compose.onNodeWithTag("home.spotlight").captureToImage().asAndroidBitmap()
+        fun distanceFromMagenta(x: Int): Int {
+            val pixel = image.getPixel(x, image.height / 4)
+            return 510 - android.graphics.Color.red(pixel) - android.graphics.Color.blue(pixel) + android.graphics.Color.green(pixel)
+        }
+        val edge = distanceFromMagenta(image.width - 1)
+        val middle = distanceFromMagenta(image.width - (56 * compose.density.density).toInt())
+        assertTrue(edge < 10 && middle > edge && middle < distanceFromMagenta(image.width * 3 / 4))
     }
 
     @Test

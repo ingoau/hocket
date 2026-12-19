@@ -1,6 +1,13 @@
 package app.hocket.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import app.hocket.AppLinks
+import app.hocket.core.SwipeOptions
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.performTouchInput
@@ -209,6 +216,86 @@ class LargeScreenShellTest {
         collapseAndReopen()
         assertTrue(abs(bounds("nowPlaying.sheet").width - widthPx) < 2f)
         assertTrue(bounds("player.artwork").right <= bounds("player.title").left + 1f)
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun returningToLandscapeDoesNotReopenADismissedFullScreenPlayer() {
+        val wide = mutableStateOf(true)
+        compose.setThemedContent(core) {
+            Box(Modifier.width(if (wide.value) 1280.dp else 700.dp)) { AppRoot(core.client) }
+        }
+        core.start()
+        compose.waitUntil(5_000) { exists("miniPlayer") }
+        expand()
+        tap("player.fullScreen")
+        compose.runOnIdle { wide.value = false }
+        compose.waitForIdle()
+        assertFalse(exists("player.fullScreen"))
+        compose.onNodeWithTag("nowPlaying.sheet").performSemanticsAction(SemanticsActions.Collapse)
+        compose.waitForIdle()
+        compose.runOnIdle { wide.value = true }
+        compose.mainClock.advanceTimeBy(1_000)
+        assertFalse(exists("player.playPause"))
+        assertBarRow(420f..420f)
+        expand()
+        assertTrue(abs(bounds("nowPlaying.sheet").width - widthPx) < 2f)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun externalSearchOnAPhoneDoesNotClearQueueMode() {
+        start()
+        expand()
+        tap("player.mode.queue")
+        assertTrue(exists("queue.list"))
+        compose.runOnIdle { AppLinks.openSearch("albums") }
+        compose.waitUntil(5_000) { exists("search.screen") && exists("miniPlayer") }
+        compose.waitForIdle()
+        expand()
+        assertTrue(exists("queue.list"))
+    }
+
+    private fun swipeUpInPanel(action: String) {
+        start()
+        val value = "\"$action\""
+        core.client.dispatch(Commands.setSetting(SettingKeys.SWIPE_PLAYER_UP, value))
+        compose.waitUntil(5_000) { core.client.settings.value[SettingKeys.SWIPE_PLAYER_UP]?.value == value }
+        expand()
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithTag("player.artwork").performTouchInput {
+            swipe(center, center - Offset(0f, 400f * dp), durationMillis = 300)
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun sidebarLyricsSurviveFullScreenCollapse() {
+        swipeUpInPanel(SwipeOptions.PLAYER_UP_LYRICS)
+        assertTrue(exists("panelPage.lyrics"))
+        tap("player.fullScreen")
+        compose.mainClock.advanceTimeBy(1_000)
+        collapseAndReopen()
+        assertTrue(exists("lyrics.page"))
+        tap("player.fullScreen")
+        compose.mainClock.advanceTimeBy(1_000)
+        assertTrue(exists("panelPage.lyrics"))
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun sidebarSwipeCanOpenDevices() {
+        swipeUpInPanel(SwipeOptions.PLAYER_UP_CONNECT)
+        assertTrue(exists("handoff.sheet"))
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun sidebarSwipeCanOpenSongMenu() {
+        swipeUpInPanel(SwipeOptions.PLAYER_UP_MENU)
+        assertTrue(exists("songMenu"))
     }
 
     @Test

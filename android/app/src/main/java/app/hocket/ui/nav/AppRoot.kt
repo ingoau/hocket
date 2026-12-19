@@ -720,6 +720,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
             transitions.layoutDirection = LocalLayoutDirection.current
             transitions.density = density.density
             val reselected = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
+            val asPanel by rememberUpdatedState(shellLayout.panel)
             val currentSelected by rememberUpdatedState(selected)
             val currentItems by rememberUpdatedState(items)
             val go: (NavItem) -> Unit = remember(nav) {
@@ -727,7 +728,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     // Devices opens its sheet over whatever shows, the side panel's page included.
                     if (item == NavItem.Devices) { devicesOpen = true; return@go }
                     // A place in the bar hands the main screen back from the panel's lyrics or queue.
-                    if (sheet.isExpanded && !sheet.fullScreen) sheet.closePanelPage()
+                    if (asPanel && sheet.isExpanded && !sheet.fullScreen) sheet.closePanelPage()
                     if (item.route() == null) { openQueues(); return@go }
                     val from = currentSelected
                     val handled = from == item && when (nav.reselectPlace(item)) {
@@ -773,16 +774,17 @@ private fun MainShell(snackbar: SnackbarHostState) {
             val context = androidx.compose.ui.platform.LocalContext.current
             val shellPrefs = remember(context) { context.getSharedPreferences(SHELL_PREFS, android.content.Context.MODE_PRIVATE) }
             LaunchedEffect(sheet, shellLayout.panel, playerVisible) {
-                if (!shellLayout.panel || !playerVisible || sheet.isExpanded || !shellPrefs.getBoolean(PANEL_OPEN, false)) return@LaunchedEffect
+                if (!shellLayout.panel || !playerVisible || sheet.isExpanded || sheet.fullScreen) return@LaunchedEffect
+                if (!shellPrefs.getBoolean(PANEL_OPEN, false)) return@LaunchedEffect
                 androidx.compose.runtime.snapshotFlow { sheet.collapsedOffset > 0f }.first { it }
                 sheet.expand()
             }
             LaunchedEffect(sheet, shellLayout.panel) {
                 if (!shellLayout.panel) return@LaunchedEffect
-                androidx.compose.runtime.snapshotFlow { sheet.draggable.settledValue to sheet.fullScreen }.drop(1).collect { (value, full) ->
-                    val open = value == app.hocket.ui.player.SheetValue.Expanded
-                    if (!full || !open) shellPrefs.edit().putBoolean(PANEL_OPEN, open).apply()
-                }
+                // Full screen is a manual choice. Only a visible side panel reopens automatically.
+                androidx.compose.runtime.snapshotFlow {
+                    sheet.draggable.settledValue == app.hocket.ui.player.SheetValue.Expanded && !sheet.fullScreen
+                }.drop(1).collect { open -> shellPrefs.edit().putBoolean(PANEL_OPEN, open).apply() }
             }
             var wasPanel by remember { mutableStateOf(shellLayout.panel) }
             LaunchedEffect(shellLayout.panel) {
@@ -941,7 +943,6 @@ private fun MainShell(snackbar: SnackbarHostState) {
             // accessibility actions) collapse it as they navigate: the page opens in view, not
             // behind the player.
             // (The side panel is part of the page: it stays open, the page it opens showing beside it.)
-            val asPanel by rememberUpdatedState(shellLayout.panel)
             val navigator = remember(nav, sheet, sharedArtwork) {
                 val leavePlayer = {
                     if (!asPanel || sheet.fullScreen) scope.launch { sheet.collapse() }
