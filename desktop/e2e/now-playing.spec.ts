@@ -119,16 +119,17 @@ test.describe("now playing", () => {
           const bright = Number(getComputedStyle(main).opacity) * mask;
           return (bright + (dim ? Number(getComputedStyle(dim).opacity) : 0) * (1 - bright)) * group;
         };
-        const [mask, otherMask] = [alpha(cur, "--bright-mask-alpha"), alpha(other, "--dark-mask-alpha")];
+        const [mask, toCome, otherMask] = [alpha(cur, "--bright-mask-alpha"), alpha(cur, "--dark-mask-alpha"), alpha(other, "--dark-mask-alpha")];
         probe.remove();
         /** The text colour at `a` over the pane, as an rgb() string. */
         const over = (c: string, a: number) => { const [f, b] = [rgb(c), rgb(bg)]; return `rgb(${f.map((v, i) => v * a + b[i]! * (1 - a)).join(", ")})`; };
-        return { current: ratio(over(cs.color, mask), bg), other: ratio(over(getComputedStyle(other).color, otherMask), bg), mask, otherMask, at: (r.top + r.height / 2 - host.top) / host.height };
+        return { current: ratio(over(cs.color, mask), bg), toCome: ratio(over(cs.color, toCome), bg), other: ratio(over(getComputedStyle(other).color, otherMask), bg), mask, otherMask, at: (r.top + r.height / 2 - host.top) / host.height };
       });
       // AMLL eases a line's mask alphas as it becomes current (and the previous one's as it ends).
       await expect.poll(async () => { const l = await read(); return l.mask - l.otherMask; }, { message: `${theme}: current line stands out`, timeout: 10_000 }).toBeGreaterThan(0.2);
       const look = await read();
       expect(look.current, `${theme}: current line`).toBeGreaterThanOrEqual(4.5);
+      expect(look.toCome, `${theme}: current line, words to come`).toBeGreaterThanOrEqual(4.5);
       expect(look.other, `${theme}: other lines`).toBeGreaterThanOrEqual(4.5);
       expect(look.otherMask, `${theme}: other lines dimmed`).toBeLessThan(1);
       expect(look.at, `${theme}: current line near the middle`).toBeGreaterThan(0.3);

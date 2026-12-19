@@ -253,13 +253,15 @@
    Lines far from the current one are a single main line, masked at 0.2 throughout. The ones near it
    (two either side) are two layers: AMLL clones the line into a dim copy (opacity 0.2, no masks,
    none of the words' float animations) and turns the main line into a bright layer (masked 1 sung
-   / 0.4 to come). While the line is not current the bright layer is hidden (opacity 0, fading out
-   as a line ends) over the copy; here the copy sits at --lyrics-dim, important so it holds through
-   AMLL's own animations, and the bright layer's masks map 0.2..1 onto 0..1, which over the copy
-   (normal blending) gives the same --lyrics-dim..1 as the single lines. While the line is current
-   AMLL hides the copy (it would show still under the floating sung words), so there the bright
-   layer alone takes the whole --lyrics-dim..1 remap. AMLL blends both layers plus-lighter, which
-   suits white text on dark artwork but adds dark text into a light pane until it disappears. */
+   / 0.4 to come, taking the same --lyrics-dim..1 remap). While the line is not current the bright
+   layer is hidden (opacity 0) and the copy shows; here it sits at --lyrics-dim, important so it
+   holds through AMLL's own animations. While the line is current AMLL hides the copy (it would
+   show still under the floating sung words) and shows the bright layer, crossfading the two. Both
+   are held here (important: after a seek AMLL animates the bright layer in from 0 and the copy
+   out from 0.2, which would drop the line nearly out of sight), and the copy fades out only once
+   the bright layer has faded in (the delay), so the line never dips below --lyrics-dim on the
+   way. AMLL blends both layers plus-lighter, which suits white text on dark artwork but adds dark
+   text into a light pane until it disappears. */
 .amll-host.compact [class*="_lyricMainLine"] { --amll-bright: var(--bright-mask-alpha, 1); --amll-dark: var(--dark-mask-alpha, 1); }
 .amll-host.compact [class*="_lyricMainLine"] > span {
   --bright-mask-alpha: clamp(0, calc(var(--lyrics-dim) + (1 - var(--lyrics-dim)) * (var(--amll-bright) - 0.2) / 0.8), 1);
@@ -267,10 +269,8 @@
 }
 .amll-host.compact :is([class*="_lyricMainLineBright"], [class*="_lyricMainLineDim"]) { mix-blend-mode: normal; }
 .amll-host.compact :not([class*="_gradientMask"]) > [class*="_lyricMainLineDim"] { opacity: var(--lyrics-dim) !important; }
-.amll-host.compact :not([class*="_gradientMask"]) > [class*="_lyricMainLineBright"] > span {
-  --bright-mask-alpha: clamp(0, calc((var(--amll-bright) - 0.2) / 0.8), 1);
-  --dark-mask-alpha: clamp(0, calc((var(--amll-dark) - 0.2) / 0.8), 1);
-}
+.amll-host.compact [class*="_gradientMask"] > [class*="_lyricMainLineBright"] { opacity: 1 !important; }
+.amll-host.compact [class*="_gradientMask"] > [class*="_lyricMainLineDim"] { opacity: 0 !important; transition: opacity 0.3s ease-out 0.3s; }
 /* AMLL draws the current line's group at 0.85 (its inline opacity), which would take its words to
    come below the floor: it is drawn whole. */
 .amll-host.compact [class*="_lyricLineWrapper"]:has([class*="_lyricLine"][class*="_gradientMask"]) { opacity: 1 !important; }
