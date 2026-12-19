@@ -996,7 +996,7 @@ test.describe("immersive artwork from the classifier", () => {
       const edge = async () => {
         const shot = readPng(await page.screenshot({ clip: { x: w - 24, y: Math.round(h / 2), width: 8, height: 8 } }));
         const sum = [0, 0, 0];
-        for (let i = 0; i < shot.width * shot.height; i++) for (let k = 0; k < 3; k++) sum[k] += shot.data[i * 4 + k]!;
+        for (let i = 0; i < shot.width * shot.height; i++) for (let k = 0; k < 3; k++) sum[k] = sum[k]! + shot.data[i * 4 + k]!;
         return sum.map((v) => v / (shot.width * shot.height));
       };
       const near = (a: number[], b: number[]) => a.every((v, k) => Math.abs(v - b[k]!) <= 3);
