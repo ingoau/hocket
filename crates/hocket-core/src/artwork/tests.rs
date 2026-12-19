@@ -287,6 +287,56 @@ fn the_right_edge_is_decided_on_its_own() {
 }
 
 #[test]
+fn a_flat_edge_says_how_deep_its_frame_runs() {
+    // Busy art in a 10 px black frame (about 4% of the cover) all round.
+    let mut c = Canvas::new(S, S, [0; 3]);
+    let art = noise();
+    for y in 10..S - 10 {
+        for x in 10..S - 10 {
+            let i = (y * S + x) * 4;
+            c.set(x, y, [art.px[i], art.px[i + 1], art.px[i + 2]]);
+        }
+    }
+    let l = c.auto();
+    for e in [&l.right, &l.left, &l.bottom, &l.top] {
+        assert_eq!(e.reason, "extend:flat", "{e:?}");
+        assert!(
+            (0.03..=0.045).contains(&e.metrics.frame),
+            "{}",
+            e.metrics.frame
+        );
+    }
+    // A hairline of another colour outside a 20 px frame (deep enough that the strip the edge is
+    // judged on, inside the outer row, is all frame): still the frame's depth.
+    let mut c = Canvas::new(S, S, [0; 3]);
+    for y in 20..S - 20 {
+        for x in 20..S - 20 {
+            let i = (y * S + x) * 4;
+            c.set(x, y, [art.px[i], art.px[i + 1], art.px[i + 2]]);
+        }
+    }
+    c.fill(S - 2, 0, 2, S, [255, 255, 255]);
+    let right = c.auto().right;
+    assert_eq!(right.reason, "extend:flat", "{right:?}");
+    assert!(
+        (0.07..=0.085).contains(&right.metrics.frame),
+        "{}",
+        right.metrics.frame
+    );
+    // A plain band down the right: as deep as the band.
+    let mut c = noise();
+    c.fill(S - 60, 0, 60, S, [30, 60, 120]);
+    let frame = c.auto().right.metrics.frame;
+    assert!((0.22..=0.24).contains(&frame), "{frame}");
+    // One colour throughout: all of it. Anything but a flat edge: none.
+    assert_eq!(
+        Canvas::new(S, S, [200, 40, 40]).auto().right.metrics.frame,
+        1.0
+    );
+    assert_eq!(soft_texture().auto().bottom.metrics.frame, 0.0);
+}
+
+#[test]
 fn the_left_edge_is_decided_on_its_own() {
     // Busy on the right and bottom, a plain band down the left.
     let mut c = noise();

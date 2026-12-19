@@ -340,6 +340,25 @@ export function withTone(edge: ArtworkEdge, light: boolean, textAlpha = 1): Artw
 export const FEATHER = 0.3;
 /** The share of the artwork that fades into a flat extension (its colour, not a blurred copy). */
 export const CRISP_FEATHER = 0.04;
+/**
+ * A frame of the carried-on colour at least this deep (a share of the cover, the core's
+ * [ArtworkMetrics.frame]) ends the art in a hard edge of its own: beside a view only the frame fades.
+ */
+export const FRAME_MIN = 0.02;
+
+/**
+ * How much of the artwork stays solid beside a view, as a share of its side (the CSS mask on .np-art
+ * then fades the rest): all but its last FEATHER, so the view's text keeps off its detail; but
+ * where the art sits in a frame of the colour carried on, all but that frame (at most all but its
+ * last CRISP_FEATHER, as with the artwork alone), so the art keeps the hard edge it has on its
+ * other sides rather than dissolving into its own frame, even where a view's edge reaches over it
+ * (at about 3:2). The player asks only when that colour carries on under the view (data-carry).
+ */
+export function solidBesideView(edge: ArtworkEdge): number {
+  const frame = edge.metrics.frame ?? 0;
+  if (!isFlat(edge) || frame < FRAME_MIN) return 1 - FEATHER;
+  return Math.min(1 - CRISP_FEATHER, Math.max(1 - FEATHER, 1 - frame));
+}
 /** Blur at the seam and far from it, as shares of the artwork's side. */
 // Strong enough at the seam that a thin strip along the artwork's edge (a shadow, a border)
 // averages away instead of reading, doubled by its own reflection, as a band.
