@@ -306,6 +306,11 @@ fn a_flat_edge_says_how_deep_its_frame_runs() {
             e.metrics.frame
         );
     }
+    // A hairline of another colour round the frame's outside: still the frame's depth.
+    let mut c = c;
+    c.fill(S - 2, 0, 2, S, [255, 255, 255]);
+    let frame = c.auto().right.metrics.frame;
+    assert!((0.03..=0.045).contains(&frame), "{frame}");
     // A plain band down the right: as deep as the band.
     let mut c = noise();
     c.fill(S - 60, 0, 60, S, [30, 60, 120]);

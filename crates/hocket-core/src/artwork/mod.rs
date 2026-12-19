@@ -569,12 +569,17 @@ fn edge(
     };
     // How deep the carried-on colour runs in from the edge, row by row, across (nearly) all of it:
     // a frame, a margin or a backdrop the art sits on, ending where the art itself starts.
+    // The outermost row may be a fringe or a hairline (as the strip leaves it out): then count on
+    // from the row inside it.
     let frame = if flat_edge {
-        (0..N)
-            .rev()
-            .take_while(|&y| img.share_within(y..y + 1, median, FLAT_TOL) >= EDGE_ROW_FLAT)
-            .count() as f64
-            / N as f64
+        let held = |y: usize| img.share_within(y..y + 1, median, FLAT_TOL) >= EDGE_ROW_FLAT;
+        let outer = usize::from(!held(N - 1));
+        let rows = (0..N - outer).rev().take_while(|&y| held(y)).count();
+        if rows == 0 {
+            0.0
+        } else {
+            (rows + outer) as f64 / N as f64
+        }
     } else {
         0.0
     };
