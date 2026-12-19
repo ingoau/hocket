@@ -985,6 +985,9 @@ test.describe("immersive artwork from the classifier", () => {
     const { app, page } = await launchFake(userData, { HOCKET_FAKE_COVERS: covers });
     try {
       await completeSetup(page);
+      // The dark theme: al-2's mid-dark blue takes the theme's tone (white text here; dark text,
+      // which needs a scrim there, in the light theme), so the test doesn't hang on the system's.
+      await page.evaluate(() => window.hocket.dispatch({ type: "setSetting", data: { key: "display.theme", value: JSON.stringify("dark") } }));
       await resizeWindow(app, page, 1456, 912);
       await page.getByTestId("toggle-fullscreen").click();
       const fs = page.getByTestId("fullscreen-player");
@@ -1008,6 +1011,9 @@ test.describe("immersive artwork from the classifier", () => {
       for (const [n, light] of [[1, false], [2, false], [4, true]] as const) {
         await playCover(page, n);
         if ((await fs.getAttribute("data-mode")) !== "art") await fs.getByTestId(`fs-mode-${await fs.getAttribute("data-mode")}`).click();
+        // This cover's scene on screen on its own (the last one faded out, no mix running).
+        const cover = ((await page.evaluate(() => window.hocket.query({ type: "snapshot" }))) as { data: { queue: { current?: { track: { coverArt?: string } } } } }).data.queue.current?.track.coverArt;
+        await expect(fs.locator(`[data-testid="np-artwork"][data-cover="${cover}"]`)).toHaveCount(1, { timeout: 8_000 });
         await expect(fs).toHaveAttribute("data-layout", "immersive");
         await expect(fs).toHaveAttribute("data-carry", "");
         if (light) await expect(fs).toHaveAttribute("data-light", "");

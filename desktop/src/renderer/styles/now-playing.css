@@ -342,6 +342,7 @@
   --bright-mask-alpha: clamp(0, calc(var(--lyrics-dim) + (1 - var(--lyrics-dim)) * (var(--amll-bright) - 0.2) / 0.8), 1);
   --dark-mask-alpha: clamp(0, calc(var(--lyrics-dim) + (1 - var(--lyrics-dim)) * (var(--amll-dark) - 0.2) / 0.8), 1);
 }
+.np[data-light] .amll-host.large [class*="_lyricMainLine"] { opacity: 1 !important; }
 .np[data-light] .amll-host.large :is([class*="_lyricBgLine"], [class*="_lyricSubLine"]) { opacity: 1; }
 .np[data-light] .amll-host.large [class*="_lyricLineWrapper"]:not(:has([class*="_lyricMainLine"] > span)) { opacity: var(--lyrics-dim) !important; }
 .np[data-light] .amll-host.large [class*="_lyricLineWrapper"]:not(:has([class*="_lyricMainLine"] > span)):has([class*="_lyricLine"][class*="_active"]) { opacity: 1 !important; }
