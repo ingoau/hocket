@@ -989,29 +989,39 @@ test.describe("immersive artwork from the classifier", () => {
       await page.getByTestId("toggle-fullscreen").click();
       const fs = page.getByTestId("fullscreen-player");
       const { w, h } = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
-      /** The colour by the window's right edge, beside the view (it is inset from the edge), halfway down. */
+      /** The colour by the window's right edge, beside the view (it is inset from the edge), halfway down: an 8×8 patch averaged over the grain. */
       const edge = async () => {
         const shot = readPng(await page.screenshot({ clip: { x: w - 24, y: Math.round(h / 2), width: 8, height: 8 } }));
-        return [shot.data[0]!, shot.data[1]!, shot.data[2]!];
+        const sum = [0, 0, 0];
+        for (let i = 0; i < shot.width * shot.height; i++) for (let k = 0; k < 3; k++) sum[k] += shot.data[i * 4 + k]!;
+        return sum.map((v) => v / (shot.width * shot.height));
       };
       const near = (a: number[], b: number[]) => a.every((v, k) => Math.abs(v - b[k]!) <= 3);
-      // al-1: dark, one colour; al-4: light, one colour.
-      for (const [n, light] of [[1, false], [4, true]] as const) {
+      /** The edge's colour once it holds still (the scene's crossfade and the view's slide done). */
+      const settled = async () => {
+        let last = await edge();
+        await expect.poll(async () => { const now = await edge(); const still = near(now, last); last = now; return still; }, { intervals: [400], timeout: 8_000 }).toBe(true);
+        return last;
+      };
+      // al-1: dark, one colour, carried on both ways; al-2: a plain blue band down the right only;
+      // al-4: light, one colour.
+      for (const [n, light] of [[1, false], [2, false], [4, true]] as const) {
         await playCover(page, n);
         if ((await fs.getAttribute("data-mode")) !== "art") await fs.getByTestId(`fs-mode-${await fs.getAttribute("data-mode")}`).click();
         await expect(fs).toHaveAttribute("data-layout", "immersive");
-        await expect(fs).toHaveAttribute("data-flat", "");
-        await expect(fs.getByTestId("np-continuation")).toHaveAttribute("data-drawn", "");
+        await expect(fs).toHaveAttribute("data-carry", "");
         if (light) await expect(fs).toHaveAttribute("data-light", "");
         else await expect(fs).not.toHaveAttribute("data-light", "");
-        const alone = await edge();
+        // The last scene has faded out from under this one.
+        await expect(fs.getByTestId("np-continuation")).toHaveCount(1, { timeout: 8_000 });
+        await expect(fs.getByTestId("np-continuation")).toHaveAttribute("data-drawn", "");
+        const alone = await settled();
         for (const view of ["queue", "about"] as const) {
           await fs.getByTestId(`fs-mode-${view}`).click();
           await expect(fs).toHaveAttribute("data-mode", view);
           // The extension's colour, not the moving blur under a scrim, by the window's edge.
-          await expect.poll(async () => near(await edge(), alone), { message: `al-${n} ${view}: the extension reaches the edge`, timeout: 5_000 }).toBe(true);
-          await page.waitForTimeout(900);
-          expect(near(await edge(), alone), `al-${n} ${view}: still the extension once settled (${await edge()} vs ${alone})`).toBe(true);
+          const beside = await settled();
+          expect(near(beside, alone), `al-${n} ${view}: the extension reaches the edge (${beside.map(Math.round)} vs ${alone.map(Math.round)})`).toBe(true);
           // The whole player keeps the extension's tone: dark text over a light colour.
           if (light) await expect(fs).toHaveAttribute("data-light", "");
           else await expect(fs).not.toHaveAttribute("data-light", "");

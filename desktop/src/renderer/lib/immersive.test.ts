@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ArtworkEdge } from "@core/api";
 import { composite, contrast, WHITE } from "./contrast";
-import { scrimFor, toneForText, withTone } from "./immersive";
+import { carriesBehindView, dimFor, scrimFor, toneForText, withTone } from "./immersive";
 
 const edge = (colors: number[], light: boolean, scrim = 0): ArtworkEdge => ({
   style: "extend",
@@ -37,6 +37,32 @@ describe("the scrim for the other tone", () => {
     const flipped = withTone(e, true);
     expect(flipped.light).toBe(true);
     expect(flipped).toBe(withTone(e, true));
+  });
+});
+
+describe("a view over a flat extension", () => {
+  const flat = (colors: number[], light: boolean, scrim = 0): ArtworkEdge => ({ ...edge(colors, light, scrim), reason: "extend:flat" });
+
+  it("sits on a flat colour that holds muted text in its tone with no scrim", () => {
+    expect(carriesBehindView(flat([0x183a48], false))).toBe(true);
+    expect(carriesBehindView(flat([0xece4d2], true))).toBe(true);
+  });
+
+  it("not on a plain (non-flat) edge, one that needs a scrim, or a mid-tone where muted text falls short", () => {
+    expect(carriesBehindView(edge([0x183a48], false))).toBe(false);
+    expect(carriesBehindView(flat([0x183a48], false, 0.2))).toBe(false);
+    expect(carriesBehindView(flat([0x8a8f96], false))).toBe(false);
+    expect(carriesBehindView(flat([0x8a8f96], true))).toBe(false);
+  });
+
+  it("dims lyrics no further than 4.5:1 allows on its colour", () => {
+    for (const [c, light] of [[0x183a48, false], [0xece4d2, true]] as const) {
+      const a = dimFor(flat([c], light));
+      expect(a).toBeGreaterThan(0);
+      expect(a).toBeLessThanOrEqual(0.8);
+      const fg = light ? { r: 0x1c, g: 0x1b, b: 0x1f } : WHITE;
+      expect(contrast(composite(fg, a, rgb(c)), rgb(c))).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });
 

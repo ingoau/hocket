@@ -204,6 +204,35 @@ export function scrimFor(edge: ArtworkEdge, light: boolean, textAlpha = 1): numb
   return Math.min(0.85, need);
 }
 
+/** Muted text's alpha (--fg-muted): what a view over the extension holds at 4.5:1 too. */
+const MUTED_ALPHA = 0.8;
+
+/**
+ * Whether a view can sit on `edge`'s colour, carried on to the window's edge, rather than on the
+ * moving blur: a crisp flat edge whose colour holds text in its tone, muted text included, at
+ * 4.5:1 with no scrim (so nothing tints the colour, over the artwork's end or past it).
+ */
+export function carriesBehindView(edge: ArtworkEdge): boolean {
+  return isFlat(edge) && edge.scrim === 0 && scrimFor(edge, edge.light, MUTED_ALPHA) === 0;
+}
+
+/** The lowest alpha of text in `edge`'s tone that still reaches 4.5:1 on its colours (dimmed lyrics). */
+export function dimFor(edge: ArtworkEdge): number {
+  const fg = edge.light ? DARK_FG : WHITE;
+  let need = 0;
+  for (const c of [...edge.edgeColors, edge.baseColor].map(rgbOf)) {
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 12; i++) {
+      const mid = (lo + hi) / 2;
+      if (contrast(composite(fg, mid, c), c) >= 4.5) hi = mid;
+      else lo = mid;
+    }
+    need = Math.max(need, hi);
+  }
+  return Math.ceil(need * 100) / 100;
+}
+
 const ends = new WeakMap<HTMLImageElement, Rgb>();
 /**
  * Where a reflection ends up: the average of the cover's bottom strip (what the reflection's
@@ -429,15 +458,18 @@ function draw(canvas: HTMLCanvasElement, img: HTMLImageElement | undefined, edge
   const region = H - S;
   const flat = isFlat(edge);
   const band0 = Math.round(S * (1 - (flat ? CRISP_FEATHER : FEATHER)));
+  // A flat edge's colour starts under the artwork's last FEATHER, not only its last CRISP_FEATHER:
+  // beside a view the artwork fades out over that, onto its own colour (no band where it starts).
+  const fill0 = flat ? Math.round(S * (1 - FEATHER)) : band0;
   if (flat || edge.light || baseFill) {
     ctx.fillStyle = hex(edge.baseColor);
-    ctx.fillRect(0, band0, W, H - band0);
+    ctx.fillRect(0, fill0, W, H - fill0);
   }
   if (flat) {
     const pattern = ctx.createPattern(grainTile(edge.metrics.grain ?? 0), "repeat");
     if (pattern) {
       ctx.fillStyle = pattern;
-      ctx.fillRect(0, band0, W, H - band0);
+      ctx.fillRect(0, fill0, W, H - fill0);
     }
   }
   /** Draws `paint` into a layer below the seam, masked to `stops` ([fraction of S from the seam, alpha]). */

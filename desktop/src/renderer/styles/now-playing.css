@@ -171,7 +171,7 @@
 .np .autoplay-pill.on { background: rgba(255, 255, 255, 0.94); color: #121214; }
 .fullscreen .lyrics-options-pop { background: rgba(24, 24, 28, 0.9); -webkit-backdrop-filter: blur(28px); backdrop-filter: blur(28px); color: #fff; --fg: #fff; --fg-muted: rgba(255, 255, 255, 0.8); --state-selected: rgba(255, 255, 255, 0.14); --accent-text: #fff; --border: rgba(255, 255, 255, 0.15); --focus-ring: #fff; }
 .fullscreen .lyrics-options-pop .lyrics-size .btn.on { background: #fff; color: #121214; }
-.fullscreen .qs-popover { background: rgba(24, 24, 28, 0.9); -webkit-backdrop-filter: blur(28px); backdrop-filter: blur(28px); color: #fff; --fg: #fff; --fg-muted: rgba(255, 255, 255, 0.8); --state-selected: rgba(255, 255, 255, 0.14); --accent-text: #fff; --border: rgba(255, 255, 255, 0.15); }
+.fullscreen .qs-popover { background: rgba(24, 24, 28, 0.9); -webkit-backdrop-filter: blur(28px); backdrop-filter: blur(28px); color: #fff; --fg: #fff; --fg-muted: rgba(255, 255, 255, 0.8); --fg-faint: rgba(255, 255, 255, 0.8); --state-selected: rgba(255, 255, 255, 0.14); --bg-hover: rgba(255, 255, 255, 0.08); --bg-active: rgba(255, 255, 255, 0.12); --selection: rgba(255, 255, 255, 0.14); --accent-text: #fff; --accent-soft: rgba(255, 255, 255, 0.12); --border: rgba(255, 255, 255, 0.15); --focus-ring: #fff; }
 .np .queue-scroll { border-radius: var(--shape-lg); }
 .np .queue-list { padding-bottom: 30vh; }
 .np .queue-section { background: rgba(12, 12, 16, 0.26); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); border-radius: var(--shape-md); padding: 8px 12px; margin: 0 0 4px; font-size: var(--fs-sm); font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #fff; }
@@ -237,8 +237,19 @@
    (CRISP_FEATHER in lib/immersive.ts) fades, onto that colour, so a cover a level or a grain off
    it never shows a hard line. */
 .np[data-immersive="bottom"][data-flat] .np-art { mask-image: linear-gradient(to bottom, var(--np-crisp)); }
-/* Beside a view too: the colour runs on to the window's edge and the view sits on it. */
-.np[data-immersive="right"][data-flat] .np-art { mask-image: linear-gradient(to right, var(--np-crisp)); }
+/* Beside a view, the artwork's own last 30% fades (a smoothstep, eased in as the view opens), so
+   the view's text never sits on its detail: onto its own colour where that colour carries on to
+   the window's edge under the view (data-carry, see below), else into the moving blur with the
+   carried-on colour gone by its edge, so the soft edge is as wide as a mirror's. Either way the
+   canvas holds the colour (and grain) under all of that 30%, so no band shows where the fill starts. */
+@property --np-art-solid { syntax: "<percentage>"; inherits: false; initial-value: 100%; }
+.np[data-immersive="right"][data-flat] .np-art {
+  --np-art-solid: 96%;
+  --np-art-span: calc(100% - var(--np-art-solid));
+  mask-image: linear-gradient(to right, #000 var(--np-art-solid), rgba(0, 0, 0, 0.84) calc(var(--np-art-solid) + var(--np-art-span) * 0.25), rgba(0, 0, 0, 0.5) calc(var(--np-art-solid) + var(--np-art-span) * 0.5), rgba(0, 0, 0, 0.16) calc(var(--np-art-solid) + var(--np-art-span) * 0.75), transparent 100%);
+  transition: --np-art-solid 700ms var(--ease-emphasized);
+}
+.np[data-immersive="right"][data-flat]:not([data-mode="art"]) .np-art { --np-art-solid: 70%; }
 
 /* Wide: the artwork full height on the left, the card floating over its bottom, a view on the right.
    Centred with the artwork alone when both its sides carry on (data-sides="both"): the artwork,
@@ -266,8 +277,9 @@
 .np[data-sides="both"][data-left-flat] .np-art-slot { mask-image: linear-gradient(rgba(0, 0, 0, var(--np-left-solid)), rgba(0, 0, 0, var(--np-left-solid))), linear-gradient(to left, var(--np-crisp)); mask-composite: add; }
 .np[data-layout="immersive"] .np-pane { position: absolute; z-index: 1; right: 40px; width: var(--np-pane-w); top: 88px; bottom: 104px; }
 /* With a view open, the carried-on part shortens and dissolves into the moving blur, and the view
-   sits on that; except a flat extension, which runs on to the window's edge in its one colour
-   (the canvas already holds the scrim its tone needs there) with the view on it. */
+   sits on that; except a flat extension whose colour holds the view's text in its tone with no
+   scrim (data-carry), which runs on to the window's edge with the view on it. Each scene's canvas
+   goes by its own edge, so the one fading out on a track change keeps its shape. */
 @property --np-solid { syntax: "<length-percentage>"; inherits: false; initial-value: 100%; }
 @property --np-clear { syntax: "<length-percentage>"; inherits: false; initial-value: 100%; }
 .np[data-immersive="right"] .np-continuation[data-side="right"] {
@@ -275,10 +287,12 @@
   mask-image: linear-gradient(to right, #000 var(--np-solid), transparent var(--np-clear));
   transition: --np-solid 700ms var(--ease-emphasized), --np-clear 700ms var(--ease-emphasized), translate var(--spring-spatial-ms) var(--spring-spatial);
 }
-.np[data-immersive="right"]:not([data-flat]):not([data-mode="art"]) .np-continuation[data-side="right"] { --np-solid: calc(100vh - 8vw); --np-clear: calc(100vh + 6vw); }
+.np[data-immersive="right"]:not([data-mode="art"]) .np-continuation[data-side="right"]:not([data-carry]) { --np-solid: calc(100vh - 8vw); --np-clear: calc(100vh + 6vw); }
+/* Any other flat extension: clear by 96vh, under the artwork's fade, before the view. */
+.np[data-immersive="right"]:not([data-mode="art"]) .np-continuation[data-side="right"][data-flat]:not([data-carry]) { --np-solid: 66vh; --np-clear: 96vh; }
 /* And a scrim comes in beside the artwork, so the view's white text holds 4.5:1 over what is left of a light continuation. */
 .np[data-layout="immersive"] .np-fade { display: block; opacity: 0; background: linear-gradient(to right, transparent calc(100vh - 8vw), rgba(0, 0, 0, 0.4) calc(100vh + 2vw)); transition: opacity 700ms var(--ease-emphasized); }
-.np[data-layout="immersive"]:not([data-flat]):not([data-mode="art"]) .np-fade { opacity: 1; }
+.np[data-layout="immersive"]:not([data-carry]):not([data-mode="art"]) .np-fade { opacity: 1; }
 
 /* Tall: the artwork full width on top, carried on below; the controls under it. */
 .np[data-immersive="bottom"] .np-art-slot { position: absolute; left: 0; top: 0; width: 100vw; height: 100vw; z-index: 1; }
@@ -291,7 +305,7 @@
 .np[data-immersive="bottom"]:not([data-top-light]) .np-head { color: #fff; --fg: #fff; --fg-muted: rgba(255, 255, 255, 0.8); --focus-ring: #fff; }
 
 /* Over a light continuation (a white cover carried on in white): dark text and controls, light glass.
-   The whole player with the artwork alone, or beside a flat extension (the view sits on its colour);
+   The whole player with the artwork alone, or when the view sits on a flat extension (data-carry);
    with a view open over any other (the view and the header then sit on the moving blur, white
    text) only the card and the pill, which keep their light glass. */
 .np[data-light], .np .light-glass { color: #1c1b1f; --fg: #1c1b1f; --fg-muted: rgba(28, 27, 31, 0.8); --fg-faint: rgba(28, 27, 31, 0.8); --bg-hover: rgba(0, 0, 0, 0.06); --bg-active: rgba(0, 0, 0, 0.1); --border: rgba(0, 0, 0, 0.15); --focus-ring: #1c1b1f; --accent-text: #1c1b1f; --accent-soft: rgba(0, 0, 0, 0.08); --selection: rgba(0, 0, 0, 0.12); }
@@ -319,8 +333,21 @@
 :is(.np[data-light], .np .light-glass) .qs-button:hover, :is(.np[data-light], .np .light-glass) .about-song .related-row:hover, :is(.np[data-light], .np .light-glass) .about-icon-btn:hover { background: rgba(0, 0, 0, 0.06); }
 :is(.np[data-light], .np .light-glass) .qs-button[aria-expanded="true"] { background: rgba(0, 0, 0, 0.1); }
 :is(.np[data-light], .np .light-glass) .autoplay-pill:not(.on):hover, :is(.np[data-light], .np .light-glass) .about-chip:hover { background: rgba(0, 0, 0, 0.14); }
-/* AMLL adds its white lines onto a dark backdrop (plus-lighter); dark lines on a light one are drawn as they are. */
+/* AMLL adds its white lines onto a dark backdrop (plus-lighter); dark lines on a light one are drawn
+   as they are, dimmed no further than --lyrics-dim (set for the extension's colour) as in the side
+   panel (m3-shell.css), since AMLL's 0.2 would all but vanish. */
 .np[data-light] .amll-lyric-player { mix-blend-mode: normal; }
+.np[data-light] .amll-host.large [class*="_lyricMainLine"] { --amll-bright: var(--bright-mask-alpha, 1); --amll-dark: var(--dark-mask-alpha, 1); }
+.np[data-light] .amll-host.large [class*="_lyricMainLine"] > span {
+  --bright-mask-alpha: clamp(0, calc(var(--lyrics-dim) + (1 - var(--lyrics-dim)) * (var(--amll-bright) - 0.2) / 0.8), 1);
+  --dark-mask-alpha: clamp(0, calc(var(--lyrics-dim) + (1 - var(--lyrics-dim)) * (var(--amll-dark) - 0.2) / 0.8), 1);
+}
+.np[data-light] .amll-host.large :is([class*="_lyricBgLine"], [class*="_lyricSubLine"]) { opacity: 1; }
+.np[data-light] .amll-host.large [class*="_lyricLineWrapper"]:not(:has([class*="_lyricMainLine"] > span)) { opacity: var(--lyrics-dim) !important; }
+.np[data-light] .amll-host.large [class*="_lyricLineWrapper"]:not(:has([class*="_lyricMainLine"] > span)):has([class*="_lyricLine"][class*="_active"]) { opacity: 1 !important; }
+/* A queue row being swiped: light glass under dark text. */
+.np[data-light] { --swipe-surface: color-mix(in srgb, #fff 62%, transparent); }
+.np[data-light] .qrow.swiping.current { --row-tint: rgba(0, 0, 0, 0.08); }
 @media (prefers-reduced-motion: reduce) {
   .np-continuation { animation: none; }
   /* No slide between centred and left: everything fades in where it lands (FullscreenPlayer). */
