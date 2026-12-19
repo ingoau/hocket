@@ -347,7 +347,7 @@ private fun PlaylistCoverSheet(id: String, onDone: (applied: Boolean) -> Unit) {
         if (snackbar != null) snackbar.launch(work) else fallbackScope.launch(block = work)
     }
     // Closed while copying: done with as far as the host goes; the copy still finishes (or says why not).
-    ModalBottomSheet(onDismissRequest = { onDone(copying) }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("playlistCover")) {
+    ModalBottomSheet(onDismissRequest = { onDone(copying) }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("playlistCover")) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(stringResource(R.string.playlist_cover_title), style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(start = 8.dp, bottom = 12.dp).semantics { heading() })
@@ -520,7 +520,7 @@ fun PlaylistFolderMenu(path: List<String>, count: Int, onDismiss: () -> Unit) {
     fun closeThen(after: () -> Unit) {
         scope.launch { sheetState.hide() }.invokeOnCompletion { sheetOpen = false; after(); if (dialog == null) onDismiss() }
     }
-    if (sheetOpen) ModalBottomSheet(onDismissRequest = { sheetOpen = false; onDismiss() }, sheetState = sheetState, modifier = Modifier.testTag("folderMenu")) {
+    if (sheetOpen) ModalBottomSheet(onDismissRequest = { sheetOpen = false; onDismiss() }, sheetState = sheetState, modifier = Modifier.trayPlacement().testTag("folderMenu")) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(Modifier.padding(start = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(HocketIcons.Filled.Folder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)

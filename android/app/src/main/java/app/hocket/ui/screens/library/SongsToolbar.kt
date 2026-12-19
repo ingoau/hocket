@@ -1,5 +1,6 @@
 package app.hocket.ui.screens.library
 
+import app.hocket.ui.components.trayPlacement
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -293,7 +294,7 @@ internal fun SongFilterSheet(filters: SongFilters, onFilters: (SongFilters) -> U
     val genres by produceState<List<Genre>?>(null, client) {
         value = ((client.query(Queries.genres("")) as? QueryResult.Genres)?.data ?: emptyList()).sortedByDescending { it.songCount }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, modifier = Modifier.testTag("songs.filterSheet")) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, modifier = Modifier.trayPlacement().testTag("songs.filterSheet")) {
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 24.dp)) {
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.songs_filter), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,

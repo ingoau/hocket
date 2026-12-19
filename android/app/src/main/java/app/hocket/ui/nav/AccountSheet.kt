@@ -1,5 +1,6 @@
 package app.hocket.ui.nav
 
+import app.hocket.ui.components.trayPlacement
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
@@ -218,7 +219,7 @@ fun AccountSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        modifier = Modifier.backPulled { backPull.value }.testTag("account.sheet"),
+        modifier = Modifier.trayPlacement().backPulled { backPull.value }.testTag("account.sheet"),
     ) {
         AccountSheetContent(
             onAccount = onAccount,

@@ -165,7 +165,7 @@ fun SongMenuHost(controller: SongMenuController, navigator: DetailNavigator?) {
         }
     }
     infoFor?.let { t ->
-        ModalBottomSheet(onDismissRequest = { infoFor = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("songMenu.infoSheet")) {
+        ModalBottomSheet(onDismissRequest = { infoFor = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("songMenu.infoSheet")) {
             app.hocket.ui.player.PlayerAbout(
                 Modifier.fillMaxWidth().navigationBarsPadding(), track = t, title = stringResource(R.string.menu_song_info), onClose = { infoFor = null },
                 onOpenAlbum = navigator?.let { n -> { id -> infoFor = null; n.openAlbum(id) } },

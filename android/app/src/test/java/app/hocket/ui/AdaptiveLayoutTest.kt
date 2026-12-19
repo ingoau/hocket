@@ -15,6 +15,9 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.geometry.Offset
 import androidx.navigation.compose.rememberNavController
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -106,6 +109,55 @@ class AdaptiveLayoutTest {
         click("library.album", 1)
         val second = awaitPaneAlbum(core, not = first)
         assertNotEquals(first, second)
+    }
+
+    @Test
+    fun dividerExpandsAndRestoresTheSameAlbum() {
+        val core = TestCore(startPlaying = false)
+        startLibrary(core)
+        click("library.album")
+        val picked = awaitPaneAlbum(core)
+        compose.onNodeWithTag("library.divider").performTouchInput {
+            swipe(center, center - Offset(310f * density, 0f), durationMillis = 500)
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        assertTrue(compose.onNodeWithTag("library.pane").fetchSemanticsNode().boundsInRoot.left < 1f)
+        click("library.divider")
+        compose.mainClock.advanceTimeBy(1_000)
+        assertTrue(compose.onNodeWithTag("library.pane").fetchSemanticsNode().boundsInRoot.left > 100f)
+        assertEquals(picked, paneAlbum(core))
+    }
+
+    @Test
+    fun albumPreviewTemporarilyHidesTheList() {
+        val core = TestCore(startPlaying = false)
+        startLibrary(core)
+        click("library.album")
+        val picked = awaitPaneAlbum(core)
+        compose.onNodeWithTag("library.pane").performTouchInput {
+            val from = Offset(centerX, height * 0.3f)
+            swipe(from, from + Offset(0f, 230f * density), durationMillis = 500)
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        await("albumPreview.pager")
+        assertFalse(exists("library.divider"))
+        assertTrue(compose.onNodeWithTag("library.pane").fetchSemanticsNode().boundsInRoot.left < 1f)
+        click("albumPreview.close")
+        compose.mainClock.advanceTimeBy(1_000)
+        await("library.divider")
+        assertTrue(compose.onNodeWithTag("library.pane").fetchSemanticsNode().boundsInRoot.left > 100f)
+        assertEquals(picked, paneAlbum(core))
+    }
+
+    @Test
+    fun wideLibraryHasAnIndependentRecentlyAddedGrid() {
+        val core = TestCore(startPlaying = false)
+        core.start()
+        compose.setThemedContent(core) { app.hocket.ui.screens.library.LibraryScreen(rememberNavController()) }
+        await("library.recent")
+        val list = compose.onNodeWithTag("library.grid").fetchSemanticsNode().boundsInRoot
+        val recent = compose.onNodeWithTag("library.recent").fetchSemanticsNode().boundsInRoot
+        assertTrue(recent.left >= list.right - 1f && recent.width > list.width)
     }
 
     @Test

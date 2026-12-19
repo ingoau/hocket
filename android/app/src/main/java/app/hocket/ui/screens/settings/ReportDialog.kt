@@ -1,5 +1,6 @@
 package app.hocket.ui.screens.settings
 
+import app.hocket.ui.components.trayPlacement
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -80,7 +81,7 @@ internal fun ReportDialog(onSend: (note: String, picks: List<ReportPick>) -> Uni
             picks += ReportPick(uri, ReportAttachmentKind.Recording)
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("report.dialog")) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("report.dialog")) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(horizontal = 24.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

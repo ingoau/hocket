@@ -1,5 +1,6 @@
 package app.hocket.ui.screens.library
 
+import app.hocket.ui.components.trayPlacement
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -94,7 +95,7 @@ fun PinMenuSheet(pin: ResolvedPin, shown: List<PinEntry>, nav: NavHostController
         ActionSheet(target, pin.title, kindLabel, onDismiss = onDismiss, extraTop = { PinControls(pin, shown, onDismiss) })
         return
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("pin.menu")) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("pin.menu")) {
         Column(Modifier.navigationBarsPadding()) {
             Text(pin.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 24.dp).semantics { heading() })
             Text(kindLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp))
@@ -128,7 +129,7 @@ fun FilterMenuSheet(filter: Filter, nav: NavHostController, serverId: String, on
     val settings by client.settings.collectAsStateWithLifecycle()
     val allPins = LibraryPins.parse(settings[SettingKeys.LIBRARY_PINS]?.value)
     val pinned = allPins.any { it.kind == PinKind.Filter.id && it.id == filter.id }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("filter.menu")) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("filter.menu")) {
         Column(Modifier.navigationBarsPadding()) {
             Text(filter.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 24.dp).semantics { heading() })
             Text(stringResource(R.string.kind_filter), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp))

@@ -471,6 +471,9 @@ val LocalStashRoom = compositionLocalOf { 0.dp }
  */
 val LocalMiniBesideBar = compositionLocalOf { false }
 
+/** The shell surface at the end of Home's artwork when the player occupies the next column. */
+internal val LocalPanelSurface = compositionLocalOf<Color?> { null }
+
 /**
  * Something on a page has the whole screen (an album's song preview): while anything holds it, the
  * bar, the mini player and the stash chip step down out of the way, as for a selection's drawer.
@@ -724,7 +727,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     // Devices opens its sheet over whatever shows, the side panel's page included.
                     if (item == NavItem.Devices) { devicesOpen = true; return@go }
                     // A place in the bar hands the main screen back from the panel's lyrics or queue.
-                    sheet.panelPage = null
+                    if (sheet.isExpanded && !sheet.fullScreen) sheet.closePanelPage()
                     if (item.route() == null) { openQueues(); return@go }
                     val from = currentSelected
                     val handled = from == item && when (nav.reselectPlace(item)) {
@@ -777,7 +780,8 @@ private fun MainShell(snackbar: SnackbarHostState) {
             LaunchedEffect(sheet, shellLayout.panel) {
                 if (!shellLayout.panel) return@LaunchedEffect
                 androidx.compose.runtime.snapshotFlow { sheet.draggable.settledValue to sheet.fullScreen }.drop(1).collect { (value, full) ->
-                    if (!full) shellPrefs.edit().putBoolean(PANEL_OPEN, value == app.hocket.ui.player.SheetValue.Expanded).apply()
+                    val open = value == app.hocket.ui.player.SheetValue.Expanded
+                    if (!full || !open) shellPrefs.edit().putBoolean(PANEL_OPEN, open).apply()
                 }
             }
             var wasPanel by remember { mutableStateOf(shellLayout.panel) }
@@ -909,7 +913,10 @@ private fun MainShell(snackbar: SnackbarHostState) {
                             { route, tag -> app.hocket.ui.screens.settings.SettingsJump.request(tag); nav.navigate(route) { launchSingleTop = true } },
                         )
                     }
-                    CompositionLocalProvider(app.hocket.ui.LocalDetailNavigator provides contentNavigator) {
+                    CompositionLocalProvider(
+                        app.hocket.ui.LocalDetailNavigator provides contentNavigator,
+                        LocalPanelSurface provides if (panelOpen) MaterialTheme.colorScheme.surface else null,
+                    ) {
                         // Under the panel's lyrics or queue, the page leaves the accessibility tree.
                         AppNavHost(nav, transitions, Modifier.fillMaxSize().padding(end = panelRoom).then(if (panelOpen && sheet.panelPage != null) Modifier.clearAndSetSemantics { } else Modifier))
                     }
@@ -919,14 +926,14 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     // page first, so what they open shows beside the panel.
                     val panelNavigator = remember(contentNavigator, sheet) {
                         app.hocket.ui.DetailNavigator(
-                            { id -> sheet.panelPage = null; contentNavigator.openAlbum(id) },
-                            { id -> sheet.panelPage = null; contentNavigator.openArtist(id) },
-                            { id -> sheet.panelPage = null; contentNavigator.openPlaylist?.invoke(id) },
-                            { route, tag -> sheet.panelPage = null; contentNavigator.openSetting?.invoke(route, tag) },
+                            { id -> sheet.closePanelPage(); contentNavigator.openAlbum(id) },
+                            { id -> sheet.closePanelPage(); contentNavigator.openArtist(id) },
+                            { id -> sheet.closePanelPage(); contentNavigator.openPlaylist?.invoke(id) },
+                            { route, tag -> sheet.closePanelPage(); contentNavigator.openSetting?.invoke(route, tag) },
                         )
                     }
                     CompositionLocalProvider(app.hocket.ui.LocalDetailNavigator provides panelNavigator) {
-                        PanelPageHost(page = if (panelOpen) sheet.panelPage else null, onClose = { sheet.panelPage = null }, endInset = panelRoom)
+                        PanelPageHost(page = if (panelOpen) sheet.panelPage else null, onClose = { sheet.closePanelPage() }, endInset = panelRoom)
                     }
                 }
             }
@@ -937,8 +944,8 @@ private fun MainShell(snackbar: SnackbarHostState) {
             val asPanel by rememberUpdatedState(shellLayout.panel)
             val navigator = remember(nav, sheet, sharedArtwork) {
                 val leavePlayer = {
-                    sheet.panelPage = null
                     if (!asPanel || sheet.fullScreen) scope.launch { sheet.collapse() }
+                    else sheet.closePanelPage()
                 }
                 app.hocket.ui.DetailNavigator(
                     openAlbum = { id -> sharedArtwork.prepareDestination(ArtworkShare.album(id)); leavePlayer(); nav.navigate(Route.Album(id)) },

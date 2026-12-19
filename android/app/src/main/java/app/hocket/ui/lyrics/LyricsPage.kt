@@ -1,5 +1,6 @@
 package app.hocket.ui.lyrics
 
+import app.hocket.ui.components.trayPlacement
 import app.hocket.core.has
 import app.hocket.core.engaged
 import androidx.compose.animation.AnimatedVisibility
@@ -372,7 +373,7 @@ internal fun OffsetControl(
 fun LyricsTimingSheet(onDismiss: () -> Unit) {
     val client = LocalCoreClient.current
     val doc = rememberCurrentLyrics().lyrics
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, modifier = Modifier.testTag("lyrics.timing")) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, modifier = Modifier.trayPlacement().testTag("lyrics.timing")) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
             Text(
                 stringResource(R.string.player_lyrics_timing),

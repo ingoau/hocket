@@ -139,7 +139,7 @@ fun ActionSheet(
     }
     dialog?.let { d -> MenuDialogHost(d, onDone = { dialog = null; onDismiss() }) }
     info?.let { a ->
-        ModalBottomSheet(onDismissRequest = { info = null; onDismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("itemMenu.infoSheet")) {
+        ModalBottomSheet(onDismissRequest = { info = null; onDismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("itemMenu.infoSheet")) {
             app.hocket.ui.player.AlbumAbout(a, stringResource(R.string.menu_album_info), Modifier.fillMaxWidth().navigationBarsPadding(),
                 onOpenArtist = navigator?.let { n -> { id -> info = null; onDismiss(); n.openArtist(id) } })
         }

@@ -150,7 +150,7 @@ fun QueuePanel(modifier: Modifier = Modifier) = QueueList(modifier)
  * draws it over more of the screen (the full player, where the queue's panel is short).
  */
 @Composable
-fun QueueList(modifier: Modifier = Modifier, contentPadding: PaddingValues = PaddingValues(), listModifier: Modifier = Modifier, controlsAtBottom: Boolean = false, selectionDrawer: Boolean = true) {
+fun QueueList(modifier: Modifier = Modifier, contentPadding: PaddingValues = PaddingValues(), listModifier: Modifier = Modifier, controlsAtBottom: Boolean = false, selectionDrawer: Boolean = true, compactControls: Boolean = false) {
     val dir = LocalLayoutDirection.current
     if (controlsAtBottom) {
         val strip = QUEUE_CONTROLS_STRIP
@@ -171,11 +171,11 @@ fun QueueList(modifier: Modifier = Modifier, contentPadding: PaddingValues = Pad
             )
             QueueToggles(
                 Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
+                    .align(if (compactControls) Alignment.BottomEnd else Alignment.BottomCenter)
+                    .then(if (compactControls) Modifier.width(232.dp) else Modifier.fillMaxWidth())
                     .padding(start = 16.dp + contentPadding.calculateStartPadding(dir), end = 16.dp + contentPadding.calculateEndPadding(dir), top = STRIP_TOP_PAD, bottom = 12.dp)
                     .testTag("queue.controls"),
-                labels = true,
+                labels = !compactControls,
             )
         }
         return

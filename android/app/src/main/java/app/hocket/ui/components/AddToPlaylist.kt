@@ -185,7 +185,7 @@ private data class PickerData(val tracks: List<TrackRef>, val subject: PickerSub
  */
 @Composable
 fun PlaylistPicker(target: ActionTarget, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("picker")) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("picker")) {
         PlaylistPickerBody(target, onDismiss, modifier = Modifier.fillMaxHeight().imePadding()) {
             Text(stringResource(R.string.action_add_to_playlist), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
         }

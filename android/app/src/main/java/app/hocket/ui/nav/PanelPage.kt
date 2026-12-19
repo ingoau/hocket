@@ -107,9 +107,7 @@ internal fun PanelPageHost(page: PlayerMode?, onClose: () -> Unit, endInset: Dp 
                         listModifier = Modifier.fillMaxWidth().wrapContentWidth().widthIn(max = 680.dp).padding(top = PanelHeaderHeight).clipToBounds(),
                     )
                     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides Color.White) {
-                        // The lyrics' action: ask their sources again, past the cache (the core toasts the outcome).
-                        val trackId = entry?.track?.id
-                        PanelHeader(shown, onClose, onRefetch = trackId?.let { id -> { client.dispatch(app.hocket.core.Commands.fetchLyrics(id)) } })
+                        PanelHeader(shown, onClose)
                     }
                 }
             }
@@ -120,7 +118,7 @@ internal fun PanelPageHost(page: PlayerMode?, onClose: () -> Unit, endInset: Dp 
                 PanelHeader(shown, onClose)
                 // Rows stay a readable width on a wide screen, centred.
                 Box(Modifier.weight(1f).fillMaxWidth().padding(bottom = BottomContentInset), contentAlignment = Alignment.TopCenter) {
-                    QueueList(Modifier.widthIn(max = 760.dp).fillMaxSize().testTag("panelPage.queue"), contentPadding = PaddingValues(horizontal = 8.dp))
+                    QueueList(Modifier.widthIn(max = 760.dp).fillMaxSize().testTag("panelPage.queue"), contentPadding = PaddingValues(horizontal = 8.dp), controlsAtBottom = true, compactControls = true)
                 }
             }
         }
@@ -130,9 +128,9 @@ internal fun PanelPageHost(page: PlayerMode?, onClose: () -> Unit, endInset: Dp 
 /** The heading's room under the status bar (the lyrics' lines start below it). */
 private val PanelHeaderHeight = 72.dp
 
-/** The page's heading (Lyrics or Queue), the lyrics' "Refetch lyrics" ([onRefetch]) and the button back to the page. */
+/** The page's heading (Lyrics or Queue), and the button back to the page. */
 @Composable
-private fun PanelHeader(shown: PlayerMode, onClose: () -> Unit, onRefetch: (() -> Unit)? = null) {
+private fun PanelHeader(shown: PlayerMode, onClose: () -> Unit) {
     Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 24.dp, end = 12.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             stringResource(if (shown == PlayerMode.Queue) R.string.player_mode_queue else R.string.player_mode_lyrics),
@@ -140,9 +138,6 @@ private fun PanelHeader(shown: PlayerMode, onClose: () -> Unit, onRefetch: (() -
             fontWeight = FontWeight.Bold,
             modifier = Modifier.weight(1f).semantics { heading() },
         )
-        if (onRefetch != null) IconButton(onClick = onRefetch, modifier = Modifier.testTag("panelPage.lyricsRefetch")) {
-            Icon(HocketIcons.Filled.Refresh, stringResource(R.string.lyrics_refetch))
-        }
         IconButton(onClick = onClose, modifier = Modifier.testTag("panelPage.close")) {
             Icon(HocketIcons.Filled.Close, stringResource(R.string.panel_close))
         }

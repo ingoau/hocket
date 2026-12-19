@@ -144,49 +144,64 @@ fun LibraryScreen(nav: NavHostController) {
         ScrollToTopOnReselect(grid)
         ShimmerHost {
             SyncRefreshBox(refresh, topInset = padding.calculateTopPadding()) {
-                LazyVerticalGrid(columns = AlbumGridCells, state = grid, contentPadding = albumGridPadding(padding.calculateTopPadding(), BottomContentInset), modifier = Modifier.fillMaxSize().testTag("library.grid")) {
+                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val wide = maxWidth >= app.hocket.ui.components.TwoPaneMinWidth
+                    val paddingValues = albumGridPadding(padding.calculateTopPadding(), BottomContentInset)
                     val full: androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
-                    item(key = "pinned", span = full, contentType = "pins") {
-                        Box(Modifier.padding(horizontal = 6.dp)) {
-                            when {
-                                pins == null -> Spacer(Modifier.height(64.dp))
-                                pins.isEmpty() -> Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth().testTag("library.pins.empty")) {
-                                    Text(stringResource(R.string.library_pin_empty), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
-                                }
-                                else -> androidx.compose.foundation.layout.BoxWithConstraints {
-                                    // Two to a row on a phone; a wider area fits as many as stay readable.
-                                    val columns = adaptiveColumns(maxWidth, PIN_MIN_WIDTH, GROUP_GAP)
-                                    Column(verticalArrangement = Arrangement.spacedBy(GROUP_GAP), modifier = Modifier.testTag("library.pins")) {
-                                        pins.chunked(columns).forEachIndexed { r, row ->
-                                            Row(horizontalArrangement = Arrangement.spacedBy(GROUP_GAP)) {
-                                                row.forEachIndexed { c, pin ->
-                                                    PinCard(pin, Modifier.weight(1f), pinGroupEdges(r * columns + c, pins.size, columns).shape(outer = 20.dp),
-                                                        onTap = { performPin(client, nav, serverId, pin) },
-                                                        onMenu = { pinMenu = pin })
+                    fun androidx.compose.foundation.lazy.grid.LazyGridScope.recentAlbums() {
+                        item(key = "recent.h", span = full, contentType = "header") {
+                            Text(stringResource(R.string.library_recently_added), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = if (wide) 0.dp else 24.dp, bottom = 4.dp).semantics { heading() })
+                        }
+                        val count = if (recent.known) minOf(recent.total, RECENT_ALBUMS) else 6
+                        items(count, key = { "recent.$it" }, contentType = { "album" }) { i ->
+                            val album = recent.item(i, client.albumPages.pageSize)
+                            if (recent.known) LaunchedEffect(i, recent.generation) { client.albumPages.ensure(key, i) }
+                            if (album == null) AlbumCardSkeleton()
+                            else AlbumCard(album, onClick = { nav.navigate(Route.Album(album.id)) }, modifier = Modifier.testTag("library.album"))
+                        }
+                    }
+                    LibrarySplit(enabled = wide, canHide = false, list = {
+                        LazyVerticalGrid(columns = AlbumGridCells, state = grid, contentPadding = paddingValues, modifier = Modifier.fillMaxSize().testTag("library.grid")) {
+                            item(key = "pinned", span = full, contentType = "pins") {
+                                Box(Modifier.padding(horizontal = 6.dp)) {
+                                    when {
+                                        pins == null -> Spacer(Modifier.height(64.dp))
+                                        pins.isEmpty() -> Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth().testTag("library.pins.empty")) {
+                                            Text(stringResource(R.string.library_pin_empty), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+                                        }
+                                        else -> androidx.compose.foundation.layout.BoxWithConstraints {
+                                            // Two to a row on a phone; a wider area fits as many as stay readable.
+                                            val columns = adaptiveColumns(maxWidth, PIN_MIN_WIDTH, GROUP_GAP)
+                                            Column(verticalArrangement = Arrangement.spacedBy(GROUP_GAP), modifier = Modifier.testTag("library.pins")) {
+                                                pins.chunked(columns).forEachIndexed { r, row ->
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(GROUP_GAP)) {
+                                                        row.forEachIndexed { c, pin ->
+                                                            PinCard(pin, Modifier.weight(1f), pinGroupEdges(r * columns + c, pins.size, columns).shape(outer = 20.dp),
+                                                                onTap = { performPin(client, nav, serverId, pin) },
+                                                                onMenu = { pinMenu = pin })
+                                                        }
+                                                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                                                    }
                                                 }
-                                                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                                             }
                                         }
                                     }
                                 }
                             }
+                            item(key = "gap.browse", span = full, contentType = "gap") { Spacer(Modifier.height(16.dp)) }
+                            // Browse and the links are one connected group: the links carry on under the tiles.
+                            item(key = "browse", span = full, contentType = "browse") {
+                                Column(verticalArrangement = Arrangement.spacedBy(GROUP_GAP)) { BrowseTiles(nav); LibraryLinks(nav, joinedAbove = true) }
+                            }
+                            if (!wide) recentAlbums()
                         }
-                    }
-                    item(key = "gap.browse", span = full, contentType = "gap") { Spacer(Modifier.height(16.dp)) }
-                    // Browse and the links are one connected group: the links carry on under the tiles.
-                    item(key = "browse", span = full, contentType = "browse") {
-                        Column(verticalArrangement = Arrangement.spacedBy(GROUP_GAP)) { BrowseTiles(nav); LibraryLinks(nav, joinedAbove = true) }
-                    }
-                    item(key = "recent.h", span = full, contentType = "header") {
-                        Text(stringResource(R.string.library_recently_added), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 24.dp, bottom = 4.dp).semantics { heading() })
-                    }
-                    val count = if (recent.known) minOf(recent.total, RECENT_ALBUMS) else 6
-                    items(count, key = { "recent.$it" }, contentType = { "album" }) { i ->
-                        val album = recent.item(i, client.albumPages.pageSize)
-                        if (recent.known) LaunchedEffect(i, recent.generation) { client.albumPages.ensure(key, i) }
-                        if (album == null) AlbumCardSkeleton()
-                        else AlbumCard(album, onClick = { nav.navigate(Route.Album(album.id)) }, modifier = Modifier.testTag("library.album"))
+                    }) {
+                        val albums = rememberLazyGridState()
+                        ScrollToTopOnReselect(albums)
+                        LazyVerticalGrid(columns = AlbumGridCells, state = albums, contentPadding = paddingValues, modifier = Modifier.fillMaxSize().testTag("library.recent")) {
+                            recentAlbums()
+                        }
                     }
                 }
             }
