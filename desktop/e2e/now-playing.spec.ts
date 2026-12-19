@@ -980,6 +980,53 @@ test.describe("immersive artwork from the classifier", () => {
     }
   });
 
+  test("wide fullscreen: beside a view, a flat extension runs on to the window's edge in its colour and tone", async () => {
+    const userData = mkdtempSync(join(tmpdir(), "hocket-e2e-"));
+    const { app, page } = await launchFake(userData, { HOCKET_FAKE_COVERS: covers });
+    try {
+      await completeSetup(page);
+      await resizeWindow(app, page, 1456, 912);
+      await page.getByTestId("toggle-fullscreen").click();
+      const fs = page.getByTestId("fullscreen-player");
+      const { w, h } = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+      /** The colour by the window's right edge, beside the view (it is inset from the edge), halfway down. */
+      const edge = async () => {
+        const shot = readPng(await page.screenshot({ clip: { x: w - 24, y: Math.round(h / 2), width: 8, height: 8 } }));
+        return [shot.data[0]!, shot.data[1]!, shot.data[2]!];
+      };
+      const near = (a: number[], b: number[]) => a.every((v, k) => Math.abs(v - b[k]!) <= 3);
+      // al-1: dark, one colour; al-4: light, one colour.
+      for (const [n, light] of [[1, false], [4, true]] as const) {
+        await playCover(page, n);
+        if ((await fs.getAttribute("data-mode")) !== "art") await fs.getByTestId(`fs-mode-${await fs.getAttribute("data-mode")}`).click();
+        await expect(fs).toHaveAttribute("data-layout", "immersive");
+        await expect(fs).toHaveAttribute("data-flat", "");
+        await expect(fs.getByTestId("np-continuation")).toHaveAttribute("data-drawn", "");
+        if (light) await expect(fs).toHaveAttribute("data-light", "");
+        else await expect(fs).not.toHaveAttribute("data-light", "");
+        const alone = await edge();
+        for (const view of ["queue", "about"] as const) {
+          await fs.getByTestId(`fs-mode-${view}`).click();
+          await expect(fs).toHaveAttribute("data-mode", view);
+          // The extension's colour, not the moving blur under a scrim, by the window's edge.
+          await expect.poll(async () => near(await edge(), alone), { message: `al-${n} ${view}: the extension reaches the edge`, timeout: 5_000 }).toBe(true);
+          await page.waitForTimeout(900);
+          expect(near(await edge(), alone), `al-${n} ${view}: still the extension once settled (${await edge()} vs ${alone})`).toBe(true);
+          // The whole player keeps the extension's tone: dark text over a light colour.
+          if (light) await expect(fs).toHaveAttribute("data-light", "");
+          else await expect(fs).not.toHaveAttribute("data-light", "");
+          const fg = await fs.evaluate((el) => getComputedStyle(el).color);
+          expect(fg, `al-${n} ${view}: text tone`).toBe(light ? "rgb(28, 27, 31)" : "rgb(255, 255, 255)");
+          await fs.getByTestId(`fs-mode-${view}`).click();
+          await expect(fs).toHaveAttribute("data-mode", "art");
+        }
+      }
+    } finally {
+      await app.close().catch(() => undefined);
+      rmSync(userData, { recursive: true, force: true });
+    }
+  });
+
   test("the side panel's overview: edge to edge over a continuation when the bottom edge carries on, readable; a card otherwise", async () => {
     const userData = mkdtempSync(join(tmpdir(), "hocket-e2e-"));
     const { app, page } = await launchFake(userData, { HOCKET_FAKE_COVERS: covers });

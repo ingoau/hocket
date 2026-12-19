@@ -20,7 +20,9 @@
 //   menu open; a setting turns it off). The other views put the artwork on
 //   the left (centred artwork slides there, its card with it, the left
 //   continuation going with it off the edge), shorten the carried-on part,
-//   which dissolves into the moving blur, and sit on that.
+//   which dissolves into the moving blur, and sit on that; a cover that ends
+//   in one colour carries it on to the window's edge instead, and the view
+//   sits on that colour.
 // - "stacked" (narrow or tall windows): the mobile layout, artwork (or the
 //   view, with a thumbnail by the title) over the controls; a tall window's
 //   immersive cover runs full width on top, carried on below.
@@ -219,6 +221,11 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
   const centred = !!immersive?.left && mode === "art";
   /** Dark controls on light glass over a light continuation; they keep it when a view opens. */
   const lightGlass = !!immersive?.edge.light;
+  /**
+   * The artwork ends in one colour, carried on crisp: a view sits on that colour to the window's
+   * edge (rather than on the moving blur), in its tone, so the whole player keeps the tone then.
+   */
+  const flat = !!immersive && isFlat(immersive.edge);
   /** The scenes on screen: the current one last, over the one it is fading in from. */
   // `mixed`: the scene a mix faded in, already on screen when the mix ends (its continuation must
   // not fade in again then).
@@ -386,7 +393,7 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
   const repeatLabel = queue.repeat === "off" ? t("player.repeatOff") : queue.repeat === "all" ? t("player.repeatAll") : t("player.repeatOne");
 
   return (
-    <div {...exitProps} className={`fullscreen np ${motion}`} data-mode={mode} data-layout={shape} data-immersive={immersive?.orientation} data-light={immersive?.edge.light && (mode === "art" || immersive.orientation === "bottom") ? "" : undefined} data-flat={immersive && isFlat(immersive.edge) ? "" : undefined} data-sides={immersive?.left ? "both" : undefined} data-centred={centred ? "" : undefined} data-left-flat={immersive?.left && isFlat(immersive.left) ? "" : undefined} data-top-light={immersive && layout?.topLight ? "" : undefined} data-idle={idle ? "" : undefined}
+    <div {...exitProps} className={`fullscreen np ${motion}`} data-mode={mode} data-layout={shape} data-immersive={immersive?.orientation} data-light={immersive?.edge.light && (mode === "art" || immersive.orientation === "bottom" || flat) ? "" : undefined} data-flat={flat ? "" : undefined} data-sides={immersive?.left ? "both" : undefined} data-centred={centred ? "" : undefined} data-left-flat={immersive?.left && isFlat(immersive.left) ? "" : undefined} data-top-light={immersive && layout?.topLight ? "" : undefined} data-idle={idle ? "" : undefined}
       style={{ ...MOTION, "--np-glass": glass } as CSSProperties} role="dialog" aria-modal="true" aria-labelledby="fs-title" inert={covered || closing} onKeyDown={onKey} data-testid="fullscreen-player">
       <FluidBackground coverArt={scene?.coverArt ?? track?.coverArt} />
       {mix ? (

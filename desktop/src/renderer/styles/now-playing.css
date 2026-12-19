@@ -237,17 +237,8 @@
    (CRISP_FEATHER in lib/immersive.ts) fades, onto that colour, so a cover a level or a grain off
    it never shows a hard line. */
 .np[data-immersive="bottom"][data-flat] .np-art { mask-image: linear-gradient(to bottom, var(--np-crisp)); }
-/* Beside a view, a flat extension dissolves too: the artwork's own last 30% fades into the moving
-   blur (a smoothstep, eased in as the view opens) and the carried-on colour is gone by its edge,
-   so the soft edge is as wide as a mirror's rather than the crisp seam. */
-@property --np-art-solid { syntax: "<percentage>"; inherits: false; initial-value: 100%; }
-.np[data-immersive="right"][data-flat] .np-art {
-  --np-art-solid: 96%;
-  --np-art-span: calc(100% - var(--np-art-solid));
-  mask-image: linear-gradient(to right, #000 var(--np-art-solid), rgba(0, 0, 0, 0.84) calc(var(--np-art-solid) + var(--np-art-span) * 0.25), rgba(0, 0, 0, 0.5) calc(var(--np-art-solid) + var(--np-art-span) * 0.5), rgba(0, 0, 0, 0.16) calc(var(--np-art-solid) + var(--np-art-span) * 0.75), transparent 100%);
-  transition: --np-art-solid 700ms var(--ease-emphasized);
-}
-.np[data-immersive="right"][data-flat]:not([data-mode="art"]) .np-art { --np-art-solid: 70%; }
+/* Beside a view too: the colour runs on to the window's edge and the view sits on it. */
+.np[data-immersive="right"][data-flat] .np-art { mask-image: linear-gradient(to right, var(--np-crisp)); }
 
 /* Wide: the artwork full height on the left, the card floating over its bottom, a view on the right.
    Centred with the artwork alone when both its sides carry on (data-sides="both"): the artwork,
@@ -274,7 +265,9 @@
 .np[data-sides="both"][data-centred] .np-art-slot { --np-left-solid: 0; }
 .np[data-sides="both"][data-left-flat] .np-art-slot { mask-image: linear-gradient(rgba(0, 0, 0, var(--np-left-solid)), rgba(0, 0, 0, var(--np-left-solid))), linear-gradient(to left, var(--np-crisp)); mask-composite: add; }
 .np[data-layout="immersive"] .np-pane { position: absolute; z-index: 1; right: 40px; width: var(--np-pane-w); top: 88px; bottom: 104px; }
-/* With a view open, the carried-on part shortens and dissolves into the moving blur, and the view sits on that. */
+/* With a view open, the carried-on part shortens and dissolves into the moving blur, and the view
+   sits on that; except a flat extension, which runs on to the window's edge in its one colour
+   (the canvas already holds the scrim its tone needs there) with the view on it. */
 @property --np-solid { syntax: "<length-percentage>"; inherits: false; initial-value: 100%; }
 @property --np-clear { syntax: "<length-percentage>"; inherits: false; initial-value: 100%; }
 .np[data-immersive="right"] .np-continuation[data-side="right"] {
@@ -282,15 +275,10 @@
   mask-image: linear-gradient(to right, #000 var(--np-solid), transparent var(--np-clear));
   transition: --np-solid 700ms var(--ease-emphasized), --np-clear 700ms var(--ease-emphasized), translate var(--spring-spatial-ms) var(--spring-spatial);
 }
-.np[data-immersive="right"]:not([data-mode="art"]) .np-continuation[data-side="right"] { --np-solid: calc(100vh - 8vw); --np-clear: calc(100vh + 6vw); }
-/* A flat extension's fill starts under the artwork's last 4% (CRISP_FEATHER), for the crisp seam
-   with no view open. Beside a view the artwork itself dissolves from 70%, so the mask is clear by
-   96vh and hides that strip of colour and grain, which would otherwise show through the fading
-   artwork as a faint band (#131). The canvas is empty before it, so the 66vh start shows nothing. */
-.np[data-immersive="right"][data-flat]:not([data-mode="art"]) .np-continuation[data-side="right"] { --np-solid: 66vh; --np-clear: 96vh; }
+.np[data-immersive="right"]:not([data-flat]):not([data-mode="art"]) .np-continuation[data-side="right"] { --np-solid: calc(100vh - 8vw); --np-clear: calc(100vh + 6vw); }
 /* And a scrim comes in beside the artwork, so the view's white text holds 4.5:1 over what is left of a light continuation. */
 .np[data-layout="immersive"] .np-fade { display: block; opacity: 0; background: linear-gradient(to right, transparent calc(100vh - 8vw), rgba(0, 0, 0, 0.4) calc(100vh + 2vw)); transition: opacity 700ms var(--ease-emphasized); }
-.np[data-layout="immersive"]:not([data-mode="art"]) .np-fade { opacity: 1; }
+.np[data-layout="immersive"]:not([data-flat]):not([data-mode="art"]) .np-fade { opacity: 1; }
 
 /* Tall: the artwork full width on top, carried on below; the controls under it. */
 .np[data-immersive="bottom"] .np-art-slot { position: absolute; left: 0; top: 0; width: 100vw; height: 100vw; z-index: 1; }
@@ -303,8 +291,9 @@
 .np[data-immersive="bottom"]:not([data-top-light]) .np-head { color: #fff; --fg: #fff; --fg-muted: rgba(255, 255, 255, 0.8); --focus-ring: #fff; }
 
 /* Over a light continuation (a white cover carried on in white): dark text and controls, light glass.
-   The whole player with the artwork alone; with a view open (the view and the header then sit on
-   the moving blur, white text) only the card and the pill, which keep their light glass. */
+   The whole player with the artwork alone, or beside a flat extension (the view sits on its colour);
+   with a view open over any other (the view and the header then sit on the moving blur, white
+   text) only the card and the pill, which keep their light glass. */
 .np[data-light], .np .light-glass { color: #1c1b1f; --fg: #1c1b1f; --fg-muted: rgba(28, 27, 31, 0.8); --fg-faint: rgba(28, 27, 31, 0.8); --bg-hover: rgba(0, 0, 0, 0.06); --bg-active: rgba(0, 0, 0, 0.1); --border: rgba(0, 0, 0, 0.15); --focus-ring: #1c1b1f; --accent-text: #1c1b1f; --accent-soft: rgba(0, 0, 0, 0.08); --selection: rgba(0, 0, 0, 0.12); }
 .np .np-controls.light-glass { background: rgba(255, 255, 255, 0.72); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08), 0 12px 40px rgba(0, 0, 0, 0.12); }
 .np-pill.light-glass { background: rgba(255, 255, 255, 0.62); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08); }
@@ -327,6 +316,11 @@
 :is(.np[data-light], .np .light-glass) .qrow.current { background: rgba(0, 0, 0, 0.08); }
 :is(.np[data-light], .np .light-glass) .queue-clear { color: #1c1b1f; }
 :is(.np[data-light], .np .light-glass) .about-path-text { background: rgba(0, 0, 0, 0.06); }
+:is(.np[data-light], .np .light-glass) .qs-button:hover, :is(.np[data-light], .np .light-glass) .about-song .related-row:hover, :is(.np[data-light], .np .light-glass) .about-icon-btn:hover { background: rgba(0, 0, 0, 0.06); }
+:is(.np[data-light], .np .light-glass) .qs-button[aria-expanded="true"] { background: rgba(0, 0, 0, 0.1); }
+:is(.np[data-light], .np .light-glass) .autoplay-pill:not(.on):hover, :is(.np[data-light], .np .light-glass) .about-chip:hover { background: rgba(0, 0, 0, 0.14); }
+/* AMLL adds its white lines onto a dark backdrop (plus-lighter); dark lines on a light one are drawn as they are. */
+.np[data-light] .amll-lyric-player { mix-blend-mode: normal; }
 @media (prefers-reduced-motion: reduce) {
   .np-continuation { animation: none; }
   /* No slide between centred and left: everything fades in where it lands (FullscreenPlayer). */
