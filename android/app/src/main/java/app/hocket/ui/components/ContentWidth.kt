@@ -1,5 +1,10 @@
 package app.hocket.ui.components
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -81,6 +86,11 @@ fun ContentWidthTopBar(bar: @androidx.compose.runtime.Composable (androidx.compo
 @Composable
 fun Modifier.trayPlacement(): Modifier {
     val window = LocalWindowInfo.current.containerSize
-    if (window.width <= window.height || window.width < with(LocalDensity.current) { 960.dp.roundToPx() }) return this
-    return fillMaxWidth().wrapContentWidth(Alignment.End).padding(end = 16.dp)
+    val tablet = with(LocalDensity.current) {
+        window.width > window.height && window.width >= 960.dp.roundToPx() && window.height >= 480.dp.roundToPx()
+    }
+    if (!tablet) return this
+    return fillMaxWidth().wrapContentWidth(Alignment.End)
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
+        .padding(end = 16.dp)
 }

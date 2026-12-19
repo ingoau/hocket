@@ -1,7 +1,12 @@
 package app.hocket.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -29,6 +34,7 @@ import app.hocket.ui.screens.home.HomeSections
 import app.hocket.ui.screens.home.SectionPref
 import app.hocket.ui.screens.library.LibraryList
 import app.hocket.ui.screens.library.LibraryListScreen
+import app.hocket.ui.screens.library.LibrarySplit
 import app.hocket.ui.screens.settings.SettingsScreen
 import app.hocket.ui.theme.HocketTheme
 import org.junit.Assert.assertEquals
@@ -117,6 +123,9 @@ class AdaptiveLayoutTest {
         startLibrary(core)
         click("library.album")
         val picked = awaitPaneAlbum(core)
+        val handle = compose.onNodeWithTag("library.divider").fetchSemanticsNode().boundsInRoot
+        assertTrue(handle.left >= compose.onNodeWithTag("libraryList.albums").fetchSemanticsNode().boundsInRoot.right - 1f)
+        assertTrue(handle.right <= compose.onNodeWithTag("library.pane").fetchSemanticsNode().boundsInRoot.left + 1f)
         compose.onNodeWithTag("library.divider").performTouchInput {
             swipe(center, center - Offset(310f * density, 0f), durationMillis = 500)
         }
@@ -172,8 +181,46 @@ class AdaptiveLayoutTest {
         }
         click("library.album", 1)
         val picked = awaitPaneAlbum(core)
+        click("library.divider")
+        compose.mainClock.advanceTimeBy(1_000)
         restore.emulateSavedInstanceStateRestore()
         assertEquals(picked, awaitPaneAlbum(core))
+        assertTrue(compose.onNodeWithTag("library.pane").fetchSemanticsNode().boundsInRoot.left < 1f)
+        click("library.divider")
+        compose.mainClock.advanceTimeBy(1_000)
+        assertTrue(exists("library.album"))
+    }
+
+    @Test
+    fun aNewSelectionAfterLeavingSplitModeShowsTheListAgain() {
+        val wide = mutableStateOf(true)
+        val picked = mutableStateOf(true)
+        compose.setContent {
+            LibrarySplit(enabled = wide.value, canHide = picked.value, list = {
+                Box(Modifier.fillMaxSize().testTag("list"))
+            }) { Box(Modifier.fillMaxSize().testTag("detail")) }
+        }
+        click("library.divider")
+        compose.mainClock.advanceTimeBy(1_000)
+        assertTrue(compose.onNodeWithTag("detail").fetchSemanticsNode().boundsInRoot.left < 1f)
+        compose.runOnIdle { wide.value = false }
+        compose.waitForIdle()
+        assertFalse(exists("library.divider"))
+        assertFalse(exists("detail"))
+        compose.runOnIdle { picked.value = false; wide.value = true }
+        compose.waitForIdle()
+        compose.runOnIdle { picked.value = true }
+        await("library.divider")
+        assertTrue(compose.onNodeWithTag("detail").fetchSemanticsNode().boundsInRoot.left > 100f)
+    }
+
+    @Test
+    fun sortTrayFromLibraryListIsAtTheWindowEnd() {
+        startLibrary(TestCore(startPlaying = false))
+        click("library.sort")
+        await("library.sortSheet")
+        val tray = compose.onNodeWithTag("library.sortSheet").fetchSemanticsNode().boundsInRoot
+        assertTrue(tray.center.x > compose.activity.resources.displayMetrics.widthPixels * 0.65f)
     }
 
     @Test
@@ -193,6 +240,9 @@ class AdaptiveLayoutTest {
         startLibrary(core)
         await("library.album")
         assertFalse(exists("library.pane"))
+        assertFalse(exists("library.divider"))
+        val list = compose.onNodeWithTag("libraryList.albums").fetchSemanticsNode().boundsInRoot
+        assertEquals(compose.activity.resources.displayMetrics.widthPixels.toFloat(), list.width, 1f)
     }
 
     // --- Settings ---

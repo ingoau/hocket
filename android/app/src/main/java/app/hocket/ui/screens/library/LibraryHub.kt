@@ -124,9 +124,10 @@ fun LibraryScreen(nav: NavHostController) {
     LaunchedEffect(key, recent.generation) { client.albumPages.ensure(key, 0) }
     val refresh = rememberSyncRefresh()
     val grid = rememberLazyGridState()
+    val recentScroll = remember { app.hocket.ui.components.HeaderScroll() }
     Scaffold(
         modifier = Modifier.syncRefresh(refresh).nestedScroll(scroll.nestedScrollConnection).testTag("library.screen"),
-        topBar = { app.hocket.ui.components.HeaderScrim(scroll, scrolled = { grid.canScrollBackward }, expandOnReselect = true) {
+        topBar = { app.hocket.ui.components.HeaderScrim(scroll, scrolled = { grid.canScrollBackward || recentScroll.scrolled }, expandOnReselect = true) {
             MediumFlexibleTopAppBar(colors = app.hocket.ui.components.clearTopBarColors(),
                 title = { Text(stringResource(R.string.nav_library), style = app.hocket.ui.brand.brandTitleStyle(), maxLines = 1, modifier = Modifier.semantics { heading() }) },
                 actions = {
@@ -198,7 +199,9 @@ fun LibraryScreen(nav: NavHostController) {
                         }
                     }) {
                         val albums = rememberLazyGridState()
-                        ScrollToTopOnReselect(albums)
+                        androidx.compose.runtime.CompositionLocalProvider(app.hocket.ui.components.LocalHeaderScroll provides recentScroll) {
+                            ScrollToTopOnReselect(albums)
+                        }
                         LazyVerticalGrid(columns = AlbumGridCells, state = albums, contentPadding = paddingValues, modifier = Modifier.fillMaxSize().testTag("library.recent")) {
                             recentAlbums()
                         }
