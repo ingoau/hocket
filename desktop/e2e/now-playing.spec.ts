@@ -104,10 +104,19 @@ test.describe("now playing", () => {
         const other = Array.from(root.querySelectorAll('[class*="_lyricLine"]:not([class*="_active"]):not([class*="_lyricLineWrapper"]):not([class*="_bottomLine"])'))[0]!;
         const r = cur.getBoundingClientRect();
         const cs = getComputedStyle(cur);
-        // The words' effective mask alphas (a calc() over AMLL's inline levels), resolved through a probe.
+        // The words' effective alphas: the mask alpha (a calc() over AMLL's levels, resolved through
+        // a probe), and near the current line the bright layer at its opacity over the dim copy.
         const probe = document.createElement("div");
         document.body.append(probe);
-        const alpha = (line: Element, prop: string) => { probe.style.opacity = getComputedStyle(line.querySelector('[class*="_lyricMainLine"] > span')!).getPropertyValue(prop).trim(); return Number(getComputedStyle(probe).opacity); };
+        const alpha = (line: Element, prop: string) => {
+          const main = line.querySelector<HTMLElement>('[class*="_lyricMainLine"]:not([class*="_lyricMainLineDim"])')!;
+          probe.style.opacity = getComputedStyle(main.querySelector(":scope > span")!).getPropertyValue(prop).trim();
+          const mask = Number(getComputedStyle(probe).opacity);
+          if (!/_lyricMainLineBright\b/.test(main.className)) return mask;
+          const dim = line.querySelector('[class*="_lyricMainLineDim"]');
+          const bright = Number(getComputedStyle(main).opacity) * mask;
+          return bright + (dim ? Number(getComputedStyle(dim).opacity) : 0) * (1 - bright);
+        };
         const [mask, otherMask] = [alpha(cur, "--bright-mask-alpha"), alpha(other, "--dark-mask-alpha")];
         probe.remove();
         /** The text colour at `a` over the pane, as an rgb() string. */
