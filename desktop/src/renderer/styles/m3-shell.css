@@ -251,29 +251,35 @@
    its alphas on the line, so the remap is taken one level down (the main line reads them, the
    words redefine them).
    Lines far from the current one are a single main line, masked at 0.2 throughout. The ones near it
-   (two either side) are two layers: AMLL clones the line into a dim copy (opacity 0.2, no masks)
-   and turns the main line into a bright layer (opacity 0, or 1 while the line is current, masked
-   1 sung / 0.4 to come) that fades in over the copy. Here the copy sits at --lyrics-dim, and never
-   below it: important, as AMLL's activation animation would otherwise start it at 0.2. The bright
-   layer's masks map 0.2..1 onto 0..1, which over the copy (normal blending) gives the same
-   --lyrics-dim..1 as the single lines. AMLL blends both layers plus-lighter, which suits white
-   text on dark artwork but adds dark text into a light pane until it disappears. */
+   (two either side) are two layers: AMLL clones the line into a dim copy (opacity 0.2, no masks,
+   none of the words' float animations) and turns the main line into a bright layer (masked 1 sung
+   / 0.4 to come). While the line is not current the bright layer is hidden (opacity 0, fading out
+   as a line ends) over the copy; here the copy sits at --lyrics-dim, important so it holds through
+   AMLL's own animations, and the bright layer's masks map 0.2..1 onto 0..1, which over the copy
+   (normal blending) gives the same --lyrics-dim..1 as the single lines. While the line is current
+   AMLL hides the copy (it would show still under the floating sung words), so there the bright
+   layer alone takes the whole --lyrics-dim..1 remap. AMLL blends both layers plus-lighter, which
+   suits white text on dark artwork but adds dark text into a light pane until it disappears. */
 .amll-host.compact [class*="_lyricMainLine"] { --amll-bright: var(--bright-mask-alpha, 1); --amll-dark: var(--dark-mask-alpha, 1); }
 .amll-host.compact [class*="_lyricMainLine"] > span {
   --bright-mask-alpha: clamp(0, calc(var(--lyrics-dim) + (1 - var(--lyrics-dim)) * (var(--amll-bright) - 0.2) / 0.8), 1);
   --dark-mask-alpha: clamp(0, calc(var(--lyrics-dim) + (1 - var(--lyrics-dim)) * (var(--amll-dark) - 0.2) / 0.8), 1);
 }
 .amll-host.compact :is([class*="_lyricMainLineBright"], [class*="_lyricMainLineDim"]) { mix-blend-mode: normal; }
-.amll-host.compact [class*="_lyricMainLineDim"] { opacity: var(--lyrics-dim) !important; }
-.amll-host.compact [class*="_lyricMainLineBright"] > span {
+.amll-host.compact :not([class*="_gradientMask"]) > [class*="_lyricMainLineDim"] { opacity: var(--lyrics-dim) !important; }
+.amll-host.compact :not([class*="_gradientMask"]) > [class*="_lyricMainLineBright"] > span {
   --bright-mask-alpha: clamp(0, calc((var(--amll-bright) - 0.2) / 0.8), 1);
   --dark-mask-alpha: clamp(0, calc((var(--amll-dark) - 0.2) / 0.8), 1);
 }
+/* AMLL draws the current line's group at 0.85 (its inline opacity), which would take its words to
+   come below the floor: it is drawn whole. */
+.amll-host.compact [class*="_lyricLineWrapper"]:has([class*="_lyricLine"][class*="_gradientMask"]) { opacity: 1 !important; }
 /* Background vocals are already smaller: they keep the dimmed level instead of AMLL's extra 40%
    opacity. */
 .amll-host.compact :is([class*="_lyricBgLine"], [class*="_lyricSubLine"]) { opacity: 1; }
-/* Line-synced lines (no word spans, so no masks) are dimmed by AMLL through the group's inline
-   opacity instead, 0.2 around the current line: the same floor applies, the current one whole. */
+/* Line-synced lines (no word spans, so no masks, nor the two layers) are dimmed by AMLL through the
+   group's inline opacity instead, 0.2 for all but the current line: the same floor applies, the
+   current one whole. */
 .amll-host.compact [class*="_lyricLineWrapper"]:not(:has([class*="_lyricMainLine"] > span)) { opacity: var(--lyrics-dim) !important; }
 .amll-host.compact [class*="_lyricLineWrapper"]:not(:has([class*="_lyricMainLine"] > span)):has([class*="_lyricLine"][class*="_active"]) { opacity: 1 !important; }
 .right-panel .lyrics-static { padding: 8px 20px 16px; }
