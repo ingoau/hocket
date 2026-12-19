@@ -130,7 +130,7 @@ pub mod keys {
     pub const SWIPE_LIST_END_TO_START: &str = "swipe.list.endToStart";
     pub const SWIPE_STASH_START_TO_END: &str = "swipe.stash.startToEnd";
     pub const SWIPE_STASH_END_TO_START: &str = "swipe.stash.endToStart";
-    /// What swiping up on the phone's full player opens: [`SWIPE_PLAYER_UP_ACTIONS`].
+    /// Swipe-up action for the Android player and side panel. See [`SWIPE_PLAYER_UP_ACTIONS`].
     pub const SWIPE_PLAYER_UP: &str = "swipe.playerUp";
     /// Quick-action floating menus triggered by swiping up (or holding) on player controls and
     /// bottom navigation items. On by default. Synced: a preference, not a device's.
@@ -523,9 +523,9 @@ pub const SWIPE_STASH_ACTIONS: &[&str] = &[
     "preview",
 ];
 
-/// What swiping up on the phone's full player (on its artwork) opens: the
-/// queue or the lyrics in its place, or the device picker ("Play on") or the
-/// song's menu as a sheet that follows the finger.
+/// Swiping up on Android's player artwork opens the queue or lyrics in place
+/// of the artwork or beside the side panel. The device picker ("Play on") and
+/// song menu open as sheets that follow the finger.
 pub const SWIPE_PLAYER_UP_ACTIONS: &[&str] = &["queue", "lyrics", "connect", "menu"];
 
 /// Every setting. Order is the settings screen's order.

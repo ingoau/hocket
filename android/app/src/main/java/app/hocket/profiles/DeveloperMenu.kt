@@ -1,5 +1,6 @@
 package app.hocket.profiles
 
+import app.hocket.ui.components.trayPlacement
 import androidx.compose.foundation.background
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -166,7 +167,7 @@ private fun DeveloperMenuSheet(registry: ProfileRegistry, client: CoreClient?, o
     val shareTitle = stringResource(R.string.developer_share_title)
     val failedText = stringResource(R.string.dev_menu_failed, "%s")
     var expanded by remember { mutableStateOf<String?>(null) }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("devMenu")) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("devMenu")) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
             Text(
                 stringResource(R.string.dev_menu_title),

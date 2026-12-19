@@ -2,6 +2,8 @@ package app.hocket.ui.screens.home
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -119,6 +121,15 @@ private fun SpotlightPage(slide: SpotlightSlide, page: Int, count: Int, onOpen: 
             0f to Color.Transparent, 0.42f to cs.surface.copy(alpha = if (LocalDarkTheme.current) 0.12f else 0f),
             0.62f to cs.surface.copy(alpha = 0.8f), 0.8f to cs.surface.copy(alpha = 0.95f), 1f to cs.surface,
         )))
+        // Fade the exposed edge of the artwork into the player gutter, under all the actions.
+        app.hocket.ui.nav.LocalPanelSurface.current?.let { surface ->
+            Box(Modifier.fillMaxSize().drawBehind {
+                val edge = if (layoutDirection == LayoutDirection.Ltr) size.width else 0f
+                val span = minOf(112.dp.toPx(), size.width * 0.25f)
+                val start = if (edge == 0f) span else edge - span
+                drawRect(Brush.horizontalGradient(listOf(surface.copy(alpha = 0f), surface), startX = start, endX = edge))
+            })
+        }
         // On Home's 16 dp keyline, with the bar's mark and the shelves below.
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
             // The words open the album, artist or playlist (not the whole slide: its top is under the bar's buttons).

@@ -783,7 +783,7 @@ fun MenuSheet(
             sheetState = sheetState,
             scrimColor = pulledScrim(pull),
             dragHandle = { MenuHandle(expanded, canExpand) { expanded = !expanded } },
-            modifier = Modifier.pulled(pull).backPulled { backPull.value }.testTag(tag),
+            modifier = Modifier.trayPlacement().pulled(pull).backPulled { backPull.value }.testTag(tag),
         ) { body() }
     }
 }

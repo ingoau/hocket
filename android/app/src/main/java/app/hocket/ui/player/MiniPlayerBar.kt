@@ -178,7 +178,7 @@ internal fun MiniPlayerBar(
                             modifier = Modifier
                                 .size(HeroGeometry.THUMB_SIZE)
                                 .onGloballyPositioned {
-                                    hero.thumb = hero.measure(it)
+                                    hero.thumb = hero.measure(it, hero.root)
                                     miniThumb.coordinates = it
                                 }
                                 // The ring hides with the thumbnail while the artwork flies.

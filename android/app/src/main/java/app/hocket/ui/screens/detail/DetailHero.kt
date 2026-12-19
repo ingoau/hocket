@@ -567,6 +567,10 @@ internal fun DetailTopBar(title: String?, collapsed: Boolean, onBack: (() -> Uni
         val circle = IconButtonDefaults.filledTonalIconButtonColors(containerColor = Color.Transparent, contentColor = content)
         if (onBack != null) FilledTonalIconButton(onClick = onBack, colors = circle, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(48.dp)) {
             Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
+        } else {
+            androidx.compose.runtime.CompositionLocalProvider(LocalHeroBarColors provides circle) {
+                app.hocket.ui.screens.library.LocalLibraryListButton.current?.invoke()
+            }
         }
         Text(title.orEmpty(), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
             // Hidden until the bar fills in, and out of the accessibility tree till then (the header says it).

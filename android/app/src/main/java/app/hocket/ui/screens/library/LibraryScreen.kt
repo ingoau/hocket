@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
-import app.hocket.ui.components.ListPaneWidth
 import app.hocket.ui.components.TwoPaneMinWidth
 import app.hocket.ui.components.maxWidthListPadding
 import app.hocket.ui.components.adaptiveColumns
@@ -699,12 +698,12 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList, folder: List<St
                 if (!twoPane && target != null) { paneTarget = null; push(target) }
             }
         }
-        Row(Modifier.fillMaxSize()) {
+        LibrarySplit(enabled = twoPane, canHide = paneTarget != null, list = {
             // The list is in a tab of its own: it says whether it's scrolled (for the header's scrim).
             val headerScroll = remember { app.hocket.ui.components.HeaderScroll() }
             androidx.compose.runtime.CompositionLocalProvider(app.hocket.ui.components.LocalHeaderScroll provides headerScroll) {
             Scaffold(
-                modifier = (if (twoPane) Modifier.width(ListPaneWidth).fillMaxHeight() else Modifier.fillMaxSize()).nestedScroll(scroll.nestedScrollConnection).testTag("libraryList.${list.name.lowercase()}"),
+                modifier = Modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection).testTag("libraryList.${list.name.lowercase()}"),
                 topBar = { app.hocket.ui.components.HeaderScrim(scroll, scrolled = { headerScroll.scrolled }, expandOnReselect = true) {
                     app.hocket.ui.components.ContentWidthTopBar { insets -> MediumFlexibleTopAppBar(windowInsets = insets, colors = app.hocket.ui.components.clearTopBarColors(),
                         title = { Text(folder?.lastOrNull() ?: stringResource(list.title), style = app.hocket.ui.brand.brandTitleStyle(), maxLines = 1, modifier = Modifier.semantics { heading() }) },
@@ -742,7 +741,8 @@ fun LibraryListScreen(nav: NavHostController, list: LibraryList, folder: List<St
                 }
             }
             }
-            if (twoPane) app.hocket.ui.screens.detail.DetailPane(nav, paneTarget, Modifier.weight(1f).fillMaxHeight())
+        }) {
+            app.hocket.ui.screens.detail.DetailPane(nav, paneTarget, Modifier.fillMaxSize())
         }
     }
 }

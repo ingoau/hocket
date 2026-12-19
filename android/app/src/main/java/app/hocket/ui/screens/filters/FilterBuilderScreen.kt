@@ -1,5 +1,6 @@
 package app.hocket.ui.screens.filters
 
+import app.hocket.ui.components.trayPlacement
 import app.hocket.ui.components.maxWidthListPadding
 import androidx.compose.foundation.layout.BoxWithConstraints
 import android.content.Intent
@@ -486,7 +487,7 @@ private fun RulesGroup(node: FilterNode, path: List<Int>, top: Boolean, onChange
  */
 @Composable
 private fun RuleSheet(rule: FilterRule, onChange: (FilterRule) -> Unit, onRemove: (() -> Unit)?, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("filter.ruleSheet")) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("filter.ruleSheet")) {
         Column(Modifier.navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text("${FilterText.fieldLabel(LocalContext.current.resources, rule.field)} ${FilterText.condition(LocalContext.current.resources, rule)}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 4.dp).semantics { heading() })

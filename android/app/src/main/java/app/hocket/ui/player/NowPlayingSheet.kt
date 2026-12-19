@@ -144,12 +144,14 @@ class NowPlayingSheetState(initial: SheetValue = SheetValue.Collapsed, initialMo
 
     /**
      * Large screens' panel layout ([PlayerPlacement.panel]): whether the open player has gone full
-     * screen; otherwise it is the side panel beside the page. Cleared as the player closes.
+     * screen; otherwise it is the side panel beside the page. Kept across a trip to the mini player.
      */
     var fullScreen by mutableStateOf(false)
 
     /** Beside the open panel: what takes over the main screen ([PlayerMode.Lyrics] or [PlayerMode.Queue]; null: the page). */
-    var panelPage by mutableStateOf<PlayerMode?>(null)
+    val panelPage: PlayerMode? get() = mode.takeIf { it == PlayerMode.Lyrics || it == PlayerMode.Queue }
+
+    fun closePanelPage() { mode = PlayerMode.Artwork }
 
     /** 1 while the player opens over the whole screen (always, outside the panel layout), 0 as the side panel; eased between. */
     internal val cover = Animatable(1f)
@@ -160,19 +162,6 @@ class NowPlayingSheetState(initial: SheetValue = SheetValue.Collapsed, initialMo
      * leaves the page as it is.
      */
     val coverProgress: Float get() = progress * cover.value
-
-    /** From the panel to the full-screen player: what the main screen showed beside it becomes the player's mode. */
-    fun enterFullScreen() {
-        mode = panelPage ?: PlayerMode.Artwork
-        panelPage = null
-        fullScreen = true
-    }
-
-    /** Back to the panel: lyrics or the queue go back to the main screen beside it. */
-    fun exitFullScreen() {
-        panelPage = mode.takeIf { it == PlayerMode.Lyrics || it == PlayerMode.Queue }
-        fullScreen = false
-    }
 
     /** Fling speed (px/s) past which a release settles in the fling's direction; set from the density. */
     internal var velocityThreshold by mutableStateOf(Float.POSITIVE_INFINITY)
@@ -215,7 +204,7 @@ class NowPlayingSheetState(initial: SheetValue = SheetValue.Collapsed, initialMo
     companion object {
         /** Saves where the sheet is headed and the player's mode, so a rotation keeps both. */
         val Saver: Saver<NowPlayingSheetState, String> = Saver(
-            save = { it.draggable.targetValue.name + "|" + it.mode.name + "|" + it.fullScreen + "|" + (it.panelPage?.name ?: "") },
+            save = { it.draggable.targetValue.name + "|" + it.mode.name + "|" + it.fullScreen },
             restore = { saved ->
                 val parts = saved.split("|")
                 NowPlayingSheetState(
@@ -224,7 +213,6 @@ class NowPlayingSheetState(initial: SheetValue = SheetValue.Collapsed, initialMo
                     parts.getOrNull(1)?.let { m -> PlayerMode.entries.firstOrNull { it.name == m } }?.takeIf { it != PlayerMode.About } ?: PlayerMode.Artwork,
                 ).apply {
                     fullScreen = parts.getOrNull(2) == "true"
-                    panelPage = parts.getOrNull(3)?.let { p -> PlayerMode.entries.firstOrNull { it.name == p } }
                 }
             },
         )
@@ -264,6 +252,9 @@ fun miniPlayerHeight(): Dp {
 internal class HeroGeometry {
     var root: LayoutCoordinates? = null
     var thumb by mutableStateOf(Rect.Zero)
+    var panel = false
+    // Panel controls scale with the drag. Measure their slots inside that layer, before scaling.
+    var playerRoot: LayoutCoordinates? = null
     var area by mutableStateOf(Rect.Zero)
     var small by mutableStateOf(Rect.Zero)
     /** The big artwork's side margin, largest side and least vertical margin in its area (px). */
@@ -305,8 +296,8 @@ internal class HeroGeometry {
     var lift: () -> Float = { 0f }
     var liftFraction: () -> Float = { 0f }
 
-    fun measure(coordinates: LayoutCoordinates): Rect {
-        val r = root ?: return Rect.Zero
+    fun measure(coordinates: LayoutCoordinates, relativeTo: LayoutCoordinates? = playerRoot): Rect {
+        val r = relativeTo ?: return Rect.Zero
         if (!r.isAttached || !coordinates.isAttached) return Rect.Zero
         return r.localBoundingBoxOf(coordinates, clipBounds = false)
     }
@@ -353,7 +344,7 @@ internal class HeroGeometry {
 
     /**
      * Where the artwork in flight is at sheet progress [p] (0 = the mini player's thumbnail, 1 =
-     * landed on [playerArt]). A card follows the progress; an immersive artwork stays at its full
+     * landed on [playerArt]). A card or a panel follows the progress. Else immersive art stays at its full
      * size, sliding down with the sheet, until [SHRINK_FROM], and only then shrinks into the
      * thumbnail (Apple Music), so the scene never shrinks beside a continuation laid out for it.
      */
@@ -362,7 +353,13 @@ internal class HeroGeometry {
         val target = playerArt(f, pausedScale)
         val to = if (target.width > 0f) target else from
         val t = flightFraction(p)
-        return Rect(lerpF(from.left, to.left, t), lerpF(from.top, to.top, t), lerpF(from.right, to.right, t), lerpF(from.bottom, to.bottom, t))
+        val rect = Rect(lerpF(from.left, to.left, t), lerpF(from.top, to.top, t), lerpF(from.right, to.right, t), lerpF(from.bottom, to.bottom, t))
+        // The controls grow about the panel centre. Bring the cover onto their axis early,
+        // while its size and vertical position continue to follow the drag.
+        if (!panel) return rect
+        val remaining = 1f - t
+        val center = lerpF(to.center.x, from.center.x, remaining * remaining * remaining)
+        return rect.translate(center - rect.center.x, 0f)
     }
 
     /**
@@ -379,7 +376,7 @@ internal class HeroGeometry {
     }
 
     /** How far the artwork in flight is from the thumbnail (0) to landed (1) at sheet progress [p]. */
-    fun flightFraction(p: Float): Float = if (immersive) (p / SHRINK_FROM).coerceIn(0f, 1f) else p.coerceIn(0f, 1f)
+    fun flightFraction(p: Float): Float = if (immersive && !panel) (p / SHRINK_FROM).coerceIn(0f, 1f) else p.coerceIn(0f, 1f)
 
     /** The artwork's shadow (px) at mode fraction [f]: none while immersive and big. */
     fun elevationFor(f: Float, density: Density): Float = with(density) {
@@ -493,6 +490,7 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         val widthPx = constraints.maxWidth.toFloat()
         val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val panelMode = placement.panel && placement.miniWidth != null
+        val asPanel = panelMode && !state.fullScreen
         val edgeMargin = with(density) { HeroGeometry.MINI_MARGIN.toPx() }
         val endCardWidth = placement.miniWidth?.let { with(density) { it.toPx() } }
         val panelWidth = endCardWidth ?: widthPx
@@ -508,19 +506,11 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
             if (reducedCover || !state.isExpanded || !coverSettled) state.cover.snapTo(target) else state.cover.animateTo(target, Motion.sheet)
             coverSettled = true
         }
-        // Turning into the panel layout with the player open (a rotation to landscape), lyrics or
-        // the queue it showed move to the main screen beside the panel.
-        LaunchedEffect(panelMode) {
-            if (panelMode && state.isExpanded && !state.fullScreen && state.panelPage == null) {
-                state.panelPage = state.mode.takeIf { it == PlayerMode.Lyrics || it == PlayerMode.Queue }
-            }
-        }
-        // Closing the player leaves full screen and hands the main screen back to the page (once it
-        // has closed: a drag passing half way, then back up, keeps both).
+        // The shell hides the panel page on collapse. Keep the chosen page and presentation
+        // for the next expansion, even when the sheet rests closed between gestures.
         LaunchedEffect(state) {
             snapshotFlow { state.draggable.settledValue }.collect {
                 if (it == SheetValue.Collapsed) {
-                    state.fullScreen = false; state.panelPage = null
                     // Picked queue entries go with the queue.
                     if (client.selectionKind.value == app.hocket.core.client.SelectionKind.QueueItems) client.clearSelection()
                 }
@@ -563,7 +553,7 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         PredictiveBackHandler(enabled = panelMode && state.fullScreen && state.isExpanded) { events ->
             try {
                 events.collect { ev -> if (!reducedCover) state.cover.snapTo(1f - ev.progress * 0.35f) }
-                state.exitFullScreen()
+                state.fullScreen = false
             } catch (e: CancellationException) {
                 state.cover.animateTo(1f, Motion.sheet)
             }
@@ -683,6 +673,7 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         val artworkLayout = scene.layout
         val immersiveEdge = artworkLayout?.bottom
         val hero = remember { HeroGeometry() }
+        hero.panel = asPanel
         hero.immersive = immersiveEdge != null
         // The skip swipe's neighbours, with their layouts and colours worked out ahead (cached), so
         // a neighbour slides in in its own style and the commit changes nothing on screen.
@@ -758,7 +749,7 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         // Only from a player already resting open: an expand drag that carries on past the top
         // (settledValue stays Collapsed until it ends) never turns into a pull.
         queuePull.enabled = {
-            shownMode() == PlayerMode.Artwork && state.progress >= 1f && state.draggable.settledValue == SheetValue.Expanded && (!panelMode || state.fullScreen) &&
+            shownMode() == PlayerMode.Artwork && state.progress >= 1f && state.draggable.settledValue == SheetValue.Expanded &&
                 !carousel.busy && !state.draggable.isAnimationRunning
         }
         // `swipe.playerUp`: the queue or the lyrics take the artwork's place; the device picker and
@@ -782,9 +773,18 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
         val sheetCorner = with(density) { SHEET_CORNER.toPx() }
         val cardElevation = with(density) { HeroGeometry.MINI_ELEVATION.toPx() }
         val appearShift = miniHeightPx + with(density) { HeroGeometry.MINI_GAP.toPx() }
+        val (miniStart, miniEnd) = cardInsets(widthPx, edgeMargin, maxCard, endCardWidth, asPanel)
         val thumbFallback = fallbackThumb(density)
         // Below the thumbnail in the mini player: the room the card keeps under the artwork in flight.
-        val thumbPad = (miniHeightPx - with(density) { HeroGeometry.THUMB_SIZE.toPx() }) / 2f
+        val thumbSize = with(density) { HeroGeometry.THUMB_SIZE.toPx() }
+        val thumbPad = (miniHeightPx - thumbSize) / 2f
+        // Switching between the panel and full screen changes the flight's coordinate space
+        // while the mini player is absent. Use its known end slot until it is measured again.
+        if (panelMode && fullPlayerAccessible) {
+            val start = miniStart + with(density) { MINI_START_PADDING.toPx() }
+            val left = if (rtl) (if (asPanel) panelWidth else widthPx) - start - thumbSize else start
+            SideEffect { hero.thumb = Rect(Offset(left, thumbPad), Size(thumbSize, thumbSize)) }
+        }
         // The card's own fill, opaque throughout: read inside drawBehind so its 500 ms crossfade
         // never recomposes NowPlayingSheet and its children on every frame.
         val cardFill = miniPlayerContainerColorState(coverArt)
@@ -817,8 +817,9 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                     alpha = appear.value
                     translationY = (1f - appear.value) * appearShift
                     val f = coverNow()
-                    val spread = 1f - (p / CARD_TO_SHEET).coerceIn(0f, 1f)
-                    val (startInset, endInset) = cardInsets(size.width, margin, maxCard, endCardWidth, panelMode)
+                    // A corner card has much farther to travel than a phone's margins.
+                    val spread = 1f - (p / if (panelMode) CORNER_CARD_TO_SHEET else CARD_TO_SHEET).coerceIn(0f, 1f)
+                    val (startInset, endInset) = cardInsets(size.width, margin, maxCard, endCardWidth, asPanel)
                     // The frame's bottom (the screen's, or the panel's) from the frame's top.
                     val screenBottom = lerpF(panelBottom, maxHeightPx, f) - frameTop()
                     val panelCorner = lerpF(corner, PANEL_CORNER.toPx(), p)
@@ -870,6 +871,21 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                     val sign = if (towards > 0f) 1f else -1f
                     PlayerBackground(neighbourShown.third, neighbourSeed, moving = false, visible = true, modifier = Modifier.fillMaxSize().graphicsLayer { alpha = backgroundAlpha(state.progress) * (carousel.fraction() * sign).coerceIn(0f, 1f) })
                 }
+                // Only the backdrop needs the intermediate sizes. Lay the controls and artwork
+                // out once at the destination size so a full-screen toggle never reflows the
+                // player through every width (including a switch of columns) along the way.
+                Box(Modifier.fillMaxSize().layout { measurable, bounds ->
+                    val w = if (asPanel) panelWidth else widthPx
+                    val h = if (asPanel) panelBottom - panelTop else maxHeightPx
+                    val child = measurable.measure(Constraints.fixed(w.roundToInt(), h.roundToInt()))
+                    layout(bounds.maxWidth, bounds.maxHeight) {
+                        val extra = bounds.maxWidth - child.width
+                        child.placeRelative(if (asPanel) extra else extra / 2, 0)
+                    }
+                }.graphicsLayer {
+                    val remaining = if (asPanel) coverNow() else 1f - coverNow()
+                    alpha = (1f - remaining).coerceIn(0f, 1f)
+                }) {
                 // An immersive artwork's continuation (reflection or colours) below it, fading out as
                 // the artwork shrinks to a thumbnail for lyrics or the queue. While the sheet moves
                 // it is one unit with the artwork in flight (the same transform), fading out before
@@ -919,20 +935,28 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                                 Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
+                                        // Fit the controls into the exposed height as the panel grows.
+                                        // The lower row stays above the card edge even on a slow pull.
+                                        if (asPanel && !reducedMotion) {
+                                            transformOrigin = TransformOrigin(0.5f, 0f)
+                                            val fit = lerpF(miniHeightPx / size.height, 1f, state.progress)
+                                            scaleX = fit
+                                            scaleY = fit
+                                        }
                                         // Dark controls over a light continuation would sit on the dark
                                         // backdrop until it fades in: they fade in with it instead.
                                         alpha = controlsAlpha(state.progress) * (if (lightPlayer && flying) HeroGeometry.continuationFade(state.progress) else 1f)
                                     }
+                                    .onPlaced { hero.playerRoot = it }
                                     .then(if (fullPlayerAccessible) Modifier else Modifier.clearAndSetSemantics { }),
                             ) {
-                                val asPanel = panelMode && !state.fullScreen
                                 FullPlayer(
                                     mode = mode,
                                     // As the panel, Lyrics and the Queue take over the main screen instead.
-                                    onMode = { m -> if (asPanel) state.panelPage = m.takeIf { it == PlayerMode.Lyrics || it == PlayerMode.Queue } else state.mode = m },
-                                    actionsMode = if (asPanel) state.panelPage ?: PlayerMode.Artwork else mode,
+                                    onMode = { state.mode = it },
+                                    actionsMode = state.mode,
                                     fullScreenToggle = if (panelMode) state.fullScreen else null,
-                                    onToggleFullScreen = { if (state.fullScreen) state.exitFullScreen() else state.enterFullScreen() },
+                                    onToggleFullScreen = { state.fullScreen = !state.fullScreen },
                                     asPanel = asPanel,
                                     onCollapse = { scope.launch { state.collapse() } },
                                     onOpenAlbum = onOpenAlbum,
@@ -962,12 +986,11 @@ fun NowPlayingSheet(state: NowPlayingSheetState, bottomInset: Dp, onOpenAlbum: (
                         }
                     }
                 }
+                }
                 // The mini player, fading out as the sheet opens (gone from the tree once the full
                 // player is what accessibility sees).
                 if (!fullPlayerAccessible) {
                     Box(Modifier.fillMaxWidth().height(miniHeight).graphicsLayer { alpha = 1f - (state.progress * 4f).coerceAtMost(1f) }) {
-                        // (As the panel the insets are none whatever the width: nothing to follow per frame.)
-                        val (miniStart, miniEnd) = cardInsets(widthPx, edgeMargin, maxCard, endCardWidth, panelMode)
                         MiniPlayerBar(
                             onExpand = { scope.launch { state.expand() } }, position = readPosition, hero = hero, thumbHidden = { flying }, liveNeighbours = liveNeighbours,
                             start = with(density) { miniStart.toDp() }, end = with(density) { miniEnd.toDp() },
@@ -1081,6 +1104,7 @@ private val SHEET_CORNER = 20.dp
 
 /** Sheet progress by which the floating card has spread to the screen's full width. */
 private const val CARD_TO_SHEET = 0.12f
+private const val CORNER_CARD_TO_SHEET = 0.65f
 
 /** How much of the travel from fully open the top corners take to round (and to square off as it lands open). */
 private const val TOP_CORNER_RAMP = 0.05f

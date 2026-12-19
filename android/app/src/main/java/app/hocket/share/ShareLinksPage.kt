@@ -1,5 +1,6 @@
 package app.hocket.share
 
+import app.hocket.ui.components.trayPlacement
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -139,7 +140,7 @@ fun ShareLinksSheet(target: ActionTarget, service: ShareService, onDismiss: () -
         val got = ShareActions.links(client, target, service)
         if (got.size > 1 && got.made() > 0) links = got else { ShareActions.sendLinks(context, got, ShareFormat()); onDismiss() }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("shareLinks")) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("shareLinks")) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             val got = links
             if (got == null) {

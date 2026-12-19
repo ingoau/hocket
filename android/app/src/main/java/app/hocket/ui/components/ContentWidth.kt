@@ -1,6 +1,15 @@
 package app.hocket.ui.components
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -68,4 +77,20 @@ fun ContentWidthTopBar(bar: @androidx.compose.runtime.Composable (androidx.compo
         val side = contentSideInset(maxWidth)
         bar(androidx.compose.material3.TopAppBarDefaults.windowInsets.add(androidx.compose.foundation.layout.WindowInsets(left = side, right = side)))
     }
+}
+
+/**
+ * Keep Material's width limit, drag, scrim and back handling, but put the tray at the
+ * window's end on landscape tablets. The opening control can live in either pane.
+ */
+@Composable
+fun Modifier.trayPlacement(): Modifier {
+    val window = LocalWindowInfo.current.containerSize
+    val tablet = with(LocalDensity.current) {
+        window.width > window.height && window.width >= 960.dp.roundToPx() && window.height >= 480.dp.roundToPx()
+    }
+    if (!tablet) return this
+    return fillMaxWidth().wrapContentWidth(Alignment.End)
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
+        .padding(end = 16.dp)
 }

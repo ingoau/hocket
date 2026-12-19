@@ -1,5 +1,6 @@
 package app.hocket.ui.screens.home
 
+import app.hocket.ui.components.trayPlacement
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -77,7 +78,7 @@ fun CustomiseHomeSheet(onDismiss: () -> Unit) {
         val other = known.getOrNull(i + by) ?: return
         save(HomeSections.move(prefs, prefs.indexOfFirst { it.id == id }, prefs.indexOfFirst { it.id == other.id }))
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.testTag("home.customiseSheet")) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("home.customiseSheet")) {
         Column(Modifier.navigationBarsPadding()) {
             Text(stringResource(R.string.home_customise), style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp).semantics { heading() })
             Text(stringResource(R.string.home_customise_sync), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
@@ -136,7 +137,7 @@ fun SectionMenuSheet(pref: SectionPref, title: String, onDismiss: () -> Unit, on
             modifier = Modifier.heightIn(min = 56.dp).let { m -> if (enabled) m.then(Modifier.clickableItem(onClick)) else m },
         )
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(modifier = Modifier.trayPlacement(), onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.navigationBarsPadding()) {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 24.dp).semantics { heading() })
             Spacer(Modifier.height(8.dp))
