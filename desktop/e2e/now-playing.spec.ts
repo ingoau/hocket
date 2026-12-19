@@ -992,6 +992,69 @@ test.describe("immersive artwork from the classifier", () => {
     }
   });
 
+  test("wide fullscreen: beside a view, a flat extension runs on to the window's edge in its colour and tone", async () => {
+    const userData = mkdtempSync(join(tmpdir(), "hocket-e2e-"));
+    const { app, page } = await launchFake(userData, { HOCKET_FAKE_COVERS: covers });
+    try {
+      await completeSetup(page);
+      // The dark theme: al-2's mid-dark blue takes the theme's tone (white text here; dark text,
+      // which needs a scrim there, in the light theme), so the test doesn't hang on the system's.
+      await page.evaluate(() => window.hocket.dispatch({ type: "setSetting", data: { key: "display.theme", value: JSON.stringify("dark") } }));
+      await resizeWindow(app, page, 1456, 912);
+      await page.getByTestId("toggle-fullscreen").click();
+      const fs = page.getByTestId("fullscreen-player");
+      const { w, h } = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+      /** The colour by the window's right edge, beside the view (it is inset from the edge), halfway down: an 8×8 patch averaged over the grain. */
+      const edge = async () => {
+        const shot = readPng(await page.screenshot({ clip: { x: w - 24, y: Math.round(h / 2), width: 8, height: 8 } }));
+        const sum = [0, 0, 0];
+        for (let i = 0; i < shot.width * shot.height; i++) for (let k = 0; k < 3; k++) sum[k] = sum[k]! + shot.data[i * 4 + k]!;
+        return sum.map((v) => v / (shot.width * shot.height));
+      };
+      const near = (a: number[], b: number[]) => a.every((v, k) => Math.abs(v - b[k]!) <= 3);
+      /** The edge's colour once it holds still (the scene's crossfade and the view's slide done). */
+      const settled = async () => {
+        let last = await edge();
+        await expect.poll(async () => { const now = await edge(); const still = near(now, last); last = now; return still; }, { intervals: [400], timeout: 8_000 }).toBe(true);
+        return last;
+      };
+      // al-1: dark, one colour, carried on both ways; al-2: a plain blue band down the right only;
+      // al-4: light, one colour.
+      for (const [n, light] of [[1, false], [2, false], [4, true]] as const) {
+        await playCover(page, n);
+        if ((await fs.getAttribute("data-mode")) !== "art") await fs.getByTestId(`fs-mode-${await fs.getAttribute("data-mode")}`).click();
+        // This cover's scene on screen on its own (the last one faded out, no mix running).
+        const cover = ((await page.evaluate(() => window.hocket.query({ type: "snapshot" }))) as { data: { queue: { current?: { track: { coverArt?: string } } } } }).data.queue.current?.track.coverArt;
+        await expect(fs.locator(`[data-testid="np-artwork"][data-cover="${cover}"]`)).toHaveCount(1, { timeout: 8_000 });
+        await expect(fs).toHaveAttribute("data-layout", "immersive");
+        await expect(fs).toHaveAttribute("data-carry", "");
+        if (light) await expect(fs).toHaveAttribute("data-light", "");
+        else await expect(fs).not.toHaveAttribute("data-light", "");
+        // The last scene has faded out from under this one.
+        await expect(fs.getByTestId("np-continuation")).toHaveCount(1, { timeout: 8_000 });
+        await expect(fs.getByTestId("np-continuation")).toHaveAttribute("data-drawn", "");
+        const alone = await settled();
+        for (const view of ["queue", "about"] as const) {
+          await fs.getByTestId(`fs-mode-${view}`).click();
+          await expect(fs).toHaveAttribute("data-mode", view);
+          // The extension's colour, not the moving blur under a scrim, by the window's edge.
+          const beside = await settled();
+          expect(near(beside, alone), `al-${n} ${view}: the extension reaches the edge (${beside.map(Math.round)} vs ${alone.map(Math.round)})`).toBe(true);
+          // The whole player keeps the extension's tone: dark text over a light colour.
+          if (light) await expect(fs).toHaveAttribute("data-light", "");
+          else await expect(fs).not.toHaveAttribute("data-light", "");
+          const fg = await fs.evaluate((el) => getComputedStyle(el).color);
+          expect(fg, `al-${n} ${view}: text tone`).toBe(light ? "rgb(28, 27, 31)" : "rgb(255, 255, 255)");
+          await fs.getByTestId(`fs-mode-${view}`).click();
+          await expect(fs).toHaveAttribute("data-mode", "art");
+        }
+      }
+    } finally {
+      await app.close().catch(() => undefined);
+      rmSync(userData, { recursive: true, force: true });
+    }
+  });
+
   test("the side panel's overview: edge to edge over a continuation when the bottom edge carries on, readable; a card otherwise", async () => {
     const userData = mkdtempSync(join(tmpdir(), "hocket-e2e-"));
     const { app, page } = await launchFake(userData, { HOCKET_FAKE_COVERS: covers });
