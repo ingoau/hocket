@@ -180,7 +180,15 @@ impl Actor {
         if reload {
             if let Some(item) = self.doc().and_then(|d| d.current.clone()) {
                 let now = self.now();
+                // A finished item starts again from the top (or where a
+                // seek since put it), not at its end.
                 let position = self.playback.position_now(now);
+                let position = if self.playback.finished && position >= self.playback.duration_ms()
+                {
+                    0
+                } else {
+                    position
+                };
                 let play = self.playback.playing && !leaving;
                 let carried = (
                     self.scrobbler.played_ms(),
@@ -381,6 +389,8 @@ impl Actor {
         let Some(track) = self.track_for_item(item) else {
             return;
         };
+        // Whatever follows replaces (or drops) what the backend holds.
+        self.playback.finished = false;
         if self.skip_if_unavailable_offline(item, &track) {
             self.playback.doc_key = Some(item.key.clone());
             self.playback.track = Some(track);
@@ -622,6 +632,7 @@ impl Actor {
         p.playing = play;
         p.buffering = true;
         p.loaded = true;
+        p.finished = false;
         p.awaiting_transition = false;
         p.adopted_at = None;
         p.next = None;
@@ -737,7 +748,7 @@ impl Actor {
         let Some(track) = self.playback.track.clone() else {
             return;
         };
-        if !self.playback.loaded {
+        if !self.playback.loaded || self.playback.finished {
             if let Some(item) = self.doc().and_then(|d| d.current.clone()) {
                 self.load_item(&item, 0, true, None);
             }
@@ -1014,7 +1025,9 @@ impl Actor {
             r.reconnect_stalled();
         }
         if self.playback.loaded {
-            if self.refresh_remote_on_resume() {
+            // A finished item is loaded afresh (`replay_finished`), which
+            // fetches a renderer's URL anew itself.
+            if !self.playback.finished && self.refresh_remote_on_resume() {
                 return;
             }
             self.set_playing(true);
@@ -1063,6 +1076,7 @@ impl Actor {
             }
         }
         self.playback.loaded = false;
+        self.playback.finished = false;
         self.playback.playing = false;
         self.playback.buffering = false;
         // Nothing of a call's suspension carries over: there is no longer a
@@ -1127,6 +1141,10 @@ impl Actor {
         if !self.playback.loaded || self.playback.playing == playing {
             return;
         }
+        if playing && self.playback.finished {
+            self.replay_finished();
+            return;
+        }
         self.playback.focus_suspended = false;
         let now = self.now();
         self.playback.sync_transition(now);
@@ -1157,6 +1175,27 @@ impl Actor {
         self.emit_transport();
     }
 
+    /// Play on an item that played out at the end of the queue: the backend
+    /// let it go, so it is loaded again, from the top unless a seek since
+    /// moved it back from the end.
+    fn replay_finished(&mut self) {
+        let Some(item) = self.doc().and_then(|d| d.current.clone()) else {
+            return;
+        };
+        let duration = self.playback.duration_ms();
+        let position = self.playback.position_ms;
+        let position = if self.playback.doc_key.as_ref() == Some(&item.key)
+            && duration > 0
+            && position < duration
+        {
+            position
+        } else {
+            0
+        };
+        tracing::debug!(target: "hocket::player", key = %item.key, position_ms = position, "play on a finished item: loading it again");
+        self.load_item(&item, position, true, None);
+    }
+
     pub(crate) fn seek_to(&mut self, position_ms: Ms) {
         self.seek_to_inner(position_ms, true);
     }
@@ -1181,10 +1220,9 @@ impl Actor {
         }
         self.playback.position_ms = position_ms;
         self.playback.position_at = self.now();
-        // A seek ends a stall as far as we know (the native engine clears it
-        // silently); a backend still short of data reports buffering again.
-        if self.playback.pending_load.is_some() {
-            // The deferred load starts there.
+        if self.playback.pending_load.is_some() || self.playback.finished {
+            // The deferred load starts there, or (the item played out and the
+            // backend let it go) the reload on play does.
             if announce {
                 self.album_resume_live_changed();
             }
@@ -1192,6 +1230,8 @@ impl Actor {
             self.emit_transport();
             return;
         }
+        // A seek ends a stall as far as we know (the native engine clears it
+        // silently); a backend still short of data reports buffering again.
         self.playback.buffering = false;
         // A seek cancels a transition before handover (dropping the incoming
         // side) and flushes the outgoing tail after handover.
@@ -1645,10 +1685,17 @@ impl Actor {
                 }
                 // The backend has (or will have) moved to the preloaded item.
                 self.playback.awaiting_transition = self.playback.next.is_some() && !stop_now;
+                // With nothing preloaded the backend let the item go: play,
+                // seek and restart have to load it again. Set before
+                // `TrackEnded`, whose load of another item clears it.
+                let finished = self.playback.next.is_none();
+                self.playback.finished = finished;
                 if self.owns_transport() {
                     self.local_op(SessionOp::TrackEnded);
                 }
-                if !self.playback.awaiting_transition {
+                // `TrackEnded` loaded the item again (repeat one): it plays.
+                let reloaded = finished && !self.playback.finished;
+                if !self.playback.awaiting_transition && !reloaded {
                     // Nothing followed: stay on the last item, stopped. The
                     // document names it by `doc_key`, which a room that
                     // re-keyed it has moved off the backend's `key`.
@@ -1659,6 +1706,12 @@ impl Actor {
                         .is_some_and(|c| Some(&c.key) == doc_key.as_ref())
                     {
                         self.playback.playing = false;
+                        if finished {
+                            // Stopped for good: a lease renewal or a closed
+                            // preview must not play it again. Autoplay asks
+                            // to play once its batch lands.
+                            self.playback.want_playing = false;
+                        }
                         self.stamp();
                         self.emit_transport();
                     }
