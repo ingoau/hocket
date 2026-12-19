@@ -567,9 +567,21 @@ fn edge(
             None => Controls::Auto,
         }
     };
+    // How deep the carried-on colour runs in from the edge, row by row, across (nearly) all of it:
+    // a frame, a margin or a backdrop the art sits on, ending where the art itself starts.
+    let frame = if flat_edge {
+        (0..N)
+            .rev()
+            .take_while(|&y| img.share_within(y..y + 1, median, FLAT_TOL) >= EDGE_ROW_FLAT)
+            .count() as f64
+            / N as f64
+    } else {
+        0.0
+    };
     let metrics = ArtworkMetrics {
         dark_share,
         light_share,
+        frame,
         ..metrics
     };
     let (light, scrim) = if style == ArtworkStyle::Card {

@@ -249,7 +249,10 @@
   mask-image: linear-gradient(to right, #000 var(--np-art-solid), rgba(0, 0, 0, 0.84) calc(var(--np-art-solid) + var(--np-art-span) * 0.25), rgba(0, 0, 0, 0.5) calc(var(--np-art-solid) + var(--np-art-span) * 0.5), rgba(0, 0, 0, 0.16) calc(var(--np-art-solid) + var(--np-art-span) * 0.75), transparent 100%);
   transition: --np-art-solid 700ms var(--ease-emphasized);
 }
-.np[data-immersive="right"][data-flat]:not([data-mode="art"]) .np-art { --np-art-solid: 70%; }
+/* Where the art sits in a frame of that colour (a black border round a photo), only the frame fades
+   (--np-art-beside, solidBesideView in lib/immersive.ts): the art keeps the hard edge it has on its
+   other sides. */
+.np[data-immersive="right"][data-flat]:not([data-mode="art"]) .np-art { --np-art-solid: var(--np-art-beside, 70%); }
 
 /* Wide: the artwork full height on the left, the card floating over its bottom, a view on the right.
    Centred with the artwork alone when both its sides carry on (data-sides="both"): the artwork,

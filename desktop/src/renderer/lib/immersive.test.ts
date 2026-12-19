@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ArtworkEdge } from "@core/api";
 import { composite, contrast, WHITE } from "./contrast";
-import { carriesBehindView, dimFor, scrimFor, toneForText, withTone } from "./immersive";
+import { carriesBehindView, CRISP_FEATHER, dimFor, FEATHER, scrimFor, solidBesideView, toneForText, withTone } from "./immersive";
 
 const edge = (colors: number[], light: boolean, scrim = 0): ArtworkEdge => ({
   style: "extend",
@@ -63,6 +63,22 @@ describe("a view over a flat extension", () => {
       const fg = light ? { r: 0x1c, g: 0x1b, b: 0x1f } : WHITE;
       expect(contrast(composite(fg, a, rgb(c)), rgb(c))).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  it("fades the artwork's last 30% beside it, or only the frame round art that sits in one", () => {
+    const framed = (frame: number) => {
+      const e = flat([0x000000], false);
+      return { ...e, metrics: { ...e.metrics, frame } };
+    };
+    // No frame (or a hairline), or an edge that isn't flat: the last 30%.
+    expect(solidBesideView(flat([0x000000], false))).toBe(1 - FEATHER);
+    expect(solidBesideView(framed(0.01))).toBe(1 - FEATHER);
+    expect(solidBesideView({ ...edge([0x000000], false), metrics: { ...framed(0.1).metrics } })).toBe(1 - FEATHER);
+    // A frame: only the frame fades, the art inside keeps its hard edge.
+    expect(solidBesideView(framed(0.1))).toBeCloseTo(0.9);
+    // A thin one fades over the last 4%, as with the artwork alone; a deep one (a backdrop) over 30%.
+    expect(solidBesideView(framed(0.03))).toBe(1 - CRISP_FEATHER);
+    expect(solidBesideView(framed(0.6))).toBe(1 - FEATHER);
   });
 });
 

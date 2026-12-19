@@ -1438,6 +1438,11 @@ pub struct ArtworkMetrics {
     pub dark_share: f64,
     #[serde(default)]
     pub light_share: f64,
+    /// How deep the carried-on colour runs in from an `extend:flat` edge across (nearly) all of it,
+    /// as a share of the cover (0 for any other edge): a frame, a margin or a backdrop the art sits
+    /// on. The desktop keeps the art inside it crisp beside a view, fading only the frame.
+    #[serde(default)]
+    pub frame: f64,
 }
 
 /// How to show the cover with the continuation along one edge (bottom for a portrait layout, right
