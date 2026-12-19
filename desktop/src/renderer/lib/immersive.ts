@@ -348,10 +348,11 @@ export const FRAME_MIN = 0.02;
 
 /**
  * How much of the artwork stays solid beside a view, as a share of its side (the CSS mask on .np-art
- * then fades the rest): all but its last FEATHER, so the view's text never sits on its detail; but
+ * then fades the rest): all but its last FEATHER, so the view's text keeps off its detail; but
  * where the art sits in a frame of the colour carried on, all but that frame (at most all but its
  * last CRISP_FEATHER, as with the artwork alone), so the art keeps the hard edge it has on its
- * other sides rather than dissolving into its own frame.
+ * other sides rather than dissolving into its own frame, even where a view's edge reaches over it
+ * (at about 3:2). The player asks only when that colour carries on under the view (data-carry).
  */
 export function solidBesideView(edge: ArtworkEdge): number {
   const frame = edge.metrics.frame ?? 0;

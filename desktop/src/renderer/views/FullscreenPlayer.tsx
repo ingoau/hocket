@@ -396,7 +396,7 @@ function Player({ closing, motion, exitProps }: PlayerProps) {
 
   return (
     <div {...exitProps} className={`fullscreen np ${motion}`} data-mode={mode} data-layout={shape} data-immersive={immersive?.orientation} data-light={immersive?.edge.light && (mode === "art" || immersive.orientation === "bottom" || carry) ? "" : undefined} data-flat={flat ? "" : undefined} data-carry={carry ? "" : undefined} data-sides={immersive?.left ? "both" : undefined} data-centred={centred ? "" : undefined} data-left-flat={immersive?.left && isFlat(immersive.left) ? "" : undefined} data-top-light={immersive && layout?.topLight ? "" : undefined} data-idle={idle ? "" : undefined}
-      style={{ ...MOTION, "--np-glass": glass, ...(flat && immersive ? { "--np-art-beside": `${(solidBesideView(immersive.edge) * 100).toFixed(2)}%` } : {}), ...(carry && immersive ? { "--lyrics-dim": dimFor(immersive.edge) } : {}) } as CSSProperties} role="dialog" aria-modal="true" aria-labelledby="fs-title" inert={covered || closing} onKeyDown={onKey} data-testid="fullscreen-player">
+      style={{ ...MOTION, "--np-glass": glass, ...(carry && immersive ? { "--np-art-beside": `${(solidBesideView(immersive.edge) * 100).toFixed(2)}%` } : {}), ...(carry && immersive ? { "--lyrics-dim": dimFor(immersive.edge) } : {}) } as CSSProperties} role="dialog" aria-modal="true" aria-labelledby="fs-title" inert={covered || closing} onKeyDown={onKey} data-testid="fullscreen-player">
       <FluidBackground coverArt={scene?.coverArt ?? track?.coverArt} />
       {mix ? (
         <>
