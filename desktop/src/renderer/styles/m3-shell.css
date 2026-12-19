@@ -260,7 +260,8 @@
    are held here (important: after a seek AMLL animates the bright layer in from 0 and the copy
    out from 0.2, which would drop the line nearly out of sight), and the copy fades out only once
    the bright layer has faded in (the delay), so the line never dips below --lyrics-dim on the
-   way. AMLL blends both layers plus-lighter, which suits white text on dark artwork but adds dark
+   way; as a line stops being current, the bright layer likewise waits for the copy to come back
+   before fading out (words left unsung, after a seek, would dip otherwise). AMLL blends both layers plus-lighter, which suits white text on dark artwork but adds dark
    text into a light pane until it disappears. */
 .amll-host.compact [class*="_lyricMainLine"] { --amll-bright: var(--bright-mask-alpha, 1); --amll-dark: var(--dark-mask-alpha, 1); }
 .amll-host.compact [class*="_lyricMainLine"] > span {
@@ -269,6 +270,7 @@
 }
 .amll-host.compact :is([class*="_lyricMainLineBright"], [class*="_lyricMainLineDim"]) { mix-blend-mode: normal; }
 .amll-host.compact :not([class*="_gradientMask"]) > [class*="_lyricMainLineDim"] { opacity: var(--lyrics-dim) !important; }
+.amll-host.compact :not([class*="_gradientMask"]) > [class*="_lyricMainLineBright"] { transition: opacity 0.3s ease-out 0.15s; }
 .amll-host.compact [class*="_gradientMask"] > [class*="_lyricMainLineBright"] { opacity: 1 !important; }
 .amll-host.compact [class*="_gradientMask"] > [class*="_lyricMainLineDim"] { opacity: 0 !important; transition: opacity 0.3s ease-out 0.3s; }
 /* AMLL draws the current line's group at 0.85 (its inline opacity), which would take its words to
