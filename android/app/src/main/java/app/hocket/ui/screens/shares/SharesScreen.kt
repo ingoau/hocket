@@ -166,6 +166,7 @@ fun SharesScreen(nav: NavHostController) {
     var changes by remember { mutableIntStateOf(0) }
     var describing by remember { mutableStateOf<PublicShare?>(null) }
     var revoking by remember { mutableStateOf<PublicShare?>(null) }
+    var revokeIds by remember { mutableStateOf<List<String>?>(null) }
     val copied = stringResource(R.string.shares_copied)
     val changeFailed = stringResource(R.string.shares_change_failed)
     val loadFailed = stringResource(R.string.shares_failed_title)
@@ -184,7 +185,7 @@ fun SharesScreen(nav: NavHostController) {
     }
 
     /** Send a change that answers with the list after it, then say how it went. */
-    fun change(q: Query, done: String) {
+    fun change(q: Query, done: String, failure: String = changeFailed) {
         if (busy) return
         busy = true
         changes++
@@ -192,7 +193,7 @@ fun SharesScreen(nav: NavHostController) {
             val r = client.query(q) as? QueryResult.Shares
             busy = false
             if (r != null) shares = r.data
-            snackbar?.showOnce(if (r != null) done else changeFailed)
+            snackbar?.showOnce(if (r != null) done else failure)
             // It may have gone through before the list could be read back: show what the server has.
             if (r == null) reload++
         }
@@ -210,7 +211,7 @@ fun SharesScreen(nav: NavHostController) {
                         windowInsets = insets, colors = app.hocket.ui.components.clearTopBarColors(),
                         title = { Text(stringResource(R.string.shares_title), style = app.hocket.ui.brand.brandTitleStyle(), maxLines = 1, modifier = Modifier.semantics { heading() }) },
                         navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(HocketIcons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
-                        actions = { IconButton(onClick = { reload++ }, enabled = !offline && supported && !loading, modifier = Modifier.testTag("shares.refresh")) { Icon(HocketIcons.Filled.Refresh, stringResource(R.string.shares_refresh)) } },
+                        actions = { IconButton(onClick = { reload++ }, enabled = !offline && supported && !loading && !busy, modifier = Modifier.testTag("shares.refresh")) { Icon(HocketIcons.Filled.Refresh, stringResource(R.string.shares_refresh)) } },
                         scrollBehavior = scroll,
                     )
                 }
@@ -240,6 +241,18 @@ fun SharesScreen(nav: NavHostController) {
         )
         BoxWithConstraints(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize().testTag("shares.list"), contentPadding = maxWidthListPadding(maxWidth, padding.calculateTopPadding(), BottomContentInset)) {
+                if (list.orEmpty().any { it.visitCount == 0u }) {
+                    item(key = "revoke.unopened") {
+                        TextButton(
+                            onClick = { revokeIds = list.orEmpty().filter { it.visitCount == 0u }.map { it.id } },
+                            enabled = actions.canChange && !loading,
+                            modifier = Modifier.padding(horizontal = 16.dp).testTag("shares.revokeUnopened"),
+                        ) {
+                            Icon(HocketIcons.Outlined.Delete, null)
+                            Text(stringResource(R.string.shares_revoke_unopened), Modifier.padding(start = 8.dp))
+                        }
+                    }
+                }
                 shareRows("active", active, now, actions)
                 if (expired.isNotEmpty()) {
                     item(key = "expired.header") { SectionHeader(stringResource(R.string.shares_expired_heading), Modifier.testTag("shares.expiredHeader")) }
@@ -251,6 +264,16 @@ fun SharesScreen(nav: NavHostController) {
 
     describing?.let { s ->
         DescriptionDialog(s.description, onConfirm = { d -> if (d != s.description) change(Queries.updateShare(s.id, d), saved) }, onDismiss = { describing = null })
+    }
+    revokeIds?.let { ids ->
+        val done = stringResource(R.string.shares_unopened_done)
+        val failure = stringResource(R.string.shares_unopened_failed)
+        ConfirmDialog(
+            pluralStringResource(R.plurals.shares_revoke_unopened_confirm, ids.size, ids.size),
+            stringResource(R.string.shares_revoke_action),
+            onConfirm = { change(Queries.revokeUnopenedShares(ids), done, failure) },
+            onDismiss = { revokeIds = null },
+        )
     }
     revoking?.let { s ->
         ConfirmDialog(stringResource(R.string.shares_revoke_confirm, shareName(s)), stringResource(R.string.shares_revoke_action), onConfirm = { change(Queries.deleteShare(s.id), revoked) }, onDismiss = { revoking = null })

@@ -469,6 +469,10 @@ impl Actor {
                 self.shares_query(Some(ShareChange::Delete(id)), reply);
                 return;
             }
+            Query::RevokeUnopenedShares { ids } => {
+                self.shares_query(Some(ShareChange::RevokeUnopened(ids)), reply);
+                return;
+            }
             Query::ExportAudio { track_id } => {
                 self.export_audio_query(track_id, reply);
                 return;
@@ -547,6 +551,19 @@ impl Actor {
                 None => Ok(()),
                 Some(ShareChange::Update(id, update)) => api.update_share(&id, update).await,
                 Some(ShareChange::Delete(id)) => api.delete_share(&id).await,
+                Some(ShareChange::RevokeUnopened(ids)) => {
+                    async {
+                        // A link may have been opened or created since the confirmation was shown.
+                        let mut confirmed: std::collections::HashSet<_> = ids.into_iter().collect();
+                        for share in api.shares().await? {
+                            if share.visit_count == 0 && confirmed.remove(&share.id) {
+                                api.delete_share(&share.id).await?;
+                            }
+                        }
+                        Ok(())
+                    }
+                    .await
+                }
             };
             if let Err(e) = changed {
                 tracing::debug!(target: "hocket_core", error = %e, "share change failed");
@@ -1795,10 +1812,11 @@ fn most_played(db: &crate::db::Db, artist_id: &str, count: u32) -> Vec<Track> {
     tracks
 }
 
-/// What [`Query::UpdateShare`] or [`Query::DeleteShare`] does before the list is read.
+/// Changes to apply before reading back the list of shares.
 enum ShareChange {
     Update(String, crate::subsonic::ShareUpdate),
     Delete(String),
+    RevokeUnopened(Vec<String>),
 }
 
 /// The server's shares as [`PublicShare`]s, newest first. A share without a URL is left out:

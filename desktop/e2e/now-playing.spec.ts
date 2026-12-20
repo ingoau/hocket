@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import type { Page } from "@playwright/test";
 import type { DeviceInfo } from "../src/core/api";
 import { encodePng } from "../src/main/png";
+import { settleAnimations } from "./a11y-helpers";
 import { completeSetup, expect, launchFake, playFirstAlbum, resizeWindow, test, openPlace } from "./fixtures";
 import { readPng } from "./png-read";
 
@@ -1014,6 +1015,8 @@ test.describe("immersive artwork from the classifier", () => {
       const near = (a: number[], b: number[]) => a.every((v, k) => Math.abs(v - b[k]!) <= 3);
       /** The edge's colour once it holds still (the scene's crossfade and the view's slide done). */
       const settled = async () => {
+        // Two frames can be within tolerance while the freshly drawn cover is still fading in.
+        await settleAnimations(page);
         let last = await edge();
         await expect.poll(async () => { const now = await edge(); const still = near(now, last); last = now; return still; }, { intervals: [400], timeout: 8_000 }).toBe(true);
         return last;

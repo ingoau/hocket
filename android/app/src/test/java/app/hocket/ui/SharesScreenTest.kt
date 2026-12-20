@@ -78,6 +78,8 @@ class SharesScreenTest {
         compose.onNodeWithTag("shares.expiredHeader").assertIsDisplayed()
         compose.onNodeWithTag("shares.list").performScrollToNode(hasTestTag("shares.row.${live.first().id}"))
         settle()
+        compose.onNodeWithTag("shares.list").performScrollToNode(hasTestTag("shares.revokeUnopened"))
+        settle()
         shot("shares-list")
 
         // A month on from its current expiry, from the row's menu.
@@ -109,6 +111,17 @@ class SharesScreenTest {
         settle()
         assertFalse(shares(core).any { it.id == target.id })
         assertTrue(compose.onAllNodesWithTag("shares.row.${target.id}").fetchSemanticsNodes().isEmpty())
+
+        val remaining = shares(core)
+        compose.onNodeWithTag("shares.list").performScrollToNode(hasTestTag("shares.revokeUnopened"))
+        compose.onNodeWithTag("shares.revokeUnopened").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        shot("shares-revoke-unopened")
+        assertEquals(remaining, shares(core))
+        compose.onNodeWithTag("confirm.ok").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        assertEquals(remaining.filter { it.visitCount > 0u }, shares(core))
+        assertTrue(compose.onAllNodesWithTag("shares.revokeUnopened").fetchSemanticsNodes().isEmpty())
     }
 
     @Test

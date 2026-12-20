@@ -3154,6 +3154,20 @@ async fn shares_list_update_and_revoke_the_accounts_links() {
     assert_eq!(updated.description, "");
     assert!((updated.expires.unwrap() - later).abs() < 1_000.0);
 
+    // The song was opened after confirmation. Leave it and the unconfirmed album alone.
+    t.server
+        .state
+        .lock()
+        .shares
+        .get_mut(&song.id)
+        .unwrap()
+        .visit_count = 1;
+    let unchanged = shares(Query::RevokeUnopenedShares {
+        ids: vec![song.id.clone(), "gone".into()],
+    })
+    .await;
+    assert_eq!(unchanged.len(), 2);
+
     // Revoking answers with what is left.
     let list = shares(Query::DeleteShare {
         id: song.id.clone(),
@@ -3176,6 +3190,11 @@ async fn shares_list_update_and_revoke_the_accounts_links() {
         .await
         .is_err());
     assert_eq!(shares(Query::Shares).await.len(), 1);
+    let remaining = shares(Query::RevokeUnopenedShares {
+        ids: vec![album.id.clone(), song.id.clone()],
+    })
+    .await;
+    assert!(remaining.is_empty());
     // An unreachable server is no answer either.
     t.server.set_offline(true);
     let before = t.server.calls_to("getShares");
