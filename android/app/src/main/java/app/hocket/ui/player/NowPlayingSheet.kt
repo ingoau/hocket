@@ -1293,7 +1293,7 @@ private fun FlyingArtwork(
         }
         AutomixArtwork(
             coverArt = coverArt,
-            size = ArtworkSizes.FULL,
+            size = ArtworkSizes.HERO,
             contentDescription = null,
             modifier = Modifier.fillMaxSize(),
             shape = RectangleShape,
