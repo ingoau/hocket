@@ -289,6 +289,7 @@ object Queries {
     /** The account's public links; [updateShare] and [deleteShare] answer with the list after. */
     val shares: Query get() = Query.Shares
     fun updateShare(id: String, description: String, expires: EpochMs? = null) = Query.UpdateShare(QueryUpdateShareInner(id, description, expires))
+    fun revokeUnopenedShares(ids: List<String>) = Query.RevokeUnopenedShares(QueryRevokeUnopenedSharesInner(ids))
     fun deleteShare(id: String) = Query.DeleteShare(QueryDeleteShareInner(id))
 }
 

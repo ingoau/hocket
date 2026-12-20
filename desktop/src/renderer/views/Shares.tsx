@@ -54,9 +54,10 @@ export function Shares() {
 
   const change = (q: Query, done: string) => {
     setBusy(true);
-    void withBusyToast(t("shares.changing"), () => run(q)).then((ok) => {
+    const bulk = q.type === "revokeUnopenedShares";
+    void withBusyToast(t(bulk ? "shares.revokingUnopened" : "shares.changing"), () => run(q)).then((ok) => {
       setBusy(false);
-      showToast(ok ? done : t("shares.changeFailed"));
+      showToast(ok ? done : t(bulk ? "shares.unopenedFailed" : "shares.changeFailed"));
       // It may have gone through before the list could be read back: show what the server has.
       if (!ok) void load();
     });
@@ -99,6 +100,16 @@ export function Shares() {
 
   const now = Date.now();
   const { active, expired } = splitShares(shares ?? [], now);
+  const unopened = (shares ?? []).filter((s) => s.visitCount === 0).map((s) => s.id);
+  const revokeUnopened = () =>
+    useApp.getState().openDialog({
+      kind: "confirm",
+      title: t(unopened.length === 1 ? "shares.revokeUnopened.one" : "shares.revokeUnopened.other", { count: unopened.length }),
+      message: t("shares.revokeUnopenedMessage"),
+      confirmLabel: t("shares.revokeUnopened"),
+      destructive: true,
+      onConfirm: () => change({ type: "revokeUnopenedShares", data: { ids: unopened } }, t("shares.unopenedRevoked")),
+    });
   const row = (s: PublicShare) => {
     const name = shareName(s);
     const what = s.description ? shareContents(s) : s.contents === "song" ? "" : shareSongCount(s);
@@ -124,7 +135,10 @@ export function Shares() {
       <div className="view-header">
         <h1 className="brand-type">{t("shares.heading")}</h1>
         <div className="actions">
-          <button type="button" className="btn" disabled={!supported || !!offline || loading} onClick={() => void load()} data-testid="shares-refresh"><Icon name="refresh" size={18} /> {t("shares.refresh")}</button>
+          {supported && unopened.length > 0 && (
+            <button type="button" className="btn" disabled={!canChange || loading} onClick={revokeUnopened}><Icon name="trash" size={18} /> {t("shares.revokeUnopened")}</button>
+          )}
+          <button type="button" className="btn" disabled={!supported || !!offline || loading || busy} onClick={() => void load()} data-testid="shares-refresh"><Icon name="refresh" size={18} /> {t("shares.refresh")}</button>
         </div>
       </div>
       <div className="view-body">

@@ -2062,7 +2062,7 @@ class FakeCore(
             album(0, "For Sam's road trip", t - day, t + 364 * day, 12u, t - 2 * 3_600_000.0),
             song(3, t - 9 * day, t + 5 * day, 1u, t - 4 * day),
             album(2, created = t - 20 * day, expires = t + 345 * day),
-            song(7, t - 400 * day, t - 35 * day, 4u, t - 60 * day),
+            song(7, t - 400 * day, t - 35 * day),
             album(5, created = t - 500 * day, expires = t - 135 * day, visits = 27u, last = t - 200 * day),
         ).also { publicShares = it }
     }
@@ -2451,6 +2451,10 @@ class FakeCore(
         is Query.ExportAudio -> QueryResult.AudioFile(null)
         Query.Shares -> QueryResult.Shares(shares())
         is Query.UpdateShare -> changeShares(q.data.id) { list -> list.map { if (it.id == q.data.id) it.copy(description = q.data.description.trim(), expires = q.data.expires ?: it.expires) else it } }
+        is Query.RevokeUnopenedShares -> {
+            val ids = q.data.ids.toSet()
+            QueryResult.Shares(shares().filterNot { it.visitCount == 0u && it.id in ids }.also { publicShares = it })
+        }
         is Query.DeleteShare -> changeShares(q.data.id) { list -> list.filter { it.id != q.data.id } }
     }
 

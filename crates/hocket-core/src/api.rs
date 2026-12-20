@@ -3994,6 +3994,10 @@ pub enum Query {
     DeleteShare {
         id: String,
     },
+    /// Revoke only confirmed links that still have zero visits. Answers with the remaining shares.
+    RevokeUnopenedShares {
+        ids: Vec<String>,
+    },
     /// The original audio file for a track, on disk, so the platform can hand it to the share sheet.
     /// A completed download is reused; otherwise the original is fetched into the cache.
     ExportAudio {

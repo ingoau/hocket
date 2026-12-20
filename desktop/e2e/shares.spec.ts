@@ -40,6 +40,13 @@ test("shared links list, copy, describe, extend and revoke", async ({ hocket }) 
     await shot(`${theme}-shares`);
   }
 
+  const bulk = view.getByRole("button", { name: "Revoke unopened links" });
+  await bulk.click();
+  await expect(page.getByText("Revoke 2 unopened links?")).toBeVisible();
+  await shot("dark-shares-revoke-unopened");
+  await page.keyboard.press("Escape");
+  await expect(rows).toHaveCount(5);
+
   // Copy puts the link on the clipboard.
   await rows.nth(1).getByTestId("share-copy").click();
   await expect(page.getByTestId("toast").getByText("Link copied")).toBeVisible();
@@ -70,4 +77,11 @@ test("shared links list, copy, describe, extend and revoke", async ({ hocket }) 
   await page.getByTestId("confirm-ok").click();
   await expect(rows).toHaveCount(4);
   await expect(view).not.toContainText("Mixtape for Jo");
+
+  await bulk.click();
+  await page.getByTestId("confirm-ok").click();
+  await expect(rows).toHaveCount(2);
+  await expect(view).not.toContainText("Not opened yet");
+  await expect(rows.first()).toContainText("For Sam's road trip");
+  await expect(bulk).toHaveCount(0);
 });

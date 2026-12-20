@@ -3358,7 +3358,7 @@ export class FakeCore implements CoreHandle {
         album(0, { description: "For Sam's road trip", visitCount: 12, lastVisited: now - 2 * 3_600_000, created: now - day }),
         song(3, { visitCount: 1, lastVisited: now - 4 * day }),
         album(2, { created: now - 20 * day, expires: now + 345 * day }),
-        song(7, { created: now - 400 * day, expires: now - 35 * day, visitCount: 4, lastVisited: now - 60 * day }),
+        song(7, { created: now - 400 * day, expires: now - 35 * day }),
         album(5, { created: now - 500 * day, expires: now - 135 * day, visitCount: 27, lastVisited: now - 200 * day }),
       ].filter((s): s is PublicShare => !!s);
     }
@@ -3758,6 +3758,11 @@ export class FakeCore implements CoreHandle {
         return { type: "shares", data: [...this.shares()] };
       case "updateShare":
         return { type: "shares", data: [...this.updateShare(q.data.id, q.data.description, q.data.expires)] };
+      case "revokeUnopenedShares": {
+        const ids = new Set(q.data.ids);
+        this.publicShares = this.shares().filter((s) => s.visitCount !== 0 || !ids.has(s.id));
+        return { type: "shares", data: [...this.publicShares] };
+      }
       case "deleteShare":
         return { type: "shares", data: [...this.deleteShare(q.data.id)] };
       case "exportAudio":
