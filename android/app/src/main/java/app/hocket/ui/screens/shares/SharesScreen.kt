@@ -271,7 +271,7 @@ fun SharesScreen(nav: NavHostController) {
         ConfirmDialog(
             pluralStringResource(R.plurals.shares_revoke_unopened_confirm, ids.size, ids.size),
             stringResource(R.string.shares_revoke_action),
-            onConfirm = { if (!offline && supported) change(Queries.revokeUnopenedShares(ids), done, failure) },
+            onConfirm = { change(Queries.revokeUnopenedShares(ids), done, failure) },
             onDismiss = { revokeIds = null },
         )
     }

@@ -1817,8 +1817,8 @@
     <string name="shares_extend_year">Extend by a year</string>
     <string name="shares_revoke_unopened">Revoke unopened links</string>
     <plurals name="shares_revoke_unopened_confirm">
-        <item quantity="one">Revoke %1$d unopened link? This can\'t be undone.</item>
-        <item quantity="other">Revoke %1$d unopened links, including any expired ones? This can\'t be undone.</item>
+        <item quantity="one">Revoke %1$d unopened link? This includes expired links with no visits. This can\'t be undone.</item>
+        <item quantity="other">Revoke %1$d unopened links? This includes expired links with no visits. This can\'t be undone.</item>
     </plurals>
     <string name="shares_unopened_done">Unopened links revoked</string>
     <string name="shares_unopened_failed">Couldn\'t revoke all unopened links</string>

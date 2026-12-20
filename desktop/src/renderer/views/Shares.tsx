@@ -136,7 +136,7 @@ export function Shares() {
         <h1 className="brand-type">{t("shares.heading")}</h1>
         <div className="actions">
           {supported && unopened.length > 0 && (
-            <button type="button" className="btn" disabled={!canChange || loading} onClick={revokeUnopened}><Icon name="trash" size={18} /> {t("shares.revokeUnopened")}</button>
+            <button type="button" className="btn" disabled={!canChange || loading} onClick={revokeUnopened} data-testid="shares-revoke-unopened"><Icon name="trash" size={18} /> {t("shares.revokeUnopened")}</button>
           )}
           <button type="button" className="btn" disabled={!supported || !!offline || loading || busy} onClick={() => void load()} data-testid="shares-refresh"><Icon name="refresh" size={18} /> {t("shares.refresh")}</button>
         </div>
