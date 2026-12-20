@@ -1345,12 +1345,15 @@ private fun animateColorScheme(target: ColorScheme, animate: Boolean): ColorSche
 @Composable
 fun artworkSeed(coverArt: String?, client: app.hocket.core.client.CoreClient = LocalCoreClient.current): androidx.compose.runtime.State<Color?> {
     // Null while worked out; one worked out before (a neighbour's, say) is there from the first frame.
-    val state = remember(coverArt) { mutableStateOf(coverArt?.let { seeds.get(it) }) }
-    LaunchedEffect(state) {
-        if (state.value != null || coverArt == null) return@LaunchedEffect
+    val generation = app.hocket.ui.components.LocalArtworkEnv.current?.generation
+    val key = coverArt?.let { "$generation@$it" }
+    val state = remember(coverArt) { mutableStateOf(key?.let { seeds.get(it) }) }
+    LaunchedEffect(state, key) {
+        if (key == null || coverArt == null) return@LaunchedEffect
+        seeds.get(key)?.let { state.value = it; return@LaunchedEffect }
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
             val seed = ArtworkColors.seedFrom(client.artworkPath(coverArt, ArtworkSizes.LIST)) ?: ArtworkColors.NoArtwork
-            seeds.put(coverArt, seed)
+            seeds.put(key, seed)
             state.value = seed
         }
     }

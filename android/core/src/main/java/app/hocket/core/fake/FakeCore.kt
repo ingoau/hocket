@@ -148,11 +148,14 @@ class FakeCore(
 
     private class MixSim(val fromKey: QueueKey, val toKey: QueueKey, val fromCover: String?, val toCover: String?, val fadeMs: Long, var elapsedMs: Long, var at: Double, var handedOver: Boolean = false)
     private var storage = StorageSummary(
-        downloadsBytes = 1.8e9, cacheBytes = 6.4e8, imagesBytes = 1.2e8, warnThresholdBytes = warnThreshold, freeBytes = 2.4e10,
+        downloadsBytes = 1.8e9, cacheBytes = 6.4e8, imagesBytes = 1.2e8, lyricsBytes = 4.8e6, warnThresholdBytes = warnThreshold, freeBytes = 2.4e10,
         partialCacheBytes = 9.6e7, cacheBudgetBytes = AUTO_CACHE_BUDGET, cacheBudgetAuto = true,
         servedFromDiskBytes = 3.1e9, fetchedBytes = 5.2e9, dataSavedBytes = 2.7e9,
     )
     private val primed = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    @Volatile var lastRefresh: RefreshOptions? = null
+        private set
 
     /** The last `MoveQueueItem` received (for tests). */
     @Volatile var lastQueueMove: CommandMoveQueueItemInner? = null
@@ -947,7 +950,11 @@ class FakeCore(
             is Command.SignIn -> signIn(c.data.setup)
             Command.SignOut -> signOut()
             Command.ProbeAccount -> emitAccount()
-            is Command.RefreshFromServer -> if (c.data.library) startSync(true)
+            is Command.RefreshFromServer -> {
+                lastRefresh = c.data
+                if (c.data.library) startSync(true)
+                if (c.data.artwork) emitLibrary(emptyList(), "artwork")
+            }
             is Command.SyncLibrary -> startSync(c.data.full)
             is Command.SetTranscodingProfile -> {
                 // Like the core: one JSON map keyed by network id, "default" when none.

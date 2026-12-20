@@ -183,6 +183,8 @@ struct Inner {
     /// Held while a fetch adds its row and while a scan counts and evicts,
     /// so a count never misses a row added meanwhile.
     image_bytes: parking_lot::Mutex<Option<f64>>,
+    /// Clients can still have the previous paths until the refresh notification.
+    retired_images: parking_lot::Mutex<Vec<PathBuf>>,
 }
 
 type ArtFetch = futures::future::BoxFuture<'static, Result<Option<PathBuf>, Arc<CacheError>>>;
@@ -220,6 +222,7 @@ impl Caches {
                 keeping_lyrics: Default::default(),
                 kept_bytes: Default::default(),
                 image_bytes: Default::default(),
+                retired_images: Default::default(),
             }),
         }
     }
@@ -246,6 +249,7 @@ impl Caches {
         *image_bytes = None;
         *self.inner.kept_bytes.lock() = None;
         self.inner.image_missing.lock().clear();
+        self.inner.retired_images.lock().clear();
         // A fetch still running writes nothing (the account epoch moved
         // on); asked again, a cover is fetched anew.
         self.inner.image_inflight.lock().clear();
@@ -326,13 +330,25 @@ impl Caches {
         image_id: &str,
         size: u32,
     ) -> Result<Option<PathBuf>, CacheError> {
+        self.resolve_artwork(provider, image_id, size, false).await
+    }
+
+    async fn resolve_artwork(
+        &self,
+        provider: Arc<dyn Provider>,
+        image_id: &str,
+        size: u32,
+        refresh: bool,
+    ) -> Result<Option<PathBuf>, CacheError> {
         let server_id = provider.source().to_string();
         let size = snap_size(size);
-        if let Some(p) = self.artwork_cached(&server_id, image_id, size)? {
-            return Ok(Some(p));
+        if !refresh {
+            if let Some(p) = self.artwork_cached(&server_id, image_id, size)? {
+                return Ok(Some(p));
+            }
         }
         let key = (server_id, image_id.to_string(), size);
-        if self.inner.image_missing.lock().contains(&key) {
+        if !refresh && self.inner.image_missing.lock().contains(&key) {
             return Ok(None);
         }
         let fetch = {
@@ -348,7 +364,7 @@ impl Caches {
                     let epoch = self.db.account_epoch();
                     let f = async move {
                         let out = caches
-                            .fetch_artwork(provider.as_ref(), &k.1, k.2, epoch, false)
+                            .fetch_artwork(provider.as_ref(), &k.1, k.2, epoch, refresh)
                             .await
                             .map_err(Arc::new);
                         caches.inner.image_inflight.lock().remove(&k);
@@ -445,7 +461,7 @@ impl Caches {
         }
         if let Some((path, _)) = old {
             if Path::new(&path) != dest {
-                let _ = std::fs::remove_file(path);
+                self.inner.retired_images.lock().push(path.into());
             }
         }
         drop(image_bytes);
@@ -1883,6 +1899,12 @@ mod tests {
         assert_eq!(queue.job(&id).unwrap().unwrap().state, JobState::Failed);
         assert_eq!(std::fs::read(&old).unwrap(), b"placeholder");
         server.set_offline(false);
+        server.fail_next(SubsonicError::NotFound("kept".into()), 1);
+        queue
+            .submit(caches.artwork_refresh("srv", &[64]).unwrap())
+            .unwrap();
+        queue.run_until_idle().await.unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"placeholder");
         server.set_media("kept", b"new".to_vec());
         let id = queue
             .submit(caches.artwork_refresh("srv", &[64, 160]).unwrap())
@@ -1894,7 +1916,12 @@ mod tests {
             assert_ne!(new, old);
             assert_eq!(std::fs::read(new).unwrap(), b"new");
         }
+        assert_eq!(std::fs::read(&old).unwrap(), b"placeholder");
+        assert_eq!(caches.take_retired_images(), [old.clone()]);
+        // If interrupted before cleanup, startup retires only unreferenced files.
+        caches.sweep_interrupted_artwork("srv").unwrap();
         assert!(!old.exists());
+        assert!(caches.artwork_cached("srv", "kept", 64).unwrap().is_some());
         assert_eq!(caches.images_bytes().unwrap(), 6.0);
     }
 

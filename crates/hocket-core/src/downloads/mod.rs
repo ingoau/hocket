@@ -3360,7 +3360,6 @@ impl Downloads {
             fetched_bytes: (traffic.fetched + traffic.fetched_background) as f64,
             data_saved_bytes: traffic.saved() as f64,
             lyrics_bytes: None,
-            metadata_bytes: None,
         })
     }
 

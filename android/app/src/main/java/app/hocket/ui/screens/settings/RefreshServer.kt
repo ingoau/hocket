@@ -73,7 +73,7 @@ private fun RefreshServerDialog(account: AccountInfo, dismiss: () -> Unit) {
                 if (features.librarySync) RefreshOption(R.string.refresh_library, library) { library = it }
                 if (features.coverArt) RefreshOption(R.string.refresh_artwork, artwork, storage?.imagesBytes) { artwork = it }
                 if (features.lyrics) RefreshOption(R.string.refresh_lyrics, lyrics, storage?.lyricsBytes) { lyrics = it }
-                if (artistDetails) RefreshOption(R.string.refresh_artist, artist, storage?.metadataBytes) { artist = it }
+                if (artistDetails) RefreshOption(R.string.refresh_artist, artist) { artist = it }
                 RefreshOption(R.string.refresh_audio, audio, storage?.downloadsBytes) { audio = it }
                 if (audio) Text(stringResource(R.string.refresh_audio_hint), style = MaterialTheme.typography.bodySmall)
             }

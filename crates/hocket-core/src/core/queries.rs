@@ -354,12 +354,7 @@ impl Actor {
             Query::Jobs => QueryResult::Jobs(self.jobs.jobs().unwrap_or_default()),
             Query::Problems => QueryResult::Problems(self.jobs.problems().unwrap_or_default()),
             Query::Pins => QueryResult::Pins(self.pins()),
-            Query::Storage => {
-                let mut storage = self.storage_summary();
-                storage.lyrics_bytes = self.caches.lyrics_bytes().ok();
-                storage.metadata_bytes = self.caches.metadata_bytes().ok();
-                QueryResult::Storage(storage)
-            }
+            Query::Storage => QueryResult::Storage(self.storage_summary()),
             Query::Filters => QueryResult::Filters(self.filters()),
             Query::FilterPreview { filter } => QueryResult::Preview(self.filter_preview(&filter)),
             Query::Settings => QueryResult::Settings(self.settings.to_api()),

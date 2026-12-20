@@ -384,6 +384,10 @@ export class FakeCore implements CoreHandle {
         return;
       case "refreshFromServer":
         if (cmd.data.library) this.runSyncJob(true);
+        if (cmd.data.artwork) {
+          this.artworkGeneration++;
+          this.libraryChanged("artwork", []);
+        }
         return;
       case "setTranscodingProfile":
         return;
@@ -2607,6 +2611,7 @@ export class FakeCore implements CoreHandle {
       downloadsBytes: dl,
       cacheBytes: cache,
       imagesBytes: 48 * 1024 * 1024,
+      lyricsBytes: 3 * 1024 * 1024,
       warnThresholdBytes: warn > 0 ? warn : undefined,
       freeBytes: FREE_BYTES,
       partialCacheBytes: this.cache.partialBytes(),
@@ -3817,11 +3822,13 @@ export class FakeCore implements CoreHandle {
     };
   }
 
+  private artworkGeneration = 0;
   private artworkPath(id: string, size: number): string | undefined {
     const real = this.realCover(id);
     if (real) return real;
     const s = ARTWORK_SIZES.reduce((best, c) => (Math.abs(c - size) < Math.abs(best - size) ? c : best), 300);
-    const file = join(this.config.cacheDir, "images", `${safeArtworkId(id)}-${s}.png`);
+    const version = this.artworkGeneration ? `-${this.artworkGeneration}` : "";
+    const file = join(this.config.cacheDir, "images", `${safeArtworkId(id)}${version}-${s}.png`);
     if (!existsSync(file)) {
       try {
         writeFileSync(file, coverPng(coverSeed(id), Math.min(s, 300)));

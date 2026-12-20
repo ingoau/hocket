@@ -7,16 +7,6 @@ use futures::future::BoxFuture;
 use std::collections::BTreeSet;
 
 impl Caches {
-    pub(crate) fn metadata_bytes(&self) -> DbResult<f64> {
-        self.db.with_conn(|c| {
-            Ok(c.query_row(
-                "SELECT COALESCE(SUM(bytes), 0) FROM metadata_cache",
-                [],
-                |r| r.get(0),
-            )?)
-        })
-    }
-
     /// Artist pages serve their last answer offline and revalidate stale
     /// details and top songs when opened. Similar songs are already live.
     pub(crate) fn expire_artist_info(&self, source: &str) -> DbResult<()> {
@@ -28,6 +18,30 @@ impl Caches {
             )?;
             Ok(())
         })
+    }
+
+    /// Old paths stay valid even if the job is paused or deferred.
+    pub(crate) fn take_retired_images(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut *self.inner.retired_images.lock())
+    }
+
+    /// A crash can leave both the previous cover and a replacement that
+    /// had not yet been recorded. Run before recovering the interrupted job.
+    pub(crate) fn sweep_interrupted_artwork(&self, source: &str) -> DbResult<()> {
+        let live: BTreeSet<PathBuf> = self.db.with_conn(|c| {
+            let mut st = c.prepare_cached("SELECT path FROM image_cache WHERE server_id = ?1")?;
+            let rows = st.query_map([source], |r| r.get::<_, String>(0).map(PathBuf::from))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })?;
+        if let Ok(dir) = std::fs::read_dir(self.images_dir(source)) {
+            for entry in dir.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| ext == "img") && !live.contains(&path) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn artwork_refresh(&self, source: &str, sizes: &[u32]) -> DbResult<JobSpec> {
@@ -71,21 +85,31 @@ impl Caches {
 
     async fn refresh_item(
         &self,
-        provider: &dyn Provider,
+        provider: Arc<dyn Provider>,
         kind: JobKind,
         item: &str,
     ) -> Result<(), CacheError> {
         match kind {
             JobKind::ArtworkPrefetch => {
                 let (id, size): (String, u32) = serde_json::from_str(item)?;
-                self.fetch_artwork(provider, &id, size, self.db.account_epoch(), true)
-                    .await?;
+                self.resolve_artwork(provider, &id, size, true).await?;
             }
             JobKind::LyricsPrefetch => {
                 let entries = provider.lyrics(item).await?;
                 let raw: Vec<crate::lyrics::raw::StructuredLyrics> =
                     serde_json::from_value(serde_json::to_value(entries)?)?;
-                self.store_server_lyrics(provider.source(), item, &raw)?;
+                let source = provider.source();
+                self.store_server_lyrics(source, item, &raw)?;
+                // Revalidate optional external lyrics on use through the
+                // usual consent-aware path, keeping good offline copies.
+                self.db.with_conn(|c| {
+                    c.execute("UPDATE lyrics_cache SET fetched_at = ?3 WHERE server_id = ?1 AND track_id = ?2 AND source = 'external'",
+                        params![source, item, f64::MIN])?;
+                    Ok(())
+                })?;
+                if self.lyrics_get_any(source, item)?.is_none() {
+                    self.set_has_lyrics(source, item, false)?;
+                }
             }
             _ => unreachable!(),
         }
@@ -122,7 +146,7 @@ impl JobRunner for RefreshRunner {
                 ctx.checkpoint().await?;
                 let result = tokio::select! {
                     _ = cancel.cancelled() => return Err(JobError::Cancelled),
-                    r = caches.refresh_item(provider.as_ref(), ctx.kind, &item.item) => r,
+                    r = caches.refresh_item(provider.clone(), ctx.kind, &item.item) => r,
                 };
                 match result {
                     Ok(()) => ctx.item_done(item.seq)?,

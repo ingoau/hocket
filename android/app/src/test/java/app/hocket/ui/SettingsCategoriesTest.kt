@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.hocket.ui.components.ArtworkPathCache
 import app.hocket.ui.nav.AppRoot
 import app.hocket.ui.screens.settings.SETTINGS_INDEX
 import app.hocket.ui.screens.settings.SettingsCategory
@@ -213,7 +214,12 @@ class SettingsCategoriesTest {
         }
         compose.onNodeWithTag("refresh.submit").assertIsNotEnabled()
         compose.onNodeWithText("Album and artist artwork").performClick()
+        val key = ArtworkPathCache.key("stale-cover", 160)
+        ArtworkPathCache.put(key, "/stale-cover_160.img")
+        val generation = core.client.artworkGeneration.value
         compose.onNodeWithTag("refresh.submit").assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { core.client.artworkGeneration.value > generation && ArtworkPathCache.get(key) == null }
+        assertEquals(app.hocket.core.api.RefreshOptions(false, true, false, false, false), core.fake.lastRefresh)
         compose.onNodeWithTag("refresh.submit").assertDoesNotExist()
     }
 

@@ -2799,7 +2799,6 @@ pub struct StorageSummary {
     pub data_saved_bytes: f64,
     /// Local sizes used as estimates when choosing what to refresh.
     pub lyrics_bytes: Option<f64>,
-    pub metadata_bytes: Option<f64>,
 }
 
 #[typeshare]

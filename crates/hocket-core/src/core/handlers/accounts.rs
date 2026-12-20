@@ -857,7 +857,16 @@ impl Actor {
                         j.state,
                         JobState::Done | JobState::Failed | JobState::Cancelled
                     ) {
-                        s.sync_job = None;
+                        s.sync_job = jobs
+                            .iter()
+                            .find(|job| {
+                                job.kind == JobKind::LibrarySync
+                                    && matches!(
+                                        job.state,
+                                        JobState::Queued | JobState::Running | JobState::Paused
+                                    )
+                            })
+                            .map(|j| j.id.clone());
                         sync_finished = true;
                     }
                 }
@@ -887,15 +896,28 @@ impl Actor {
         }
     }
 
-    fn notify_refreshes(&mut self, jobs: &[Job]) {
-        let mut finished = HashSet::new();
-        for job in jobs.iter().filter(|j| {
+    fn finished_refreshes(jobs: &[Job]) -> impl Iterator<Item = &Job> {
+        jobs.iter().filter(|j| {
             matches!(j.kind, JobKind::ArtworkPrefetch | JobKind::LyricsPrefetch)
                 && matches!(
                     j.state,
                     JobState::Done | JobState::Failed | JobState::Cancelled
                 )
-        }) {
+        })
+    }
+
+    // Populate the history before the scheduler can publish a change.
+    pub(crate) fn remember_finished_refreshes(&mut self) {
+        if let Ok(jobs) = self.jobs.jobs() {
+            self.cache.finished_refreshes = Self::finished_refreshes(&jobs)
+                .map(|j| j.id.clone())
+                .collect();
+        }
+    }
+
+    fn notify_refreshes(&mut self, jobs: &[Job]) {
+        let mut finished = HashSet::new();
+        for job in Self::finished_refreshes(jobs) {
             finished.insert(job.id.clone());
             if self.cache.finished_refreshes.contains(&job.id) {
                 continue;
@@ -911,6 +933,12 @@ impl Actor {
                             ids: vec![],
                         });
                     }
+                    let retired = self.caches.take_retired_images();
+                    self.rt.spawn_blocking(move || {
+                        for path in retired {
+                            let _ = std::fs::remove_file(path);
+                        }
+                    });
                 }
                 JobKind::LyricsPrefetch => {
                     self.emit(Event::LyricsCacheCleared);
@@ -929,14 +957,30 @@ impl Actor {
             self.toast("Sign in to refresh from the server", None);
             return;
         };
-        if options.library {
-            // Queue behind a quick sync already running, even while offline.
-            if let Some(a) = self.account.as_ref().filter(|a| a.sync.is_some()) {
-                let account_id = a.info.id.clone();
-                self.submit_sync(&account_id, true);
-            }
-        }
         let result = (|| -> crate::db::DbResult<()> {
+            if options.library {
+                // Queue once behind a quick sync, even while offline.
+                if let Some(a) = self.account.as_ref().filter(|a| a.sync.is_some()) {
+                    let account_id = a.info.id.clone();
+                    let full_pending = self.jobs.jobs()?.iter().any(|j| {
+                        j.kind == JobKind::LibrarySync
+                            && matches!(
+                                j.state,
+                                JobState::Running | JobState::Queued | JobState::Paused
+                            )
+                            && self
+                                .jobs
+                                .payload(&j.id)
+                                .ok()
+                                .flatten()
+                                .and_then(|v| serde_json::from_str::<SyncJobPayload>(&v).ok())
+                                .is_some_and(|p| p.full)
+                    });
+                    if !full_pending {
+                        self.submit_sync(&account_id, true)?;
+                    }
+                }
+            }
             if options.artist_info {
                 self.caches.expire_artist_info(&source)?;
                 if let Some(server_id) = self.account_id() {
@@ -964,7 +1008,22 @@ impl Actor {
             Ok(())
         })();
         match result {
-            Ok(()) => self.toast("Refresh requested", None),
+            Ok(()) => {
+                let message = if options.artwork || options.lyrics || options.audio {
+                    match self.jobs.hold(JobKind::Download) {
+                        Some(JobWait::Metered) => {
+                            "Refresh requested. Downloads will wait for Wi-Fi."
+                        }
+                        Some(JobWait::Offline) => {
+                            "Refresh requested. Downloads will wait for a connection."
+                        }
+                        _ => "Refresh requested",
+                    }
+                } else {
+                    "Refresh requested"
+                };
+                self.toast(message, None);
+            }
             Err(e) => self.error(
                 ErrorKind::Storage,
                 "refresh from server",
@@ -1048,10 +1107,12 @@ impl Actor {
         {
             return;
         }
-        self.submit_sync(account_id, full || full_due);
+        if let Err(e) = self.submit_sync(account_id, full || full_due) {
+            self.error(ErrorKind::Storage, "start sync", Some(e.to_string()));
+        }
     }
 
-    fn submit_sync(&mut self, account_id: &str, full: bool) {
+    fn submit_sync(&mut self, account_id: &str, full: bool) -> crate::db::DbResult<()> {
         let payload = serde_json::to_string(&SyncJobPayload {
             full,
             account_id: Some(account_id.to_string()),
@@ -1062,17 +1123,13 @@ impl Actor {
         } else {
             "Quick sync".to_string()
         };
-        match self
+        let id = self
             .jobs
-            .submit(JobSpec::new(JobKind::LibrarySync, label).payload(payload))
-        {
-            Ok(id) => {
-                if let Some(s) = self.account.as_mut() {
-                    s.sync_job = Some(id);
-                }
-            }
-            Err(e) => self.error(ErrorKind::Storage, "start sync", Some(e.to_string())),
+            .submit(JobSpec::new(JobKind::LibrarySync, label).payload(payload))?;
+        if let Some(s) = self.account.as_mut() {
+            s.sync_job.get_or_insert(id);
         }
+        Ok(())
     }
 
     pub(crate) fn on_sync_progress(&mut self, p: SyncProgress) {

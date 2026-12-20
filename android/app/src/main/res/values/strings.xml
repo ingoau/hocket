@@ -1024,7 +1024,7 @@
     <string name="settings_refresh_server">Refresh from server</string>
     <string name="settings_refresh_server_body">Choose which library data and downloads to fetch again.</string>
     <string name="settings_search_kw_refresh">sync cover art artwork lyrics metadata recommendations downloaded audio files</string>
-    <string name="refresh_hint">Sizes are estimates based on local copies. Artist details refresh when you next open them.</string>
+    <string name="refresh_hint">Sizes show current copies on this device. Downloads may be larger. Artist details refresh when you next open them.</string>
     <string name="refresh_library">Library metadata</string>
     <string name="refresh_artwork">Album and artist artwork</string>
     <string name="refresh_lyrics">Lyrics</string>

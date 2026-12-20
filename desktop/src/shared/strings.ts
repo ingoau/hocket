@@ -1105,7 +1105,7 @@ const STRINGS = {
   "settings.headphoneHandoffDesc": "When headphones connect to this computer while another device is playing, or paused in the last few seconds, move the music here.",
   "settings.refreshServer": "Refresh from server",
   "settings.refreshServerDesc": "Choose which library data and downloads to fetch again.",
-  "settings.refreshHint": "Sizes are estimates based on local copies. Artist details refresh when you next open them.",
+  "settings.refreshHint": "Sizes show current copies on this device. Downloads may be larger. Artist details refresh when you next open them.",
   "settings.refreshLibrary": "Library metadata",
   "settings.refreshArtwork": "Album and artist artwork",
   "settings.refreshLyrics": "Lyrics",

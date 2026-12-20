@@ -182,7 +182,7 @@ function RefreshServerDialog() {
         {account?.features.librarySync && option("library", t("settings.refreshLibrary"))}
         {account?.features.coverArt && option("artwork", t("settings.refreshArtwork"), storage?.imagesBytes)}
         {account?.features.lyrics && option("lyrics", t("settings.refreshLyrics"), storage?.lyricsBytes)}
-        {account?.kind === "navidrome" && option("artistInfo", t("settings.refreshArtist"), storage?.metadataBytes)}
+        {account?.kind === "navidrome" && option("artistInfo", t("settings.refreshArtist"))}
         {option("audio", t("settings.refreshAudio"), storage?.downloadsBytes)}
       </div>
       {selection.audio && <p className="small">{t("settings.refreshAudioHint")}</p>}

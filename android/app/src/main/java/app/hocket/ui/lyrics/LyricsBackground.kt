@@ -108,12 +108,14 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
     // texture would stay until the new one is ready, another song's art behind this one's, #147).
     // One prepared before (the skip swipe's neighbour, say) is there from the first frame, so a
     // backdrop that takes over from another of the same cover never shows a frame of nothing.
-    val preparedState = remember(coverArt, noCover) { mutableStateOf<Pair<Bitmap, Float>?>(coverArt?.let { textures.get(it) }) }
+    val generation = app.hocket.ui.components.LocalArtworkEnv.current?.generation
+    val key = coverArt?.let { "$generation@$it" }
+    val preparedState = remember(coverArt, noCover) { mutableStateOf<Pair<Bitmap, Float>?>(key?.let { textures.get(it) }) }
     // Pin resumption to Main.immediate so returning from Dispatchers.Default never mutates
     // Compose state or sends snapshot apply notifications from a worker thread (which races
     // UnconfinedTestDispatcher / TestMonotonicFrameClock under Robolectric).
-    LaunchedEffect(preparedState) {
-        if (preparedState.value != null) return@LaunchedEffect
+    LaunchedEffect(preparedState, key) {
+        key?.let { textures.get(it) }?.let { preparedState.value = it; return@LaunchedEffect }
         withContext(Dispatchers.Main.immediate) {
             preparedState.value = withContext(Dispatchers.Default) {
                 val path = coverArt?.let { client.artworkPath(it, ArtworkSizes.LIST) }
@@ -125,7 +127,7 @@ fun LyricsBackground(coverArt: String?, animated: Boolean, visible: Boolean, mod
                 if (tex !== scaled) scaled.recycle()
                 (tex to LyricsContrast.scrimAlpha(LyricsContrast.brightest(tex))).also {
                     // Not a placeholder: the real artwork replaces it once it is downloaded.
-                    if (decoded != null && coverArt != null) textures.put(coverArt, it)
+                    if (decoded != null && key != null) textures.put(key, it)
                 }
             }
         }

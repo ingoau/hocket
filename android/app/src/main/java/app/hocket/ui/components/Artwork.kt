@@ -87,15 +87,16 @@ fun Artwork(
     val cacheKey = coverArt?.let { ArtworkPathCache.key(it, requested) }
     // Unresolved (null: still asking the core) and resolved-to-nothing both show the
     // placeholder, so a shared-element remount never flashes an empty white card.
-    val startedWithCachedPath = remember(cacheKey, env?.generation) { cacheKey?.let { ArtworkPathCache.get(it) } != null }
-    val state = remember(cacheKey, env?.generation) { mutableStateOf(cacheKey?.let { k -> ArtworkPathCache.get(k)?.let { Resolved(it, ArtworkMisses.round(k)) } }) }
+    val startedWithCachedPath = remember(cacheKey) { cacheKey?.let { ArtworkPathCache.get(it) } != null }
+    val state = remember(cacheKey) { mutableStateOf(cacheKey?.let { k -> ArtworkPathCache.get(k)?.let { Resolved(it, ArtworkMisses.round(k)) } }) }
     val reach = env?.reach ?: rememberArtworkReach(client)
     // A file that failed to load asks again (bounded by the shared schedule).
     var reload by remember(cacheKey, env?.generation) { mutableIntStateOf(0) }
     LaunchedEffect(cacheKey, reach, reload, env?.generation) {
         // A stand-in size (the core answers with what it has when the server can't be reached) is
         // asked for again on a network or server change, and never remembered as this size's file.
-        if (state.value?.let { it.path != null && isExactArtwork(it.path, requested) } == true) return@LaunchedEffect
+        // Keep the last painter while a refresh resolves the new path for this same cover.
+        if (cacheKey != null && state.value?.let { it.path != null && it.path == ArtworkPathCache.get(cacheKey) && isExactArtwork(it.path, requested) } == true) return@LaunchedEffect
         if (coverArt == null || cacheKey == null) { state.value = Resolved(null, 0); return@LaunchedEffect }
         val asked = askForArtwork(client, coverArt, requested, reach, display = true) { path, round ->
             // A larger file standing in never replaces the size's own (the immersive layout is
@@ -142,7 +143,7 @@ fun Artwork(
                 onError = { ArtworkPathCache.remove(stand.key); standFailed = true },
             )
         }
-        if (path != null) key(path) {
+        if (path != null) key(cacheKey) {
             val request = remember(path, requested, startedWithCachedPath) {
                 // Decoded at the requested artwork size, not the view's: a view that resizes (the
                 // player's artwork going edge to edge) keeps its image instead of reloading it.

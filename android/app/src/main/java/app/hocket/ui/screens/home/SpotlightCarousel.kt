@@ -185,13 +185,16 @@ private fun subtitleOf(slide: SpotlightSlide): String {
 @Composable
 fun artworkTopLight(coverArt: String?): androidx.compose.runtime.State<Boolean?> {
     val client = app.hocket.ui.LocalCoreClient.current
-    val state = androidx.compose.runtime.remember(coverArt) { androidx.compose.runtime.mutableStateOf(coverArt?.let { topLights.get(it) }) }
-    androidx.compose.runtime.LaunchedEffect(state) {
-        if (state.value != null || coverArt == null) return@LaunchedEffect
+    val generation = app.hocket.ui.components.LocalArtworkEnv.current?.generation
+    val key = coverArt?.let { "$generation@$it" }
+    val state = androidx.compose.runtime.remember(coverArt) { androidx.compose.runtime.mutableStateOf(key?.let { topLights.get(it) }) }
+    androidx.compose.runtime.LaunchedEffect(state, key) {
+        if (key == null || coverArt == null) return@LaunchedEffect
+        topLights.get(key)?.let { state.value = it; return@LaunchedEffect }
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
             val path = client.artworkPath(coverArt, ArtworkSizes.LIST) ?: return@withContext
             val light = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { topLuminance(path) }?.let { it > 0.45f } ?: return@withContext
-            topLights.put(coverArt, light)
+            topLights.put(key, light)
             state.value = light
         }
     }
