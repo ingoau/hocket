@@ -47,8 +47,8 @@ export function SongInfo({ track }: { track: TrackRef }) {
   const tr = data as Track | undefined;
   const related = useQuery(() => ({ type: "related", data: { track_id: trackId, count: 6 } }), "related", [trackId], { static: true });
   const albumTracks = useQuery(() => (tr?.albumId ? { type: "albumTracks", data: { id: tr.albumId } } : null), "trackList", [tr?.albumId], { static: true });
-  const album = useQuery(() => (tr?.albumId ? { type: "albumInfo", data: { id: tr.albumId } } : null), "externalInfo", [tr?.albumId], { static: true });
-  const artist = useQuery(() => (tr?.artistId ? { type: "artistInfo", data: { id: tr.artistId } } : null), "externalInfo", [tr?.artistId], { static: true });
+  const album = useQuery(() => (tr?.albumId ? { type: "albumInfo", data: { id: tr.albumId } } : null), "externalInfo", [tr?.albumId]);
+  const artist = useQuery(() => (tr?.artistId ? { type: "artistInfo", data: { id: tr.artistId } } : null), "externalInfo", [tr?.artistId]);
   const scroller = useRef<HTMLDivElement>(null);
   const [on, setOn] = useState<Section>("listening");
   if (!tr) return <h2 className="dialog-title" id="dialog-title">{t("misc.loading")}</h2>;

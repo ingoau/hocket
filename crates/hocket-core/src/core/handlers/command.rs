@@ -43,6 +43,7 @@ impl Actor {
             Command::SignIn { setup } => self.sign_in(setup),
             Command::SignOut => self.sign_out(),
             Command::ProbeAccount => self.probe_account(),
+            Command::RefreshFromServer(options) => self.refresh_from_server(options),
             Command::SyncLibrary { full } => self.maybe_start_sync(full, true),
             Command::SetTranscodingProfile {
                 network_id,

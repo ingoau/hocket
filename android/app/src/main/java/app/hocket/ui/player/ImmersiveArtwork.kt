@@ -192,7 +192,8 @@ fun rememberArtworkLayout(coverArt: String?, preference: Preference, dark: Boole
     val client = LocalCoreClient.current
     // Never immersive: a card, known at once, with no cover to fetch, decode or classify.
     val never = preference == Preference.Never
-    val state = remember(coverArt, preference, dark) { mutableStateOf(if (never) ImmersiveArtwork.Resolved(null) else ImmersiveArtwork.cached(coverArt, preference, dark)) }
+    val generation = app.hocket.ui.components.LocalArtworkEnv.current?.generation
+    val state = remember(coverArt, preference, dark, generation) { mutableStateOf(if (never) ImmersiveArtwork.Resolved(null) else ImmersiveArtwork.cached(coverArt, preference, dark)) }
     // A cover the core could not fetch (a network drop) is asked for again on [Artwork]'s shared
     // schedule: a card meanwhile, the immersive layout once the file comes.
     val reach = rememberArtworkReach(client)

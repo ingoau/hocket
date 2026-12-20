@@ -22,6 +22,23 @@ async function openAdvanced(page: Page): Promise<void> {
   await expect(page.getByTestId("settings-nav-advanced")).toHaveAttribute("aria-current", "page");
 }
 
+test("refresh from server can request just artwork and leaves audio off", async ({ hocket }) => {
+  const { page } = hocket;
+  await completeSetup(page);
+  await openAdvanced(page);
+  await page.getByTestId("refresh-server").click();
+  await expect(page.getByTestId("refresh-audio")).not.toBeChecked();
+  for (const option of ["library", "lyrics", "artistInfo", "artwork"]) {
+    const box = page.getByTestId(`refresh-${option}`);
+    await expect(box).toBeChecked();
+    await box.uncheck();
+  }
+  await expect(page.getByTestId("refresh-submit")).toBeDisabled();
+  await page.getByTestId("refresh-artwork").check();
+  await page.getByTestId("refresh-submit").click();
+  await expect(page.getByTestId("dialog-refreshServer")).toBeHidden();
+});
+
 test("developer mode gates the shortcut; the page previews, saves and passes axe", async ({ hocket }) => {
   const { app, page, userData } = hocket;
   await completeSetup(page);

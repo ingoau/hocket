@@ -92,6 +92,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   { id: "importConfig", section: "backup", label: "settings.importConfig", keywords: "settingsSearch.kw.backup" },
   { id: "copyDiagnostics", section: "diagnostics", label: "settings.copyDiagnostics", keywords: "settingsSearch.kw.diagnostics" },
   { id: "paletteTelemetry", section: "diagnostics", label: "settings.paletteTelemetry", desc: "settings.paletteTelemetryDesc", keywords: "settingsSearch.kw.paletteTelemetry" },
+  { id: "refreshServer", section: "advanced", label: "settings.refreshServer", desc: "settings.refreshServerDesc", keywords: "settingsSearch.kw.refreshServer" },
   { id: "developerMode", section: "advanced", label: "settings.developerMode", keywords: "settingsSearch.kw.developer" },
   { id: "developerOpen", section: "advanced", label: "settings.developerOpen", desc: "settings.developerOpenDesc", keywords: "settingsSearch.kw.developer" },
 ];

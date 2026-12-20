@@ -224,7 +224,7 @@ impl Downloads {
             let removed = self.db.with_conn(|c| {
                 let held = c
                     .query_row(
-                        "SELECT 1 FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND (state = 'downloading' OR refresh = 2 OR path = ?3) LIMIT 1",
+                        "SELECT 1 FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND (state = 'downloading' OR refresh >= 2 OR path = ?3) LIMIT 1",
                         params![server_id, track_id, path_str.as_ref()],
                         |_| Ok(()),
                     )

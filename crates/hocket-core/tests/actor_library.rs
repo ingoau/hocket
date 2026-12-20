@@ -1582,6 +1582,42 @@ async fn pins_download_through_the_job_queue() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn artwork_only_refresh_bypasses_cache_and_notifies_clients() {
+    let server = seeded_server(2, 180.0);
+    server.set_media("al-al0", b"placeholder".to_vec());
+    let t = synced("refresh-artwork", server).await;
+    let query = Query::Artwork {
+        id: "al-al0".into(),
+        size: 640,
+        display: false,
+    };
+    let QueryResult::Path(Some(old)) = t.query(query.clone()).await else {
+        panic!("initial cover")
+    };
+    let audio_calls = t.server.calls_to("download");
+    t.server.set_media("al-al0", b"artwork".to_vec());
+    t.run(Command::RefreshFromServer(RefreshOptions {
+        artwork: true,
+        ..Default::default()
+    }))
+    .await;
+    t.wait_until(20_000.0, |t| {
+        t.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, Event::LibraryChanged {tables, ..} if tables == &["artwork"]))
+    })
+    .await;
+    let QueryResult::Path(Some(new)) = t.query(query).await else {
+        panic!("refreshed cover")
+    };
+    assert_ne!(old, new);
+    assert_eq!(std::fs::read(new).unwrap(), b"artwork");
+    assert_eq!(t.server.calls_to("download"), audio_calls);
+    assert_eq!(t.server.calls_to("getCoverArt"), 2);
+}
+
 /// A download keeps its covers, so offline the album still has art: asked at
 /// a kept size or any other, answered from disk at once, the server never
 /// asked.

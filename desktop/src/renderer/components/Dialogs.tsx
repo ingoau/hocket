@@ -1,6 +1,6 @@
 // Modal dialogs: prompt, confirm, the playlist editing ones (PlaylistDialogs.tsx), shared links, add-to-playlist, sleep timer, Connect picker, track info, Save to Coordinator, sign in again.
 import { useEffect, useRef, useState } from "react";
-import type { Album, DeviceInfo, ShareLink, TrackRef } from "@core/api";
+import type { Album, RefreshOptions, DeviceInfo, ShareLink, TrackRef } from "@core/api";
 import { t } from "@shared/strings";
 import { folderLabel, nameInFolder } from "@shared/playlist-folders";
 import { useApp, useSetting } from "../store/app";
@@ -9,7 +9,7 @@ import { formatShareLinks, shareFormatOf } from "../lib/share";
 import { showToast } from "../lib/ui-toast";
 import { useQuery } from "../store/queries";
 import { bridge } from "../core/bridge";
-import { fmtDate, fmtDuration, fmtRelative, fmtTime } from "../lib/format";
+import { fmtBytes, fmtDate, fmtDuration, fmtRelative, fmtTime } from "../lib/format";
 import { Artwork } from "./Artwork";
 import { Icon } from "./Icon";
 import { deviceIcon } from "./ConnectPill";
@@ -63,6 +63,7 @@ export function Dialogs() {
         {dialog.kind === "moveToFolder" ? <MoveToFolderDialog playlistIds={dialog.playlistIds} /> : null}
         {dialog.kind === "sortPlaylist" ? <SortPlaylistDialog playlistId={dialog.playlistId} /> : null}
         {dialog.kind === "confirm" ? <Confirm {...dialog} /> : null}
+        {dialog.kind === "refreshServer" ? <RefreshServerDialog /> : null}
         {dialog.kind === "sleepTimer" ? <SleepTimerDialog /> : null}
         {dialog.kind === "connect" ? <ConnectDialog /> : null}
         {dialog.kind === "trackInfo" ? <SongInfo track={dialog.track} /> : null}
@@ -153,6 +154,44 @@ function Confirm({ title, message, confirmLabel, destructive, onConfirm }: { tit
       <div className="buttons">
         <button type="button" className="btn" onClick={close} data-autofocus>{t("dialog.cancel")}</button>
         <button type="button" className={`btn ${destructive ? "danger" : "primary"}`} onClick={() => { onConfirm(); close(); }} data-testid="confirm-ok">{confirmLabel ?? t("dialog.confirm")}</button>
+      </div>
+    </>
+  );
+}
+
+function RefreshServerDialog() {
+  const close = useApp((s) => s.closeDialog);
+  const account = useApp((s) => s.account);
+  const { data: storage } = useQuery(() => ({ type: "storage" }), "storage", [], { static: true });
+  const [selection, setSelection] = useState<RefreshOptions>(() => ({
+    library: !!account?.features.librarySync, artwork: !!account?.features.coverArt,
+    lyrics: !!account?.features.lyrics, artistInfo: account?.kind === "navidrome", audio: false,
+  }));
+  const option = (key: keyof RefreshOptions, label: string, bytes?: number) => (
+    <label className="li">
+      <input type="checkbox" checked={selection[key]} onChange={(e) => setSelection({ ...selection, [key]: e.target.checked })} data-testid={`refresh-${key}`} />
+      <span className="grow">{label}</span>
+      {bytes != null && bytes > 0 ? <span className="muted small">{fmtBytes(bytes)}</span> : null}
+    </label>
+  );
+  return (
+    <>
+      <h2 className="dialog-title" id="dialog-title">{t("settings.refreshServer")}</h2>
+      <p className="muted small">{t("settings.refreshHint")}</p>
+      <div className="list plain-list">
+        {account?.features.librarySync && option("library", t("settings.refreshLibrary"))}
+        {account?.features.coverArt && option("artwork", t("settings.refreshArtwork"), storage?.imagesBytes)}
+        {account?.features.lyrics && option("lyrics", t("settings.refreshLyrics"), storage?.lyricsBytes)}
+        {account?.kind === "navidrome" && option("artistInfo", t("settings.refreshArtist"), storage?.metadataBytes)}
+        {option("audio", t("settings.refreshAudio"), storage?.downloadsBytes)}
+      </div>
+      {selection.audio && <p className="small">{t("settings.refreshAudioHint")}</p>}
+      <div className="buttons">
+        <button type="button" className="btn" onClick={close}>{t("dialog.cancel")}</button>
+        <button type="button" className="btn primary" disabled={!account || !Object.values(selection).some(Boolean)} data-testid="refresh-submit" onClick={() => {
+          bridge().dispatch({ type: "refreshFromServer", data: selection });
+          close();
+        }}>{t("settings.refreshAction")}</button>
       </div>
     </>
   );

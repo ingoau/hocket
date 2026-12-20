@@ -382,6 +382,9 @@ export class FakeCore implements CoreHandle {
       case "syncLibrary":
         this.runSyncJob(cmd.type === "syncLibrary" && cmd.data.full);
         return;
+      case "refreshFromServer":
+        if (cmd.data.library) this.runSyncJob(true);
+        return;
       case "setTranscodingProfile":
         return;
       case "play":
@@ -1382,7 +1385,7 @@ export class FakeCore implements CoreHandle {
     const server = this.account;
     if (!server || !this.lib) return;
     const total = this.lib.tracks.length;
-    const job: Job = { id: newId("job"), kind: "librarySync", label: full ? `Full library sync · ${server.name}` : `Library refresh · ${server.name}`, ...this.jobStart(this.serverWait()), done: 0, total, failed: 0, createdAt: Date.now(), updatedAt: Date.now(), cancellable: true };
+    const job: Job = { id: newId("job"), kind: "librarySync", label: full ? `Full sync · ${server.name}` : `Quick sync · ${server.name}`, ...this.jobStart(this.serverWait()), done: 0, total, failed: 0, createdAt: Date.now(), updatedAt: Date.now(), cancellable: true };
     this.jobs.unshift(job);
     this.emitJobs();
     const phases = ["artists", "albums", "tracks", "playlists"];

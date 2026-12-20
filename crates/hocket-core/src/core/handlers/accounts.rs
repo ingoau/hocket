@@ -31,14 +31,12 @@ pub(crate) fn sync_retry_delay_ms(failures: u32, interval_ms: f64) -> f64 {
 }
 
 /// Job kinds that need the server (or another host): held while offline.
-const NETWORK_JOB_KINDS: [JobKind; 7] = [
+const NETWORK_JOB_KINDS: [JobKind; 5] = [
     JobKind::LibrarySync,
     JobKind::BulkRating,
     JobKind::BulkLove,
     JobKind::PlaylistImport,
     JobKind::OutboxFlush,
-    JobKind::ArtworkPrefetch,
-    JobKind::LyricsPrefetch,
 ];
 
 /// Deterministic server id from the login (server URL and user) the device authenticated with.
@@ -730,6 +728,13 @@ impl Actor {
                 Some(provider.clone()),
             )),
         );
+        let refresh = Arc::new(crate::cache::RefreshRunner(
+            self.caches.clone(),
+            provider.clone(),
+        ));
+        self.jobs
+            .register(JobKind::ArtworkPrefetch, 1, refresh.clone());
+        self.jobs.register(JobKind::LyricsPrefetch, 1, refresh);
         self.jobs.register(
             JobKind::Download,
             2,
@@ -862,6 +867,7 @@ impl Actor {
             // One asked for while it ran.
             self.maybe_start_sync(false, false);
         }
+        self.notify_refreshes(jobs);
         let progressed = self.downloads_progressed(jobs);
         if self.downloads_newly_finished(jobs) {
             let pins = self.pins();
@@ -878,6 +884,92 @@ impl Actor {
         } else if progressed {
             let pins = self.pins();
             self.emit(Event::PinsChanged { pins });
+        }
+    }
+
+    fn notify_refreshes(&mut self, jobs: &[Job]) {
+        let mut finished = HashSet::new();
+        for job in jobs.iter().filter(|j| {
+            matches!(j.kind, JobKind::ArtworkPrefetch | JobKind::LyricsPrefetch)
+                && matches!(
+                    j.state,
+                    JobState::Done | JobState::Failed | JobState::Cancelled
+                )
+        }) {
+            finished.insert(job.id.clone());
+            if self.cache.finished_refreshes.contains(&job.id) {
+                continue;
+            }
+            match job.kind {
+                JobKind::ArtworkPrefetch => {
+                    self.media_art = None;
+                    self.emit_media_session();
+                    if let Some(server_id) = self.account_id() {
+                        self.emit(Event::LibraryChanged {
+                            server_id,
+                            tables: vec!["artwork".into()],
+                            ids: vec![],
+                        });
+                    }
+                }
+                JobKind::LyricsPrefetch => {
+                    self.emit(Event::LyricsCacheCleared);
+                    if let Some(id) = self.lyrics_for.clone() {
+                        self.fetch_lyrics(id, false);
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        self.cache.finished_refreshes = finished;
+    }
+
+    pub(crate) fn refresh_from_server(&mut self, options: RefreshOptions) {
+        let Some(source) = self.account_source() else {
+            self.toast("Sign in to refresh from the server", None);
+            return;
+        };
+        if options.library {
+            // Queue behind a quick sync already running, even while offline.
+            if let Some(a) = self.account.as_ref().filter(|a| a.sync.is_some()) {
+                let account_id = a.info.id.clone();
+                self.submit_sync(&account_id, true);
+            }
+        }
+        let result = (|| -> crate::db::DbResult<()> {
+            if options.artist_info {
+                self.caches.expire_artist_info(&source)?;
+                if let Some(server_id) = self.account_id() {
+                    self.emit(Event::LibraryChanged {
+                        server_id,
+                        tables: vec!["externalInfo".into(), "artistTopSongs".into()],
+                        ids: vec![],
+                    });
+                }
+            }
+            if options.artwork && !self.jobs.has_active(JobKind::ArtworkPrefetch)? {
+                let sizes = crate::cache::download_cover_sizes(self.cfg.platform);
+                self.jobs
+                    .submit(self.caches.artwork_refresh(&source, sizes)?)?;
+            }
+            if options.lyrics && !self.jobs.has_active(JobKind::LyricsPrefetch)? {
+                self.lyrics_failed.clear();
+                self.jobs.submit(self.caches.lyrics_refresh(&source)?)?;
+            }
+            if options.audio {
+                for spec in self.downloads.refresh_audio(&source)? {
+                    self.jobs.submit(spec)?;
+                }
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.toast("Refresh requested", None),
+            Err(e) => self.error(
+                ErrorKind::Storage,
+                "refresh from server",
+                Some(e.to_string()),
+            ),
         }
     }
 
@@ -956,16 +1048,19 @@ impl Actor {
         {
             return;
         }
-        let full = full || full_due;
+        self.submit_sync(account_id, full || full_due);
+    }
+
+    fn submit_sync(&mut self, account_id: &str, full: bool) {
         let payload = serde_json::to_string(&SyncJobPayload {
             full,
             account_id: Some(account_id.to_string()),
         })
         .unwrap_or_default();
         let label = if full {
-            "Full library sync".to_string()
+            "Full sync".to_string()
         } else {
-            "Library sync".to_string()
+            "Quick sync".to_string()
         };
         match self
             .jobs
@@ -1302,6 +1397,8 @@ impl Actor {
             offline.or(metered.then_some(JobWait::Metered)),
         );
         let held = self.jobs.hold(JobKind::Download);
+        self.jobs.set_hold(JobKind::ArtworkPrefetch, held);
+        self.jobs.set_hold(JobKind::LyricsPrefetch, held);
         if was_held.is_some() && held.is_none() {
             // Covers wait with the downloads they belong to.
             self.keep_download_covers();

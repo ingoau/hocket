@@ -56,7 +56,7 @@ class JobsSheetScreenshotTest {
         // The fake last synced an hour ago, in 40 s.
         compose.onNodeWithText("Synced 1h ago").assertExists()
         compose.onNodeWithText("music.example.net · ${core.fake.library.tracks.size} tracks").assertExists()
-        compose.onNodeWithContentDescription("Sync library now").assertExists()
+        compose.onNodeWithContentDescription("Quick sync").assertExists()
         compose.onNodeWithText("Library sync").assertDoesNotExist()
         shot("android-dark-activity-sync-summary")
     }
@@ -168,7 +168,7 @@ class JobsSheetScreenshotTest {
         core.fake.stageSync(jobs = listOf(syncJob(JobState.Cancelled, 900u, now - 400_000.0, updatedAt = now - 300_000.0)))
         compose.waitForIdle()
         compose.onNodeWithText("Sync cancelled 5m ago").assertExists()
-        compose.onNodeWithContentDescription("Sync library now").assertExists()
+        compose.onNodeWithContentDescription("Quick sync").assertExists()
     }
 
     @Test

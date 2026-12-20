@@ -947,6 +947,7 @@ class FakeCore(
             is Command.SignIn -> signIn(c.data.setup)
             Command.SignOut -> signOut()
             Command.ProbeAccount -> emitAccount()
+            is Command.RefreshFromServer -> if (c.data.library) startSync(true)
             is Command.SyncLibrary -> startSync(c.data.full)
             is Command.SetTranscodingProfile -> {
                 // Like the core: one JSON map keyed by network id, "default" when none.
@@ -1846,7 +1847,7 @@ class FakeCore(
 
     private fun startSync(full: Boolean) {
         val total = library.tracks.size
-        val id = startJob(JobKind.LibrarySync, if (full) "Full library sync" else "Library refresh", total)
+        val id = startJob(JobKind.LibrarySync, if (full) "Full sync" else "Quick sync", total)
         syncProgress = SyncProgress(serverId, "artists", 0u, total.toUInt(), emptyList(), false)
         emit(Event.SyncProgress(EventSyncProgressInner(syncProgress!!)))
         if (!timers && jobs.firstOrNull { it.id == id }?.waiting == null) {

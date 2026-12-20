@@ -149,6 +149,8 @@ class CoreClient(
     val albumResumes: StateFlow<List<AlbumResumePoint>> = _albumResumes.asStateFlow()
     private val _pins = MutableStateFlow<List<Pin>>(emptyList())
     val pins: StateFlow<List<Pin>> = _pins.asStateFlow()
+    private val _artworkGeneration = MutableStateFlow(0L)
+    val artworkGeneration = _artworkGeneration.asStateFlow()
     private val _storage = MutableStateFlow(StorageSummary(0.0, 0.0, 0.0))
     val storage: StateFlow<StorageSummary> = _storage.asStateFlow()
     private val _filters = MutableStateFlow<List<Filter>>(emptyList())
@@ -690,6 +692,7 @@ class CoreClient(
             is Event.LibraryChanged -> {
                 val sid = event.data.server_id
                 val tables = event.data.tables
+                if ("artwork" in tables) _artworkGeneration.value++
                 val ids = event.data.ids
                 val all = tables.isEmpty()
                 if (all || "tracks" in tables) {

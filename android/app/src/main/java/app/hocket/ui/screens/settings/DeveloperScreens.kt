@@ -98,6 +98,7 @@ fun AdvancedSettingsScreen(nav: NavHostController) {
     val running = registry.live?.let(registry::profile)?.name ?: ProfileStore.DEFAULT_NAME
     SubScreen(nav, stringResource(R.string.settings_category_advanced)) {
         SettingsGroup {
+            item { RefreshServerRow() }
             item { SwitchRow(stringResource(R.string.settings_developer_mode), devSwitch.on, devSwitch.set, stringResource(R.string.settings_developer_mode_body), devMode.scope, tag = "developer.mode") }
             item { SettingRow(stringResource(R.string.settings_developer_tools), stringResource(R.string.settings_developer_tools_body, running), onClick = DeveloperMenu::show, tag = "developer.tools") { Chevron() } }
             item { SettingRow(stringResource(R.string.settings_developer_diagnostics), onClick = { nav.navigate(Route.DeveloperDiagnostics) }, tag = "developer.open") { Chevron() } }
