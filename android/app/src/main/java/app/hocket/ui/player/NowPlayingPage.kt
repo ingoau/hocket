@@ -1717,7 +1717,7 @@ internal fun PlayerArtwork(
             val toLayout = mixLayouts.second
             AutomixArtwork(
                 coverArt = coverArt,
-                size = ArtworkSizes.FULL,
+                size = ArtworkSizes.HERO,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 shape = RectangleShape,
@@ -1790,6 +1790,6 @@ private fun NeighbourCover(cover: PeekCover, hero: HeroGeometry, scale: () -> Fl
             .testTag(tag)
             .clearAndSetSemantics { },
     ) {
-        Artwork(cover.coverArt, ArtworkSizes.FULL, null, Modifier.fillMaxSize().then(if (immersive != null) Modifier.immersiveFade(immersive.bottom, fraction = { 1f }, top = immersive.top) else Modifier), RectangleShape)
+        Artwork(cover.coverArt, ArtworkSizes.HERO, null, Modifier.fillMaxSize().then(if (immersive != null) Modifier.immersiveFade(immersive.bottom, fraction = { 1f }, top = immersive.top) else Modifier), RectangleShape)
     }
 }
