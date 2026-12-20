@@ -1599,8 +1599,15 @@ impl Downloads {
                 ),
                 [server_id],
             )?;
+            // A pending manual transfer already covers every pin of the
+            // track. Keep the change mark in case that job is cancelled.
             let mut st = tx.prepare_cached(&format!(
-                "SELECT target_kind, target_id, track_id FROM pin_tracks WHERE server_id = ?1 AND {}",
+                "SELECT target_kind, target_id, track_id FROM pin_tracks WHERE server_id = ?1 AND {}
+                 AND track_id NOT IN (
+                     SELECT i.item FROM job_items i JOIN jobs j ON j.id = i.job_id
+                     WHERE j.kind = 'download' AND j.state IN ('queued','running','paused')
+                       AND i.state = 'pending' AND json_extract(j.payload, '$.serverId') = ?1
+                       AND json_type(j.payload, '$.target') = 'null')",
                 refresh_due()
             ))?;
             let rows = st.query_map([server_id], |r| {
@@ -2073,6 +2080,7 @@ impl Downloads {
             .await
         {
             Ok(p) => p,
+            Err(e) if manual => return Err(e),
             Err(e) => {
                 if let Err(db) = self.fail_unclaimed(server_id, track_id, &e) {
                     tracing::warn!(error = %db, "marking a download failed");
@@ -2097,6 +2105,11 @@ impl Downloads {
             match self.track_state(server_id, track_id)? {
                 None => return Err(DownloadError::NotPinned(track_id.into())),
                 Some((state, bytes)) if state == "done" => return Ok(bytes.max(0.0) as u64),
+                // Another job won the race during stream preparation.
+                // It owns the transfer, just as at the runner's precheck.
+                Some((state, bytes)) if manual && state == "downloading" => {
+                    return Ok(bytes.max(0.0) as u64)
+                }
                 Some((state, _)) if state == "downloading" => {
                     tokio::select! {
                         _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
@@ -3791,6 +3804,10 @@ impl JobRunner for DownloadRunner {
                 .map_err(|e| JobError::Failed(format!("bad payload: {e}")))?;
             // The pin's account: its provider fetches every track of it.
             let Some(provider) = provider.filter(|p| p.source() == payload.server_id) else {
+                if payload.target.is_none() {
+                    // A manual job owns no pending pin rows.
+                    return Err(JobError::Cancelled);
+                }
                 let error = format!("account {} is not signed in", payload.server_id);
                 // Its tracks fail rather than wait as "downloading" for a
                 // job that ended; signing in (the account reachable again)
@@ -6599,8 +6616,6 @@ mod tests {
         assert_eq!(specs.len(), 1, "a real change still fetches it again");
     }
 
-    /// A refresh that fails keeps the old file playable; the next sync
-    /// plans it again. One that is cancelled likewise.
     #[tokio::test]
     async fn manual_refresh_downloads_unchanged_audio_once_and_preserves_it_on_failure() {
         let f = fixture();
@@ -6625,6 +6640,124 @@ mod tests {
         assert_eq!(offline_of(&f, "t3"), OfflineState::Downloaded);
     }
 
+    #[tokio::test]
+    async fn manual_refresh_cancellation_and_restart_release_claims() {
+        let f = fixture();
+        let target = PinTarget::Track { id: "t3".into() };
+        run_job(&f, f.dl.pin("srv", &target, false).unwrap().unwrap()).await;
+        let path = f.dl.downloaded_path("srv", "t3").unwrap().unwrap();
+        f.server
+            .set_download_delay(Some(std::time::Duration::from_secs(30)));
+        let (q, id, task) = spawn_job(&f, f.dl.refresh_audio("srv").unwrap().pop().unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while refresh_of(&f, "t3") != 3 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(q.cancel(&id).unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(refresh_of(&f, "t3"), 0);
+        assert_eq!(std::fs::read(path).unwrap(), vec![b'x'; 1000]);
+        assert!(f.dl.reconcile_after_sync("srv").unwrap().0.is_empty());
+
+        assert!(matches!(
+            f.dl.claim("srv", "t3", true).unwrap(),
+            Claim::Refresh
+        ));
+        let _reopened = Downloads::new(
+            f.db.clone(),
+            Arc::new(WallClock),
+            f.storage.clone(),
+            &f.dir.path().join("data"),
+            &f.dir.path().join("cache"),
+            Platform::Linux,
+        );
+        assert_eq!(refresh_of(&f, "t3"), 0);
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_shares_changed_tracks_with_sync() {
+        let f = fixture();
+        let target = PinTarget::Track { id: "t3".into() };
+        run_job(&f, f.dl.pin("srv", &target, false).unwrap().unwrap()).await;
+        let q = JobQueue::new(f.db.clone(), Arc::new(WallClock));
+        q.register(
+            api::JobKind::Download,
+            1,
+            Arc::new(DownloadRunner::new(
+                f.dl.clone(),
+                Some(Arc::new(f.server.provider())),
+            )),
+        );
+        q.submit(f.dl.refresh_audio("srv").unwrap().pop().unwrap())
+            .unwrap();
+        assert!(f.dl.refresh_audio("srv").unwrap().is_empty());
+        song_on(&f, "t3", "al1", "mp3", 2000);
+        assert!(f.dl.reconcile_after_sync("srv").unwrap().0.is_empty());
+        assert_eq!(refresh_of(&f, "t3"), 1);
+        f.server.set_offline(true);
+        q.run_until_idle().await.unwrap();
+        assert_eq!(refresh_of(&f, "t3"), 1);
+        f.server.set_offline(false);
+        run_job(&f, f.dl.refresh_audio("srv").unwrap().pop().unwrap()).await;
+        assert_eq!(refresh_of(&f, "t3"), 0);
+        assert!(f.dl.reconcile_after_sync("srv").unwrap().0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn signed_out_manual_refresh_does_not_penalise_a_pending_sync() {
+        let f = fixture();
+        let target = PinTarget::Track { id: "t3".into() };
+        run_job(&f, f.dl.pin("srv", &target, false).unwrap().unwrap()).await;
+        song_on(&f, "t3", "al1", "mp3", 2000);
+        f.dl.reconcile_after_sync("srv").unwrap();
+        let before = row(&f, "t3");
+        let q = JobQueue::new(f.db.clone(), Arc::new(WallClock));
+        q.register(
+            api::JobKind::Download,
+            1,
+            Arc::new(DownloadRunner::new(f.dl.clone(), None)),
+        );
+        let id = q
+            .submit(f.dl.refresh_audio("srv").unwrap().pop().unwrap())
+            .unwrap();
+        q.run_until_idle().await.unwrap();
+        assert_eq!(q.job(&id).unwrap().unwrap().state, api::JobState::Cancelled);
+        assert_eq!(row(&f, "t3"), before);
+        assert_eq!(refresh_of(&f, "t3"), 1);
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_groups_by_quality_and_skips_unpinned_tracks() {
+        let f = fixture();
+        let album = PinTarget::Album { id: "al1".into() };
+        run_job(&f, f.dl.pin("srv", &album, true).unwrap().unwrap()).await;
+        let track = PinTarget::Track { id: "t3".into() };
+        f.dl.pin("srv", &track, false).unwrap();
+        let mut specs = f.dl.refresh_audio("srv").unwrap();
+        assert_eq!(specs.len(), 2);
+        let transcoded = specs.pop().unwrap();
+        assert_eq!(transcoded.items, ["t4", "t5"]);
+        assert!(
+            serde_json::from_str::<DownloadJobPayload>(&transcoded.payload)
+                .unwrap()
+                .transcode
+        );
+        assert_eq!(specs[0].items, ["t3"]);
+        f.dl.unpin("srv", &album).unwrap();
+        let before = f.server.calls_to("download");
+        assert_eq!(run_job(&f, transcoded).await.state, api::JobState::Done);
+        assert_eq!(before, f.server.calls_to("download"));
+    }
+
+    /// A refresh that fails keeps the old file playable; the next sync
+    /// plans it again. One that is cancelled likewise.
     #[tokio::test]
     async fn a_failed_refresh_keeps_the_old_file() {
         let f = fixture();
