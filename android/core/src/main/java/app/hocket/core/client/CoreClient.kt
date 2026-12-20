@@ -149,6 +149,8 @@ class CoreClient(
     val albumResumes: StateFlow<List<AlbumResumePoint>> = _albumResumes.asStateFlow()
     private val _pins = MutableStateFlow<List<Pin>>(emptyList())
     val pins: StateFlow<List<Pin>> = _pins.asStateFlow()
+    private val _artworkGeneration = MutableStateFlow(0L)
+    val artworkGeneration = _artworkGeneration.asStateFlow()
     private val _storage = MutableStateFlow(StorageSummary(0.0, 0.0, 0.0))
     val storage: StateFlow<StorageSummary> = _storage.asStateFlow()
     private val _filters = MutableStateFlow<List<Filter>>(emptyList())
@@ -627,7 +629,7 @@ class CoreClient(
      */
     suspend fun artworkPath(id: String?, size: Int, display: Boolean = false): String? {
         if (id.isNullOrEmpty()) return null
-        val key = if (display) "$id@$size/display" else "$id@$size"
+        val key = "${_artworkGeneration.value}@$id@$size/$display"
         val lookup = synchronized(artworkLookups) {
             artworkLookups.getOrPut(key) {
                 ArtworkLookup(scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) { (query(Queries.artwork(id, size, display)) as? QueryResult.Path)?.data })
@@ -690,6 +692,10 @@ class CoreClient(
             is Event.LibraryChanged -> {
                 val sid = event.data.server_id
                 val tables = event.data.tables
+                if ("artwork" in tables) {
+                    _artworkGeneration.value++
+                    if (tables.size == 1) return
+                }
                 val ids = event.data.ids
                 val all = tables.isEmpty()
                 if (all || "tracks" in tables) {

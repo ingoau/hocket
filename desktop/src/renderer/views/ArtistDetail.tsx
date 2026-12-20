@@ -41,7 +41,7 @@ export function ArtistDetail({ id }: { id: string }) {
   const albums = useQuery(() => ({ type: "albums", data: { server_id: "", artist_id: id, genre: undefined, sort: "year", descending: true, page: { offset: 0, limit: 500 } } }), "albums", [id, serverId]);
   const featured = useQuery(() => ({ type: "artistAppearsOn", data: { id } }), "albums", [id]);
   const top = useQuery(() => ({ type: "artistTopSongs", data: { id, count: TOP_SONGS_COUNT } }), "trackList", [id]);
-  const info = useQuery(() => ({ type: "artistInfo", data: { id } }), "externalInfo", [id], { static: true });
+  const info = useQuery(() => ({ type: "artistInfo", data: { id } }), "externalInfo", [id]);
   const [allTop, setAllTop] = useState(false);
   const [grid, setGrid] = useState<ShelfKind | null>(null);
   const [oldest, setOldest] = useState(false);

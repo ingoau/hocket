@@ -1582,6 +1582,123 @@ async fn pins_download_through_the_job_queue() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn artwork_only_refresh_bypasses_cache_and_notifies_clients() {
+    let server = seeded_server(2, 180.0);
+    server.set_media("al-al0", b"placeholder".to_vec());
+    let t = synced("refresh-artwork", server).await;
+    let query = Query::Artwork {
+        id: "al-al0".into(),
+        size: 640,
+        display: false,
+    };
+    let QueryResult::Path(Some(old)) = t.query(query.clone()).await else {
+        panic!("initial cover")
+    };
+    let audio_calls = t.server.calls_to("download");
+    t.server.set_media("al-al0", b"artwork".to_vec());
+    t.run(Command::RefreshFromServer(RefreshOptions {
+        artwork: true,
+        ..Default::default()
+    }))
+    .await;
+    t.wait_until(20_000.0, |t| {
+        t.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, Event::LibraryChanged {tables, ..} if tables == &["artwork"]))
+    })
+    .await;
+    let QueryResult::Path(Some(new)) = t.query(query).await else {
+        panic!("refreshed cover")
+    };
+    assert_ne!(old, new);
+    assert_eq!(std::fs::read(new).unwrap(), b"artwork");
+    assert_eq!(t.server.calls_to("download"), audio_calls);
+    assert_eq!(t.server.calls_to("getCoverArt"), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_refresh_queues_one_full_sync_and_expires_artist_details() {
+    let t = synced("refresh-library", seeded_server(2, 180.0)).await;
+    t.run(net(NetworkKind::Offline, false)).await;
+    t.events.clear();
+    for _ in 0..2 {
+        t.run(Command::RefreshFromServer(RefreshOptions {
+            library: true,
+            artist_info: true,
+            ..Default::default()
+        }))
+        .await;
+    }
+    let QueryResult::Jobs(jobs) = t.query(Query::Jobs).await else {
+        panic!("jobs")
+    };
+    let queued: Vec<_> = jobs
+        .iter()
+        .filter(|j| j.state == JobState::Queued && j.kind == JobKind::LibrarySync)
+        .collect();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].label, "Full sync");
+    assert_eq!(queued[0].waiting, Some(JobWait::Offline));
+    assert!(t
+        .events
+        .all()
+        .iter()
+        .any(|e| matches!(e, Event::LibraryChanged { tables, .. }
+        if tables == &["externalInfo", "artistTopSongs"])));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_refresh_updates_playing_lyrics_and_does_not_replay_history() {
+    let server = seeded_server(2, 180.0);
+    server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![plain_entry("Old")]);
+    let t = synced("refresh-lyrics", server).await;
+    t.run(Command::PlayTracks {
+        tracks: TrackRef::list(&t.server_id, ["t0"]),
+        start_index: 0,
+        label: "One".into(),
+        shuffle: false,
+        start_position_ms: 0,
+    })
+    .await;
+    assert_eq!(lyrics_of(&t, "t0").await.unwrap().lines[0].text, "Old");
+    t.server
+        .state
+        .lock()
+        .lyrics
+        .insert("t0".into(), vec![plain_entry("New")]);
+    t.events.clear();
+    t.run(Command::RefreshFromServer(RefreshOptions {
+        lyrics: true,
+        ..Default::default()
+    }))
+    .await;
+    t.wait_until(20_000.0, |t| {
+        t.events.all().iter().any(|e| {
+            matches!(e, Event::LyricsChanged { track_id, lyrics: Some(l) }
+            if track_id == "t0" && l.lines[0].text == "New")
+        })
+    })
+    .await;
+    assert!(t
+        .events
+        .all()
+        .iter()
+        .any(|e| matches!(e, Event::LyricsCacheCleared)));
+    let t = t.restart("refresh-lyrics").await;
+    t.run(Command::SyncLibrary { full: true }).await;
+    assert!(!t
+        .events
+        .all()
+        .iter()
+        .any(|e| matches!(e, Event::LyricsCacheCleared)));
+}
+
 /// A download keeps its covers, so offline the album still has art: asked at
 /// a kept size or any other, answered from disk at once, the server never
 /// asked.

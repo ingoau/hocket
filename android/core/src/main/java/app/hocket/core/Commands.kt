@@ -34,6 +34,7 @@ object Commands {
     /** Log out: everything account-scoped goes (see [Queries.signOutPreview] for what is lost). */
     val signOut: Command get() = Command.SignOut
     val probeAccount: Command get() = Command.ProbeAccount
+    fun refreshFromServer(options: RefreshOptions) = Command.RefreshFromServer(options)
     fun syncLibrary(full: Boolean) = Command.SyncLibrary(CommandSyncLibraryInner(full))
     fun setTranscodingProfile(networkId: String?, profile: TranscodingProfile) =
         Command.SetTranscodingProfile(CommandSetTranscodingProfileInner(networkId, profile))

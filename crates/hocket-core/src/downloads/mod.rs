@@ -310,7 +310,8 @@ impl TranscodingPolicy {
 #[serde(rename_all = "camelCase")]
 pub struct DownloadJobPayload {
     pub server_id: String,
-    pub target: PinTarget,
+    /// None for a manual refresh shared across the account's pins.
+    pub target: Option<PinTarget>,
     pub transcode: bool,
 }
 
@@ -450,7 +451,7 @@ impl Downloads {
                 "UPDATE pin_tracks SET state = 'wanted' WHERE state = 'downloading'",
                 [],
             )?;
-            c.execute("UPDATE pin_tracks SET refresh = 1 WHERE refresh = 2", [])?;
+            c.execute("UPDATE pin_tracks SET refresh = CASE refresh WHEN 2 THEN 1 ELSE 0 END WHERE refresh >= 2", [])?;
             Ok(())
         }) {
             tracing::warn!(error = %e, "resetting interrupted downloads");
@@ -1171,7 +1172,7 @@ impl Downloads {
         }
         let payload = serde_json::to_string(&DownloadJobPayload {
             server_id: server_id.into(),
-            target: target.clone(),
+            target: Some(target.clone()),
             transcode,
         })
         .map_err(DbError::from)?;
@@ -1230,6 +1231,45 @@ impl Downloads {
         Ok(out)
     }
 
+    /// One transfer per physical download. Prefer original quality when
+    /// a track belongs to pins with different transcoding preferences.
+    pub(crate) fn refresh_audio(&self, server_id: &str) -> DbResult<Vec<JobSpec>> {
+        let groups = self.db.with_conn(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT t.track_id, MIN(p.transcoded) FROM pin_tracks t
+                 JOIN pins p USING(server_id, target_kind, target_id)
+                 WHERE t.server_id = ?1 AND t.state = 'done'
+                   AND t.track_id NOT IN (
+                      SELECT i.item FROM job_items i JOIN jobs j ON j.id = i.job_id
+                       WHERE j.kind = 'download' AND j.state IN ('queued','running','paused')
+                         AND i.state = 'pending' AND json_extract(j.payload, '$.serverId') = ?1)
+                 GROUP BY t.track_id",
+            )?;
+            let mut groups = [Vec::new(), Vec::new()];
+            let mut rows = st.query([server_id])?;
+            while let Some(row) = rows.next()? {
+                groups[usize::from(row.get::<_, bool>(1)?)].push(row.get::<_, String>(0)?);
+            }
+            Ok(groups)
+        })?;
+        let mut specs = vec![];
+        for (index, items) in groups.into_iter().enumerate() {
+            if !items.is_empty() {
+                let payload = DownloadJobPayload {
+                    server_id: server_id.into(),
+                    target: None,
+                    transcode: index == 1,
+                };
+                specs.push(
+                    JobSpec::new(api::JobKind::Download, "Refresh downloaded audio")
+                        .payload(serde_json::to_string(&payload)?)
+                        .items(items),
+                );
+            }
+        }
+        Ok(specs)
+    }
+
     /// The user retries the pin's downloads: its tracks' failure counts and
     /// "a retry can't fix it" marks start over, so the core's own retries
     /// try them again too.
@@ -1250,8 +1290,12 @@ impl Downloads {
     /// job.
     pub fn reset_job_failures(&self, payload: &str) -> DbResult<()> {
         match serde_json::from_str::<DownloadJobPayload>(payload) {
-            Ok(p) => self.reset_failures(&p.server_id, &p.target),
-            Err(_) => Ok(()),
+            Ok(DownloadJobPayload {
+                server_id,
+                target: Some(target),
+                ..
+            }) => self.reset_failures(&server_id, &target),
+            _ => Ok(()),
         }
     }
 
@@ -1555,8 +1599,15 @@ impl Downloads {
                 ),
                 [server_id],
             )?;
+            // A pending manual transfer already covers every pin of the
+            // track. Keep the change mark in case that job is cancelled.
             let mut st = tx.prepare_cached(&format!(
-                "SELECT target_kind, target_id, track_id FROM pin_tracks WHERE server_id = ?1 AND {}",
+                "SELECT target_kind, target_id, track_id FROM pin_tracks WHERE server_id = ?1 AND {}
+                 AND track_id NOT IN (
+                     SELECT i.item FROM job_items i JOIN jobs j ON j.id = i.job_id
+                     WHERE j.kind = 'download' AND j.state IN ('queued','running','paused')
+                       AND i.state = 'pending' AND json_extract(j.payload, '$.serverId') = ?1
+                       AND json_type(j.payload, '$.target') = 'null')",
                 refresh_due()
             ))?;
             let rows = st.query_map([server_id], |r| {
@@ -1836,7 +1887,7 @@ impl Downloads {
                 // Another pin is fetching the track already: its file will
                 // serve this row too, and a second fetch would race it.
                 let busy: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND (state = 'downloading' OR refresh = 2))",
+                    "SELECT EXISTS(SELECT 1 FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND (state = 'downloading' OR refresh >= 2))",
                     params![sid, tid],
                     |r| r.get(0),
                 )?;
@@ -2007,6 +2058,19 @@ impl Downloads {
         transcode: bool,
         cancel: &CancellationToken,
     ) -> Result<u64, DownloadError> {
+        self.fetch_track_inner(provider, server_id, track_id, transcode, cancel, false)
+            .await
+    }
+
+    async fn fetch_track_inner(
+        &self,
+        provider: &dyn Provider,
+        server_id: &str,
+        track_id: &str,
+        transcode: bool,
+        cancel: &CancellationToken,
+        manual: bool,
+    ) -> Result<u64, DownloadError> {
         // Failing before the claim (an unknown track, no space, a stream
         // that wouldn't resolve) leaves nothing claimed: the rows still
         // waiting are failed here, or the pin would say "downloading" with
@@ -2016,6 +2080,7 @@ impl Downloads {
             .await
         {
             Ok(p) => p,
+            Err(e) if manual => return Err(e),
             Err(e) => {
                 if let Err(db) = self.fail_unclaimed(server_id, track_id, &e) {
                     tracing::warn!(error = %db, "marking a download failed");
@@ -2032,7 +2097,7 @@ impl Downloads {
         // too, for the track's finished rows in another pin.
         let mut wait_ms = 50u64;
         let (fetch, refresh) = loop {
-            match self.claim(server_id, track_id)? {
+            match self.claim(server_id, track_id, manual)? {
                 Claim::Fetch { refresh } => break (true, refresh),
                 Claim::Refresh => break (false, true),
                 Claim::None => {}
@@ -2040,6 +2105,11 @@ impl Downloads {
             match self.track_state(server_id, track_id)? {
                 None => return Err(DownloadError::NotPinned(track_id.into())),
                 Some((state, bytes)) if state == "done" => return Ok(bytes.max(0.0) as u64),
+                // Another job won the race during stream preparation.
+                // It owns the transfer, just as at the runner's precheck.
+                Some((state, bytes)) if manual && state == "downloading" => {
+                    return Ok(bytes.max(0.0) as u64)
+                }
                 Some((state, _)) if state == "downloading" => {
                     tokio::select! {
                         _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
@@ -2047,6 +2117,7 @@ impl Downloads {
                     }
                     wait_ms = (wait_ms * 2).min(250);
                 }
+                Some(_) if manual => return Err(DownloadError::NotPinned(track_id.into())),
                 Some(_) => {
                     wait_ms = 50;
                 } // wanted/failed again: retry the claim
@@ -2063,24 +2134,29 @@ impl Downloads {
         // A reader filling the cache entry this pin could keep (the track
         // playing) finishes first; a second transfer of the same file
         // would only double the traffic.
-        if self
-            .wait_for_filling_cache(server_id, track_id, profile.as_ref(), refresh, cancel)
-            .await
-            .is_err()
+        if !manual
+            && self
+                .wait_for_filling_cache(server_id, track_id, profile.as_ref(), refresh, cancel)
+                .await
+                .is_err()
         {
             self.unclaim(server_id, track_id)?;
             return Err(DownloadError::Cancelled);
         }
         // A complete stream-cache copy (the profile this pin would fetch,
         // or the original) is kept instead of downloaded again.
-        let adopted = match self
-            .adopt_cached_for_pin(server_id, &track, profile.as_ref(), refresh)
-            .await
-        {
-            Ok(a) => a,
-            Err(e) => {
-                tracing::warn!(error = %e, "keeping the cached copy for a pin");
-                None
+        let adopted = if manual {
+            None
+        } else {
+            match self
+                .adopt_cached_for_pin(server_id, &track, profile.as_ref(), refresh)
+                .await
+            {
+                Ok(a) => a,
+                Err(e) => {
+                    tracing::warn!(error = %e, "keeping the cached copy for a pin");
+                    None
+                }
             }
         };
         let (dest, suffix, result, adopted_gain) = match adopted {
@@ -2172,7 +2248,9 @@ impl Downloads {
                 if fetch {
                     self.mark_failed(server_id, track_id, &e)?;
                 }
-                if refresh {
+                if manual {
+                    self.unclaim(server_id, track_id)?;
+                } else if refresh {
                     // The old file stays: the next sync plans the refresh
                     // again, while a retry may help.
                     self.fail_refresh(server_id, track_id, &e)?;
@@ -2448,8 +2526,20 @@ impl Downloads {
     /// (`refresh` 1 → 2, [`Claim::Refresh`]). [`Claim::None`] when nothing
     /// was claimable (another fetch holds it, it is done, or it is no
     /// longer pinned).
-    fn claim(&self, server_id: &str, track_id: &str) -> DbResult<Claim> {
+    fn claim(&self, server_id: &str, track_id: &str, manual: bool) -> DbResult<Claim> {
         self.db.with_tx(|tx| {
+            // Unlike a source change (2), a manual claim (3) is only
+            // retried by its job. Cancelling it must not make the next
+            // library sync download the file again.
+            if manual {
+                let claimed = tx.execute(
+                    "UPDATE pin_tracks SET refresh = CASE refresh WHEN 1 THEN 2 ELSE 3 END
+                     WHERE server_id = ?1 AND track_id = ?2 AND state = 'done'
+                       AND NOT EXISTS (SELECT 1 FROM pin_tracks o WHERE o.server_id = ?1 AND o.track_id = ?2 AND (o.state = 'downloading' OR o.refresh >= 2))",
+                    params![server_id, track_id],
+                )?;
+                return Ok(if claimed > 0 { Claim::Refresh } else { Claim::None });
+            }
             if tx.execute(
                 "UPDATE pin_tracks SET state = 'downloading', error = NULL WHERE server_id = ?1 AND track_id = ?2 AND state IN ('wanted','failed')",
                 params![server_id, track_id],
@@ -2471,7 +2561,7 @@ impl Downloads {
             Ok(
                 if c.execute(
                     "UPDATE pin_tracks SET refresh = 2 WHERE server_id = ?1 AND track_id = ?2 AND state = 'done' AND refresh = 1
-                     AND NOT EXISTS (SELECT 1 FROM pin_tracks o WHERE o.server_id = ?1 AND o.track_id = ?2 AND (o.state = 'downloading' OR o.refresh = 2))",
+                     AND NOT EXISTS (SELECT 1 FROM pin_tracks o WHERE o.server_id = ?1 AND o.track_id = ?2 AND (o.state = 'downloading' OR o.refresh >= 2))",
                     params![server_id, track_id],
                 )? > 0
                 {
@@ -2492,7 +2582,7 @@ impl Downloads {
                 params![server_id, track_id],
             )?;
             c.execute(
-                "UPDATE pin_tracks SET refresh = 1 WHERE server_id = ?1 AND track_id = ?2 AND refresh = 2",
+                "UPDATE pin_tracks SET refresh = CASE refresh WHEN 2 THEN 1 ELSE 0 END WHERE server_id = ?1 AND track_id = ?2 AND refresh >= 2",
                 params![server_id, track_id],
             )?;
             Ok(())
@@ -2590,7 +2680,7 @@ impl Downloads {
     fn track_state(&self, server_id: &str, track_id: &str) -> DbResult<Option<(String, f64)>> {
         self.db.with_conn(|c| {
             Ok(c.query_row(
-                "SELECT CASE WHEN refresh = 2 THEN 'downloading' ELSE state END AS s, bytes FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2
+                "SELECT CASE WHEN refresh >= 2 THEN 'downloading' ELSE state END AS s, bytes FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2
                  ORDER BY CASE s WHEN 'downloading' THEN 0 WHEN 'done' THEN 1 ELSE 2 END LIMIT 1",
                 params![server_id, track_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
@@ -3269,6 +3359,7 @@ impl Downloads {
             served_from_disk_bytes: traffic.from_disk as f64,
             fetched_bytes: (traffic.fetched + traffic.fetched_background) as f64,
             data_saved_bytes: traffic.saved() as f64,
+            lyrics_bytes: None,
         })
     }
 
@@ -3712,6 +3803,10 @@ impl JobRunner for DownloadRunner {
                 .map_err(|e| JobError::Failed(format!("bad payload: {e}")))?;
             // The pin's account: its provider fetches every track of it.
             let Some(provider) = provider.filter(|p| p.source() == payload.server_id) else {
+                if payload.target.is_none() {
+                    // A manual job owns no pending pin rows.
+                    return Err(JobError::Cancelled);
+                }
                 let error = format!("account {} is not signed in", payload.server_id);
                 // Its tracks fail rather than wait as "downloading" for a
                 // job that ended; signing in (the account reachable again)
@@ -3726,15 +3821,17 @@ impl JobRunner for DownloadRunner {
             // Tracks a reader is caching right now (the one playing) go
             // last: their fetch waits for that cache entry to keep it,
             // which shouldn't hold up the rest.
-            let filling: HashSet<String> = items
-                .iter()
-                .filter(|it| {
-                    dl.cache_being_filled(&payload.server_id, &it.item, payload.transcode)
-                        .unwrap_or(false)
-                })
-                .map(|it| it.item.clone())
-                .collect();
-            items.sort_by_key(|it| filling.contains(&it.item));
+            if payload.target.is_some() {
+                let filling: HashSet<String> = items
+                    .iter()
+                    .filter(|it| {
+                        dl.cache_being_filled(&payload.server_id, &it.item, payload.transcode)
+                            .unwrap_or(false)
+                    })
+                    .map(|it| it.item.clone())
+                    .collect();
+                items.sort_by_key(|it| filling.contains(&it.item));
+            }
             let total = items.len() as u32;
             let mut done = 0u32;
             let cancel = ctx.cancel_token();
@@ -3742,16 +3839,24 @@ impl JobRunner for DownloadRunner {
             for it in items {
                 ctx.checkpoint().await?;
                 // Pin removed meanwhile → stop quietly.
-                if !dl.is_pinned(&payload.server_id, &payload.target)? {
-                    return Err(JobError::Cancelled);
+                if let Some(target) = &payload.target {
+                    if !dl.is_pinned(&payload.server_id, target)? {
+                        return Err(JobError::Cancelled);
+                    }
+                } else if !matches!(dl.track_state(&payload.server_id, &it.item)?, Some((s, _)) if s == "done")
+                {
+                    done += 1;
+                    ctx.item_done(it.seq)?;
+                    continue;
                 }
                 match dl
-                    .fetch_track(
+                    .fetch_track_inner(
                         provider.as_ref(),
                         &payload.server_id,
                         &it.item,
                         payload.transcode,
                         &cancel,
+                        payload.target.is_none(),
                     )
                     .await
                 {
@@ -3761,8 +3866,11 @@ impl JobRunner for DownloadRunner {
                     }
                     // Cancelled, or unpinned under the fetch: stop quietly.
                     Err(DownloadError::Cancelled) => return Err(JobError::Cancelled),
-                    Err(DownloadError::NotPinned(_))
-                        if !dl.is_pinned(&payload.server_id, &payload.target)? =>
+                    Err(DownloadError::NotPinned(_)) if payload.target.is_none() => {
+                        done += 1;
+                        ctx.item_done(it.seq)?;
+                    }
+                    Err(DownloadError::NotPinned(_)) if matches!(&payload.target, Some(t) if !dl.is_pinned(&payload.server_id, t)?) =>
                     {
                         return Err(JobError::Cancelled);
                     }
@@ -3798,7 +3906,7 @@ impl JobRunner for DownloadRunner {
             }
             // Covers after, off the job: the job's slot is for tracks.
             if let Some((caches, sizes)) = covers {
-                if done > 0 {
+                if done > 0 && payload.target.is_some() {
                     let provider = provider.clone();
                     tokio::spawn(async move {
                         caches.keep_download_covers(provider.clone(), sizes).await;
@@ -6505,6 +6613,146 @@ mod tests {
         song_on(&f, "t3", "al1", "mp3", 2000);
         let (specs, _) = f.dl.reconcile_after_sync("srv").unwrap();
         assert_eq!(specs.len(), 1, "a real change still fetches it again");
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_downloads_unchanged_audio_once_and_preserves_it_on_failure() {
+        let f = fixture();
+        let target = PinTarget::Track { id: "t3".into() };
+        run_job(&f, f.dl.pin("srv", &target, false).unwrap().unwrap()).await;
+        f.dl.pin("srv", &PinTarget::Album { id: "al1".into() }, false)
+            .unwrap();
+        let path = f.dl.downloaded_path("srv", "t3").unwrap().unwrap();
+        let mut specs = f.dl.refresh_audio("srv").unwrap();
+        assert_eq!(specs.len(), 1);
+        let spec = specs.pop().unwrap();
+        assert_eq!(spec.items, ["t3"]);
+        assert_eq!(refresh_of(&f, "t3"), 0);
+        f.server.set_media("t3", b"new audio".to_vec());
+        assert_eq!(run_job(&f, spec).await.state, api::JobState::Done);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new audio");
+        f.server.set_offline(true);
+        let spec = f.dl.refresh_audio("srv").unwrap().pop().unwrap();
+        assert_eq!(run_job(&f, spec).await.state, api::JobState::Failed);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new audio");
+        assert_eq!(refresh_of(&f, "t3"), 0);
+        assert_eq!(offline_of(&f, "t3"), OfflineState::Downloaded);
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_cancellation_and_restart_release_claims() {
+        let f = fixture();
+        let target = PinTarget::Track { id: "t3".into() };
+        run_job(&f, f.dl.pin("srv", &target, false).unwrap().unwrap()).await;
+        let path = f.dl.downloaded_path("srv", "t3").unwrap().unwrap();
+        f.server
+            .set_download_delay(Some(std::time::Duration::from_secs(30)));
+        let (q, id, task) = spawn_job(&f, f.dl.refresh_audio("srv").unwrap().pop().unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while refresh_of(&f, "t3") != 3 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(q.cancel(&id).unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(refresh_of(&f, "t3"), 0);
+        assert_eq!(std::fs::read(path).unwrap(), vec![b'x'; 1000]);
+        assert!(f.dl.reconcile_after_sync("srv").unwrap().0.is_empty());
+
+        assert!(matches!(
+            f.dl.claim("srv", "t3", true).unwrap(),
+            Claim::Refresh
+        ));
+        let _reopened = Downloads::new(
+            f.db.clone(),
+            Arc::new(WallClock),
+            f.storage.clone(),
+            &f.dir.path().join("data"),
+            &f.dir.path().join("cache"),
+            Platform::Linux,
+        );
+        assert_eq!(refresh_of(&f, "t3"), 0);
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_shares_changed_tracks_with_sync() {
+        let f = fixture();
+        let target = PinTarget::Track { id: "t3".into() };
+        run_job(&f, f.dl.pin("srv", &target, false).unwrap().unwrap()).await;
+        let q = JobQueue::new(f.db.clone(), Arc::new(WallClock));
+        q.register(
+            api::JobKind::Download,
+            1,
+            Arc::new(DownloadRunner::new(
+                f.dl.clone(),
+                Some(Arc::new(f.server.provider())),
+            )),
+        );
+        q.submit(f.dl.refresh_audio("srv").unwrap().pop().unwrap())
+            .unwrap();
+        assert!(f.dl.refresh_audio("srv").unwrap().is_empty());
+        song_on(&f, "t3", "al1", "mp3", 2000);
+        assert!(f.dl.reconcile_after_sync("srv").unwrap().0.is_empty());
+        assert_eq!(refresh_of(&f, "t3"), 1);
+        f.server.set_offline(true);
+        q.run_until_idle().await.unwrap();
+        assert_eq!(refresh_of(&f, "t3"), 1);
+        f.server.set_offline(false);
+        run_job(&f, f.dl.refresh_audio("srv").unwrap().pop().unwrap()).await;
+        assert_eq!(refresh_of(&f, "t3"), 0);
+        assert!(f.dl.reconcile_after_sync("srv").unwrap().0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn signed_out_manual_refresh_does_not_penalise_a_pending_sync() {
+        let f = fixture();
+        let target = PinTarget::Track { id: "t3".into() };
+        run_job(&f, f.dl.pin("srv", &target, false).unwrap().unwrap()).await;
+        song_on(&f, "t3", "al1", "mp3", 2000);
+        f.dl.reconcile_after_sync("srv").unwrap();
+        let before = row(&f, "t3");
+        let q = JobQueue::new(f.db.clone(), Arc::new(WallClock));
+        q.register(
+            api::JobKind::Download,
+            1,
+            Arc::new(DownloadRunner::new(f.dl.clone(), None)),
+        );
+        let id = q
+            .submit(f.dl.refresh_audio("srv").unwrap().pop().unwrap())
+            .unwrap();
+        q.run_until_idle().await.unwrap();
+        assert_eq!(q.job(&id).unwrap().unwrap().state, api::JobState::Cancelled);
+        assert_eq!(row(&f, "t3"), before);
+        assert_eq!(refresh_of(&f, "t3"), 1);
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_groups_by_quality_and_skips_unpinned_tracks() {
+        let f = fixture();
+        let album = PinTarget::Album { id: "al1".into() };
+        run_job(&f, f.dl.pin("srv", &album, true).unwrap().unwrap()).await;
+        let track = PinTarget::Track { id: "t3".into() };
+        f.dl.pin("srv", &track, false).unwrap();
+        let mut specs = f.dl.refresh_audio("srv").unwrap();
+        assert_eq!(specs.len(), 2);
+        let transcoded = specs.pop().unwrap();
+        assert_eq!(transcoded.items, ["t4", "t5"]);
+        assert!(
+            serde_json::from_str::<DownloadJobPayload>(&transcoded.payload)
+                .unwrap()
+                .transcode
+        );
+        assert_eq!(specs[0].items, ["t3"]);
+        f.dl.unpin("srv", &album).unwrap();
+        let before = f.server.calls_to("download");
+        assert_eq!(run_job(&f, transcoded).await.state, api::JobState::Done);
+        assert_eq!(before, f.server.calls_to("download"));
     }
 
     /// A refresh that fails keeps the old file playable; the next sync

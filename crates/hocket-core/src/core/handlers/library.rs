@@ -1783,7 +1783,9 @@ impl Actor {
 
     pub(crate) fn storage_summary(&self) -> StorageSummary {
         let images = self.caches.images_bytes().unwrap_or(0.0);
-        self.downloads.storage_summary(images).unwrap_or_default()
+        let mut summary = self.downloads.storage_summary(images).unwrap_or_default();
+        summary.lyrics_bytes = self.caches.lyrics_bytes().ok();
+        summary
     }
 
     pub(crate) fn pin(&mut self, target: PinTarget, transcode: bool) {

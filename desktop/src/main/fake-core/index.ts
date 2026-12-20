@@ -382,6 +382,13 @@ export class FakeCore implements CoreHandle {
       case "syncLibrary":
         this.runSyncJob(cmd.type === "syncLibrary" && cmd.data.full);
         return;
+      case "refreshFromServer":
+        if (cmd.data.library) this.runSyncJob(true);
+        if (cmd.data.artwork) {
+          this.artworkGeneration++;
+          this.libraryChanged("artwork", []);
+        }
+        return;
       case "setTranscodingProfile":
         return;
       case "play":
@@ -1382,7 +1389,7 @@ export class FakeCore implements CoreHandle {
     const server = this.account;
     if (!server || !this.lib) return;
     const total = this.lib.tracks.length;
-    const job: Job = { id: newId("job"), kind: "librarySync", label: full ? `Full library sync · ${server.name}` : `Library refresh · ${server.name}`, ...this.jobStart(this.serverWait()), done: 0, total, failed: 0, createdAt: Date.now(), updatedAt: Date.now(), cancellable: true };
+    const job: Job = { id: newId("job"), kind: "librarySync", label: full ? `Full sync · ${server.name}` : `Quick sync · ${server.name}`, ...this.jobStart(this.serverWait()), done: 0, total, failed: 0, createdAt: Date.now(), updatedAt: Date.now(), cancellable: true };
     this.jobs.unshift(job);
     this.emitJobs();
     const phases = ["artists", "albums", "tracks", "playlists"];
@@ -2604,6 +2611,7 @@ export class FakeCore implements CoreHandle {
       downloadsBytes: dl,
       cacheBytes: cache,
       imagesBytes: 48 * 1024 * 1024,
+      lyricsBytes: 3 * 1024 * 1024,
       warnThresholdBytes: warn > 0 ? warn : undefined,
       freeBytes: FREE_BYTES,
       partialCacheBytes: this.cache.partialBytes(),
@@ -3814,11 +3822,13 @@ export class FakeCore implements CoreHandle {
     };
   }
 
+  private artworkGeneration = 0;
   private artworkPath(id: string, size: number): string | undefined {
     const real = this.realCover(id);
     if (real) return real;
     const s = ARTWORK_SIZES.reduce((best, c) => (Math.abs(c - size) < Math.abs(best - size) ? c : best), 300);
-    const file = join(this.config.cacheDir, "images", `${safeArtworkId(id)}-${s}.png`);
+    const version = this.artworkGeneration ? `-${this.artworkGeneration}` : "";
+    const file = join(this.config.cacheDir, "images", `${safeArtworkId(id)}${version}-${s}.png`);
     if (!existsSync(file)) {
       try {
         writeFileSync(file, coverPng(coverSeed(id), Math.min(s, 300)));

@@ -68,7 +68,7 @@ import java.io.File
  * three separate Flow collectors (`batterySaver`, `network`, `account`).
  */
 @androidx.compose.runtime.Immutable
-data class ArtworkEnv(val smallArtwork: Boolean, val reach: ArtworkReach)
+data class ArtworkEnv(val smallArtwork: Boolean, val reach: ArtworkReach, val generation: Long = 0)
 
 val LocalArtworkEnv = androidx.compose.runtime.compositionLocalOf<ArtworkEnv?> { null }
 
@@ -91,11 +91,12 @@ fun Artwork(
     val state = remember(cacheKey) { mutableStateOf(cacheKey?.let { k -> ArtworkPathCache.get(k)?.let { Resolved(it, ArtworkMisses.round(k)) } }) }
     val reach = env?.reach ?: rememberArtworkReach(client)
     // A file that failed to load asks again (bounded by the shared schedule).
-    var reload by remember(cacheKey) { mutableIntStateOf(0) }
-    LaunchedEffect(cacheKey, reach, reload) {
+    var reload by remember(cacheKey, env?.generation) { mutableIntStateOf(0) }
+    LaunchedEffect(cacheKey, reach, reload, env?.generation) {
         // A stand-in size (the core answers with what it has when the server can't be reached) is
         // asked for again on a network or server change, and never remembered as this size's file.
-        if (state.value?.let { it.path != null && isExactArtwork(it.path, requested) } == true) return@LaunchedEffect
+        // Keep the last painter while a refresh resolves the new path for this same cover.
+        if (cacheKey != null && state.value?.let { it.path != null && it.path == ArtworkPathCache.get(cacheKey) && isExactArtwork(it.path, requested) } == true) return@LaunchedEffect
         if (coverArt == null || cacheKey == null) { state.value = Resolved(null, 0); return@LaunchedEffect }
         val asked = askForArtwork(client, coverArt, requested, reach, display = true) { path, round ->
             // A larger file standing in never replaces the size's own (the immersive layout is
@@ -142,7 +143,7 @@ fun Artwork(
                 onError = { ArtworkPathCache.remove(stand.key); standFailed = true },
             )
         }
-        if (path != null) key(path) {
+        if (path != null) key(cacheKey) {
             val request = remember(path, requested, startedWithCachedPath) {
                 // Decoded at the requested artwork size, not the view's: a view that resizes (the
                 // player's artwork going edge to edge) keeps its image instead of reloading it.
@@ -332,6 +333,14 @@ object ArtworkPathCache {
     private const val MAX = 1024
     private val map = object : LinkedHashMap<String, String>(256, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > MAX
+    }
+    private var generation = 0L
+    fun syncGeneration(value: Long) = synchronized(map) {
+        if (generation != value) {
+            map.clear()
+            ArtworkMisses.clear()
+            generation = value
+        }
     }
     fun key(id: String, size: Int): String = "$id@$size"
     fun get(key: String): String? = synchronized(map) { map[key] }

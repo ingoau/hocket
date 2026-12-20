@@ -2797,6 +2797,19 @@ pub struct StorageSummary {
     /// what background prefetch and priming spent filling the cache.
     #[serde(default)]
     pub data_saved_bytes: f64,
+    /// Local sizes used as estimates when choosing what to refresh.
+    pub lyrics_bytes: Option<f64>,
+}
+
+#[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshOptions {
+    pub library: bool,
+    pub artwork: bool,
+    pub lyrics: bool,
+    pub artist_info: bool,
+    pub audio: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -3070,6 +3083,8 @@ pub enum Command {
     SyncLibrary {
         full: bool,
     },
+    /// Manually refresh the selected data for the signed-in account.
+    RefreshFromServer(RefreshOptions),
     SetTranscodingProfile {
         network_id: Option<String>,
         profile: TranscodingProfile,

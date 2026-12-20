@@ -21,6 +21,9 @@
 //!   [`TOP_SONGS_REFRESH_MS`].
 //! - [`Caches::storage_contribution`] → `images_bytes` for `api::StorageSummary`.
 
+mod refresh;
+pub(crate) use refresh::RefreshRunner;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -180,6 +183,8 @@ struct Inner {
     /// Held while a fetch adds its row and while a scan counts and evicts,
     /// so a count never misses a row added meanwhile.
     image_bytes: parking_lot::Mutex<Option<f64>>,
+    /// Clients can still have the previous paths until the refresh notification.
+    retired_images: parking_lot::Mutex<Vec<PathBuf>>,
 }
 
 type ArtFetch = futures::future::BoxFuture<'static, Result<Option<PathBuf>, Arc<CacheError>>>;
@@ -217,6 +222,7 @@ impl Caches {
                 keeping_lyrics: Default::default(),
                 kept_bytes: Default::default(),
                 image_bytes: Default::default(),
+                retired_images: Default::default(),
             }),
         }
     }
@@ -243,6 +249,7 @@ impl Caches {
         *image_bytes = None;
         *self.inner.kept_bytes.lock() = None;
         self.inner.image_missing.lock().clear();
+        self.inner.retired_images.lock().clear();
         // A fetch still running writes nothing (the account epoch moved
         // on); asked again, a cover is fetched anew.
         self.inner.image_inflight.lock().clear();
@@ -295,8 +302,8 @@ impl Caches {
         if !p.exists() {
             self.db.with_conn(|c| {
                 c.execute(
-                    "DELETE FROM image_cache WHERE server_id = ?1 AND image_id = ?2 AND size = ?3",
-                    params![server_id, image_id, size],
+                    "DELETE FROM image_cache WHERE server_id = ?1 AND image_id = ?2 AND size = ?3 AND path = ?4",
+                    params![server_id, image_id, size, path],
                 )?;
                 Ok(())
             })?;
@@ -323,13 +330,25 @@ impl Caches {
         image_id: &str,
         size: u32,
     ) -> Result<Option<PathBuf>, CacheError> {
+        self.resolve_artwork(provider, image_id, size, false).await
+    }
+
+    async fn resolve_artwork(
+        &self,
+        provider: Arc<dyn Provider>,
+        image_id: &str,
+        size: u32,
+        refresh: bool,
+    ) -> Result<Option<PathBuf>, CacheError> {
         let server_id = provider.source().to_string();
         let size = snap_size(size);
-        if let Some(p) = self.artwork_cached(&server_id, image_id, size)? {
-            return Ok(Some(p));
+        if !refresh {
+            if let Some(p) = self.artwork_cached(&server_id, image_id, size)? {
+                return Ok(Some(p));
+            }
         }
         let key = (server_id, image_id.to_string(), size);
-        if self.inner.image_missing.lock().contains(&key) {
+        if !refresh && self.inner.image_missing.lock().contains(&key) {
             return Ok(None);
         }
         let fetch = {
@@ -345,7 +364,7 @@ impl Caches {
                     let epoch = self.db.account_epoch();
                     let f = async move {
                         let out = caches
-                            .fetch_artwork(provider.as_ref(), &k.1, k.2, epoch)
+                            .fetch_artwork(provider.as_ref(), &k.1, k.2, epoch, refresh)
                             .await
                             .map_err(Arc::new);
                         caches.inner.image_inflight.lock().remove(&k);
@@ -372,14 +391,22 @@ impl Caches {
         image_id: &str,
         size: u32,
         epoch: u64,
+        refresh: bool,
     ) -> Result<Option<PathBuf>, CacheError> {
         let server_id = provider.source();
         // Another fetch may have landed between the caller's look and now.
-        if let Some(p) = self.artwork_cached(server_id, image_id, size)? {
-            return Ok(Some(p));
+        if !refresh {
+            if let Some(p) = self.artwork_cached(server_id, image_id, size)? {
+                return Ok(Some(p));
+            }
         }
         let missing = (server_id.to_string(), image_id.to_string(), size);
-        let dest = self.image_path(server_id, image_id, size);
+        // A different path also invalidates decoded images in the clients.
+        let dest = if refresh {
+            self.image_path(server_id, &crate::util::new_id(), size)
+        } else {
+            self.image_path(server_id, image_id, size)
+        };
         let Some(url) = provider.cover_art_url(image_id, Some(size)) else {
             return Ok(None);
         };
@@ -401,24 +428,41 @@ impl Caches {
         let now = self.now();
         let mut image_bytes = self.inner.image_bytes.lock();
         let recorded = self.db.in_account_epoch(epoch).with_conn(|c| {
+            // Eviction or an ordinary cache miss may have changed this
+            // entry during the transfer. Retire only the copy we replace.
+            let old: Option<(String, f64)> = c.query_row(
+                "SELECT path, bytes FROM image_cache WHERE server_id = ?1 AND image_id = ?2 AND size = ?3",
+                params![server_id, image_id, size],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional()?;
             c.execute(
                 "INSERT INTO image_cache(server_id, image_id, size, path, bytes, content_type, fetched_at, last_used_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
                  ON CONFLICT(server_id, image_id, size) DO UPDATE SET path = excluded.path, bytes = excluded.bytes, content_type = excluded.content_type, fetched_at = excluded.fetched_at, last_used_at = excluded.last_used_at",
                 params![server_id, image_id, size, dest.to_string_lossy().as_ref(), out.bytes as f64, out.content_type, now],
             )?;
-            Ok(())
+            Ok(old)
         });
-        if let Err(crate::db::DbError::AccountChanged) = recorded {
-            // Logged out while it downloaded: the logout removed the
-            // images before this file landed, or removes it now.
-            drop(image_bytes);
-            let _ = std::fs::remove_file(&dest);
-            return Ok(None);
-        }
-        recorded?;
-        // A row replaced counts twice: high, which is safe.
+        let old = match recorded {
+            Ok(old) => old,
+            Err(e) => {
+                drop(image_bytes);
+                if refresh || matches!(e, DbError::AccountChanged) {
+                    let _ = std::fs::remove_file(&dest);
+                }
+                return if matches!(e, DbError::AccountChanged) {
+                    Ok(None)
+                } else {
+                    Err(e.into())
+                };
+            }
+        };
         if let Some(total) = image_bytes.as_mut() {
-            *total += out.bytes as f64;
+            *total += out.bytes as f64 - old.as_ref().map_or(0.0, |(_, bytes)| *bytes);
+        }
+        if let Some((path, _)) = old {
+            if Path::new(&path) != dest {
+                self.inner.retired_images.lock().push(path.into());
+            }
         }
         drop(image_bytes);
         self.enforce_image_budget()?;
@@ -601,10 +645,7 @@ impl Caches {
                 let raw: Result<Vec<crate::lyrics::raw::StructuredLyrics>, _> =
                     serde_json::to_value(&entries).and_then(serde_json::from_value);
                 let stored = match raw {
-                    Ok(raw) => match crate::lyrics::adapt_list(&id, &raw, LyricsSource::Server) {
-                        Some(l) => self.lyrics_put(&source, &id, &l),
-                        None => self.lyrics_put_none(&source, &id, LyricsSource::Server),
-                    },
+                    Ok(raw) => self.store_server_lyrics(&source, &id, &raw),
                     Err(e) => {
                         tracing::warn!(target: "hocket_core", error = %e, "server lyrics could not be adapted");
                         continue;
@@ -1830,6 +1871,112 @@ mod tests {
         assert!(lyrics_search_rows(&db, "t") > 0);
         // Kept already: nothing more to fetch.
         assert_eq!(caches.keep_download_lyrics(provider).await, 0);
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_replaces_same_id_art_and_keeps_old_files_on_error() {
+        use crate::api::{JobKind, JobState};
+        let (_dir, db, caches, clock, server) = fixture();
+        download_with_cover(&db);
+        let provider: Arc<dyn Provider> = Arc::new(server.provider());
+        server.set_media("kept", b"placeholder".to_vec());
+        let old = caches
+            .artwork_path(provider.clone(), "kept", 64)
+            .await
+            .unwrap()
+            .unwrap();
+        let queue = crate::jobs::JobQueue::new(db, clock);
+        queue.register(
+            JobKind::ArtworkPrefetch,
+            1,
+            Arc::new(RefreshRunner(caches.clone(), provider)),
+        );
+        server.set_offline(true);
+        let id = queue
+            .submit(caches.artwork_refresh("srv", &[64]).unwrap())
+            .unwrap();
+        queue.run_until_idle().await.unwrap();
+        assert_eq!(queue.job(&id).unwrap().unwrap().state, JobState::Failed);
+        assert_eq!(std::fs::read(&old).unwrap(), b"placeholder");
+        server.set_offline(false);
+        server.fail_next(SubsonicError::NotFound("kept".into()), 1);
+        queue
+            .submit(caches.artwork_refresh("srv", &[64]).unwrap())
+            .unwrap();
+        queue.run_until_idle().await.unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"placeholder");
+        server.set_media("kept", b"new".to_vec());
+        let id = queue
+            .submit(caches.artwork_refresh("srv", &[64, 160]).unwrap())
+            .unwrap();
+        queue.run_until_idle().await.unwrap();
+        assert_eq!(queue.job(&id).unwrap().unwrap().state, JobState::Done);
+        for size in [64, 160] {
+            let new = caches.artwork_cached("srv", "kept", size).unwrap().unwrap();
+            assert_ne!(new, old);
+            assert_eq!(std::fs::read(new).unwrap(), b"new");
+        }
+        assert_eq!(std::fs::read(&old).unwrap(), b"placeholder");
+        assert_eq!(caches.take_retired_images(), [old.clone()]);
+        // If interrupted before cleanup, startup retires only unreferenced files.
+        caches.sweep_interrupted_artwork("srv").unwrap();
+        assert!(!old.exists());
+        assert!(caches.artwork_cached("srv", "kept", 64).unwrap().is_some());
+        assert_eq!(caches.images_bytes().unwrap(), 6.0);
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_retries_negative_lyrics_and_preserves_other_sources() {
+        let (_dir, db, caches, clock, server) = fixture();
+        caches
+            .lyrics_put_none("srv", "t", LyricsSource::Server)
+            .unwrap();
+        caches
+            .lyrics_put_none("other", "t", LyricsSource::Server)
+            .unwrap();
+        server
+            .set_lyrics_json(
+                "t",
+                include_str!("../subsonic/fixtures/lyrics_enhanced.json"),
+            )
+            .unwrap();
+        let queue = crate::jobs::JobQueue::new(db.clone(), clock);
+        queue.register(
+            crate::api::JobKind::LyricsPrefetch,
+            1,
+            Arc::new(RefreshRunner(caches.clone(), Arc::new(server.provider()))),
+        );
+        let spec = caches.lyrics_refresh("srv").unwrap();
+        assert_eq!(spec.items, ["t"]);
+        queue.submit(spec).unwrap();
+        queue.run_until_idle().await.unwrap();
+        assert!(caches.lyrics_get_any("srv", "t").unwrap().is_some());
+        assert!(lyrics_search_rows(&db, "t") > 0);
+        assert!(caches.lyrics_get_any("other", "t").unwrap().is_none());
+        assert_eq!(server.calls_to("getCoverArt"), 0);
+    }
+
+    #[test]
+    fn manual_refresh_expires_only_this_accounts_artist_details() {
+        let (_dir, _db, caches, _, _) = fixture();
+        for source in ["srv", "other"] {
+            caches.meta_put(source, "artistInfo:a", &42, None).unwrap();
+        }
+        caches.expire_artist_info("srv").unwrap();
+        let (data, at) = caches
+            .meta_get_stale::<i32>("srv", "artistInfo:a")
+            .unwrap()
+            .unwrap();
+        assert_eq!(data, 42);
+        assert!(at < 0.0);
+        assert_eq!(
+            caches
+                .meta_get_stale::<i32>("other", "artistInfo:a")
+                .unwrap()
+                .unwrap()
+                .1,
+            1000.0
+        );
     }
 
     #[test]

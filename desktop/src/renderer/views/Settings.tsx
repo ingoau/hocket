@@ -1096,6 +1096,8 @@ function PaletteTelemetry() {
 
 /** Advanced: developer mode (detailed logs and its shortcut) and the developer diagnostics page. */
 function Advanced() {
+  const account = useApp((s) => s.account);
+  const openDialog = useApp((s) => s.openDialog);
   const navigate = useApp((s) => s.navigate);
   const shortcuts = useApp((s) => s.shortcuts);
   const platform = useApp((s) => s.meta?.platform ?? "linux");
@@ -1105,6 +1107,9 @@ function Advanced() {
   const chord = raw ? parseChord(raw) : undefined;
   return (
     <>
+      <Row anchor="refreshServer" title={t("settings.refreshServer")} desc={t("settings.refreshServerDesc")}>
+        <button type="button" className="btn" disabled={!account} onClick={() => openDialog({ kind: "refreshServer" })} data-testid="refresh-server"><Icon name="sync" size={16} /> {t("settings.refreshServer")}</button>
+      </Row>
       <Toggle anchor="developerMode" settingKey={SK.developerMode} title={t("settings.developerMode")} desc={t("settings.developerModeDesc", { shortcut: chord ? formatChord(chord, platform) : "—" })} />
       <Row anchor="developerOpen" title={t("settings.developerOpen")} desc={t("settings.developerOpenDesc")}>
         <button type="button" className="btn" onClick={() => navigate({ view: "developer" })} data-testid="open-developer"><Icon name="bug" size={16} /> {t("settings.developerOpen")}</button>

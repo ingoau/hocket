@@ -9,9 +9,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { IPC } from "../src/shared/bridge-types";
 import type { Page } from "@playwright/test";
 import { expectNoViolations, setTheme, settleAnimations } from "./a11y-helpers";
-import { completeSetup, expect, resizeWindow, stubDialogs, test } from "./fixtures";
+import { completeSetup, expect, playFirstAlbum, resizeWindow, stubDialogs, test } from "./fixtures";
 
 const out = process.env.HOCKET_SCREENSHOT_DIR;
 const mod = process.platform === "darwin" ? "Meta" : "Control";
@@ -21,6 +22,38 @@ async function openAdvanced(page: Page): Promise<void> {
   await page.getByTestId("settings-nav-advanced").click();
   await expect(page.getByTestId("settings-nav-advanced")).toHaveAttribute("aria-current", "page");
 }
+
+test("refresh from server can request just artwork and leaves audio off", async ({ hocket }) => {
+  const { page } = hocket;
+  await completeSetup(page);
+  await playFirstAlbum(page);
+  const cover = page.getByTestId("bar-now").locator("img").first();
+  await expect(cover).toBeVisible();
+  const oldPath = await cover.getAttribute("src");
+  await openAdvanced(page);
+  await page.getByTestId("refresh-server").click();
+  await expect(page.getByTestId("refresh-audio")).not.toBeChecked();
+  for (const option of ["library", "lyrics", "artistInfo", "artwork"]) {
+    const box = page.getByTestId(`refresh-${option}`);
+    await expect(box).toBeChecked();
+    await box.uncheck();
+  }
+  await expect(page.getByTestId("refresh-submit")).toBeDisabled();
+  await page.getByTestId("refresh-artwork").check();
+  await hocket.app.evaluate(({ ipcMain }, channel) => {
+    ipcMain.on(channel, (_event, command) => {
+      if (command.type === "refreshFromServer") Reflect.set(globalThis, "lastRefresh", command.data);
+    });
+  }, IPC.dispatch);
+  await page.getByTestId("refresh-submit").click();
+  await expect.poll(() => hocket.app.evaluate(() => Reflect.get(globalThis, "lastRefresh"))).toEqual({
+    library: false, artwork: true, lyrics: false, artistInfo: false, audio: false,
+  });
+  await expect(page.getByTestId("dialog-refreshServer")).toBeHidden();
+  await expect(cover).toBeVisible();
+  await expect(cover).not.toHaveAttribute("src", oldPath!);
+  await expect.poll(() => cover.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+});
 
 test("developer mode gates the shortcut; the page previews, saves and passes axe", async ({ hocket }) => {
   const { app, page, userData } = hocket;

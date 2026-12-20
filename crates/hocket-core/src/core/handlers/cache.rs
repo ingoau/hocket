@@ -32,6 +32,7 @@ pub(crate) struct CacheState {
     /// once more on the room's document. See `clear_offline_skips`.
     pub offline_clear_sent: Option<std::collections::BTreeSet<QueueKey>>,
     pub last_check: f64,
+    pub finished_refreshes: std::collections::HashSet<JobId>,
 }
 
 /// How often an artwork ask may re-probe an unreachable account.

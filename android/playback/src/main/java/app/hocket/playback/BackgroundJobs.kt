@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.transformLatest
  * grace running out).
  */
 object BackgroundJobs {
-    private val KINDS = setOf(JobKind.Download, JobKind.LibrarySync, JobKind.PlaylistImport)
+    private val KINDS = setOf(JobKind.Download, JobKind.LibrarySync, JobKind.PlaylistImport, JobKind.ArtworkPrefetch, JobKind.LyricsPrefetch)
 
     /** How long a job waiting for the network ([Job.waiting]) still counts as active, from its [Job.updatedAt]. */
     const val WAITING_GRACE_MS: Long = 10 * 60 * 1000L

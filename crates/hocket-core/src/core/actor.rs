@@ -1094,6 +1094,17 @@ impl Actor {
             let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
             self.downloads.remove_foreign_files(&keep);
             self.caches.remove_foreign_images(&keep);
+            if self
+                .jobs
+                .has_active(JobKind::ArtworkPrefetch)
+                .unwrap_or(false)
+            {
+                if let Some(source) = self.account_source() {
+                    if let Err(e) = self.caches.sweep_interrupted_artwork(&source) {
+                        self.log("warn", format!("recovering artwork refresh: {e}"));
+                    }
+                }
+            }
             // A logout's files, moved aside, that weren't deleted yet.
             self.sweep_trash();
         }
@@ -1133,6 +1144,7 @@ impl Actor {
             self.error(ErrorKind::Storage, "outbox recovery", Some(e.to_string()));
         }
         let tx = self.tx.clone();
+        self.remember_finished_refreshes();
         self.jobs.on_change(move |ev| {
             let _ = tx.send(ActorMsg::Internal(Internal::Jobs(ev)));
         });

@@ -85,6 +85,7 @@ export type DialogState =
   /** `allowEmpty`: an empty answer is one (a description cleared); otherwise it can't be confirmed. */
   | { kind: "prompt"; title: string; label: string; initial?: string; confirmLabel?: string; allowEmpty?: boolean; onConfirm: (value: string) => void }
   | { kind: "confirm"; title: string; message: string; confirmLabel?: string; destructive?: boolean; onConfirm: () => void }
+  | { kind: "refreshServer" }
   | { kind: "sleepTimer" }
   | { kind: "connect" }
   | { kind: "trackInfo"; track: TrackRef }
@@ -519,7 +520,7 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
   const offEvent = b.onEvent((e) => {
     if (e.type === "reportUploadChanged") reportEventSeen = true;
     if (e.type === "lyricsChanged" || e.type === "lyricsCacheCleared") lyricsPushes++;
-    if (e.type === "networkChanged" || e.type === "accountChanged") forgetArtwork();
+    if (e.type === "networkChanged" || e.type === "accountChanged" || (e.type === "libraryChanged" && e.data.tables.includes("artwork"))) forgetArtwork();
     const wasOfflineMode = offlineModeOn(useApp.getState());
     useApp.getState().applyEvent(e);
     if (e.type === "networkChanged") endLeavingOfflineMode();

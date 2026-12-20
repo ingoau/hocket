@@ -208,7 +208,11 @@ private fun rememberArtworkEnv(client: CoreClient): app.hocket.ui.components.Art
         client.batterySaver.map { it.has(app.hocket.core.api.SaverFeature.SmallArtwork) }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = client.batterySaver.value.has(app.hocket.core.api.SaverFeature.SmallArtwork))
     val reach = app.hocket.ui.components.rememberArtworkReach(client)
-    return remember(small, reach) { app.hocket.ui.components.ArtworkEnv(small, reach) }
+    val generation by client.artworkGeneration.collectAsStateWithLifecycle()
+    return remember(small, reach, generation) {
+        app.hocket.ui.components.ArtworkPathCache.syncGeneration(generation)
+        app.hocket.ui.components.ArtworkEnv(small, reach, generation)
+    }
 }
 
 /**

@@ -26,16 +26,16 @@ class BackgroundJobsTest {
         val jobs = listOf(
             job(JobKind.Download, JobState.Running), job(JobKind.LibrarySync, JobState.Queued),
             job(JobKind.PlaylistImport, JobState.Running),
+            job(JobKind.ArtworkPrefetch, JobState.Running), job(JobKind.LyricsPrefetch, JobState.Running),
         )
         assertEquals(jobs, BackgroundJobs.active(jobs))
     }
 
     @Test
-    fun finishedPausedAndPrefetchJobsDoNot() {
+    fun finishedAndPausedJobsDoNot() {
         val jobs = listOf(
             job(JobKind.Download, JobState.Done), job(JobKind.Download, JobState.Failed),
             job(JobKind.Download, JobState.Cancelled), job(JobKind.Download, JobState.Paused),
-            job(JobKind.ArtworkPrefetch, JobState.Running), job(JobKind.LyricsPrefetch, JobState.Running),
         )
         assertTrue(BackgroundJobs.active(jobs).isEmpty())
     }
@@ -57,8 +57,8 @@ class BackgroundJobsTest {
         assertTrue(BackgroundJobs.active(stale, now).isEmpty())
         val ready = job(JobKind.Download, JobState.Queued)
         assertEquals(listOf(ready), BackgroundJobs.active(stale + ready, now))
-        // A waiting prefetch never counted in the first place.
-        assertTrue(BackgroundJobs.active(listOf(job(JobKind.ArtworkPrefetch, JobState.Queued, waiting = JobWait.Offline, updatedAt = now)), now).isEmpty())
+        val refresh = job(JobKind.ArtworkPrefetch, JobState.Queued, waiting = JobWait.Offline, updatedAt = now)
+        assertEquals(listOf(refresh), BackgroundJobs.active(listOf(refresh), now))
     }
 
     @Test

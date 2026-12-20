@@ -7,6 +7,9 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.hasAnyAncestor
@@ -17,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.hocket.ui.components.ArtworkPathCache
 import app.hocket.ui.nav.AppRoot
 import app.hocket.ui.screens.settings.SETTINGS_INDEX
 import app.hocket.ui.screens.settings.SettingsCategory
@@ -70,7 +74,7 @@ class SettingsCategoriesTest {
     )
 
     /** The Advanced category: all new. */
-    private val advancedRows = setOf("developer.mode", "developer.tools", "developer.open")
+    private val advancedRows = setOf("server.refresh", "developer.mode", "developer.tools", "developer.open")
 
     /** Registry settings the old page did not show, now in their category. */
     private val added = setOf("queue.section", "playback.resumeAlbums", "downloads.wifiOnly", "lyrics.defaultOffsetMs", "lyrics.playerLine",
@@ -196,6 +200,27 @@ class SettingsCategoriesTest {
         compose.onNodeWithTag("settings.category.${category.id}").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("settings.screen").assertExists() }.isSuccess }
         compose.waitForIdle()
+    }
+
+    @Test
+    fun refreshIsSelectiveAndNeverPreselectsAudio() {
+        val core = TestCore(startPlaying = false)
+        openSettings(core)
+        open(SettingsCategory.Advanced)
+        compose.onNodeWithTag("setting.server.refresh").performScrollTo().performClick()
+        compose.onNodeWithText("Downloaded audio").assertIsOff()
+        for (label in listOf("Library metadata", "Lyrics", "Artist information and recommendations", "Album and artist artwork")) {
+            compose.onNodeWithText(label).assertIsOn().performClick()
+        }
+        compose.onNodeWithTag("refresh.submit").assertIsNotEnabled()
+        compose.onNodeWithText("Album and artist artwork").performClick()
+        val key = ArtworkPathCache.key("stale-cover", 160)
+        ArtworkPathCache.put(key, "/stale-cover_160.img")
+        val generation = core.client.artworkGeneration.value
+        compose.onNodeWithTag("refresh.submit").assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { core.client.artworkGeneration.value > generation && ArtworkPathCache.get(key) == null }
+        assertEquals(app.hocket.core.api.RefreshOptions(false, true, false, false, false), core.fake.lastRefresh)
+        compose.onNodeWithTag("refresh.submit").assertDoesNotExist()
     }
 
     private fun back() {

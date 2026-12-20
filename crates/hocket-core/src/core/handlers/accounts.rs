@@ -31,14 +31,12 @@ pub(crate) fn sync_retry_delay_ms(failures: u32, interval_ms: f64) -> f64 {
 }
 
 /// Job kinds that need the server (or another host): held while offline.
-const NETWORK_JOB_KINDS: [JobKind; 7] = [
+const NETWORK_JOB_KINDS: [JobKind; 5] = [
     JobKind::LibrarySync,
     JobKind::BulkRating,
     JobKind::BulkLove,
     JobKind::PlaylistImport,
     JobKind::OutboxFlush,
-    JobKind::ArtworkPrefetch,
-    JobKind::LyricsPrefetch,
 ];
 
 /// Deterministic server id from the login (server URL and user) the device authenticated with.
@@ -730,6 +728,13 @@ impl Actor {
                 Some(provider.clone()),
             )),
         );
+        let refresh = Arc::new(crate::cache::RefreshRunner(
+            self.caches.clone(),
+            provider.clone(),
+        ));
+        self.jobs
+            .register(JobKind::ArtworkPrefetch, 1, refresh.clone());
+        self.jobs.register(JobKind::LyricsPrefetch, 1, refresh);
         self.jobs.register(
             JobKind::Download,
             2,
@@ -852,7 +857,16 @@ impl Actor {
                         j.state,
                         JobState::Done | JobState::Failed | JobState::Cancelled
                     ) {
-                        s.sync_job = None;
+                        s.sync_job = jobs
+                            .iter()
+                            .find(|job| {
+                                job.kind == JobKind::LibrarySync
+                                    && matches!(
+                                        job.state,
+                                        JobState::Queued | JobState::Running | JobState::Paused
+                                    )
+                            })
+                            .map(|j| j.id.clone());
                         sync_finished = true;
                     }
                 }
@@ -862,6 +876,7 @@ impl Actor {
             // One asked for while it ran.
             self.maybe_start_sync(false, false);
         }
+        self.notify_refreshes(jobs);
         let progressed = self.downloads_progressed(jobs);
         if self.downloads_newly_finished(jobs) {
             let pins = self.pins();
@@ -878,6 +893,142 @@ impl Actor {
         } else if progressed {
             let pins = self.pins();
             self.emit(Event::PinsChanged { pins });
+        }
+    }
+
+    fn finished_refreshes(jobs: &[Job]) -> impl Iterator<Item = &Job> {
+        jobs.iter().filter(|j| {
+            matches!(j.kind, JobKind::ArtworkPrefetch | JobKind::LyricsPrefetch)
+                && matches!(
+                    j.state,
+                    JobState::Done | JobState::Failed | JobState::Cancelled
+                )
+        })
+    }
+
+    // Populate the history before the scheduler can publish a change.
+    pub(crate) fn remember_finished_refreshes(&mut self) {
+        if let Ok(jobs) = self.jobs.jobs() {
+            self.cache.finished_refreshes = Self::finished_refreshes(&jobs)
+                .map(|j| j.id.clone())
+                .collect();
+        }
+    }
+
+    fn notify_refreshes(&mut self, jobs: &[Job]) {
+        let mut finished = HashSet::new();
+        for job in Self::finished_refreshes(jobs) {
+            finished.insert(job.id.clone());
+            if self.cache.finished_refreshes.contains(&job.id) {
+                continue;
+            }
+            match job.kind {
+                JobKind::ArtworkPrefetch => {
+                    self.media_art = None;
+                    self.emit_media_session();
+                    if let Some(server_id) = self.account_id() {
+                        self.emit(Event::LibraryChanged {
+                            server_id,
+                            tables: vec!["artwork".into()],
+                            ids: vec![],
+                        });
+                    }
+                    let retired = self.caches.take_retired_images();
+                    self.rt.spawn_blocking(move || {
+                        for path in retired {
+                            let _ = std::fs::remove_file(path);
+                        }
+                    });
+                }
+                JobKind::LyricsPrefetch => {
+                    self.emit(Event::LyricsCacheCleared);
+                    if let Some(id) = self.lyrics_for.clone() {
+                        self.fetch_lyrics(id, false);
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        self.cache.finished_refreshes = finished;
+    }
+
+    pub(crate) fn refresh_from_server(&mut self, options: RefreshOptions) {
+        let Some(source) = self.account_source() else {
+            self.toast("Sign in to refresh from the server", None);
+            return;
+        };
+        let result = (|| -> crate::db::DbResult<()> {
+            if options.library {
+                // Queue once behind a quick sync, even while offline.
+                if let Some(a) = self.account.as_ref().filter(|a| a.sync.is_some()) {
+                    let account_id = a.info.id.clone();
+                    let full_pending = self.jobs.jobs()?.iter().any(|j| {
+                        j.kind == JobKind::LibrarySync
+                            && matches!(
+                                j.state,
+                                JobState::Running | JobState::Queued | JobState::Paused
+                            )
+                            && self
+                                .jobs
+                                .payload(&j.id)
+                                .ok()
+                                .flatten()
+                                .and_then(|v| serde_json::from_str::<SyncJobPayload>(&v).ok())
+                                .is_some_and(|p| p.full)
+                    });
+                    if !full_pending {
+                        self.submit_sync(&account_id, true)?;
+                    }
+                }
+            }
+            if options.artist_info {
+                self.caches.expire_artist_info(&source)?;
+                if let Some(server_id) = self.account_id() {
+                    self.emit(Event::LibraryChanged {
+                        server_id,
+                        tables: vec!["externalInfo".into(), "artistTopSongs".into()],
+                        ids: vec![],
+                    });
+                }
+            }
+            if options.artwork && !self.jobs.has_active(JobKind::ArtworkPrefetch)? {
+                let sizes = crate::cache::download_cover_sizes(self.cfg.platform);
+                self.jobs
+                    .submit(self.caches.artwork_refresh(&source, sizes)?)?;
+            }
+            if options.lyrics && !self.jobs.has_active(JobKind::LyricsPrefetch)? {
+                self.lyrics_failed.clear();
+                self.jobs.submit(self.caches.lyrics_refresh(&source)?)?;
+            }
+            if options.audio {
+                for spec in self.downloads.refresh_audio(&source)? {
+                    self.jobs.submit(spec)?;
+                }
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                let message = if options.artwork || options.lyrics || options.audio {
+                    match self.jobs.hold(JobKind::Download) {
+                        Some(JobWait::Metered) => {
+                            "Refresh requested. Downloads will wait for Wi-Fi."
+                        }
+                        Some(JobWait::Offline) => {
+                            "Refresh requested. Downloads will wait for a connection."
+                        }
+                        _ => "Refresh requested",
+                    }
+                } else {
+                    "Refresh requested"
+                };
+                self.toast(message, None);
+            }
+            Err(e) => self.error(
+                ErrorKind::Storage,
+                "refresh from server",
+                Some(e.to_string()),
+            ),
         }
     }
 
@@ -956,28 +1107,29 @@ impl Actor {
         {
             return;
         }
-        let full = full || full_due;
+        if let Err(e) = self.submit_sync(account_id, full || full_due) {
+            self.error(ErrorKind::Storage, "start sync", Some(e.to_string()));
+        }
+    }
+
+    fn submit_sync(&mut self, account_id: &str, full: bool) -> crate::db::DbResult<()> {
         let payload = serde_json::to_string(&SyncJobPayload {
             full,
             account_id: Some(account_id.to_string()),
         })
         .unwrap_or_default();
         let label = if full {
-            "Full library sync".to_string()
+            "Full sync".to_string()
         } else {
-            "Library sync".to_string()
+            "Quick sync".to_string()
         };
-        match self
+        let id = self
             .jobs
-            .submit(JobSpec::new(JobKind::LibrarySync, label).payload(payload))
-        {
-            Ok(id) => {
-                if let Some(s) = self.account.as_mut() {
-                    s.sync_job = Some(id);
-                }
-            }
-            Err(e) => self.error(ErrorKind::Storage, "start sync", Some(e.to_string())),
+            .submit(JobSpec::new(JobKind::LibrarySync, label).payload(payload))?;
+        if let Some(s) = self.account.as_mut() {
+            s.sync_job.get_or_insert(id);
         }
+        Ok(())
     }
 
     pub(crate) fn on_sync_progress(&mut self, p: SyncProgress) {
@@ -1302,6 +1454,8 @@ impl Actor {
             offline.or(metered.then_some(JobWait::Metered)),
         );
         let held = self.jobs.hold(JobKind::Download);
+        self.jobs.set_hold(JobKind::ArtworkPrefetch, held);
+        self.jobs.set_hold(JobKind::LyricsPrefetch, held);
         if was_held.is_some() && held.is_none() {
             // Covers wait with the downloads they belong to.
             self.keep_download_covers();
