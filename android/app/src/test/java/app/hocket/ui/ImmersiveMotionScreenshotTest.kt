@@ -101,7 +101,7 @@ class ImmersiveMotionScreenshotTest {
         }, startWithServer = true, startPlaying = true, timers = false, now = now, dispatcher = Dispatchers.Unconfined)
         val albums = fake.library.albums
         val byAlbum = albums.withIndex().associate { (i, a) -> a.id to covers.getOrNull(i) }
-        for (a in albums) for (size in listOf(ArtworkSizes.THUMB, ArtworkSizes.LIST, ArtworkSizes.GRID, ArtworkSizes.FULL)) ArtworkPathCache.remove(ArtworkPathCache.key(a.id, size))
+        for (a in albums) for (size in listOf(ArtworkSizes.THUMB, ArtworkSizes.LIST, ArtworkSizes.GRID, ArtworkSizes.FULL, ArtworkSizes.HERO)) ArtworkPathCache.remove(ArtworkPathCache.key(a.id, size))
         val client = CoreClient(CoverHandle(fake) { id -> byAlbum[id] }, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate), now)
         compose.setContent {
             HocketTheme(client = client) {
@@ -113,7 +113,7 @@ class ImmersiveMotionScreenshotTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("miniPlayer").fetchSemanticsNodes().isNotEmpty() }
         kotlinx.coroutines.runBlocking {
             val context = compose.activity
-            for (cover in covers.take(4)) coil3.SingletonImageLoader.get(context).execute(coil3.request.ImageRequest.Builder(context).data(cover).size(ArtworkSizes.FULL).build())
+            for (cover in covers.take(4)) coil3.SingletonImageLoader.get(context).execute(coil3.request.ImageRequest.Builder(context).data(cover).size(ArtworkSizes.HERO).build())
         }
         // What the classifier made of each cover (named for the style it was drawn to get).
         kotlinx.coroutines.runBlocking {

@@ -93,7 +93,7 @@ class ImmersiveScreenshotTest(private val batch: Int) {
         val offset = batch * albumCount
         val byAlbum = albums.withIndex().associate { (i, a) -> a.id to covers.getOrNull(offset + i) }
         // The path cache outlives a test case: forget the previous batch's covers.
-        for (a in albums) for (size in listOf(ArtworkSizes.THUMB, ArtworkSizes.LIST, ArtworkSizes.GRID, ArtworkSizes.FULL)) ArtworkPathCache.remove(ArtworkPathCache.key(a.id, size))
+        for (a in albums) for (size in listOf(ArtworkSizes.THUMB, ArtworkSizes.LIST, ArtworkSizes.GRID, ArtworkSizes.FULL, ArtworkSizes.HERO)) ArtworkPathCache.remove(ArtworkPathCache.key(a.id, size))
         val client = CoreClient(CoverHandle(fake) { id -> byAlbum[id] }, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate), now)
         compose.setContent {
             HocketTheme(client = client) {
@@ -111,7 +111,7 @@ class ImmersiveScreenshotTest(private val batch: Int) {
             // where a fresh load crossfades on a clock the test only advances by hand.
             kotlinx.coroutines.runBlocking {
                 val context = compose.activity
-                coil3.SingletonImageLoader.get(context).execute(coil3.request.ImageRequest.Builder(context).data(cover).size(ArtworkSizes.FULL).build())
+                coil3.SingletonImageLoader.get(context).execute(coil3.request.ImageRequest.Builder(context).data(cover).size(ArtworkSizes.HERO).build())
             }
             client.dispatch(Commands.playContext(Commands.albumContext(fake.library.serverId, album.id, PLACEHOLDER_ALBUM)))
             // Decoding and classifying run off the main thread: let them land, then let the UI settle.
