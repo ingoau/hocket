@@ -285,6 +285,7 @@ export function reduce(state: CoreState, e: Event): CoreState {
     case "diagnosticsRequested": // main answers it
     case "ytmJsRequest":
     case "ytmSignInExpired":
+    case "lanKeyDerived": // never forwarded by the main process
       return state;
     case "mediaSession":
       // OS media session is owned by the main process; the renderer uses transport / nowPlaying.

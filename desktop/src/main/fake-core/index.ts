@@ -1067,6 +1067,8 @@ export class FakeCore implements CoreHandle {
         return;
       case "ytmJsAnswer":
         return;
+      case "setLanKey":
+        return;
       default: {
         const never: never = cmd;
         void never;

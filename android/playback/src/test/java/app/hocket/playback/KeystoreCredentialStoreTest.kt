@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.security.KeyStoreException
 import javax.crypto.AEADBadTagException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -46,7 +47,39 @@ class KeystoreCredentialStoreTest {
         prefs(KeystoreCredentialStore.PREFS).edit().clear().commit()
         prefs(KeystoreCredentialStore.NAMES_PREFS).edit().clear().commit()
         prefs(KeystoreCredentialStore.LOGINS_PREFS).edit().clear().commit()
+        prefs(KeystoreCredentialStore.LAN_KEYS_PREFS).edit().clear().commit()
         store = KeystoreCredentialStore(context, crypto)
+    }
+
+    @Test
+    fun theLanKeyIsKeptEncryptedWithItsLoginAndGoesWithIt() {
+        // No login: nothing to keep it with.
+        store.saveLanKey(url, "alice", "v1.key")
+        assertTrue(prefs(KeystoreCredentialStore.LAN_KEYS_PREFS).all.isEmpty())
+        store.save(ServerCredential(url, "alice", "pw", null))
+        assertNull(store.get(url, "alice")!!.lanKey)
+        store.saveLanKey("$url/", "alice", "v1.key")
+        assertEquals("v1.key", store.get(url, "alice")!!.lanKey)
+        assertEquals("pw", store.get(url, "alice")!!.password)
+        val stored = prefs(KeystoreCredentialStore.LAN_KEYS_PREFS).getString(key, null)!!
+        assertFalse("encrypted, not in the clear", stored.contains("v1.key"))
+        // Saving the login again without one (a new password) drops it; with one replaces it.
+        store.save(ServerCredential(url, "alice", "new", null))
+        assertNull(store.get(url, "alice")!!.lanKey)
+        store.save(ServerCredential(url, "alice", "new", null, "v1.other"))
+        assertEquals("v1.other", store.get(url, "alice")!!.lanKey)
+        store.remove(url, "alice")
+        assertTrue(prefs(KeystoreCredentialStore.LAN_KEYS_PREFS).all.isEmpty())
+    }
+
+    @Test
+    fun anUnreadableLanKeyIsDroppedAndTheLoginStays() {
+        store.save(ServerCredential(url, "alice", "pw", null, "v1.key"))
+        prefs(KeystoreCredentialStore.LAN_KEYS_PREFS).edit().putString(key, "garbage").commit()
+        val c = store.get(url, "alice")!!
+        assertEquals("pw", c.password)
+        assertNull(c.lanKey)
+        assertTrue(prefs(KeystoreCredentialStore.LAN_KEYS_PREFS).all.isEmpty())
     }
 
     @Test

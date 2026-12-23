@@ -169,6 +169,41 @@ class CoreHostReplayTest {
     }
 
     @Test
+    fun theLanKeyIsKeptWithTheLoginAndGivenBackBeforeItsReplay() = runBlocking {
+        store.save(credential)
+        startReplay()
+        core.emit(started(null))
+        assertTrue("nothing kept yet: no key sent", core.dispatched.none { it is Command.SetLanKey })
+        // The core derived the key: kept with the stored login, not for another account.
+        core.emit(Event.LanKeyDerived(EventLanKeyDerivedInner(server().id, "v1.key")))
+        core.emit(Event.LanKeyDerived(EventLanKeyDerivedInner(server(user = "bob").id, "v1.bob")))
+        assertEquals("v1.key", store.get(url, "alice")?.lanKey)
+        assertEquals(listOf(url to "alice"), store.keys())
+        // The next core gets it back just before the login's SignIn.
+        replay?.cancel()
+        CoreHost.resetForTests()
+        core.dispatched.clear()
+        startReplay()
+        core.emit(started(server(reachable = false)))
+        assertEquals(listOf("SetLanKey", "SignIn"), core.dispatched.map { it::class.simpleName })
+        assertEquals("v1.key", (core.dispatched.first() as Command.SetLanKey).data.key)
+    }
+
+    @Test
+    fun aLanKeyDerivedBeforeTheSetupLoginIsStoredIsKeptWithIt() = runBlocking {
+        startReplay()
+        core.emit(started(null))
+        CoreHost.login(core::dispatch, credential)
+        core.emit(Event.LanKeyDerived(EventLanKeyDerivedInner(server().id, "v1.early")))
+        assertNull("nothing stored before the server answers", store.get(url, "alice"))
+        core.emit(accountChanged(server(reachable = true)))
+        assertEquals("v1.early", store.get(url, "alice")?.lanKey)
+        // A new password's login drops the old key with the old password.
+        store.save(ServerCredential(url, "alice", "new", null))
+        assertNull(store.get(url, "alice")?.lanKey)
+    }
+
+    @Test
     fun aSnapshotBeforeStartedDoesNotReplayAndARepeatedStartedDoesNotEither() = runBlocking {
         store.save(credential)
         startReplay()

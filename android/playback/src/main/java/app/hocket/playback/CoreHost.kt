@@ -121,6 +121,8 @@ object CoreHost {
     /** A login entered in setup, held until the core confirms it (see [replayCredentials]). */
     @Volatile
     private var pendingLogin: ServerCredential? = null
+    /** A LAN key the core derived before its login was stored (account id to key): kept with it once it is. */
+    private var pendingLanKey: Pair<String, String>? = null
 
     @Volatile
     private var lastAccount: AccountInfo? = null
@@ -314,6 +316,8 @@ object CoreHost {
                                 core.dispatch(Commands.addYoutubeMusic(c.password.ifEmpty { null }))
                             } else {
                                 Log.i(TAG, "replaying credentials for ${c.username}@${c.url}")
+                                // The LAN key kept from an earlier run spares the core deriving it again.
+                                c.lanKey?.let { core.dispatch(Commands.setLanKey(it)) }
                                 core.dispatch(Commands.addNavidrome(c.url, c.username, c.password, c.name))
                             }
                         }
@@ -334,8 +338,10 @@ object CoreHost {
                     var savedAccount: Pair<AccountInfo, CredentialSave>? = null
                     pendingLogin?.takeUnless(YtmLogin::isYtm)?.let { p ->
                         if (account != null && account.reachable && matches(account, p)) {
-                            savedAccount = account to store.save(p)
+                            val lanKey = pendingLanKey?.takeIf { it.first == account.id }?.second
+                            savedAccount = account to store.save(lanKey?.let { ServerCredential(p.url, p.username, p.password, p.name, it) } ?: p)
                             pendingLogin = null
+                            pendingLanKey = null
                         }
                     }
                     // Only after the replay: the start-up account is what the replay is keyed on.
@@ -369,6 +375,14 @@ object CoreHost {
                     if (p.password.isNotEmpty()) reportSaveOutcome(ytmLoginKey, result, lookups)
                     else _credentialSaveError.value = null
                 }
+                // Kept with the account's stored login; one not stored yet (a sign-in waiting on its
+                // probe) gets it when it is.
+                is Event.LanKeyDerived -> {
+                    val id = event.data.account_id
+                    val stored = store.keys().firstOrNull { (u, usr) -> ServerCredentialStore.key(u, usr) == id }
+                    if (stored != null) store.saveLanKey(stored.first, stored.second, event.data.key)
+                    else pendingLanKey = id to event.data.key
+                }
                 // The core dropped a YouTube Music sign-in, or a new one didn't go through: a sign-in
                 // still held for it is void too.
                 is Event.YtmSignInExpired, is Event.YtmSignInFailed -> if (pendingLogin?.let { YtmLogin.isYtm(it) } == true) pendingLogin = null
@@ -384,7 +398,7 @@ object CoreHost {
 
     /** The events [replayCredentials] handles; everything else is skipped without leaving the collector's thread. */
     private fun replayActsOn(event: Event): Boolean = when (event) {
-        is Event.Started, is Event.Snapshot, is Event.AccountChanged, is Event.YtmSignedIn, is Event.YtmSignInExpired, is Event.YtmSignInFailed -> true
+        is Event.Started, is Event.Snapshot, is Event.AccountChanged, is Event.YtmSignedIn, is Event.YtmSignInExpired, is Event.YtmSignInFailed, is Event.LanKeyDerived -> true
         is Event.Error -> event.data.kind == ErrorKind.Auth
         else -> false
     }
@@ -456,6 +470,7 @@ object CoreHost {
     fun login(dispatch: (Command) -> Unit, credential: ServerCredential) {
         _credentialSaveError.value = null
         pendingLogin = credential
+        pendingLanKey = null
         dispatch(Commands.addNavidrome(credential.url, credential.username, credential.password, credential.name))
     }
 
@@ -467,6 +482,7 @@ object CoreHost {
     fun signOut(dispatch: (Command) -> Unit) {
         _credentialSaveError.value = null
         pendingLogin = null
+        pendingLanKey = null
         credentials?.let { store ->
             store.retainOnly(emptyList())
             refreshLogins(store)
@@ -489,6 +505,7 @@ object CoreHost {
     /** Clears the login bookkeeping between tests (the object is process-global). */
     internal fun resetForTests() {
         pendingLogin = null
+        pendingLanKey = null
         lastAccount = null
         _logins.value = emptySet()
         _unreadableLogins.value = emptySet()

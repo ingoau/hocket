@@ -28,6 +28,8 @@ object Commands {
      * YouTube Music on this device: signed in with [cookies] (a `Cookie:` header for music.youtube.com), or anonymous.
      * [personalise] (anonymous): send plays to YouTube Music for recommendations; null keeps the install's choice.
      */
+    /** The LAN key the core handed out for a login ([Event.LanKeyDerived]), given back before its `SignIn`. */
+    fun setLanKey(key: String) = Command.SetLanKey(CommandSetLanKeyInner(key))
     fun addYoutubeMusic(cookies: String?, personalise: Boolean? = null) =
         Command.SignIn(CommandSignInInner(AccountSetup.YoutubeMusic(AccountSetupYoutubeMusicInner(cookies, true, personalise))))
     fun setInLibrary(tracks: List<TrackRef>, added: Boolean) = Command.SetInLibrary(CommandSetInLibraryInner(tracks, added))

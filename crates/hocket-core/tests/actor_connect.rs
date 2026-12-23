@@ -598,6 +598,57 @@ async fn start_account(
     .await
 }
 
+/// The LAN key is handed to the platform once derived, for the account it
+/// is for, to keep with the login and give back at the next start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_derived_lan_key_goes_to_the_platform_once() {
+    let server = seeded_server(2, 200.0);
+    let net = MemoryNet::new();
+    let clock = SimTime::new(1_700_000_000_000.0);
+    let a = start_account(
+        "a",
+        &server,
+        &net,
+        1,
+        &clock,
+        "https://music.example/",
+        "secret",
+    )
+    .await;
+    a.run_for(5_000.0).await;
+    let kept: Vec<(String, String)> = a
+        .events
+        .all()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::LanKeyDerived { account_id, key } => {
+                Some((account_id, key.expose().to_string()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].0, a.server_id);
+    assert!(kept[0].1.starts_with("v1."));
+    // Given back (as the platform does before its replayed `SignIn`), it
+    // changes nothing and is not handed out again.
+    a.events.clear();
+    a.run(Command::SetLanKey {
+        key: Secret(kept[0].1.clone()),
+    })
+    .await;
+    a.run(Command::SetLanKey {
+        key: Secret("not a key".into()),
+    })
+    .await;
+    a.run_for(2_000.0).await;
+    assert!(!a
+        .events
+        .all()
+        .iter()
+        .any(|e| matches!(e, Event::LanKeyDerived { .. })));
+}
+
 fn alone_on_the_lan(snap: &Snapshot) -> bool {
     snap.devices.len() == 1
         && !(snap.connection.connected && snap.connection.tier == ConnectionTier::Lan)

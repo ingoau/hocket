@@ -3623,6 +3623,14 @@ pub enum Command {
         url: String,
         join_key: Option<Secret>,
     },
+    /// A Navidrome LAN key the core handed out before ([`Event::LanKeyDerived`]),
+    /// kept by the platform with the login and given back before that login's
+    /// `SignIn` at start: the core uses it instead of deriving the key again
+    /// (~0.5 s of CPU) when it is for the account's scope and password, and
+    /// ignores it otherwise.
+    SetLanKey {
+        key: Secret,
+    },
     ConnectCoordinator,
     DisconnectCoordinator,
     SetLanDiscovery {
@@ -4546,6 +4554,15 @@ pub enum Event {
     /// this; on `YtmSignInFailed` they drop them.
     YtmSignedIn {
         account_id: AccountId,
+    },
+    /// The core derived the LAN key for `account_id`'s current password (once
+    /// per password, ~0.5 s of CPU). Platforms keep `key` (opaque) with that
+    /// account's stored login, as secret as the password, and give it back
+    /// with [`Command::SetLanKey`] before replaying the login, so later
+    /// starts skip the derivation. A new key for the account replaces it.
+    LanKeyDerived {
+        account_id: AccountId,
+        key: Secret,
     },
     SyncProgress {
         progress: SyncProgress,

@@ -824,6 +824,8 @@ class CoreClient(
             is Event.YtmSignInFailed -> _ytmSignInFailed.tryEmit(event.data.message)
             // Setup here follows the account itself (AccountChanged).
             is Event.YtmSignedIn -> Unit
+            // CoreHost keeps it with the stored login.
+            is Event.LanKeyDerived -> Unit
         }
     }
 

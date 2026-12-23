@@ -86,6 +86,15 @@ impl LanKeyCache {
         true
     }
 
+    /// A key the platform kept from an earlier run ([`Command::SetLanKey`]):
+    /// used as if derived here, but only ever for the inputs it names. One
+    /// derived (or given) in this run already stands.
+    fn seed(&mut self, inputs: LanKeyInputs, psk: Psk) {
+        if self.key.is_none() {
+            self.key = Some((inputs, psk));
+        }
+    }
+
     /// A derivation for `derived` came back while the account's inputs are
     /// `current`: true when it is kept (they are the same).
     fn finished(
@@ -103,6 +112,31 @@ impl LanKeyCache {
         self.key = Some((derived, psk));
         true
     }
+}
+
+/// The form of a LAN key the platform keeps ([`Event::LanKeyDerived`]):
+/// `v1.<sha256(password)>.<key>.<scope>`, both hashes lowercase hex. It
+/// carries its inputs so a key kept for an old password or address is never
+/// used for the new one.
+fn encode_lan_key(inputs: &LanKeyInputs, psk: &Psk) -> String {
+    format!("v1.{}.{}.{}", hex::encode(inputs.1), psk.to_hex(), inputs.0)
+}
+
+/// [`encode_lan_key`]'s inverse; `None` for anything else.
+fn decode_lan_key(s: &str) -> Option<(LanKeyInputs, Psk)> {
+    let mut parts = s.splitn(4, '.');
+    if parts.next()? != "v1" {
+        return None;
+    }
+    let decode = |h: &str| {
+        (h.len() == 64 && crate::connect::crypto::is_lower_hex(h))
+            .then(|| crate::connect::crypto::decode32(h))
+            .flatten()
+    };
+    let password_hash = decode(parts.next()?)?;
+    let psk = decode(parts.next()?)?;
+    let scope = parts.next()?.to_string();
+    (!scope.is_empty()).then_some(((scope, password_hash), Psk(psk)))
 }
 
 /// The join key and the coordinator address it was given for.
@@ -307,16 +341,30 @@ impl Actor {
         None
     }
 
+    /// [`Command::SetLanKey`]: the platform's kept key, for the next
+    /// [`Self::lan_psk_for`] to find (it is sent before the login's `SignIn`).
+    pub(crate) fn set_lan_key(&mut self, key: Secret) {
+        match decode_lan_key(key.expose()) {
+            Some((inputs, psk)) => self.lan_key.seed(inputs, psk),
+            None => tracing::debug!("SetLanKey: not a LAN key; ignored"),
+        }
+    }
+
     /// `Internal::LanKeyDerived`: kept, and given to the engine, only if it
     /// is for the account's scope and password now (they may have changed
     /// since, or the account gone).
     pub(crate) fn on_lan_key_derived(&mut self, scope: String, password_hash: [u8; 32], psk: Psk) {
         let current = self.lan_key_inputs();
-        if !self
-            .lan_key
-            .finished((scope, password_hash), psk, current.as_ref())
-        {
+        let inputs = (scope, password_hash);
+        let key = encode_lan_key(&inputs, &psk);
+        if !self.lan_key.finished(inputs, psk, current.as_ref()) {
             return;
+        }
+        if let Some(account) = &self.account {
+            self.emit(Event::LanKeyDerived {
+                account_id: account.info.id.clone(),
+                key: Secret(key),
+            });
         }
         if self.engine.is_some() {
             let auth = self.connect_auth();
@@ -481,6 +529,52 @@ mod tests {
         assert_eq!(c.get(&a), None);
         // Asked again for A later, it derives again.
         assert!(c.start(&a));
+    }
+
+    #[test]
+    fn a_kept_lan_key_round_trips_and_nothing_else_parses() {
+        let inputs = ("https://m.example/|ann".to_string(), [7u8; 32]);
+        let kept = encode_lan_key(&inputs, &Psk::test("k"));
+        assert_eq!(
+            decode_lan_key(&kept),
+            Some((inputs.clone(), Psk::test("k")))
+        );
+        // A scope with dots in it survives (it is the last part).
+        let dotted = ("a.b|c.d".to_string(), [1u8; 32]);
+        assert_eq!(
+            decode_lan_key(&encode_lan_key(&dotted, &Psk::test("d"))).map(|(i, _)| i),
+            Some(dotted)
+        );
+        let bad: Vec<String> = vec![
+            String::new(),
+            "v1".into(),
+            kept.replacen("v1.", "v2.", 1),
+            kept.to_ascii_uppercase(),
+            kept[..kept.len() - inputs.0.len()].to_string(),
+            format!("v1.{}.{}", hex::encode([7u8; 32]), Psk::test("k").to_hex()),
+            "v1.zz.zz.scope".into(),
+        ];
+        for bad in &bad {
+            assert_eq!(decode_lan_key(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_kept_lan_key_counts_only_for_its_inputs_and_never_replaces_one_derived() {
+        let a = ("https://m|ann".to_string(), [1u8; 32]);
+        let b = ("https://m|ann".to_string(), [2u8; 32]);
+        // Kept for A: A needs no derivation, B (a new password) still does.
+        let mut c = LanKeyCache::default();
+        c.seed(a.clone(), Psk::test("a"));
+        assert_eq!(c.get(&a), Some(Psk::test("a")));
+        assert_eq!(c.get(&b), None);
+        assert!(c.start(&b));
+        assert!(c.finished(b.clone(), Psk::test("b"), Some(&b)));
+        assert_eq!(c.get(&b), Some(Psk::test("b")));
+        // A key given after one was derived changes nothing.
+        c.seed(a.clone(), Psk::test("a"));
+        assert_eq!(c.get(&b), Some(Psk::test("b")));
+        assert_eq!(c.get(&a), None);
     }
 
     #[test]
