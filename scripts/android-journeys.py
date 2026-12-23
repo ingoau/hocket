@@ -156,6 +156,18 @@ for rnd in range(args.rounds):
         record("scroll_album", burst(rows, [], t1 - t0))
     back(); back()
     record("tab_search", step("tab_search", find(by_label("Search"))))
+    time.sleep(1)
+    # Typing a query (the field has focus): from the first key to the results settling.
+    sh(f"dumpsys gfxinfo {PKG} reset")
+    p = pid(); t0 = cpu_ticks(p)
+    sh("input text " + ["love", "night", "the", "blue", "girl"][rnd % 5])
+    time.sleep(args.wait)
+    rows = framestats(); t1 = cpu_ticks(p)
+    if rows:
+        record("search_type", burst(rows, [], t1 - t0))
+    sh("input keyevent KEYCODE_MOVE_END")
+    for _ in range(6):
+        sh("input keyevent KEYCODE_DEL")
     sh("input keyevent KEYCODE_BACK"); time.sleep(1)  # the search field takes focus: close the keyboard
     record("tab_home2", step("tab_home2", find(by_label("Home"))))
     time.sleep(1)
