@@ -67,6 +67,9 @@ for abi in "${ABIS[@]}"; do
   U="$(echo "$u" | tr '[:lower:]' '[:upper:]')"
   export "CC_$u=$clang" "CXX_$u=$clang++" "AR_$u=$TOOLCHAIN/llvm-ar" "RANLIB_$u=$TOOLCHAIN/llvm-ranlib"
   export "CARGO_TARGET_${U}_LINKER=$clang" "CARGO_TARGET_${U}_AR=$TOOLCHAIN/llvm-ar"
+  # 16 KB-aligned LOAD segments (NDK r27 links for 4 KB): on a 16 KB-page device an unaligned
+  # library runs the whole app in page-size compatibility mode, and Play requires it.
+  export "CARGO_TARGET_${U}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
 done
 
 ARGS=()

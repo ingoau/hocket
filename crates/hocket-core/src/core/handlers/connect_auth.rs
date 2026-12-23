@@ -25,6 +25,37 @@ const OLD_IDENTITY_STATE: &str = "identity";
 /// The scope and SHA-256 of the password a LAN key is derived from.
 type LanKeyInputs = (String, [u8; 32]);
 
+/// How long after it is asked for (at the core's start, once credentials arrive) the LAN key's
+/// derivation waits on Android: past the app's first frames. The LAN room comes up that much later.
+#[cfg(target_os = "android")]
+const LAN_KEY_LAUNCH_DEFER: std::time::Duration = std::time::Duration::from_millis(2000);
+
+/// Runs the calling thread at background priority (nice 10) until dropped, on Android; nothing
+/// elsewhere. The blocking pool reuses its threads, so the priority is put back.
+struct BackgroundPriority;
+
+impl BackgroundPriority {
+    fn enter() -> Self {
+        #[cfg(target_os = "android")]
+        // SAFETY: setpriority/gettid have no memory-safety preconditions; `PRIO_PROCESS` with a
+        // thread id changes only that thread on Linux.
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 10);
+        }
+        BackgroundPriority
+    }
+}
+
+impl Drop for BackgroundPriority {
+    fn drop(&mut self) {
+        #[cfg(target_os = "android")]
+        // SAFETY: as in `enter`.
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 0);
+        }
+    }
+}
+
 /// The Navidrome LAN key ([`auth::derive_lan_key`]), derived off the loop
 /// once per scope and password: the key of the inputs it was last derived
 /// for, and the inputs of the derivation running. A result for inputs that
@@ -252,7 +283,13 @@ impl Actor {
             let password = password.to_string();
             // A counted task, so `Core::settle` (tests) waits for the key.
             self.spawn(async move {
+                // On a phone the first derivation lands in the middle of the app's launch, where
+                // its half second of a whole core competes with the first frames: it waits for the
+                // launch to settle, then runs at background priority.
+                #[cfg(target_os = "android")]
+                tokio::time::sleep(LAN_KEY_LAUNCH_DEFER).await;
                 let derived = tokio::task::spawn_blocking(move || {
+                    let _priority = BackgroundPriority::enter();
                     let psk = auth::derive_lan_key(&scope, &password);
                     (scope, psk)
                 });

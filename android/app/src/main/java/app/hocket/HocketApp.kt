@@ -174,9 +174,9 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
         }
         if (previous?.core === handle) return
         previous?.close()
+        // The client asks for its first snapshot itself, once it is listening for the answer.
         val client = CoreClient(handle, scope)
         _client.value = client
-        client.requestSnapshot()
         diagnosticsAnswers = answerDiagnosticsRequests(client)
     }
 

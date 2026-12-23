@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.onSubscription
 
 /** Identifies a track list for the page cache. */
 data class TrackListKey(val serverId: ServerId, val sort: SortOrder, val descending: Boolean, val filter: FilterNode? = null)
@@ -517,6 +518,10 @@ class CoreClient(
     private val collector: kotlinx.coroutines.Job = scope.launch {
         var seen: TransportState? = null
         core.events
+            // The snapshot is asked for only once this collector is subscribed: [Core.events] keeps no
+            // replay, so a snapshot (or `Started`) emitted before then would be lost, and the client
+            // would wait for one forever (a cold start stuck behind the splash, then the loading screen).
+            .onSubscription { requestSnapshot() }
             .filter { event ->
                 when (event) {
                     is Event.TransportChanged -> {

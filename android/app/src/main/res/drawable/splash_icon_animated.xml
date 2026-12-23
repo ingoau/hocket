@@ -61,10 +61,10 @@
     <target android:name="note1">
         <aapt:attr name="android:animation">
             <objectAnimator
-                android:duration="160"
+                android:duration="88"
                 android:interpolator="@android:interpolator/accelerate_quad"
                 android:propertyName="trimPathEnd"
-                android:startOffset="260"
+                android:startOffset="143"
                 android:valueFrom="0"
                 android:valueTo="1" />
         </aapt:attr>
@@ -72,10 +72,10 @@
     <target android:name="note2">
         <aapt:attr name="android:animation">
             <objectAnimator
-                android:duration="130"
+                android:duration="72"
                 android:interpolator="@android:interpolator/linear"
                 android:propertyName="trimPathEnd"
-                android:startOffset="420"
+                android:startOffset="231"
                 android:valueFrom="0"
                 android:valueTo="1" />
         </aapt:attr>
@@ -83,10 +83,10 @@
     <target android:name="note3">
         <aapt:attr name="android:animation">
             <objectAnimator
-                android:duration="130"
+                android:duration="72"
                 android:interpolator="@android:interpolator/linear"
                 android:propertyName="trimPathEnd"
-                android:startOffset="550"
+                android:startOffset="302"
                 android:valueFrom="0"
                 android:valueTo="1" />
         </aapt:attr>
@@ -94,10 +94,10 @@
     <target android:name="note4">
         <aapt:attr name="android:animation">
             <objectAnimator
-                android:duration="220"
+                android:duration="121"
                 android:interpolator="@android:interpolator/decelerate_cubic"
                 android:propertyName="trimPathEnd"
-                android:startOffset="680"
+                android:startOffset="374"
                 android:valueFrom="0"
                 android:valueTo="1" />
         </aapt:attr>
@@ -107,17 +107,17 @@
         <aapt:attr name="android:animation">
             <set>
                 <objectAnimator
-                    android:duration="680"
+                    android:duration="374"
                     android:interpolator="@android:interpolator/overshoot"
                     android:propertyName="scaleX"
-                    android:startOffset="260"
+                    android:startOffset="143"
                     android:valueFrom="0.8"
                     android:valueTo="1" />
                 <objectAnimator
-                    android:duration="680"
+                    android:duration="374"
                     android:interpolator="@android:interpolator/overshoot"
                     android:propertyName="scaleY"
-                    android:startOffset="260"
+                    android:startOffset="143"
                     android:valueFrom="0.8"
                     android:valueTo="1" />
             </set>

@@ -66,6 +66,9 @@ android {
     }
     packaging {
         resources.excludes += setOf("META-INF/AL2.0", "META-INF/LGPL2.1", "META-INF/LICENSE*", "META-INF/DEPENDENCIES")
+        // JNA ships libjnidispatch for ABIs the core is never built for (scripts/build-android-core.sh):
+        // the app can't run there, so they are dead weight in the APK.
+        jniLibs.excludes += setOf("lib/mips/**", "lib/mips64/**", "lib/armeabi/**", "lib/x86/**")
     }
     // The Pebble watchapp, when scripts/build-pebble.sh has staged it (docs/pebble.md, Distribution).
     val pebbleAssets = rootProject.file("../pebble/build/android-assets")
