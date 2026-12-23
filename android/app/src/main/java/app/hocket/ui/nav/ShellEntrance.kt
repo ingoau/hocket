@@ -144,7 +144,7 @@ object SplashHold {
     fun splashShown() { _covering.value = true }
 
     /** The splash is leaving (or there is none): holds no longer matter. */
-    fun splashGone() { _covering.value = false }
+    fun splashGone() { _covering.value = false; app.hocket.core.PerfMarks.mark("splash_gone") }
 
     fun hold() { _holds.update { it + 1 } }
     fun release() { _holds.update { (it - 1).coerceAtLeast(0) } }

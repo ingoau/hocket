@@ -60,6 +60,7 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        app.hocket.core.PerfMarks.mark("app_create")
         // Log capture from the start (the same dir CoreHost gives the core), and uncaught exceptions
         // go to it (and to disk) before the process dies.
         // Off the main thread: the first touch of the native library loads it, and the core's capture
@@ -124,6 +125,7 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
         scope.launch {
             val client = client.filterNotNull().first()
             client.started.first { it }
+            app.hocket.core.PerfMarks.mark("core_started")
             val pending = client.query(Query.ReportUpload) as? QueryResult.ReportUpload ?: return@launch
             if (pending.data == null) withContext(Dispatchers.IO) { runCatching { app.hocket.diagnostics.ReportStaging.clearStale(this@HocketApp, processStart) } }
         }

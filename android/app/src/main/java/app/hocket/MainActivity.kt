@@ -107,6 +107,7 @@ class MainActivity : ComponentActivity() {
     private fun onFirstScreen() {
         if (firstScreenReady) return
         firstScreenReady = true
+        app.hocket.core.PerfMarks.mark("first_screen")
         reportFullyDrawn()
     }
 
@@ -161,7 +162,7 @@ class MainActivity : ComponentActivity() {
             .start()
         view.animate().alpha(0f)
             .setStartDelay(remaining + SPLASH_EXIT_DELAY_MS).setDuration(SPLASH_EXIT_MS).setInterpolator(leave)
-            .withEndAction { provider.remove() }
+            .withEndAction { provider.remove(); app.hocket.core.PerfMarks.mark("splash_removed") }
             .start()
     }
 

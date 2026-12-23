@@ -145,6 +145,7 @@ object CoreHost {
         if (pendingShutdown?.isActive == true) return
         pendingShutdown = null
         prewarmed = createCore(app)
+        app.hocket.core.PerfMarks.mark("core_created")
         if (credentials == null) credentials = KeystoreCredentialStore(app)
     }
 
