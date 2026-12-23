@@ -52,14 +52,19 @@ for i in $(seq 1 "$RUNS"); do
   mark() { echo "$log" | awk -v n="$1" '$0 ~ "HocketPerf" && $(NF-1)==n {v=$NF; exit} END {print (v==""?"NA":v)}'; }
   sleep "$IDLE"
   t2=$(ticks "$pid")
-  mem=$(sh dumpsys meminfo "$PKG" | awk '/TOTAL PSS:/{print $3} /TOTAL RSS:/{print $3}' | head -2 | tr '\n' ' ')
+  mem=$(sh dumpsys meminfo "$PKG" | awk '/TOTAL PSS:/{print $3, $6; exit}')
   thr=$(sh "grep Threads /proc/$pid/status" | awk '{print $2}')
   row="${ttid:-NA} ${ttfd:-NA} $(mark core_created) $(mark core_started) $(mark first_screen) $(mark splash_gone) $(mark splash_removed) $((t1*10)) $(((t2-t1)*10)) ${mem:-NA NA} $thr"
   echo "$i $row"; echo "$row" >> "$OUT"
 done
-echo -n "median "
-awk '{ for (i=1;i<=NF;i++) v[i,NR]=$i; n=NR; f=NF } END {
-  for (i=1;i<=f;i++) { c=0; for (r=1;r<=n;r++) if (v[i,r]!="NA") a[++c]=v[i,r]+0;
-    if (!c) { printf "NA "; continue } asort(a); printf "%s ", (c%2? a[(c+1)/2] : (a[c/2]+a[c/2+1])/2); delete a }
-  print "" }' "$OUT"
+python3 - "$OUT" "$HDR" <<'PY'
+import statistics, sys
+cols = sys.argv[2].split()
+rows = [l.split() for l in open(sys.argv[1]) if l.strip()]
+out = []
+for i, c in enumerate(cols):
+    v = [float(r[i]) for r in rows if i < len(r) and r[i] != "NA"]
+    out.append(f"{c}={statistics.median(v):.0f}" if v else f"{c}=NA")
+print("median", " ".join(out))
+PY
 rm -f "$OUT"
