@@ -6,6 +6,7 @@ import android.os.Build
 import android.util.Log
 import app.hocket.core.Commands
 import app.hocket.core.CoreHandle
+import app.hocket.core.PerfMarks
 import app.hocket.core.CoreKind
 import app.hocket.core.CoreStreams
 import app.hocket.core.NativeCore
@@ -145,7 +146,7 @@ object CoreHost {
         if (pendingShutdown?.isActive == true) return
         pendingShutdown = null
         prewarmed = createCore(app)
-        app.hocket.core.PerfMarks.mark("core_created")
+        PerfMarks.mark("core_created")
         if (credentials == null) credentials = KeystoreCredentialStore(app)
     }
 
