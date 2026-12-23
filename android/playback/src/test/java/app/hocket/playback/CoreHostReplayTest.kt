@@ -9,6 +9,7 @@ import app.hocket.core.api.ProviderCapabilities
 import app.hocket.core.api.ErrorKind
 import app.hocket.core.api.Event
 import app.hocket.core.api.EventErrorInner
+import app.hocket.core.api.EventLanKeyDerivedInner
 import app.hocket.core.api.EventAccountChangedInner
 import app.hocket.core.api.EventSnapshotInner
 import app.hocket.core.api.EventStartedInner

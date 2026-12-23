@@ -25,6 +25,7 @@
     <exclude domain="sharedpref" path="hocket-credentials.xml" />
     <exclude domain="sharedpref" path="hocket-credential-logins.xml" />
     <exclude domain="sharedpref" path="hocket-credential-names.xml" />
+    <exclude domain="sharedpref" path="hocket-credential-lan-keys.xml" />
     <exclude domain="sharedpref" path="hocket-media-control.xml" />
     <exclude domain="sharedpref" path="hocket-widget.xml" />
     <exclude domain="sharedpref" path="hocket-shortcuts.xml" />

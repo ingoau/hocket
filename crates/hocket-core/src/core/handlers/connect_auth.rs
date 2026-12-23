@@ -25,24 +25,34 @@ const OLD_IDENTITY_STATE: &str = "identity";
 /// The scope and SHA-256 of the password a LAN key is derived from.
 type LanKeyInputs = (String, [u8; 32]);
 
-/// How long after it is asked for (at the core's start, once credentials arrive) the LAN key's
-/// derivation waits on Android: past the app's first frames. The LAN room comes up that much later.
+/// How long a LAN key's derivation waits on Android: past the app's first frames when it is asked
+/// for at the core's start (once credentials arrive, with no key kept from before). A sign-in or a
+/// new password waits as well; the LAN room comes up that much later.
 #[cfg(target_os = "android")]
 const LAN_KEY_LAUNCH_DEFER: std::time::Duration = std::time::Duration::from_millis(2000);
 
 /// Runs the calling thread at background priority (nice 10) until dropped, on Android; nothing
-/// elsewhere. The blocking pool reuses its threads, so the priority is put back.
-struct BackgroundPriority;
+/// elsewhere. The blocking pool reuses its threads, so the priority it had is put back.
+struct BackgroundPriority {
+    #[cfg(target_os = "android")]
+    before: libc::c_int,
+}
 
 impl BackgroundPriority {
     fn enter() -> Self {
+        // SAFETY: getpriority/setpriority/gettid have no memory-safety preconditions;
+        // `PRIO_PROCESS` with a thread id reads and changes only that thread on Linux.
         #[cfg(target_os = "android")]
-        // SAFETY: setpriority/gettid have no memory-safety preconditions; `PRIO_PROCESS` with a
-        // thread id changes only that thread on Linux.
-        unsafe {
-            libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 10);
+        let before = unsafe {
+            let tid = libc::gettid() as libc::id_t;
+            let before = libc::getpriority(libc::PRIO_PROCESS, tid);
+            libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+            before
+        };
+        BackgroundPriority {
+            #[cfg(target_os = "android")]
+            before,
         }
-        BackgroundPriority
     }
 }
 
@@ -51,7 +61,11 @@ impl Drop for BackgroundPriority {
         #[cfg(target_os = "android")]
         // SAFETY: as in `enter`.
         unsafe {
-            libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 0);
+            libc::setpriority(
+                libc::PRIO_PROCESS,
+                libc::gettid() as libc::id_t,
+                self.before,
+            );
         }
     }
 }
@@ -115,17 +129,24 @@ impl LanKeyCache {
 }
 
 /// The form of a LAN key the platform keeps ([`Event::LanKeyDerived`]):
-/// `v1.<sha256(password)>.<key>.<scope>`, both hashes lowercase hex. It
-/// carries its inputs so a key kept for an old password or address is never
-/// used for the new one.
+/// `<format>.<sha256(password)>.<key>.<scope>`, both hashes lowercase hex.
+/// It carries its inputs so a key kept for an old password or address is
+/// never used for the new one, and [`auth::lan_key_format`] so one kept from
+/// an older derivation isn't either.
 fn encode_lan_key(inputs: &LanKeyInputs, psk: &Psk) -> String {
-    format!("v1.{}.{}.{}", hex::encode(inputs.1), psk.to_hex(), inputs.0)
+    format!(
+        "{}.{}.{}.{}",
+        auth::lan_key_format(),
+        hex::encode(inputs.1),
+        hex::encode(psk.0),
+        inputs.0
+    )
 }
 
 /// [`encode_lan_key`]'s inverse; `None` for anything else.
 fn decode_lan_key(s: &str) -> Option<(LanKeyInputs, Psk)> {
     let mut parts = s.splitn(4, '.');
-    if parts.next()? != "v1" {
+    if parts.next()? != auth::lan_key_format() {
         return None;
     }
     let decode = |h: &str| {
@@ -548,11 +569,16 @@ mod tests {
         let bad: Vec<String> = vec![
             String::new(),
             "v1".into(),
-            kept.replacen("v1.", "v2.", 1),
+            kept.replacen(&auth::lan_key_format(), "hocket-lan-v1r600000", 1),
             kept.to_ascii_uppercase(),
             kept[..kept.len() - inputs.0.len()].to_string(),
-            format!("v1.{}.{}", hex::encode([7u8; 32]), Psk::test("k").to_hex()),
-            "v1.zz.zz.scope".into(),
+            format!(
+                "{}.{}.{}",
+                auth::lan_key_format(),
+                hex::encode([7u8; 32]),
+                hex::encode(Psk::test("k").0)
+            ),
+            format!("{}.zz.zz.scope", auth::lan_key_format()),
         ];
         for bad in &bad {
             assert_eq!(decode_lan_key(bad), None, "{bad:?}");

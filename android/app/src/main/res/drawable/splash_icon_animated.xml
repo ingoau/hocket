@@ -56,8 +56,9 @@
     </aapt:attr>
 
     <!-- The pen: accelerates into the first note, keeps an even pace through the middle two and
-         eases out of the last. A quarter second of stillness first: the system starts the animation
-         as the splash window is created, so the launcher's zoom into it lands before the pen moves. -->
+         eases out of the last. A moment of stillness first (~140 ms): the system starts the animation
+         as the splash window is created, so the launcher's zoom into it is mostly done before the
+         pen moves. -->
     <target android:name="note1">
         <aapt:attr name="android:animation">
             <objectAnimator

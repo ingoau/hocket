@@ -28,10 +28,10 @@ object Commands {
      * YouTube Music on this device: signed in with [cookies] (a `Cookie:` header for music.youtube.com), or anonymous.
      * [personalise] (anonymous): send plays to YouTube Music for recommendations; null keeps the install's choice.
      */
-    /** The LAN key the core handed out for a login ([Event.LanKeyDerived]), given back before its `SignIn`. */
-    fun setLanKey(key: String) = Command.SetLanKey(CommandSetLanKeyInner(key))
     fun addYoutubeMusic(cookies: String?, personalise: Boolean? = null) =
         Command.SignIn(CommandSignInInner(AccountSetup.YoutubeMusic(AccountSetupYoutubeMusicInner(cookies, true, personalise))))
+    /** The LAN key the core handed out for a login ([Event.LanKeyDerived]), given back before its `SignIn`. */
+    fun setLanKey(key: String) = Command.SetLanKey(CommandSetLanKeyInner(key))
     fun setInLibrary(tracks: List<TrackRef>, added: Boolean) = Command.SetInLibrary(CommandSetInLibraryInner(tracks, added))
     /** Log out: everything account-scoped goes (see [Queries.signOutPreview] for what is lost). */
     val signOut: Command get() = Command.SignOut

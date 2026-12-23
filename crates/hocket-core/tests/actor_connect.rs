@@ -629,7 +629,7 @@ async fn the_derived_lan_key_goes_to_the_platform_once() {
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0].0, a.server_id);
-    assert!(kept[0].1.starts_with("v1."));
+    assert!(kept[0].1.starts_with("hocket-lan-"));
     // Given back (as the platform does before its replayed `SignIn`), it
     // changes nothing and is not handed out again.
     a.events.clear();

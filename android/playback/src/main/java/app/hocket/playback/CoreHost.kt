@@ -121,7 +121,8 @@ object CoreHost {
     /** A login entered in setup, held until the core confirms it (see [replayCredentials]). */
     @Volatile
     private var pendingLogin: ServerCredential? = null
-    /** A LAN key the core derived before its login was stored (account id to key): kept with it once it is. */
+    /** A LAN key the core derived for a login not stored yet (account id to key): kept with it once it is. */
+    @Volatile
     private var pendingLanKey: Pair<String, String>? = null
 
     @Volatile
@@ -379,9 +380,11 @@ object CoreHost {
                 // probe) gets it when it is.
                 is Event.LanKeyDerived -> {
                     val id = event.data.account_id
-                    val stored = store.keys().firstOrNull { (u, usr) -> ServerCredentialStore.key(u, usr) == id }
-                    if (stored != null) store.saveLanKey(stored.first, stored.second, event.data.key)
-                    else pendingLanKey = id to event.data.key
+                    // A login waiting on its probe goes with this key (it may replace a stored one
+                    // with another password, whose key this isn't).
+                    if (pendingLogin?.let { ServerCredentialStore.key(it.url, it.username) } == id) pendingLanKey = id to event.data.key
+                    else store.keys().firstOrNull { (u, usr) -> ServerCredentialStore.key(u, usr) == id }
+                        ?.let { (u, usr) -> store.saveLanKey(u, usr, event.data.key) }
                 }
                 // The core dropped a YouTube Music sign-in, or a new one didn't go through: a sign-in
                 // still held for it is void too.

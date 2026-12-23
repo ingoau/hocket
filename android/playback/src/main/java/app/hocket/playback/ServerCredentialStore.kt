@@ -283,7 +283,10 @@ class KeystoreCredentialStore(context: Context, private val crypto: CredentialCr
         val k = ServerCredentialStore.key(credential.url, credential.username)
         return try {
             val password = encrypted(credential.password)
-            val lanKey = credential.lanKey?.let(::encrypted)
+            // Only a cache of the core's: one that can't be encrypted is left out, never failing the login.
+            val lanKey = credential.lanKey?.let { key ->
+                runCatching { encrypted(key) }.onFailure { Log.w(TAG, "could not store the LAN key (${it.javaClass.simpleName})") }.getOrNull()
+            }
             prefs.edit().putString(k, password).apply()
             lanKeys.edit().apply { if (lanKey != null) putString(k, lanKey) else remove(k) }.apply()
             logins.edit().putString(k, credential.url.trimEnd('/') + "|" + credential.username).apply()
