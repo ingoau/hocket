@@ -8,6 +8,7 @@ import app.hocket.core.QueueWindows
 import app.hocket.core.api.*
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.onSubscription
 
 /** Identifies a track list for the page cache. */
 data class TrackListKey(val serverId: ServerId, val sort: SortOrder, val descending: Boolean, val filter: FilterNode? = null)
@@ -514,9 +516,18 @@ class CoreClient(
      * to [scope]'s (main) thread: during playback that is ~1 Hz of main-looper wakeups saved, with
      * the screen on or off, for as long as the service keeps the core.
      */
+    /**
+     * Completes once [collector] is subscribed to [Core.events]. That flow keeps no replay, so a
+     * snapshot (or `Started`) emitted before then would be lost and the client would wait for one
+     * forever (a cold start stuck behind the splash, then the loading screen): [requestSnapshot]
+     * waits for it. Declared before [collector], which may subscribe during construction.
+     */
+    private val subscribed = CompletableDeferred<Unit>()
+
     private val collector: kotlinx.coroutines.Job = scope.launch {
         var seen: TransportState? = null
         core.events
+            .onSubscription { subscribed.complete(Unit) }
             .filter { event ->
                 when (event) {
                     is Event.TransportChanged -> {
@@ -614,8 +625,11 @@ class CoreClient(
     /** How many queries failed soft (diagnostics and tests). */
     val queryFailures: StateFlow<Int> = _queryFailures.asStateFlow()
 
-    /** Ask the core to re-emit everything. Call on (re)attach. */
-    fun requestSnapshot() = dispatch(Command.RequestSnapshot)
+    /** Ask the core to re-emit everything. Call on (re)attach; sent once this client is listening. */
+    fun requestSnapshot() {
+        if (subscribed.isCompleted) dispatch(Command.RequestSnapshot)
+        else scope.launch { subscribed.await(); dispatch(Command.RequestSnapshot) }
+    }
 
     /** One `Query.Artwork` in flight, shared by everyone asking for its cover and size meanwhile. */
     private class ArtworkLookup(val result: Deferred<String?>) { var waiters = 0 }
@@ -810,6 +824,8 @@ class CoreClient(
             is Event.YtmSignInFailed -> _ytmSignInFailed.tryEmit(event.data.message)
             // Setup here follows the account itself (AccountChanged).
             is Event.YtmSignedIn -> Unit
+            // CoreHost keeps it with the stored login.
+            is Event.LanKeyDerived -> Unit
         }
     }
 

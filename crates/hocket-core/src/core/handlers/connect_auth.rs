@@ -25,6 +25,51 @@ const OLD_IDENTITY_STATE: &str = "identity";
 /// The scope and SHA-256 of the password a LAN key is derived from.
 type LanKeyInputs = (String, [u8; 32]);
 
+/// How long a LAN key's derivation waits on Android: past the app's first frames when it is asked
+/// for at the core's start (once credentials arrive, with no key kept from before). A sign-in or a
+/// new password waits as well; the LAN room comes up that much later.
+#[cfg(target_os = "android")]
+const LAN_KEY_LAUNCH_DEFER: std::time::Duration = std::time::Duration::from_millis(2000);
+
+/// Runs the calling thread at background priority (nice 10) until dropped, on Android; nothing
+/// elsewhere. The blocking pool reuses its threads, so the priority it had is put back.
+struct BackgroundPriority {
+    #[cfg(target_os = "android")]
+    before: libc::c_int,
+}
+
+impl BackgroundPriority {
+    fn enter() -> Self {
+        // SAFETY: getpriority/setpriority/gettid have no memory-safety preconditions;
+        // `PRIO_PROCESS` with a thread id reads and changes only that thread on Linux.
+        #[cfg(target_os = "android")]
+        let before = unsafe {
+            let tid = libc::gettid() as libc::id_t;
+            let before = libc::getpriority(libc::PRIO_PROCESS, tid);
+            libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+            before
+        };
+        BackgroundPriority {
+            #[cfg(target_os = "android")]
+            before,
+        }
+    }
+}
+
+impl Drop for BackgroundPriority {
+    fn drop(&mut self) {
+        #[cfg(target_os = "android")]
+        // SAFETY: as in `enter`.
+        unsafe {
+            libc::setpriority(
+                libc::PRIO_PROCESS,
+                libc::gettid() as libc::id_t,
+                self.before,
+            );
+        }
+    }
+}
+
 /// The Navidrome LAN key ([`auth::derive_lan_key`]), derived off the loop
 /// once per scope and password: the key of the inputs it was last derived
 /// for, and the inputs of the derivation running. A result for inputs that
@@ -55,6 +100,15 @@ impl LanKeyCache {
         true
     }
 
+    /// A key the platform kept from an earlier run ([`Command::SetLanKey`]):
+    /// used as if derived here, but only ever for the inputs it names. One
+    /// derived (or given) in this run already stands.
+    fn seed(&mut self, inputs: LanKeyInputs, psk: Psk) {
+        if self.key.is_none() {
+            self.key = Some((inputs, psk));
+        }
+    }
+
     /// A derivation for `derived` came back while the account's inputs are
     /// `current`: true when it is kept (they are the same).
     fn finished(
@@ -72,6 +126,38 @@ impl LanKeyCache {
         self.key = Some((derived, psk));
         true
     }
+}
+
+/// The form of a LAN key the platform keeps ([`Event::LanKeyDerived`]):
+/// `<format>.<sha256(password)>.<key>.<scope>`, both hashes lowercase hex.
+/// It carries its inputs so a key kept for an old password or address is
+/// never used for the new one, and [`auth::lan_key_format`] so one kept from
+/// an older derivation isn't either.
+fn encode_lan_key(inputs: &LanKeyInputs, psk: &Psk) -> String {
+    format!(
+        "{}.{}.{}.{}",
+        auth::lan_key_format(),
+        hex::encode(inputs.1),
+        hex::encode(psk.0),
+        inputs.0
+    )
+}
+
+/// [`encode_lan_key`]'s inverse; `None` for anything else.
+fn decode_lan_key(s: &str) -> Option<(LanKeyInputs, Psk)> {
+    let mut parts = s.splitn(4, '.');
+    if parts.next()? != auth::lan_key_format() {
+        return None;
+    }
+    let decode = |h: &str| {
+        (h.len() == 64 && crate::connect::crypto::is_lower_hex(h))
+            .then(|| crate::connect::crypto::decode32(h))
+            .flatten()
+    };
+    let password_hash = decode(parts.next()?)?;
+    let psk = decode(parts.next()?)?;
+    let scope = parts.next()?.to_string();
+    (!scope.is_empty()).then_some(((scope, password_hash), Psk(psk)))
 }
 
 /// The join key and the coordinator address it was given for.
@@ -252,7 +338,13 @@ impl Actor {
             let password = password.to_string();
             // A counted task, so `Core::settle` (tests) waits for the key.
             self.spawn(async move {
+                // On a phone the first derivation lands in the middle of the app's launch, where
+                // its half second of a whole core competes with the first frames: it waits for the
+                // launch to settle, then runs at background priority.
+                #[cfg(target_os = "android")]
+                tokio::time::sleep(LAN_KEY_LAUNCH_DEFER).await;
                 let derived = tokio::task::spawn_blocking(move || {
+                    let _priority = BackgroundPriority::enter();
                     let psk = auth::derive_lan_key(&scope, &password);
                     (scope, psk)
                 });
@@ -270,16 +362,30 @@ impl Actor {
         None
     }
 
+    /// [`Command::SetLanKey`]: the platform's kept key, for the next
+    /// [`Self::lan_psk_for`] to find (it is sent before the login's `SignIn`).
+    pub(crate) fn set_lan_key(&mut self, key: Secret) {
+        match decode_lan_key(key.expose()) {
+            Some((inputs, psk)) => self.lan_key.seed(inputs, psk),
+            None => tracing::debug!("SetLanKey: not a LAN key; ignored"),
+        }
+    }
+
     /// `Internal::LanKeyDerived`: kept, and given to the engine, only if it
     /// is for the account's scope and password now (they may have changed
     /// since, or the account gone).
     pub(crate) fn on_lan_key_derived(&mut self, scope: String, password_hash: [u8; 32], psk: Psk) {
         let current = self.lan_key_inputs();
-        if !self
-            .lan_key
-            .finished((scope, password_hash), psk, current.as_ref())
-        {
+        let inputs = (scope, password_hash);
+        let key = encode_lan_key(&inputs, &psk);
+        if !self.lan_key.finished(inputs, psk, current.as_ref()) {
             return;
+        }
+        if let Some(account) = &self.account {
+            self.emit(Event::LanKeyDerived {
+                account_id: account.info.id.clone(),
+                key: Secret(key),
+            });
         }
         if self.engine.is_some() {
             let auth = self.connect_auth();
@@ -444,6 +550,57 @@ mod tests {
         assert_eq!(c.get(&a), None);
         // Asked again for A later, it derives again.
         assert!(c.start(&a));
+    }
+
+    #[test]
+    fn a_kept_lan_key_round_trips_and_nothing_else_parses() {
+        let inputs = ("https://m.example/|ann".to_string(), [7u8; 32]);
+        let kept = encode_lan_key(&inputs, &Psk::test("k"));
+        assert_eq!(
+            decode_lan_key(&kept),
+            Some((inputs.clone(), Psk::test("k")))
+        );
+        // A scope with dots in it survives (it is the last part).
+        let dotted = ("a.b|c.d".to_string(), [1u8; 32]);
+        assert_eq!(
+            decode_lan_key(&encode_lan_key(&dotted, &Psk::test("d"))).map(|(i, _)| i),
+            Some(dotted)
+        );
+        let bad: Vec<String> = vec![
+            String::new(),
+            "v1".into(),
+            kept.replacen(&auth::lan_key_format(), "hocket-lan-v1r600000", 1),
+            kept.to_ascii_uppercase(),
+            kept[..kept.len() - inputs.0.len()].to_string(),
+            format!(
+                "{}.{}.{}",
+                auth::lan_key_format(),
+                hex::encode([7u8; 32]),
+                hex::encode(Psk::test("k").0)
+            ),
+            format!("{}.zz.zz.scope", auth::lan_key_format()),
+        ];
+        for bad in &bad {
+            assert_eq!(decode_lan_key(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_kept_lan_key_counts_only_for_its_inputs_and_never_replaces_one_derived() {
+        let a = ("https://m|ann".to_string(), [1u8; 32]);
+        let b = ("https://m|ann".to_string(), [2u8; 32]);
+        // Kept for A: A needs no derivation, B (a new password) still does.
+        let mut c = LanKeyCache::default();
+        c.seed(a.clone(), Psk::test("a"));
+        assert_eq!(c.get(&a), Some(Psk::test("a")));
+        assert_eq!(c.get(&b), None);
+        assert!(c.start(&b));
+        assert!(c.finished(b.clone(), Psk::test("b"), Some(&b)));
+        assert_eq!(c.get(&b), Some(Psk::test("b")));
+        // A key given after one was derived changes nothing.
+        c.seed(a.clone(), Psk::test("a"));
+        assert_eq!(c.get(&b), Some(Psk::test("b")));
+        assert_eq!(c.get(&a), None);
     }
 
     #[test]

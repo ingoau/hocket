@@ -14,8 +14,11 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** One stored login. The password never appears in logs, toasts or `toString`. */
-class ServerCredential(val url: String, val username: String, val password: String, val name: String?) {
+/**
+ * One stored login. The password never appears in logs, toasts or `toString`, nor does [lanKey]: the
+ * LAN key the core derived from this password ([Event.LanKeyDerived]), as secret as it is.
+ */
+class ServerCredential(val url: String, val username: String, val password: String, val name: String?, val lanKey: String? = null) {
     override fun toString(): String = "ServerCredential(url=$url, username=$username)"
 }
 
@@ -64,7 +67,16 @@ interface ServerCredentialStore {
 
     /** Every stored key looked up once: what [all] and [unavailable] give, for one pass over the keystore. */
     fun lookupAll(): Map<Pair<String, String>, CredentialLookup> = keys().associateWith { (url, user) -> lookup(url, user) }
+    /** Stores the login. A [ServerCredential.lanKey] it has replaces the one kept; without one, the kept one goes. */
     fun save(credential: ServerCredential): CredentialSave
+
+    /**
+     * Keeps [key] as the stored login's LAN key (nothing happens when there is no such login). A
+     * key that can't be kept is just derived again by the core next time: no error.
+     */
+    fun saveLanKey(url: String, username: String, key: String) {
+        get(url, username)?.let { c -> save(ServerCredential(c.url, c.username, c.password, c.name, key)) }
+    }
     fun remove(url: String, username: String)
 
     /** Drops every credential whose account id is not in [keep]. */
@@ -86,9 +98,13 @@ class InMemoryCredentialStore : ServerCredentialStore {
     override fun lookup(url: String, username: String): CredentialLookup =
         map[ServerCredentialStore.key(url, username)]?.let { CredentialLookup.Found(it) } ?: CredentialLookup.Missing
     override fun save(credential: ServerCredential): CredentialSave {
-        val c = ServerCredential(credential.url.trimEnd('/'), credential.username, credential.password, credential.name)
+        val c = ServerCredential(credential.url.trimEnd('/'), credential.username, credential.password, credential.name, credential.lanKey)
         map[ServerCredentialStore.key(c.url, c.username)] = c
         return CredentialSave.Saved
+    }
+    override fun saveLanKey(url: String, username: String, key: String) {
+        val k = ServerCredentialStore.key(url, username)
+        map[k]?.let { c -> map[k] = ServerCredential(c.url, c.username, c.password, c.name, key) }
     }
     override fun remove(url: String, username: String) { map.remove(ServerCredentialStore.key(url, username)) }
 }
@@ -177,8 +193,10 @@ class AndroidKeystoreCrypto : CredentialCrypto {
 
 /**
  * Ciphertext lives in `hocket-credentials` (`url|user` -> `base64(iv):base64(data)`); display names
- * in a separate `hocket-credential-names` file so [keys] never mistakes a name for a login. Both
- * files are excluded from backup and device transfer (the key does not travel).
+ * in a separate `hocket-credential-names` file so [keys] never mistakes a name for a login, and the
+ * LAN key, encrypted the same way, in `hocket-credential-lan-keys`. All of them are excluded from
+ * backup and device transfer (the key does not travel). A LAN key that can't be read is dropped on
+ * its own: the core derives it again, and the login stays.
  *
  * A stored login is deleted only when it can never be read again: the ciphertext is malformed, GCM
  * rejects it ([AEADBadTagException]: tampered, or encrypted with a key that no longer exists), or
@@ -192,11 +210,14 @@ class KeystoreCredentialStore(context: Context, private val crypto: CredentialCr
         const val NAMES_PREFS = "hocket-credential-names"
         /** Account id → `url|username`: the login each stored password belongs to. */
         const val LOGINS_PREFS = "hocket-credential-logins"
+        /** Account id → the encrypted LAN key the core derived from its password. */
+        const val LAN_KEYS_PREFS = "hocket-credential-lan-keys"
     }
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val names = context.applicationContext.getSharedPreferences(NAMES_PREFS, Context.MODE_PRIVATE)
     private val logins = context.applicationContext.getSharedPreferences(LOGINS_PREFS, Context.MODE_PRIVATE)
+    private val lanKeys = context.applicationContext.getSharedPreferences(LAN_KEYS_PREFS, Context.MODE_PRIVATE)
 
     override fun keys(): List<Pair<String, String>> = logins.all.values
         .mapNotNull { v -> (v as? String)?.split("|", limit = 2)?.takeIf { it.size == 2 }?.let { it[0] to it[1] } }
@@ -220,7 +241,36 @@ class KeystoreCredentialStore(context: Context, private val crypto: CredentialCr
             Log.w(TAG, "credential unreadable right now (${e.javaClass.simpleName}); keeping it, re-login needed")
             return CredentialLookup.Unavailable(e.javaClass.simpleName)
         }
-        return CredentialLookup.Found(ServerCredential(url.trimEnd('/'), username, String(plain, Charsets.UTF_8), names.getString(k, null)))
+        return CredentialLookup.Found(ServerCredential(url.trimEnd('/'), username, String(plain, Charsets.UTF_8), names.getString(k, null), readLanKey(k)))
+    }
+
+    /** The login's LAN key, or null (none, or unreadable: then it is dropped, and derived again). */
+    private fun readLanKey(k: String): String? {
+        val stored = lanKeys.getString(k, null) ?: return null
+        return try {
+            val parts = stored.split(":", limit = 2)
+            if (parts.size != 2) throw IllegalArgumentException("no iv")
+            String(crypto.decrypt(Base64.decode(parts[0], Base64.NO_WRAP), Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
+        } catch (e: Exception) {
+            Log.w(TAG, "stored LAN key unreadable (${e.javaClass.simpleName}); dropping it")
+            lanKeys.edit().remove(k).apply()
+            null
+        }
+    }
+
+    private fun encrypted(plain: String): String {
+        val (iv, data) = crypto.encrypt(plain.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(data, Base64.NO_WRAP)
+    }
+
+    override fun saveLanKey(url: String, username: String, key: String) {
+        val k = ServerCredentialStore.key(url, username)
+        if (!logins.contains(k)) return
+        try {
+            lanKeys.edit().putString(k, encrypted(key)).apply()
+        } catch (e: Exception) {
+            Log.w(TAG, "could not store the LAN key (${e.javaClass.simpleName}); the core derives it again next time")
+        }
     }
 
     private fun drop(k: String, why: String): CredentialLookup {
@@ -232,8 +282,13 @@ class KeystoreCredentialStore(context: Context, private val crypto: CredentialCr
     override fun save(credential: ServerCredential): CredentialSave {
         val k = ServerCredentialStore.key(credential.url, credential.username)
         return try {
-            val (iv, data) = crypto.encrypt(credential.password.toByteArray(Charsets.UTF_8))
-            prefs.edit().putString(k, Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(data, Base64.NO_WRAP)).apply()
+            val password = encrypted(credential.password)
+            // Only a cache of the core's: one that can't be encrypted is left out, never failing the login.
+            val lanKey = credential.lanKey?.let { key ->
+                runCatching { encrypted(key) }.onFailure { Log.w(TAG, "could not store the LAN key (${it.javaClass.simpleName})") }.getOrNull()
+            }
+            prefs.edit().putString(k, password).apply()
+            lanKeys.edit().apply { if (lanKey != null) putString(k, lanKey) else remove(k) }.apply()
             logins.edit().putString(k, credential.url.trimEnd('/') + "|" + credential.username).apply()
             names.edit().apply { if (credential.name != null) putString(k, credential.name) else remove(k) }.apply()
             CredentialSave.Saved
@@ -256,5 +311,6 @@ class KeystoreCredentialStore(context: Context, private val crypto: CredentialCr
         prefs.edit().remove(k).apply()
         names.edit().remove(k).apply()
         logins.edit().remove(k).apply()
+        lanKeys.edit().remove(k).apply()
     }
 }

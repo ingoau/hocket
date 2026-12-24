@@ -36,6 +36,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Hocket"
         android:usesCleartextTraffic="true">
+        <!-- Lets simpleperf and Perfetto profile release builds (scripts/android-perf.sh); no runtime cost. -->
+        <profileable android:shell="true" tools:targetApi="29" xmlns:tools="http://schemas.android.com/tools" />
         <!-- Cleartext stays allowed app-wide: the server address is the user's own (often a LAN
              Navidrome on plain http) and a network security config cannot be scoped to a host that
              is only known at runtime. The setup screen warns prominently for http:// addresses,

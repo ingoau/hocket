@@ -72,20 +72,20 @@ object ShellEntrance {
     internal var pageStaged by mutableStateOf(false)
 
     /** The whole entrance; each part takes its own stretch of it ([entrancePart]). */
-    internal const val DURATION_MS = 840
+    internal const val DURATION_MS = 500
     internal const val CONTENT_START_MS = 0
-    internal const val CONTENT_END_MS = 520
+    internal const val CONTENT_END_MS = 310
     /** A staged page's own fade: quick, so its parts are seen arriving rather than its backdrop. */
-    internal const val STAGED_FADE_END_MS = 200
+    internal const val STAGED_FADE_END_MS = 120
     /** A staged page's parts come in top-down, one [STAGE_STEP_MS] after another (from [STAGE_START_MS]). */
-    internal const val STAGE_START_MS = 40
-    internal const val STAGE_STEP_MS = 60
-    internal const val STAGE_MS = 440
+    internal const val STAGE_START_MS = 20
+    internal const val STAGE_STEP_MS = 35
+    internal const val STAGE_MS = 270
     internal const val STAGE_MAX_STEP = 6
-    internal const val BAR_START_MS = 80
-    internal const val BAR_END_MS = 380
-    internal const val MINI_START_MS = 140
-    internal const val MINI_END_MS = 440
+    internal const val BAR_START_MS = 50
+    internal const val BAR_END_MS = 230
+    internal const val MINI_START_MS = 85
+    internal const val MINI_END_MS = 265
 }
 
 /** M3's emphasized decelerate: things arriving on screen. */
@@ -144,7 +144,7 @@ object SplashHold {
     fun splashShown() { _covering.value = true }
 
     /** The splash is leaving (or there is none): holds no longer matter. */
-    fun splashGone() { _covering.value = false }
+    fun splashGone() { _covering.value = false; app.hocket.core.PerfMarks.mark("splash_gone") }
 
     fun hold() { _holds.update { it + 1 } }
     fun release() { _holds.update { (it - 1).coerceAtLeast(0) } }

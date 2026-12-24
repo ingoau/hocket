@@ -107,6 +107,7 @@ class MainActivity : ComponentActivity() {
     private fun onFirstScreen() {
         if (firstScreenReady) return
         firstScreenReady = true
+        app.hocket.core.PerfMarks.mark("first_screen")
         reportFullyDrawn()
     }
 
@@ -161,7 +162,7 @@ class MainActivity : ComponentActivity() {
             .start()
         view.animate().alpha(0f)
             .setStartDelay(remaining + SPLASH_EXIT_DELAY_MS).setDuration(SPLASH_EXIT_MS).setInterpolator(leave)
-            .withEndAction { provider.remove() }
+            .withEndAction { provider.remove(); app.hocket.core.PerfMarks.mark("splash_removed") }
             .start()
     }
 
@@ -183,12 +184,12 @@ class MainActivity : ComponentActivity() {
         /** The longest the exit waits for the mark to finish drawing in. */
         const val SPLASH_MAX_WAIT_FOR_ICON_MS = 1_000L
         /** The mark's draw-in: windowSplashScreenAnimationDuration in values-v31/splash.xml. */
-        const val SPLASH_ICON_MS = 940L
+        const val SPLASH_ICON_MS = 300L
         /** The mark's head start in swelling before the tile starts to fade. */
-        const val SPLASH_EXIT_DELAY_MS = 160L
-        const val SPLASH_EXIT_MS = 320L
+        const val SPLASH_EXIT_DELAY_MS = 80L
+        const val SPLASH_EXIT_MS = 200L
         /** How far into the tile's fade the shell's entrance starts (the tile is still ~85% opaque). */
-        const val SPLASH_ENTRANCE_INTO_FADE_MS = 160L
+        const val SPLASH_ENTRANCE_INTO_FADE_MS = 100L
         /** The splash icon's size without an icon background: the 108-unit tile the mark is drawn on. */
         const val SPLASH_MARK_DP = 288
         const val SPLASH_MARK_EXIT_SCALE = 1.4f

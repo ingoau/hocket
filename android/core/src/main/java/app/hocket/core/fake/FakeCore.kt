@@ -1445,6 +1445,8 @@ class FakeCore(
             is Command.SetSelection -> { selection = c.data.target }
             is Command.Touch -> Unit
             is Command.YtmJsAnswer -> Unit
+            // No LAN room here: a kept LAN key has nothing to spare.
+            is Command.SetLanKey -> Unit
         }
     }
 

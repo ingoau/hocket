@@ -35,6 +35,7 @@ class ManifestRulesTest {
         "file:hocket/hocket.sqlite", "file:hocket/hocket.sqlite-wal", "file:hocket/hocket.sqlite-shm", "file:hocket/backups",
         "file:hocket/downloads", "file:hocket/cache",
         "sharedpref:hocket-core.xml", "sharedpref:hocket-credentials.xml", "sharedpref:hocket-credential-names.xml",
+        "sharedpref:hocket-credential-lan-keys.xml",
         "sharedpref:hocket-media-control.xml", "sharedpref:hocket-widget.xml", "sharedpref:hocket-shortcuts.xml",
     )
 

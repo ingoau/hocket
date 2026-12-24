@@ -67,7 +67,15 @@ for abi in "${ABIS[@]}"; do
   U="$(echo "$u" | tr '[:lower:]' '[:upper:]')"
   export "CC_$u=$clang" "CXX_$u=$clang++" "AR_$u=$TOOLCHAIN/llvm-ar" "RANLIB_$u=$TOOLCHAIN/llvm-ranlib"
   export "CARGO_TARGET_${U}_LINKER=$clang" "CARGO_TARGET_${U}_AR=$TOOLCHAIN/llvm-ar"
+  # 16 KB-aligned LOAD segments (NDK r27 links for 4 KB): on a 16 KB-page device an unaligned
+  # library runs the whole app in page-size compatibility mode, and Play requires it.
+  export "CARGO_TARGET_${U}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
 done
+# RUSTFLAGS from the environment overrides the per-target flags above entirely: carry the alignment.
+if [ -n "${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
+  echo "error: CARGO_ENCODED_RUSTFLAGS is set; it would drop the 16 KB alignment flag" >&2; exit 1
+fi
+[ -n "${RUSTFLAGS:-}" ] && export RUSTFLAGS="$RUSTFLAGS -C link-arg=-Wl,-z,max-page-size=16384"
 
 ARGS=()
 [ "$PROFILE" = "release" ] && ARGS+=(--release --config 'profile.release.strip=true')

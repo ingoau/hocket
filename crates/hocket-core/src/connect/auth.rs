@@ -137,6 +137,13 @@ pub fn derive_lan_key(scope: &str, password: &str) -> Psk {
     Psk(pbkdf2_sha256(password.as_bytes(), &salt, KEY_ROUNDS))
 }
 
+/// What a kept LAN key ([`derive_lan_key`]'s result, stored by a platform)
+/// is tagged with: the label and rounds, so a key kept from before a change
+/// to either is never taken for the new derivation's.
+pub fn lan_key_format() -> String {
+    format!("{LAN_KEY_LABEL}r{KEY_ROUNDS}")
+}
+
 /// A join key's PSK for a scope: `HKDF-SHA256(joinKey, info = label || scope)`.
 pub fn join_psk(key: &JoinKey, scope: &str) -> Psk {
     let hk = Hkdf::<Sha256>::new(None, &key.0);

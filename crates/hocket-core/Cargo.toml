@@ -77,6 +77,10 @@ rten = { workspace = true, optional = true }
 rten-tensor = { workspace = true, optional = true }
 realfft = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "android")'.dependencies]
+# Thread priority for the LAN key's derivation (core/handlers/connect_auth.rs).
+libc = "0.2"
+
 [build-dependencies]
 cc = "1"
 

@@ -296,6 +296,9 @@ async function main(): Promise<void> {
       void ytmJs.handle(event.data.request_id, event.data.request);
       return;
     }
+    // A secret for the platform to keep with the login (Android does); this app derives the key
+    // again each start, and the windows never see it.
+    if (event.type === "lanKeyDerived") return;
     if (event.type !== "mediaSession" && event.type !== "backend" && event.type !== "log" && event.type !== "diagnosticsRequested" && ticks.pass(event)) {
       for (const w of windows.all()) {
         if (w.isDestroyed()) continue;

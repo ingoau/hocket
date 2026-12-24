@@ -336,6 +336,7 @@ impl Actor {
             Command::SetCoordinatorJoin { url, join_key } => {
                 self.set_coordinator_join(url, join_key)
             }
+            Command::SetLanKey { key } => self.set_lan_key(key),
             Command::ConnectCoordinator => self.engine_input(Input::ConnectCoordinator),
             Command::DisconnectCoordinator => self.engine_input(Input::DisconnectCoordinator),
             Command::SetLanDiscovery { enabled } => {
