@@ -1,7 +1,10 @@
 package app.hocket.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -25,6 +28,10 @@ import app.hocket.core.ref
 import app.hocket.core.SettingKeys
 import app.hocket.ui.a11y.LocalReducedMotion
 import app.hocket.ui.nav.AppRoot
+import app.hocket.ui.nav.NavBarSlide
+import app.hocket.ui.nav.NavItem
+import app.hocket.ui.nav.PillMorph
+import app.hocket.ui.nav.rememberPillMorph
 import app.hocket.ui.nav.overswipeDistance
 import app.hocket.ui.nav.LocalNavBarPrefs
 import org.junit.Assert.assertEquals
@@ -207,8 +214,13 @@ class NavBarSlideTest {
     }
 
     @Test
-    fun tappingMovesBothPagesInTheSameDirectionAndSettles() {
-        start()
+    fun tappingMovesBothPagesInTheSameDirectionAndSettles() = checkTap(LayoutDirection.Ltr)
+
+    @Test
+    fun rtlTapsMoveBothPagesTowardsTheRight() = checkTap(LayoutDirection.Rtl)
+
+    private fun checkTap(direction: LayoutDirection) {
+        start(direction = direction)
         val rest = compose.onNodeWithTag("home.screen").fetchSemanticsNode().boundsInRoot
         compose.mainClock.autoAdvance = false
         try {
@@ -216,13 +228,69 @@ class NavBarSlideTest {
             compose.mainClock.advanceTimeBy(96)
             val outgoing = compose.onNodeWithTag("home.screen").fetchSemanticsNode().boundsInRoot
             val incoming = compose.onNodeWithTag("search.screen").fetchSemanticsNode().boundsInRoot
-            check(outgoing.right < rest.right - 2f) { "Outgoing page did not move: $outgoing vs $rest" }
-            check(incoming.left > rest.left + 2f) { "Incoming page already at rest: $incoming vs $rest" }
+            if (direction == LayoutDirection.Ltr) {
+                check(outgoing.right < rest.right - 2f && incoming.left > rest.left + 2f)
+            } else {
+                check(outgoing.left > rest.left + 2f && incoming.right < rest.right - 2f)
+            }
             compose.mainClock.advanceTimeBy(500)
             assertEquals(rest.left, compose.onNodeWithTag("search.screen").fetchSemanticsNode().boundsInRoot.left, 1f)
         } finally {
             compose.mainClock.autoAdvance = true
         }
+    }
+
+    @Test
+    fun hiddenPlaceInterruptingATapDiscardsThePreviousHighlight() {
+        val selected = mutableStateOf<NavItem?>(NavItem.Home)
+        val slide = NavBarSlide(NavItem.DEFAULT, { null }) { selected.value }
+        slide.widths.fill(100)
+        var morph: PillMorph? = null
+        compose.setContent { morph = rememberPillMorph(slide, selected.value, reduced = false) }
+        fun switchTo(item: NavItem?) {
+            compose.runOnUiThread {
+                selected.value = item
+                Snapshot.sendApplyNotifications()
+            }
+            compose.mainClock.advanceTimeBy(64)
+        }
+        compose.mainClock.autoAdvance = false
+        try {
+            switchTo(NavItem.Library)
+            compose.runOnIdle {
+                checkNotNull(morph).bounds(slide, selected.value, Rect(0f, 0f, 100f, 48f), 300f, rtl = false)
+                checkNotNull(slide.lastHighlight)
+            }
+            switchTo(null)
+            compose.runOnIdle { check(slide.lastHighlight == null) }
+            switchTo(NavItem.Search)
+            compose.runOnIdle { check(morph == null) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    fun reducedMotionTapsStayInPlaceAndStashStillOpens() {
+        val core = start(reduced = true)
+        core.client.dispatch(Command.StashAdd(CommandStashAddInner(listOf(core.fake.library.tracks.first().ref))))
+        compose.waitUntil(5_000) { core.client.stash.value.isNotEmpty() }
+        val rest = compose.onNodeWithTag("home.screen").fetchSemanticsNode().boundsInRoot
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithTag("navBar.search").performClick()
+            compose.mainClock.advanceTimeBy(80)
+            val page = compose.onNodeWithTag("search.screen").fetchSemanticsNode().boundsInRoot
+            assertEquals(rest.left, page.left, 1f)
+            assertEquals(rest.right, page.right, 1f)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        val search = center("search")
+        compose.onRoot().performTouchInput { down(search) }
+        move(compose.onNodeWithTag("stash.chip").fetchSemanticsNode().boundsInRoot.center)
+        compose.onRoot().performTouchInput { up() }
+        compose.onNodeWithTag("stash.sheet").assertIsDisplayed()
     }
 
     @Test

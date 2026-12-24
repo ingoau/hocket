@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 
-internal const val GlideMillis = 185
+private const val GlideMillis = 185
 internal const val TapMillis = 320
 internal val TapEasing = CubicBezierEasing(0.22f, 0f, 0.12f, 1f)
 
@@ -34,7 +34,12 @@ internal fun rememberPillMorph(slide: NavBarSlide, selected: NavItem?, reduced: 
     }
     val dragging = slide.target != null
     val previous = remember(slide) { arrayOf(selected) }
-    SideEffect { previous[0] = selected }
+    SideEffect {
+        previous[0] = selected
+        // Switching to a hidden place can cancel the release before it clears the
+        // last drawn rectangle. There is no capsule to continue from in that case.
+        if (!dragging && selected == null) slide.lastHighlight = null
+    }
     val motion = remember(slide, dragging, if (dragging) null else selected) {
         val fromIndex = slide.items.indexOf(previous[0])
         when {

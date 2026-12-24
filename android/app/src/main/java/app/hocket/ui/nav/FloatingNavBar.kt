@@ -204,7 +204,7 @@ internal fun FloatingNavBar(
                             }
                         },
                         height = FloatingNavBarDefaults.PillHeight,
-                        container = lerp(colours.container, colours.indicator, stashTravel.value.coerceIn(0f, 1f)),
+                        container = { lerp(colours.container, colours.indicator, stashTravel.value.coerceIn(0f, 1f)) },
                         content = colours.selected,
                         elevation = FloatingNavBarDefaults.Elevation,
                     )

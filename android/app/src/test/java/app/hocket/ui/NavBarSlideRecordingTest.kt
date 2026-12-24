@@ -55,6 +55,7 @@ class NavBarSlideRecordingTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun glide() = record("Glide")
+    @Test fun reversals() = record("Reversals")
     @Test fun overswipe() = record("Overswipe")
     @Test fun directMenu() = record("Direct")
     @Test fun slideMenu() = record("Across")
@@ -164,7 +165,18 @@ class NavBarSlideRecordingTest {
                 lift(settleFrames)
             }
             frames(24)
-            if (take == "Drawers") {
+            if (take == "Reversals") {
+                press(-72f)
+                slide(-32f, 18)
+                slide(0f, 5)
+                slide(-72f, 7)
+                frames(18)
+                slide(72f, 16)
+                slide(-72f, 16)
+                frames(16)
+                lift()
+                compose.onNodeWithTag("home.screen").assertIsDisplayed()
+            } else if (take == "Drawers") {
                 press(-72f)
                 slide(0f, 36)
                 frames(15)

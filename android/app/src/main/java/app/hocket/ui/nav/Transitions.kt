@@ -93,16 +93,15 @@ private val TAB_SHIFT = 30.dp
 
 // Drive travel and opacity from the same curve as the capsule. Concentrating the
 // blend around the crossing keeps text legible while the incoming page settles.
-private class TabGlide(val millis: Int, val travel: Easing, val shift: androidx.compose.ui.unit.Dp) {
-    val blend = Easing { time ->
-        val x = ((travel.transform(time) - 0.12f) / 0.72f).coerceIn(0f, 1f)
-        x * x * (3f - 2f * x)
-    }
+private val TapShift = 76.dp
+private val TapBlend = Easing { time ->
+    val x = ((TapEasing.transform(time) - 0.12f) / 0.72f).coerceIn(0f, 1f)
+    x * x * (3f - 2f * x)
 }
 
-private val TapGlide = TabGlide(TapMillis, TapEasing, 76.dp)
-// A drag already moves both pages with the finger, so only bridge the switch here.
-private val DragGlide = TabGlide(GlideMillis, FastOutSlowInEasing, 24.dp)
+// Both pages track the finger through pageOffset. Only blend their opacity here,
+// so stopping or reversing a slide doesn't fight a second horizontal animation.
+private val DragBlend = tween<Float>(145, easing = FastOutSlowInEasing)
 private const val REDUCED_MS = 150
 
 /** Narrow gap separating the two side-by-side pages during a camera pan. */
@@ -320,15 +319,14 @@ internal class ShellTransitionInfo {
     }
 
     private val tabDirection get() = if (tabForward) sign else -sign
-    private val glide get() = if (tabDragging) DragGlide else TapGlide
 
     private fun tabEnter(): EnterTransition {
         val dir = tabDirection
         if (barSlide != null) {
-            val g = glide
-            val distance = dir * (g.shift.value * density).roundToInt()
-            return fadeIn(tween(g.millis, easing = g.blend)) +
-                slideInHorizontally(tween(g.millis, easing = g.travel)) { distance }
+            if (tabDragging) return fadeIn(DragBlend)
+            val distance = dir * (TapShift.value * density).roundToInt()
+            return fadeIn(tween(TapMillis, easing = TapBlend)) +
+                slideInHorizontally(tween(TapMillis, easing = TapEasing)) { distance }
         }
         return fadeIn(tween(TAB_MS, delayMillis = TAB_EXIT_MS / 2, easing = LinearOutSlowInEasing)) +
             slideInHorizontally(tween(TAB_MS + 40, easing = FastOutSlowInEasing)) { dir * (TAB_SHIFT.value * density).roundToInt() }
@@ -336,10 +334,10 @@ internal class ShellTransitionInfo {
 
     private fun tabExit(): ExitTransition {
         if (barSlide == null) return fadeOut(tween(TAB_EXIT_MS, easing = FastOutLinearInEasing))
-        val g = glide
-        val distance = -tabDirection * (g.shift.value * density).roundToInt()
-        return fadeOut(tween(g.millis, easing = g.blend)) +
-            slideOutHorizontally(tween(g.millis, easing = g.travel)) { distance }
+        if (tabDragging) return fadeOut(DragBlend)
+        val distance = -tabDirection * (TapShift.value * density).roundToInt()
+        return fadeOut(tween(TapMillis, easing = TapBlend)) +
+            slideOutHorizontally(tween(TapMillis, easing = TapEasing)) { distance }
     }
 }
 
