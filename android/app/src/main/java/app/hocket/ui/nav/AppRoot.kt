@@ -696,11 +696,18 @@ private fun MainShell(snackbar: SnackbarHostState) {
         val overChrome = remember { OverChrome() }
         CompositionLocalProvider(LocalChromeAway provides chromeAway, LocalMiniThumb provides miniThumb, LocalOverChrome provides overChrome, app.hocket.ui.player.LocalOpenQueues provides openQueues, LocalPlayerVisible provides playerVisible, LocalMiniBesideBar provides barRow, LocalStashRoom provides stashRoom, app.hocket.ui.components.LocalSongMenu provides songMenu, LocalSharedArtwork provides sharedArtwork, app.hocket.ui.LocalScreenCache provides screenCache, app.hocket.ui.player.LocalOpenConnectSettings provides openConnectSettings) {
             val items = navItems()
-            val slide = remember(items, nav) { NavBarSlide(items) { nav.currentBackStackEntry?.id } }
             val backStack by nav.currentBackStack.collectAsStateWithLifecycle()
             // The root entry of the stack last switched to (see selectedPlace).
             var rootEntryId by rememberSaveable { mutableStateOf<String?>(null) }
             val selected = selectedPlace(backStack, items, rootEntryId)
+            val slide = remember(items, nav) {
+                NavBarSlide(items, currentEntryId = { nav.currentBackStackEntry?.id }) {
+                    // A place opened outside the bar (e.g. Stats) can still be the
+                    // stack that needs restoring when the gesture ends on a drawer.
+                    val stack = nav.currentBackStack.value
+                    selectedPlace(stack, items, rootEntryId) ?: selectedPlace(stack, NavItem.PLACES, rootEntryId)
+                }
+            }
             val scope = rememberCoroutineScope()
             val density = LocalDensity.current
             var accountOpen by rememberSaveable { mutableStateOf(false) }
@@ -844,7 +851,8 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     shellQuickMenu.close()
                 }
             }
-            val stashMenuEnabled = quickMenusEnabled && stash.isNotEmpty() && !covered && !stashOpen && !selecting
+            val stashAvailable = stash.isNotEmpty() && !covered && !stashOpen && !selecting
+            val stashMenuEnabled = quickMenusEnabled && stashAvailable
             val stashChipQuickModifier = Modifier.holdSwipeMenuAnchor(
                 shellQuickMenu,
                 ShellQuickMenu.Stash,
@@ -1078,7 +1086,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
                         onSlide = go,
                         modifier = barModifier,
                         stash = if (stashAlone) emptyList() else stash,
-                        onOpenStash = { stashOpen = true },
+                        onOpenStash = if (stashAvailable) ({ stashOpen = true }) else null,
                         alignment = if (barRow) Alignment.CenterStart else Alignment.Center,
                         menuState = shellQuickMenu,
                         menuItems = if (quickMenusEnabled && !covered && !stashOpen && !selecting) {

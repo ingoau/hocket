@@ -25,7 +25,11 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
-internal class NavBarSlide(val items: List<NavItem>, private val currentEntryId: () -> String?) {
+internal class NavBarSlide(
+    val items: List<NavItem>,
+    private val currentEntryId: () -> String?,
+    val currentPlace: () -> NavItem?,
+) {
     val widths = IntArray(items.size)
     var target by mutableStateOf<NavItem?>(null)
     var stashArmed by mutableStateOf(false)
@@ -93,14 +97,12 @@ private object PillAnchor
 @Composable
 internal fun Modifier.slideAcrossNavBar(
     slide: NavBarSlide,
-    selected: NavItem?,
     onSelect: (NavItem) -> Unit,
     menus: HoldSwipeMenuState,
     menuItems: List<NavItem>,
     onOpenStash: (() -> Unit)?,
     stashMenuEnabled: Boolean,
 ): Modifier {
-    val current by rememberUpdatedState(selected)
     val select by rememberUpdatedState(onSelect)
     val available by rememberUpdatedState(menuItems)
     val openStash by rememberUpdatedState(onOpenStash)
@@ -122,9 +124,15 @@ internal fun Modifier.slideAcrossNavBar(
                 val threshold = chipEdge + if (slide.stashArmed) -6.dp.toPx() else 12.dp.toPx()
                 return openStash != null && x >= size.width + threshold && y in -slop..(size.height + slop)
             }
-            var page = current
+            val start = slide.currentPlace()
+            var page = start
             var index = -1
-            val start = current ?: NavItem.Home
+            fun restoreStart() {
+                if (start != null && page != start) {
+                    slide.target = start
+                    select(start)
+                }
+            }
             var menu: ShellQuickMenu? = null
             var held = false
             var highest = down.position.y
@@ -149,21 +157,22 @@ internal fun Modifier.slideAcrossNavBar(
                     if (!change.pressed) {
                         if ((active != null || index >= 0) && change.changedToUp()) {
                             change.consume()
-                            if (active != null) menus.releaseDrag(held, haptics)
-                            else {
-                                // Drawers are actions, not destinations. The pages crossed
-                                // on the way were previews, so restore the original stack.
-                                val drawer: (() -> Unit)? = when {
-                                    slide.stashArmed -> openStash?.takeIf { reachesStash(logicalX(change.position.x), change.position.y) }
-                                    items[index].route() == null -> ({ select(items[index]) })
-                                    else -> null
+                            // Page menus belong to the preview. Drawers and Stash
+                            // actions belong over the stack where the slide began.
+                            when {
+                                active != null -> {
+                                    if (active == ShellQuickMenu.Stash) restoreStart()
+                                    menus.releaseDrag(held, haptics)
                                 }
-                                if (drawer != null) {
-                                    if (page != null && page != start) {
-                                        slide.target = start
-                                        select(start)
+                                slide.stashArmed -> {
+                                    if (reachesStash(logicalX(change.position.x), change.position.y)) {
+                                        restoreStart()
+                                        openStash?.invoke()
                                     }
-                                    drawer()
+                                }
+                                items[index].route() == null -> {
+                                    restoreStart()
+                                    select(items[index])
                                 }
                             }
                         }

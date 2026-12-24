@@ -199,6 +199,11 @@ class NavBarSlideTest {
         compose.onRoot().performTouchInput { cancel() }
         compose.onNodeWithTag("stash.sheet").assertDoesNotExist()
         compose.onNodeWithTag("navBar.library").assertIsSelected()
+        val library = center("library")
+        compose.onRoot().performTouchInput { down(library) }
+        move(compose.onNodeWithTag("stash.chip").fetchSemanticsNode().boundsInRoot.center)
+        compose.onRoot().performTouchInput { up() }
+        compose.onNodeWithTag("stash.sheet").assertIsDisplayed()
     }
 
     @Test

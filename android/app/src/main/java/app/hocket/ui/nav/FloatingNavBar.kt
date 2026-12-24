@@ -92,7 +92,7 @@ internal fun FloatingNavBar(
     onSlide: (NavItem) -> Unit,
     modifier: Modifier = Modifier,
     stash: List<app.hocket.core.api.StashItem> = emptyList(),
-    onOpenStash: () -> Unit = {},
+    onOpenStash: (() -> Unit)?,
     alignment: Alignment = Alignment.Center,
     menuState: app.hocket.ui.components.HoldSwipeMenuState,
     menuItems: List<NavItem>,
@@ -164,7 +164,7 @@ internal fun FloatingNavBar(
                     .background(colours.container, CircleShape)
                     .padding(FloatingNavBarDefaults.Padding)
                     .selectableGroup()
-                    .slideAcrossNavBar(slide, selected, onSlide, menuState, menuItems, onOpenStash.takeIf { hasStash }, stashMenuEnabled)
+                    .slideAcrossNavBar(slide, onSlide, menuState, menuItems, onOpenStash.takeIf { hasStash }, stashMenuEnabled)
                     .slideHighlight(slide, colours, morph, selected, snapToTab, stashTravel),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -194,7 +194,7 @@ internal fun FloatingNavBar(
                     Spacer(Modifier.width(StashGap))
                     app.hocket.ui.stash.StashChip(
                         shownStash,
-                        onClick = onOpenStash,
+                        onClick = { onOpenStash?.invoke() },
                         modifier = stashChipModifier.graphicsLayer {
                             if (!reduced) {
                                 val amount = stashTravel.value

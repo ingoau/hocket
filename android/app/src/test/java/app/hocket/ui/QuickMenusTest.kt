@@ -454,6 +454,44 @@ class QuickMenusTest {
     }
 
     @Test
+    fun drawerSlideRestoresAPlaceOutsideTheBar() {
+        startShell(navIds = listOf("home", "devices", "library"), startPlaying = false)
+        compose.onNodeWithTag("account.button").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("account.stats") }
+        compose.onNodeWithTag("account.stats").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("stats.period.30") }
+        val home = bounds("navBar.home").center
+        compose.onRoot().performTouchInput { down(home) }
+        moveFinger(bounds("navBar.library").center)
+        assertTrue(exists("library.grid"))
+        moveFinger(bounds("navBar.devices").center)
+        compose.onRoot().performTouchInput { up() }
+        compose.waitUntil(5_000) { exists("handoff.sheet") }
+        compose.waitForIdle()
+        assertTrue(exists("stats.period.30"))
+    }
+
+    @Test
+    fun releasingAStashMenuActionReturnsToTheStartingPage() {
+        startShell(startPlaying = false)
+        core.client.dispatch(Command.StashAdd(CommandStashAddInner(listOf(core.fake.library.tracks.first().ref))))
+        compose.waitUntil(5_000) { exists("stash.chip") }
+        compose.mainClock.advanceTimeBy(500)
+        val home = bounds("navBar.home").center
+        compose.onRoot().performTouchInput { down(home) }
+        moveFinger(bounds("navBar.library").center)
+        assertTrue(exists("library.grid"))
+        moveFinger(bounds("stash.chip").center)
+        moveFinger(bounds("stash.chip").center - Offset(0f, 48f * dp))
+        moveFinger(bounds("stash.chip.menu.clear").center)
+        compose.onRoot().performTouchInput { up() }
+        compose.waitUntil(5_000) { core.client.stash.value.isEmpty() }
+        compose.waitForIdle()
+        assertTrue(exists("home.screen"))
+        assertFalse(exists("stash.sheet"))
+    }
+
+    @Test
     fun stashSlideResistsTheGapAndCanSteerItsMenuOrOpenOverTheStartingPage() {
         startShell(startPlaying = false)
         core.client.dispatch(Command.StashAdd(CommandStashAddInner(listOf(core.fake.library.tracks.first().ref))))
