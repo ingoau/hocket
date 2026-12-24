@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -133,6 +134,8 @@ object CoreHost {
 
     /** A core [prewarm] built (not started) for the next [acquire]. */
     private var prewarmed: CoreHandle? = null
+    /** A [prewarm] under way: completes once its core is in [prewarmed], or closed. */
+    private var prewarming: Job? = null
 
     /**
      * Builds the core ahead of [acquire] (the native library, the database, settings) and opens the
@@ -140,25 +143,40 @@ object CoreHost {
      * core's events (a started core tells the backend its volume and audio settings at once).
      * Called on a background thread while the UI is still being created. Safe to call from any thread.
      */
-    @Synchronized
     fun prewarm(context: Context) {
-        if (closedForRestart || _handle.value != null || prewarmed != null) return
         val app = context.applicationContext
-        // The previous core is still flushing: no prewarm (waiting here would hold the lock that
-        // [acquire] needs on the main thread); [acquire] defers the start instead.
-        if (pendingShutdown?.isActive == true) return
-        pendingShutdown = null
-        prewarmed = createCore(app)
-        PerfMarks.mark("core_created")
-        if (credentials == null) credentials = KeystoreCredentialStore(app)
+        val turn = Job()
+        synchronized(this) {
+            if (closedForRestart || _handle.value != null || prewarmed != null || prewarming != null) return
+            // The previous core is still flushing: [acquire] opens the next one after it.
+            if (pendingShutdown?.isActive == true) return
+            pendingShutdown = null
+            prewarming = turn
+        }
+        // Opened outside the lock, which [acquire] and [shutdown] take on the main thread.
+        try {
+            val core = createCore(app)
+            val kept = synchronized(this) { (prewarming === turn).also { if (it) prewarmed = core } }
+            if (kept) {
+                PerfMarks.mark("core_created")
+                if (credentials == null) credentials = KeystoreCredentialStore(app)
+            } else {
+                // Shut down meanwhile; that shutdown's flush waits for this.
+                closeQuietly(core)
+            }
+        } finally {
+            synchronized(this) { if (prewarming === turn) prewarming = null }
+            turn.complete()
+        }
     }
 
     /**
      * Returns the running core, creating and starting it if needed. Safe to call from any thread and
-     * never waits for a previous core's flush: while one is still flushing to the same data dir (the
-     * service re-created right after being destroyed), the handle is a [DeferredCore] that starts the
-     * new core once the flush is done. Waiting here would block the main thread in `Service.onCreate`
-     * for up to [NativeCore.SHUTDOWN_TIMEOUT_MS] (an ANR, or a missed `startForeground`).
+     * never waits for a core to open or flush: unless a [prewarm]ed one is at hand, the handle is a
+     * [DeferredCore] and the core opens on a worker thread, after whatever still holds the data dir
+     * (a prewarm under way, a previous core flushing: the service re-created right after being
+     * destroyed). Doing either here would block the main thread in `Service.onCreate`, the flush for
+     * up to [NativeCore.SHUTDOWN_TIMEOUT_MS] (an ANR, or a missed `startForeground`).
      */
     @Synchronized
     fun acquire(context: Context): CoreHandle {
@@ -166,34 +184,36 @@ object CoreHost {
         _handle.value?.let { return it }
         val app = context.applicationContext
         _credentialsReplayed.value = false
-        val flushing = pendingShutdown?.takeIf { it.isActive }
-        if (flushing != null) {
-            val deferred = DeferredCore(if (forceFake || !NativeCore.isAvailable()) CoreKind.Fake else CoreKind.Native)
-            _handle.value = deferred
-            opening = scope.launch(Dispatchers.IO) {
-                flushing.join()
-                val warm = synchronized(this@CoreHost) {
-                    // Shut down again before the flush finished: nothing to start.
-                    if (_handle.value !== deferred) return@launch
-                    prewarmed?.also { prewarmed = null }
-                }
-                // Opened outside the lock: a [shutdown] on the main thread meanwhile must not wait
-                // for the core's open.
-                val core = warm ?: createCore(app)
-                val attached = synchronized(this@CoreHost) {
-                    _handle.value === deferred && deferred.attach(core, scope) { run(core, app) }
-                }
-                // Shut down while opening: this job is what that shutdown's flush waits for, so the
-                // stale core is closed here before anything else opens the data dir.
-                if (!attached) closeQuietly(core)
+        val waits = listOfNotNull(pendingShutdown?.takeIf { it.isActive }, prewarming)
+        if (waits.isEmpty()) {
+            pendingShutdown = null
+            prewarmed?.let { core ->
+                prewarmed = null
+                run(core, app)
+                _handle.value = core
+                return core
             }
-            return deferred
         }
-        pendingShutdown = null
-        val core = prewarmed?.also { prewarmed = null } ?: createCore(app)
-        run(core, app)
-        _handle.value = core
-        return core
+        val deferred = DeferredCore(if (forceFake || !NativeCore.isAvailable()) CoreKind.Fake else CoreKind.Native)
+        _handle.value = deferred
+        opening = scope.launch(Dispatchers.IO) {
+            waits.joinAll()
+            val warm = synchronized(this@CoreHost) {
+                // Shut down again before this could open: nothing to start.
+                if (_handle.value !== deferred) return@launch
+                prewarmed?.also { prewarmed = null }
+            }
+            // Opened outside the lock: a [shutdown] on the main thread meanwhile must not wait
+            // for the core's open.
+            val core = warm ?: createCore(app)
+            val attached = synchronized(this@CoreHost) {
+                _handle.value === deferred && deferred.attach(core, scope) { run(core, app) }
+            }
+            // Shut down while opening: this job is what that shutdown's flush waits for, so the
+            // stale core is closed here before anything else opens the data dir.
+            if (!attached) closeQuietly(core)
+        }
+        return deferred
     }
 
     /** Subscribes the credential replay and the YouTube Music JS host to [core], then starts it. */
@@ -538,16 +558,17 @@ object CoreHost {
         val cores = listOfNotNull(_handle.value, prewarmed)
         _handle.value = null
         prewarmed = null
-        val opener = opening?.takeIf { it.isActive }
+        val openers = listOfNotNull(opening, prewarming).filter { it.isActive }
         opening = null
-        if (cores.isEmpty() && opener == null) return
+        prewarming = null
+        if (cores.isEmpty() && openers.isEmpty()) return
         // A core that never started (a [DeferredCore] still waiting) closes at once, so keep waiting
         // for the flush before it too, and for its opener (which closes the core it opened once it
         // sees this shutdown): the next [acquire] must not open the data dir before both end.
         val previous = pendingShutdown
         pendingShutdown = scope.launch(Dispatchers.IO) {
             previous?.join()
-            opener?.join()
+            openers.joinAll()
             cores.forEach(::closeQuietly)
         }
     }

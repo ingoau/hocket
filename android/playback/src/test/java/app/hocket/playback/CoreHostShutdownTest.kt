@@ -87,7 +87,8 @@ class CoreHostShutdownTest {
             }
         }
 
-        CoreHost.acquire(app)
+        val a = CoreHost.acquire(app)
+        waitFor("A to open") { (a as DeferredCore).attached }
         CoreHost.shutdown() // A flushes, held on flushA
         val first = CoreHost.acquire(app)
         assertTrue("a start during the flush is deferred", first is DeferredCore)
@@ -103,5 +104,54 @@ class CoreHostShutdownTest {
         val entries = logged()
         assertTrue("the stale core is closed before the next opens: $entries", entries.indexOf("close B") in 0 until entries.indexOf("open C"))
         assertTrue("the first deferred core never attached", !(first as DeferredCore).attached)
+    }
+
+    @Test
+    fun acquireNeverWaitsForACoreToOpen() {
+        val app: Application = ApplicationProvider.getApplicationContext()
+        val open = CountDownLatch(1)
+        CoreHost.coreFactory = {
+            note("open on ${if (Thread.currentThread() === android.os.Looper.getMainLooper().thread) "main" else "worker"}")
+            open.await(5, TimeUnit.SECONDS)
+            GatedCore("A", null)
+        }
+        val core = CoreHost.acquire(app)
+        assertTrue(core is DeferredCore && !core.attached)
+        open.countDown()
+        waitFor("the core to attach") { (core as DeferredCore).attached }
+        assertTrue("${logged()}", logged() == listOf("open on worker"))
+    }
+
+    @Test
+    fun aStartDuringAPrewarmTakesItsCore() {
+        val app: Application = ApplicationProvider.getApplicationContext()
+        val open = CountDownLatch(1)
+        CoreHost.coreFactory = { note("open"); open.await(5, TimeUnit.SECONDS); GatedCore("A", null) }
+        val prewarm = Thread { CoreHost.prewarm(app) }.apply { start() }
+        waitFor("the prewarm to begin") { "open" in logged() }
+        val core = CoreHost.acquire(app)
+        assertTrue(core is DeferredCore && !core.attached)
+        open.countDown()
+        waitFor("the core to attach") { (core as DeferredCore).attached }
+        prewarm.join(5_000)
+        assertTrue("one core only: ${logged()}", logged() == listOf("open"))
+    }
+
+    @Test
+    fun aShutdownDuringAPrewarmClosesItsCoreBeforeTheNextOpens() {
+        val app: Application = ApplicationProvider.getApplicationContext()
+        val open = CountDownLatch(1)
+        var opens = 0
+        CoreHost.coreFactory = {
+            if (++opens == 1) { note("open A"); open.await(5, TimeUnit.SECONDS); GatedCore("A", null) }
+            else { note("open B"); GatedCore("B", null) }
+        }
+        Thread { CoreHost.prewarm(app) }.start()
+        waitFor("the prewarm to begin") { "open A" in logged() }
+        CoreHost.shutdown()
+        val next = CoreHost.acquire(app)
+        open.countDown()
+        waitFor("the next core to attach") { (next as DeferredCore).attached }
+        assertTrue("${logged()}", logged() == listOf("open A", "close A", "open B"))
     }
 }

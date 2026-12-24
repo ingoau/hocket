@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraphBuilder
@@ -265,7 +266,22 @@ private fun AppContent(
         val server by client.account.collectAsStateWithLifecycle()
         // The fake core has nothing to replay; the native core waits for the keystore replay first.
         val replayed by credentialsReady.collectAsStateWithLifecycle()
-        val ready = replayed || client.kind == CoreKind.Fake
+        val restarting by client.restarting.collectAsStateWithLifecycle()
+        val coreReady = (replayed && !restarting) || client.kind == CoreKind.Fake
+        // Once shown, the app stays up while the core restarts (it stops when idle in the
+        // background); only a core that doesn't come back brings the loading screen.
+        var shown by remember(client) { mutableStateOf(false) }
+        var stalled by remember(client) { mutableStateOf(false) }
+        if (coreReady && started) SideEffect { shown = true; stalled = false }
+        val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(client, coreReady, lifecycle) {
+            // Only while on screen: time in the background doesn't count.
+            if (!coreReady) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                kotlinx.coroutines.delay(CORE_RESTART_MAX_MS)
+                stalled = true
+            }
+        }
+        val ready = coreReady || (shown && !stalled)
         // Login state is a flow kept by CoreHost (no keystore reads during composition): it moves
         // when a setup login is confirmed, a stored one is refused, or the server list is pruned.
         val loginKeys by logins.collectAsStateWithLifecycle()
@@ -351,7 +367,8 @@ fun FatalErrorScreen(detail: String, onReset: (android.content.Context) -> Unit 
 
 /**
  * While the core starts: the splash screen's tile and mark, still (MainActivity keeps the system
- * splash up over this, so it only shows if startup outlasts the splash or the core restarts). No
+ * splash up over this, so it only shows if startup outlasts the splash, or a core restart takes
+ * longer than [CORE_RESTART_MAX_MS]). No
  * spinner; a word appears only if it takes a while.
  */
 @Composable
@@ -366,6 +383,9 @@ fun LoadingScreen() {
         }
     }
 }
+
+/** How long the app stays up without a core before the loading screen takes over. */
+internal const val CORE_RESTART_MAX_MS = 10_000L
 
 /** How long the loading screen stays wordless. */
 private const val LOADING_WORDS_AFTER_MS = 3_000L
