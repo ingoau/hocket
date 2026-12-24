@@ -184,7 +184,7 @@ class MainActivity : ComponentActivity() {
         /** The longest the exit waits for the mark to finish drawing in. */
         const val SPLASH_MAX_WAIT_FOR_ICON_MS = 1_000L
         /** The mark's draw-in: windowSplashScreenAnimationDuration in values-v31/splash.xml. */
-        const val SPLASH_ICON_MS = 520L
+        const val SPLASH_ICON_MS = 300L
         /** The mark's head start in swelling before the tile starts to fade. */
         const val SPLASH_EXIT_DELAY_MS = 80L
         const val SPLASH_EXIT_MS = 200L
