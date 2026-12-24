@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -243,6 +244,123 @@ class QuickMenusTest {
 
         swipeUpAndSelect("navBar.search", "navBar.search.menu.0")
         compose.waitUntil(5_000) { searchText() == "ambient" }
+    }
+
+    private fun moveFinger(to: Offset) {
+        compose.onRoot().performTouchInput { moveTo(to, delayMillis = 32) }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun holdingThenDriftingDownWithinTheBarKeepsTheMenuForTaps() {
+        startShell(startPlaying = false)
+        val home = bounds("navBar.home")
+        compose.onRoot().performTouchInput { down(home.center) }
+        compose.mainClock.advanceTimeBy(800)
+        assertTrue(exists("navBar.home.menu"))
+        moveFinger(home.center + Offset(0f, 12f * dp))
+        compose.onRoot().performTouchInput { up() }
+        compose.waitForIdle()
+        assertTrue(exists("navBar.home.menu"))
+        assertEquals(home.width, bounds("navBar.home").width, 1f)
+    }
+
+    @Test
+    fun shortUpwardFlickAndWobbleInsideTheButtonDoesNotStartSliding() {
+        startShell(startPlaying = false)
+        val home = bounds("navBar.home")
+        compose.onRoot().performTouchInput { down(home.center) }
+        moveFinger(home.center - Offset(0f, 12f * dp))
+        assertTrue(exists("navBar.home.menu"))
+        moveFinger(home.center)
+        assertTrue(exists("navBar.home.menu"))
+        assertEquals(home.width, bounds("navBar.home").width, 1f)
+        compose.onRoot().performTouchInput { up() }
+    }
+
+    @Test
+    fun straightUpKeepsTheLabelUntilReturningToSlide() {
+        startShell(startPlaying = false)
+        val home = bounds("navBar.home")
+        val library = bounds("navBar.library")
+        compose.onRoot().performTouchInput { down(home.center) }
+        moveFinger(home.center + Offset(4f * dp, -36f * dp))
+        assertTrue(exists("navBar.home.menu"))
+        assertEquals(home.width, bounds("navBar.home").width, 1f)
+        moveFinger(bounds("navBar.home.menu.settings").center)
+        moveFinger(home.center)
+        assertFalse(exists("navBar.home.menu"))
+        assertTrue(bounds("navBar.home").width < home.width)
+        moveFinger(library.center)
+        compose.onRoot().performTouchInput { up() }
+        compose.waitUntil(5_000) { exists("library.grid") }
+        assertFalse(exists("settings.categories"))
+    }
+
+    @Test
+    fun oneContactCanSlideThroughPagesSteerTwoMenusAndReleaseOnAnAction() {
+        RecentSearchPrefs(compose.activity).remember("ambient")
+        startShell(startPlaying = false)
+        val home = bounds("navBar.home").center
+        val library = bounds("navBar.library").center
+        compose.onRoot().performTouchInput { down(home) }
+        moveFinger(library)
+        assertTrue(exists("library.grid"))
+        moveFinger(bounds("navBar.home").center)
+        val inset = bounds("home.screen").top
+        moveFinger(home - Offset(0f, 48f * dp))
+        assertTrue(exists("navBar.home.menu"))
+        assertTrue(bounds("home.screen").top < inset)
+        moveFinger(bounds("navBar.home.menu.settings").center)
+        moveFinger(home)
+        assertFalse(exists("navBar.home.menu"))
+        assertEquals(inset, bounds("home.screen").top, 1f)
+        val search = bounds("navBar.search").center
+        moveFinger(search)
+        assertTrue(exists("search.screen"))
+        moveFinger(search - Offset(0f, 48f * dp))
+        assertTrue(exists("navBar.search.menu"))
+        moveFinger(bounds("navBar.search.menu.0").center)
+        compose.onRoot().performTouchInput { up() }
+        compose.waitUntil(5_000) { searchText() == "ambient" }
+        assertFalse(exists("navBar.search.menu"))
+    }
+
+    @Test
+    fun smallDriftAcrossARowEdgeKeepsThePreviousSelection() {
+        RecentSearchPrefs(compose.activity).apply {
+            remember("ambient")
+            remember("jazz")
+        }
+        startShell(startPlaying = false)
+        val search = bounds("navBar.search").center
+        compose.onRoot().performTouchInput { down(search) }
+        moveFinger(search - Offset(0f, 48f * dp))
+        val first = bounds("navBar.search.menu.0")
+        val second = bounds("navBar.search.menu.1")
+        moveFinger(second.center)
+        moveFinger(first.center)
+        // Cross two dp into the second row, inside the four dp tolerance.
+        moveFinger(Offset(second.center.x, second.top + 2f * dp))
+        compose.onRoot().performTouchInput { up() }
+        compose.waitUntil(5_000) { searchText() == "jazz" }
+    }
+
+    @Test
+    fun cancellingInAMenuAfterSlidingDoesNotRunItsAction() {
+        startShell(startPlaying = false)
+        val home = bounds("navBar.home").center
+        val library = bounds("navBar.library").center
+        compose.onRoot().performTouchInput { down(library) }
+        moveFinger(home)
+        moveFinger(home - Offset(0f, 48f * dp))
+        moveFinger(bounds("navBar.home.menu.settings").center)
+        compose.onRoot().performTouchInput { cancel() }
+        compose.mainClock.advanceTimeBy(500)
+        assertFalse(exists("navBar.home.menu"))
+        assertFalse(exists("settings.categories"))
+        assertTrue(exists("home.screen"))
     }
 
     @Test

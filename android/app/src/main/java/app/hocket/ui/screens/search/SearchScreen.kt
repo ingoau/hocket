@@ -104,7 +104,7 @@ import kotlinx.coroutines.flow.debounce
  */
 @OptIn(FlowPreview::class)
 @Composable
-fun SearchScreen(nav: NavHostController) {
+fun SearchScreen(nav: NavHostController, autoFocus: Boolean = true) {
     val client = LocalCoreClient.current
     val server by client.account.collectAsStateWithLifecycle()
     val serverId = server?.id ?: return
@@ -169,8 +169,8 @@ fun SearchScreen(nav: NavHostController) {
     }
     // The keyboard comes up on the first visit only; coming back to the tab keeps the results in view.
     var focusedOnce by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (!focusedOnce) { focusedOnce = true; runCatching { focus.requestFocus() } }
+    LaunchedEffect(autoFocus) {
+        if (autoFocus && !focusedOnce) { focusedOnce = true; runCatching { focus.requestFocus() } }
     }
 
     var kind by rememberSaveable { mutableStateOf(SearchKind.All) }

@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUp
@@ -122,6 +123,9 @@ internal data class HoldSwipeMenuSpec(
 )
 
 private enum class OpenTrigger { LongPress, SwipeUp }
+
+// Claim upward motion just before a parent scroll or sheet reaches its own slop.
+internal fun Offset.isMenuSwipe(slop: Float) = getDistance() > slop * 0.85f && -y > abs(x)
 
 /**
  * Compact artwork thumbnail for a [HoldSwipeMenuItem.leading] slot, falling back to a tinted icon
@@ -239,13 +243,42 @@ internal class HoldSwipeMenuState {
         activeAnchorRect = Rect.Zero
     }
 
-    fun openFromGesture(id: Any) {
+    private var movedIntoMenu = false
+    private var rowSlop = 0f
+
+    fun beginDrag(id: Any, longPress: Boolean, haptics: HapticFeedback, rowSlopPx: Float = 0f) {
+        rowSlop = rowSlopPx
+        haptics.performHapticFeedback(
+            if (longPress) HapticFeedbackType.LongPress else HapticFeedbackType.GestureThresholdActivate,
+        )
+        movedIntoMenu = false
         itemBounds.clear()
         menuRect = Rect.Zero
         hoveredIndex = null
         lastPointerInOverlay = null
         dragging = true
         activeId = id
+    }
+
+    fun steer(source: Any, position: Offset, haptics: HapticFeedback) {
+        val previous = hoveredIndex
+        val next = updatePointer(source, position) ?: return
+        movedIntoMenu = true
+        if (next != previous) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+    }
+
+    fun releaseDrag(longPress: Boolean, haptics: HapticFeedback) {
+        val selected = hoveredIndex
+        if (selected == null) {
+            if (longPress && !movedIntoMenu) settleOpen() else close()
+            return
+        }
+        val item = itemAt(selected)
+        if (item?.keepOpen == true) settleOpen() else close()
+        if (item?.enabled == true) {
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+            item.onSelect()
+        }
     }
 
     /** Opens the menu directly into tap mode (e.g. from TalkBack's long-click action). */
@@ -295,6 +328,15 @@ internal class HoldSwipeMenuState {
         if (activeAnchorRect != Rect.Zero && activeAnchorRect.contains(pos)) return null
         if (pos.x < menuRect.left - horizontalSlopPx || pos.x > menuRect.right + horizontalSlopPx) return null
         if (pos.y > menuRect.bottom || pos.y < menuRect.top - topOverhangPx) return null
+        // A little hysteresis keeps a resting finger from alternating between rows.
+        // Never carry a selection onto a disabled action.
+        val previous = hoveredIndex
+        if (rowSlop > 0f && previous != null && itemAt(previous)?.enabled == true) {
+            val row = itemBounds[previous]
+            if (row != null && pos.y in (row.top - rowSlop)..(row.bottom + rowSlop) &&
+                itemBounds.none { (i, bounds) -> pos.y in bounds.top..bounds.bottom && itemAt(i)?.enabled != true }
+            ) return previous
+        }
         // Exact row match first.
         for ((index, rect) in itemBounds) {
             if (pos.y >= rect.top && pos.y <= rect.bottom) return index.takeIf { itemAt(it)?.enabled == true }
@@ -326,7 +368,9 @@ internal fun Modifier.holdSwipeMenuAnchor(
     id: Any,
     enabled: Boolean = true,
     allowLongPress: Boolean = true,
+    parentHandlesGesture: Boolean = false,
 ): Modifier {
+    if (parentHandlesGesture) return onGloballyPositioned { state.registerAnchor(id, it) }
     val haptics = LocalHapticFeedback.current
     val latestEnabled by rememberUpdatedState(enabled)
     val latestAllowLongPress by rememberUpdatedState(allowLongPress)
@@ -338,9 +382,6 @@ internal fun Modifier.holdSwipeMenuAnchor(
                 if (!latestEnabled || state.isOpen) return@awaitEachGesture
 
                 val touchSlop = viewConfiguration.touchSlop
-                // Slightly under touchSlop so upward drags claim the gesture before an ancestor's
-                // drag detector (sheet overscroll / scroll) hits its own slop.
-                val swipeUpSlop = touchSlop * 0.85f
                 val downPos = down.position
                 var trigger: OpenTrigger? = null
                 var triggerPos = downPos
@@ -352,7 +393,7 @@ internal fun Modifier.holdSwipeMenuAnchor(
                         if (!change.pressed || change.isConsumed) return@withTimeoutOrNull Unit
                         val delta = change.position - downPos
                         val distance = delta.getDistance()
-                        if (distance > swipeUpSlop && -delta.y > abs(delta.x)) {
+                        if (delta.isMenuSwipe(touchSlop)) {
                             trigger = OpenTrigger.SwipeUp
                             triggerPos = change.position
                             change.consume()
@@ -369,63 +410,24 @@ internal fun Modifier.holdSwipeMenuAnchor(
                 }
                 val openTrigger = trigger ?: return@awaitEachGesture
 
-                haptics.performHapticFeedback(
-                    if (openTrigger == OpenTrigger.LongPress) HapticFeedbackType.LongPress
-                    else HapticFeedbackType.GestureThresholdActivate,
-                )
-                state.openFromGesture(id)
-                var finished = false
+                val held = openTrigger == OpenTrigger.LongPress
+                state.beginDrag(id, held, haptics)
                 try {
-                    var movedIntoMenu = false
-                    if (openTrigger == OpenTrigger.SwipeUp) {
-                        if (state.updatePointer(id, triggerPos) != null) movedIntoMenu = true
-                    }
-
-                    // Consume the rest of the gesture so the anchor button's click never fires.
-                    var liftedCleanly = false
-                    while (true) {
+                    if (!held) state.steer(id, triggerPos, haptics)
+                    while (state.dragging && state.isOpen(id)) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val change = event.changes.firstOrNull { it.id == down.id }
-                        // A genuine finger lift is unconsumed on Initial; a synthetic/cancelled
-                        // release arrives already consumed (or missing).
-                        val cleanUp = change != null && change.changedToUp()
+                        val cleanUp = change?.changedToUp() == true
                         event.changes.forEach { it.consume() }
+                        if (!state.isOpen(id) || !state.dragging) break
                         if (change == null || !change.pressed) {
-                            liftedCleanly = cleanUp
+                            if (cleanUp) state.releaseDrag(held, haptics)
                             break
                         }
-                        val prevHover = state.hoveredIndex
-                        val newHover = state.updatePointer(id, change.position)
-                        if (newHover != null) movedIntoMenu = true
-                        if (newHover != prevHover && newHover != null) {
-                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        }
-                    }
-
-                    finished = true
-                    if (!liftedCleanly) {
-                        state.close()
-                    } else {
-                        val selected = state.hoveredIndex
-                        if (selected != null) {
-                            val item = state.itemAt(selected)
-                            if (item?.keepOpen == true) state.settleOpen() else state.close()
-                            if (item?.enabled == true) {
-                                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                                item.onSelect()
-                            }
-                        } else if (openTrigger == OpenTrigger.LongPress && !movedIntoMenu) {
-                            state.settleOpen()
-                        } else {
-                            state.close()
-                        }
+                        state.steer(id, change.position, haptics)
                     }
                 } finally {
-                    // If the pointer coroutine is cancelled mid-drag (ACTION_CANCEL, composition
-                    // removal, or window focus loss), never leave the menu stuck in dragging state.
-                    if (!finished && state.dragging && state.isOpen(id)) {
-                        state.close()
-                    }
+                    if (state.dragging && state.isOpen(id)) state.close()
                 }
             }
         }
