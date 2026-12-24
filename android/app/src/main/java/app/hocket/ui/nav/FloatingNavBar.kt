@@ -88,6 +88,7 @@ internal fun FloatingNavBar(
     slide: NavBarSlide,
     selected: NavItem?,
     onSelect: (NavItem) -> Unit,
+    onSlide: (NavItem) -> Unit,
     modifier: Modifier = Modifier,
     stash: List<app.hocket.core.api.StashItem> = emptyList(),
     onOpenStash: () -> Unit = {},
@@ -146,7 +147,7 @@ internal fun FloatingNavBar(
                     .background(colours.container, CircleShape)
                     .padding(FloatingNavBarDefaults.Padding)
                     .selectableGroup()
-                    .slideAcrossNavBar(slide, selected, onSelect, menuState, menuItems)
+                    .slideAcrossNavBar(slide, selected, onSlide, menuState, menuItems)
                     .slideHighlight(slide, colours, morph, selected),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

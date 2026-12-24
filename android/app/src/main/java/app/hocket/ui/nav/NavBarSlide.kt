@@ -5,12 +5,14 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -23,7 +25,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
-internal class NavBarSlide(val items: List<NavItem>) {
+internal class NavBarSlide(val items: List<NavItem>, private val currentEntryId: () -> String?) {
     val widths = IntArray(items.size)
     var target by mutableStateOf<NavItem?>(null)
     var fingerX by mutableFloatStateOf(0f)
@@ -34,7 +36,15 @@ internal class NavBarSlide(val items: List<NavItem>) {
 
     // Both pages can be on screen during a crossing. Keep their own tab centres
     // until the gesture ends, including when the finger reverses mid-transition.
-    val pageSlots = mutableMapOf<String, Int>()
+    val pageSlots = mutableStateMapOf<String, Int>()
+
+    fun begin(width: Int, page: NavItem?) {
+        startWidth = width
+        startIndex = items.indexOf(page)
+        pageSlots.clear()
+        currentEntryId()?.let { pageSlots[it] = startIndex }
+    }
+
     val pageTracking = Animatable(0f)
     val overswipe = Animatable(0f)
 
@@ -49,7 +59,7 @@ internal class NavBarSlide(val items: List<NavItem>) {
         val weight = pageTracking.value
         val pull = overswipe.value
         if (weight == 0f && pull == 0f) return 0f
-        val index = pageSlots[entryId] ?: startIndex
+        val index = pageSlots[entryId] ?: return 0f
         if (index < 0) return 0f
         val center = if (rtl) items.lastIndex - index else index
         val delta = (center - position(startWidth.toFloat())).coerceIn(-0.65f, 0.65f)
@@ -57,20 +67,21 @@ internal class NavBarSlide(val items: List<NavItem>) {
         return delta * spacing * weight - pull
     }
 
-    // Use the actual laid-out cells, including part-open labels. The pointer is local to
-    // the moving pill, so a change of width or alignment needs no screen-space correction.
-    fun hit(x: Float, previous: Int, margin: Float): Int {
+    // Only the initial press uses the measured cells. Once dragging, the highlight,
+    // page motion and selection all use equal slots even while the label folds.
+    fun origin(x: Float): NavItem {
         var edge = 0
         for (i in widths.indices) {
             edge += widths[i]
-            val threshold = when {
-                previous < 0 -> edge.toFloat()
-                i < previous -> edge - margin
-                else -> edge + margin
-            }
-            if (x < threshold) return i
+            if (x < edge) return items[i]
         }
-        return widths.lastIndex
+        return items.last()
+    }
+
+    fun hit(x: Float, width: Int, previous: Int, margin: Float): Int {
+        val cell = width.toFloat() / items.size
+        if (previous >= 0 && x in (previous * cell - margin)..((previous + 1) * cell + margin)) return previous
+        return (x / cell).toInt().coerceIn(0, items.lastIndex)
     }
 }
 
@@ -96,9 +107,8 @@ internal fun Modifier.slideAcrossNavBar(
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             val items = slide.items
             if (items.isEmpty() || menus.isOpen) return@awaitEachGesture
-            fun hit(x: Float, previous: Int = -1) =
-                slide.hit(if (layoutDirection == LayoutDirection.Rtl) size.width - x else x, previous, 3.dp.toPx())
-            val origin = items[hit(down.position.x)]
+            fun logicalX(x: Float) = if (layoutDirection == LayoutDirection.Rtl) size.width - x else x
+            val origin = slide.origin(logicalX(down.position.x))
             val slop = viewConfiguration.touchSlop
             var page = current
             var index = -1
@@ -135,9 +145,9 @@ internal fun Modifier.slideAcrossNavBar(
                     if (active != null) {
                         change.consume()
                         highest = minOf(highest, pos.y)
-                        // The menu owns lateral motion until the finger comes back into
-                        // the row. Require a real descent even for a short upward flick.
-                        if (pos.y < size.height * 0.25f || pos.y - highest < slop) {
+                        // A hold or short upward flick can open the menu without ever
+                        // leaving the row. A wobble there isn't a return from the menu.
+                        if (highest >= 0f || pos.y < size.height * 0.25f || pos.y - highest < slop) {
                             menus.steer(PillAnchor, pos, haptics)
                             continue
                         }
@@ -166,17 +176,17 @@ internal fun Modifier.slideAcrossNavBar(
                         }
                     }
 
-                    if (index < 0) {
-                        slide.startWidth = size.width
-                        slide.startIndex = items.indexOf(page)
-                        slide.pageSlots.clear()
-                    }
+                    if (index < 0) slide.begin(size.width, page)
                     change.consume()
                     slide.fingerX = pos.x
-                    val next = hit(pos.x, index)
+                    val next = slide.hit(logicalX(pos.x), size.width, index, 3.dp.toPx())
                     if (next == index) continue
+                    val item = items[next]
+                    // Tab crossings tick once, even for sheets that only open on lift.
+                    if (index >= 0 || item != page) {
+                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    }
                     index = next
-                    val item = items[index]
                     slide.target = item
                     if (item != page && item.route() != null) {
                         page = item

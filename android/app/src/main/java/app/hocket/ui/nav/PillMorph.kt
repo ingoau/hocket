@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -28,6 +29,9 @@ private const val GlideMillis = 185
 @Composable
 internal fun rememberPillMorph(slide: NavBarSlide, reduced: Boolean): PillMorph? {
     if (reduced) return null
+    DisposableEffect(slide) {
+        onDispose { slide.lastHighlight = null }
+    }
     val dragging = slide.target != null
     val motion = remember(slide, dragging) {
         if (!dragging && slide.lastHighlight == null) null

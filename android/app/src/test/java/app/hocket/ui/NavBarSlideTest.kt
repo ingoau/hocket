@@ -14,11 +14,13 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.InMemoryNavBarPrefs
 import app.hocket.core.Commands
 import app.hocket.core.SettingKeys
+import app.hocket.ui.a11y.LocalReducedMotion
 import app.hocket.ui.nav.AppRoot
 import app.hocket.ui.nav.overswipeDistance
 import app.hocket.ui.nav.LocalNavBarPrefs
@@ -41,7 +43,7 @@ class NavBarSlideTest {
         }
     }
 
-    private fun start(middle: String = "search", floating: Boolean = true, direction: LayoutDirection = LayoutDirection.Ltr) {
+    private fun start(middle: String = "search", floating: Boolean = true, direction: LayoutDirection = LayoutDirection.Ltr, reduced: Boolean = false) {
         val core = TestCore(startPlaying = false)
         val prefs = InMemoryNavBarPrefs(listOf("home", middle, "library"))
         compose.setThemedContent(core) {
@@ -49,6 +51,7 @@ class NavBarSlideTest {
                 LocalHapticFeedback provides haptics,
                 LocalNavBarPrefs provides prefs,
                 LocalLayoutDirection provides direction,
+                LocalReducedMotion provides reduced,
             ) {
                 AppRoot(core.client)
             }
@@ -96,11 +99,12 @@ class NavBarSlideTest {
         val library = center("library")
         compose.onRoot().performTouchInput { down(home) }
         move(devices)
+        assertEquals(listOf(HapticFeedbackType.SegmentTick), ticks)
         move(center("home"))
         move(library)
         compose.onRoot().performTouchInput { up() }
         compose.onNodeWithTag("library.grid").assertIsDisplayed()
-        assertEquals(listOf(HapticFeedbackType.SegmentTick), ticks)
+        assertEquals(List(3) { HapticFeedbackType.SegmentTick }, ticks)
     }
 
     @Test
@@ -143,7 +147,55 @@ class NavBarSlideTest {
         compose.onRoot().performTouchInput { cancel() }
         compose.onNodeWithTag("handoff.sheet").assertDoesNotExist()
         compose.onNodeWithTag("navBar.library").assertIsSelected()
+        assertEquals(List(2) { HapticFeedbackType.SegmentTick }, ticks)
+    }
+
+    @Test
+    fun initialMoveUsesTheGlideSlotsEvenBeforeTheLabelFolds() {
+        start()
+        val home = center("home")
+        val first = compose.onNodeWithTag("navBar.home").fetchSemanticsNode().boundsInRoot
+        val last = compose.onNodeWithTag("navBar.library").fetchSemanticsNode().boundsInRoot
+        // Still within the old Home label, already in the second equal slot.
+        val x = first.left + (last.right - first.left) * 0.43f
+        check(x < first.right)
+        compose.onRoot().performTouchInput { down(home); moveTo(Offset(x, home.y), 16); up() }
+        compose.onNodeWithTag("navBar.search").assertIsSelected()
         assertEquals(listOf(HapticFeedbackType.SegmentTick), ticks)
+    }
+
+    @Test
+    fun reducedMotionTracksTabsWithoutRecedingOrPullingThePage() {
+        start(reduced = true)
+        val home = center("home")
+        fun bounds() = compose.onNodeWithTag("home.screen").fetchSemanticsNode().boundsInRoot
+        val rest = bounds()
+        compose.onRoot().performTouchInput { down(home) }
+        move(Offset(home.x / 2, home.y))
+        assertEquals(rest, bounds())
+        move(center("library"))
+        compose.onNodeWithTag("navBar.library").assertIsSelected()
+        compose.onRoot().performTouchInput { up() }
+    }
+
+    @Test
+    fun immediateTapDoesNotInheritTheReleasingPagesTransform() {
+        start()
+        val home = center("home")
+        compose.onRoot().performTouchInput { down(home) }
+        move(center("library"))
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onRoot().performTouchInput { up() }
+            compose.onNodeWithTag("navBar.search").performClick()
+            compose.mainClock.advanceTimeBy(64)
+            fun searchTop() = compose.onNodeWithTag("search.screen").fetchSemanticsNode().boundsInRoot.top
+            val duringRelease = searchTop()
+            compose.mainClock.advanceTimeBy(1_000)
+            assertEquals(searchTop(), duringRelease, 1f)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
     }
 
     @Test

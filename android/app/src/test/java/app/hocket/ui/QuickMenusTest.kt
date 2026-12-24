@@ -253,6 +253,33 @@ class QuickMenusTest {
     }
 
     @Test
+    fun holdingThenDriftingDownWithinTheBarKeepsTheMenuForTaps() {
+        startShell(startPlaying = false)
+        val home = bounds("navBar.home")
+        compose.onRoot().performTouchInput { down(home.center) }
+        compose.mainClock.advanceTimeBy(800)
+        assertTrue(exists("navBar.home.menu"))
+        moveFinger(home.center + Offset(0f, 12f * dp))
+        compose.onRoot().performTouchInput { up() }
+        compose.waitForIdle()
+        assertTrue(exists("navBar.home.menu"))
+        assertEquals(home.width, bounds("navBar.home").width, 1f)
+    }
+
+    @Test
+    fun shortUpwardFlickAndWobbleInsideTheButtonDoesNotStartSliding() {
+        startShell(startPlaying = false)
+        val home = bounds("navBar.home")
+        compose.onRoot().performTouchInput { down(home.center) }
+        moveFinger(home.center - Offset(0f, 12f * dp))
+        assertTrue(exists("navBar.home.menu"))
+        moveFinger(home.center)
+        assertTrue(exists("navBar.home.menu"))
+        assertEquals(home.width, bounds("navBar.home").width, 1f)
+        compose.onRoot().performTouchInput { up() }
+    }
+
+    @Test
     fun straightUpKeepsTheLabelUntilReturningToSlide() {
         startShell(startPlaying = false)
         val home = bounds("navBar.home")
@@ -281,11 +308,14 @@ class QuickMenusTest {
         moveFinger(library)
         assertTrue(exists("library.grid"))
         moveFinger(bounds("navBar.home").center)
+        val inset = bounds("home.screen").top
         moveFinger(home - Offset(0f, 48f * dp))
         assertTrue(exists("navBar.home.menu"))
+        assertTrue(bounds("home.screen").top < inset)
         moveFinger(bounds("navBar.home.menu.settings").center)
         moveFinger(home)
         assertFalse(exists("navBar.home.menu"))
+        assertEquals(inset, bounds("home.screen").top, 1f)
         val search = bounds("navBar.search").center
         moveFinger(search)
         assertTrue(exists("search.screen"))

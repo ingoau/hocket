@@ -361,7 +361,7 @@ internal fun AnimatedVisibilityScope.PageTransitionLayer(transitions: ShellTrans
                 // Keep the chrome and gesture coordinates outside this transform.
                 val slide = transitions.barSlide
                 val depth = slide?.pageTracking?.value?.coerceIn(0f, 1f) ?: 0f
-                if (depth > 0f && slide != null) {
+                if (depth > 0f && slide != null && entryId in slide.pageSlots) {
                     scaleX = 1f - RecedeScale * depth
                     scaleY = scaleX
                     shape = RoundedCornerShape(RecedeCorner * depth)
