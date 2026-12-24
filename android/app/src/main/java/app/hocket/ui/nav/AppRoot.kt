@@ -844,10 +844,11 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     shellQuickMenu.close()
                 }
             }
+            val stashMenuEnabled = quickMenusEnabled && stash.isNotEmpty() && !covered && !stashOpen && !selecting
             val stashChipQuickModifier = Modifier.holdSwipeMenuAnchor(
                 shellQuickMenu,
                 ShellQuickMenu.Stash,
-                enabled = quickMenusEnabled && stash.isNotEmpty() && !covered && !stashOpen && !selecting,
+                enabled = stashMenuEnabled,
                 allowLongPress = false,
             )
             CompositionLocalProvider(LocalShellNavigator provides shell, LocalTabReselected provides reselected, LocalBottomBarInset provides bottomInset, LocalBarPins provides barPins) {
@@ -1084,6 +1085,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
                             items.filter { navItemHasQuickMenu(it, items, shellQuickData) }
                         } else emptyList(),
                         stashChipModifier = stashChipQuickModifier,
+                        stashMenuEnabled = stashMenuEnabled,
                     )
                 } else {
                     // Transparent over the scrim, along the bottom edge.

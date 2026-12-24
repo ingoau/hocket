@@ -28,6 +28,7 @@ import kotlin.math.abs
 internal class NavBarSlide(val items: List<NavItem>, private val currentEntryId: () -> String?) {
     val widths = IntArray(items.size)
     var target by mutableStateOf<NavItem?>(null)
+    var stashArmed by mutableStateOf(false)
     var fingerX by mutableFloatStateOf(0f)
     var startWidth = 0
     var startIndex = -1
@@ -96,10 +97,14 @@ internal fun Modifier.slideAcrossNavBar(
     onSelect: (NavItem) -> Unit,
     menus: HoldSwipeMenuState,
     menuItems: List<NavItem>,
+    onOpenStash: (() -> Unit)?,
+    stashMenuEnabled: Boolean,
 ): Modifier {
     val current by rememberUpdatedState(selected)
     val select by rememberUpdatedState(onSelect)
     val available by rememberUpdatedState(menuItems)
+    val openStash by rememberUpdatedState(onOpenStash)
+    val canOpenStashMenu by rememberUpdatedState(stashMenuEnabled)
     val layoutDirection = LocalLayoutDirection.current
     val haptics = LocalHapticFeedback.current
     return onGloballyPositioned { menus.registerAnchor(PillAnchor, it) }.pointerInput(slide, layoutDirection, menus) {
@@ -110,9 +115,17 @@ internal fun Modifier.slideAcrossNavBar(
             fun logicalX(x: Float) = if (layoutDirection == LayoutDirection.Rtl) size.width - x else x
             val origin = slide.origin(logicalX(down.position.x))
             val slop = viewConfiguration.touchSlop
+            // Cross the gap and pull a little way onto the chip. Returning through the
+            // gap unarms it, so hovering on the threshold doesn't chatter.
+            val chipEdge = (FloatingNavBarDefaults.Padding + StashGap).toPx()
+            fun reachesStash(x: Float, y: Float): Boolean {
+                val threshold = chipEdge + if (slide.stashArmed) -6.dp.toPx() else 12.dp.toPx()
+                return openStash != null && x >= size.width + threshold && y in -slop..(size.height + slop)
+            }
             var page = current
             var index = -1
-            var menu: ShellQuickMenu.Nav? = null
+            val start = current ?: NavItem.Home
+            var menu: ShellQuickMenu? = null
             var held = false
             var highest = down.position.y
             var holdRemaining = viewConfiguration.longPressTimeoutMillis
@@ -137,7 +150,22 @@ internal fun Modifier.slideAcrossNavBar(
                         if ((active != null || index >= 0) && change.changedToUp()) {
                             change.consume()
                             if (active != null) menus.releaseDrag(held, haptics)
-                            else if (items[index].route() == null) select(items[index])
+                            else {
+                                // Drawers are actions, not destinations. The pages crossed
+                                // on the way were previews, so restore the original stack.
+                                val drawer: (() -> Unit)? = when {
+                                    slide.stashArmed -> openStash?.takeIf { reachesStash(logicalX(change.position.x), change.position.y) }
+                                    items[index].route() == null -> ({ select(items[index]) })
+                                    else -> null
+                                }
+                                if (drawer != null) {
+                                    if (page != null && page != start) {
+                                        slide.target = start
+                                        select(start)
+                                    }
+                                    drawer()
+                                }
+                            }
                         }
                         break
                     }
@@ -159,9 +187,14 @@ internal fun Modifier.slideAcrossNavBar(
                         val up = if (index < 0) delta.isMenuSwipe(slop) else pos.y < -slop * 0.5f
                         if (up) {
                             val item = if (index < 0) origin else items[index]
-                            if (item in available) {
+                            val quickMenu = when {
+                                slide.stashArmed -> ShellQuickMenu.Stash.takeIf { canOpenStashMenu && openStash != null }
+                                item in available -> ShellQuickMenu.Nav(item)
+                                else -> null
+                            }
+                            if (quickMenu != null) {
                                 change.consume()
-                                menu = ShellQuickMenu.Nav(item)
+                                menu = quickMenu
                                 highest = pos.y
                                 menus.beginDrag(menu, false, haptics, 4.dp.toPx())
                                 menus.steer(PillAnchor, pos, haptics)
@@ -179,11 +212,14 @@ internal fun Modifier.slideAcrossNavBar(
                     if (index < 0) slide.begin(size.width, page)
                     change.consume()
                     slide.fingerX = pos.x
-                    val next = slide.hit(logicalX(pos.x), size.width, index, 3.dp.toPx())
-                    if (next == index) continue
+                    val x = logicalX(pos.x)
+                    val next = slide.hit(x, size.width, index, 3.dp.toPx())
+                    val stash = reachesStash(x, pos.y)
+                    if (next == index && stash == slide.stashArmed) continue
+                    slide.stashArmed = stash
                     val item = items[next]
                     // Tab crossings tick once, even for sheets that only open on lift.
-                    if (index >= 0 || item != page) {
+                    if (stash || index >= 0 || item != page) {
                         haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     }
                     index = next
@@ -194,6 +230,7 @@ internal fun Modifier.slideAcrossNavBar(
                     }
                 }
             } finally {
+                slide.stashArmed = false
                 if (menu != null && menus.dragging && menus.isOpen(menu)) menus.close()
                 slide.target = null
             }

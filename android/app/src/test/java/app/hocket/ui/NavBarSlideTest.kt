@@ -19,6 +19,9 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.InMemoryNavBarPrefs
 import app.hocket.core.Commands
+import app.hocket.core.api.Command
+import app.hocket.core.api.CommandStashAddInner
+import app.hocket.core.ref
 import app.hocket.core.SettingKeys
 import app.hocket.ui.a11y.LocalReducedMotion
 import app.hocket.ui.nav.AppRoot
@@ -43,7 +46,7 @@ class NavBarSlideTest {
         }
     }
 
-    private fun start(middle: String = "search", floating: Boolean = true, direction: LayoutDirection = LayoutDirection.Ltr, reduced: Boolean = false) {
+    private fun start(middle: String = "search", floating: Boolean = true, direction: LayoutDirection = LayoutDirection.Ltr, reduced: Boolean = false): TestCore {
         val core = TestCore(startPlaying = false)
         val prefs = InMemoryNavBarPrefs(listOf("home", middle, "library"))
         compose.setThemedContent(core) {
@@ -61,6 +64,7 @@ class NavBarSlideTest {
         if (!floating) core.client.dispatch(Commands.setSetting(SettingKeys.DISPLAY_FLOATING_NAV_BAR, "false"))
         compose.mainClock.advanceTimeBy(1_500)
         compose.waitForIdle()
+        return core
     }
 
     private fun center(id: String) = compose.onNodeWithTag("navBar.$id").fetchSemanticsNode().boundsInRoot.center
@@ -176,6 +180,44 @@ class NavBarSlideTest {
         move(center("library"))
         compose.onNodeWithTag("navBar.library").assertIsSelected()
         compose.onRoot().performTouchInput { up() }
+    }
+
+    @Test
+    fun mirroredStashHasOneThresholdTickAndCancellingDoesNotOpenIt() {
+        val core = start(direction = LayoutDirection.Rtl)
+        core.client.dispatch(Command.StashAdd(CommandStashAddInner(listOf(core.fake.library.tracks.first().ref))))
+        compose.waitUntil(5_000) { core.client.stash.value.isNotEmpty() }
+        compose.mainClock.advanceTimeBy(500)
+        val home = center("home")
+        val chip = compose.onNodeWithTag("stash.chip").fetchSemanticsNode().boundsInRoot.center
+        check(chip.x < home.x)
+        compose.onRoot().performTouchInput { down(home) }
+        move(center("library"))
+        move(chip)
+        move(chip + Offset(3f, 0f))
+        assertEquals(List(2) { HapticFeedbackType.SegmentTick }, ticks)
+        compose.onRoot().performTouchInput { cancel() }
+        compose.onNodeWithTag("stash.sheet").assertDoesNotExist()
+        compose.onNodeWithTag("navBar.library").assertIsSelected()
+    }
+
+    @Test
+    fun tappingMovesBothPagesInTheSameDirectionAndSettles() {
+        start()
+        val rest = compose.onNodeWithTag("home.screen").fetchSemanticsNode().boundsInRoot
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithTag("navBar.search").performClick()
+            compose.mainClock.advanceTimeBy(96)
+            val outgoing = compose.onNodeWithTag("home.screen").fetchSemanticsNode().boundsInRoot
+            val incoming = compose.onNodeWithTag("search.screen").fetchSemanticsNode().boundsInRoot
+            check(outgoing.right < rest.right - 2f) { "Outgoing page did not move: $outgoing vs $rest" }
+            check(incoming.left > rest.left + 2f) { "Incoming page already at rest: $incoming vs $rest" }
+            compose.mainClock.advanceTimeBy(500)
+            assertEquals(rest.left, compose.onNodeWithTag("search.screen").fetchSemanticsNode().boundsInRoot.left, 1f)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
     }
 
     @Test

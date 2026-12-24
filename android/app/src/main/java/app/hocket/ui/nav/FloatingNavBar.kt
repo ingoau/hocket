@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
@@ -96,6 +97,7 @@ internal fun FloatingNavBar(
     menuState: app.hocket.ui.components.HoldSwipeMenuState,
     menuItems: List<NavItem>,
     stashChipModifier: Modifier = Modifier,
+    stashMenuEnabled: Boolean = false,
 ) {
     val items = slide.items
     val client = app.hocket.ui.LocalCoreClient.current
@@ -124,7 +126,8 @@ internal fun FloatingNavBar(
         if (hasStash) held[0] = stash
         val shownStash = held[0]
         val dragging = slide.target != null
-        val morph = rememberPillMorph(slide, reduced)
+        TrackPillMotion(slide, menuState.isOpen, hasStash, reduced)
+        val morph = rememberPillMorph(slide, selected, reduced)
         val tracking = dragging || morph != null
         // Share the space vacated by the label equally as it folds. Use the width on
         // touch slop, so starting another slide mid-animation doesn't stretch the pill.
@@ -138,17 +141,31 @@ internal fun FloatingNavBar(
             },
             label = "slideCellExtra",
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        val stashTravel = animateFloatAsState(
+            if (hasStash && slide.stashArmed) 1f else 0f,
+            if (reduced) snap() else spring(dampingRatio = 0.85f, stiffness = 540f),
+            label = "stashTravel",
+        )
+        val snapToTab = animateFloatAsState(
+            if (dragging && menuState.isOpen) 1f else 0f,
+            if (reduced) snap() else androidx.compose.animation.core.tween(120),
+            label = "menuTabLock",
+        )
+        // Scale the drawing only. Changing the pointer space here would move the
+        // tab boundaries and quick-menu anchors under a stationary finger.
+        Row(Modifier.drawWithContent {
+            val depth = if (reduced) 0f else slide.pageTracking.value.coerceIn(0f, 1f)
+            scale(1f - 0.04f * depth) { this@drawWithContent.drawContent() }
+        }, verticalAlignment = Alignment.CenterVertically) {
             Row(
                 Modifier
                     .height(FloatingNavBarDefaults.PillHeight)
-                    .pillOverswipe(slide, menuState.isOpen, hasStash, reduced)
                     .shadow(FloatingNavBarDefaults.Elevation, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
                     .background(colours.container, CircleShape)
                     .padding(FloatingNavBarDefaults.Padding)
                     .selectableGroup()
-                    .slideAcrossNavBar(slide, selected, onSlide, menuState, menuItems)
-                    .slideHighlight(slide, colours, morph, selected),
+                    .slideAcrossNavBar(slide, selected, onSlide, menuState, menuItems, onOpenStash.takeIf { hasStash }, stashMenuEnabled)
+                    .slideHighlight(slide, colours, morph, selected, snapToTab, stashTravel),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 items.forEachIndexed { index, item ->
@@ -178,9 +195,16 @@ internal fun FloatingNavBar(
                     app.hocket.ui.stash.StashChip(
                         shownStash,
                         onClick = onOpenStash,
-                        modifier = stashChipModifier,
+                        modifier = stashChipModifier.graphicsLayer {
+                            if (!reduced) {
+                                val amount = stashTravel.value
+                                scaleX = 1f + 0.06f * amount
+                                scaleY = scaleX
+                                translationX = (if (pillSideX == 0f) -1f else 1f) * 3.dp.toPx() * amount
+                            }
+                        },
                         height = FloatingNavBarDefaults.PillHeight,
-                        container = colours.container,
+                        container = lerp(colours.container, colours.indicator, stashTravel.value.coerceIn(0f, 1f)),
                         content = colours.selected,
                         elevation = FloatingNavBarDefaults.Elevation,
                     )
@@ -195,16 +219,33 @@ private fun Modifier.slideHighlight(
     colours: NavBarColours,
     morph: PillMorph?,
     selected: NavItem?,
+    snapToTab: androidx.compose.runtime.State<Float>,
+    stashTravel: androidx.compose.runtime.State<Float>,
 ): Modifier {
     if (slide.target == null && morph == null) return this
     val items = slide.items
     // Isolate the icons so the moving capsule tints only the part of each glyph
     // it covers. Pinned artwork always keeps its own colours.
-    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+    return graphicsLayer {
+        compositingStrategy = CompositingStrategy.Offscreen
+        shape = CircleShape
+        clip = true
+    }.drawWithContent {
         val cell = size.width / items.size
         val rtl = layoutDirection == LayoutDirection.Rtl
-        val left = slide.position(size.width) * cell
-        val finger = Rect(left, 0f, left + cell, size.height)
+        val index = items.indexOf(slide.target)
+        val slot = if (rtl) items.lastIndex - index else index
+        val position = slide.position(size.width)
+        val pull = if (morph == null) 0f else slide.overswipe.value * (1f - snapToTab.value)
+        val left = (position + (slot - position) * snapToTab.value) * cell + pull
+        // Hand the highlight to the chip through the gap. On release the morph
+        // picks up this very rectangle and travels back to the original page.
+        val stashEdge = if (rtl) 0f else size.width
+        val finger = androidx.compose.ui.geometry.lerp(
+            Rect(left, 0f, left + cell, size.height),
+            Rect(stashEdge, 0f, stashEdge, size.height),
+            stashTravel.value.coerceIn(0f, 1f),
+        )
         val rect = morph?.bounds(slide, selected, finger, size.width, rtl) ?: finger
         val radius = CornerRadius(rect.height / 2)
         drawContent()
@@ -232,7 +273,7 @@ internal fun floatingPillMaxWidth(places: Int): Dp =
     FloatingNavBarDefaults.Padding * 2 + FloatingNavBarDefaults.ItemWidth * (places - 1).coerceAtLeast(0) + SelectedChrome + 120.dp
 
 /** The gap between the pill and the stash chip. */
-private val StashGap = 8.dp
+internal val StashGap = 8.dp
 
 /**
  * Whether the stash chip fits beside a pill of [places] in [width] (the screen's) with room for a

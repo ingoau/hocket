@@ -6,9 +6,15 @@ import android.graphics.Color
 import android.graphics.Paint
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -16,15 +22,20 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.hocket.InMemoryNavBarPrefs
 import app.hocket.RecentSearchPrefs
 import app.hocket.core.Commands
 import app.hocket.core.SettingKeys
+import app.hocket.core.api.Command
+import app.hocket.core.api.CommandStashAddInner
+import app.hocket.core.ref
 import app.hocket.ui.screens.library.LibraryPins
 import app.hocket.ui.screens.library.PinEntry
 import app.hocket.ui.screens.library.PinKind
 import app.hocket.ui.screens.library.PinTap
 import app.hocket.ui.nav.AppRoot
 import app.hocket.ui.nav.LocalFakeCoreBanner
+import app.hocket.ui.nav.LocalNavBarPrefs
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -34,7 +45,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.nio.ByteBuffer
 
-/** Same motion in each take. Pipe frames straight to ffmpeg to avoid gigabytes of temporary files.
+/** Pipe the real Compose frames straight to ffmpeg to avoid gigabytes of temporary files.
  * HOCKET_SLIDE_VIDEO_DIR=/tmp/slides ./gradlew :app:testDebugUnitTest --tests '*NavBarSlideRecordingTest*' --rerun
  */
 @RunWith(AndroidJUnit4::class)
@@ -47,6 +58,10 @@ class NavBarSlideRecordingTest {
     @Test fun overswipe() = record("Overswipe")
     @Test fun directMenu() = record("Direct")
     @Test fun slideMenu() = record("Across")
+    @Test fun taps() = record("Taps")
+    @Test fun stash() = record("Stash")
+    @Test fun snapToMenu() = record("Snap")
+    @Test fun drawers() = record("Drawers")
 
     private fun record(take: String) {
         val path = System.getenv("HOCKET_SLIDE_VIDEO_DIR")
@@ -58,12 +73,19 @@ class NavBarSlideRecordingTest {
             listOf("Wild Static", "Halfway Home", "Arrivals").forEach { recent.remember(it) }
         }
         compose.setThemedContent(core) {
-            CompositionLocalProvider(LocalFakeCoreBanner provides false) {
+            val prefs = remember {
+                InMemoryNavBarPrefs(if (take == "Drawers") listOf("home", "library", "devices") else emptyList())
+            }
+            CompositionLocalProvider(LocalFakeCoreBanner provides false, LocalNavBarPrefs provides prefs) {
                 AppRoot(core.client)
             }
         }
         core.start()
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("home.item").fetchSemanticsNodes().isNotEmpty() }
+        if (take == "Stash") {
+            core.client.dispatch(Command.StashAdd(CommandStashAddInner(core.fake.library.tracks.take(3).map { it.ref })))
+            compose.waitUntil(5_000) { core.client.stash.value.isNotEmpty() }
+        }
         if (take == "Across") {
             val pins = core.fake.library.albums.take(4).map { PinEntry(PinKind.Album.id, it.id, PinTap.Open.id) }
             core.client.dispatch(Commands.setSetting(SettingKeys.LIBRARY_PINS, LibraryPins.encode(pins)))
@@ -131,14 +153,81 @@ class NavBarSlideRecordingTest {
                 moveToPoint(Offset(finger!!.x.coerceIn(row.left + 12f, row.right - 12f), row.center.y), count)
                 frames(14)
             }
-            fun lift() {
+            fun lift(settleFrames: Int = 44) {
                 compose.onRoot().performTouchInput { up() }
                 finger = null
-                frames(44)
+                frames(settleFrames)
+            }
+            fun tap(item: String, settleFrames: Int = 45) {
+                val center = compose.onNodeWithTag("navBar.$item").fetchSemanticsNode().boundsInRoot.center
+                press((center.x - size.width / 2f) / density)
+                lift(settleFrames)
             }
             frames(24)
-            press(-72f)
-            if (take == "Overswipe") {
+            if (take == "Drawers") {
+                press(-72f)
+                slide(0f, 36)
+                frames(15)
+                slide(74f, 30)
+                frames(14)
+                lift(56)
+                compose.onNodeWithTag("handoff.sheet").assertIsDisplayed()
+                compose.onNode(hasAnyAncestor(hasTestTag("handoff.sheet")) and SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss), useUnmergedTree = true)
+                    .performSemanticsAction(SemanticsActions.Dismiss)
+                frames(62)
+                compose.onNodeWithTag("handoff.sheet").assertDoesNotExist()
+                compose.onNodeWithTag("home.screen").assertIsDisplayed()
+            } else if (take == "Stash") {
+                fun x(tag: String) = (compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.center.x - size.width / 2f) / density
+                val chip = x("stash.chip")
+                press(x("navBar.home"))
+                slide(chip - 44f, 58)
+                frames(12)
+                slide(chip, 22)
+                frames(22)
+                rise()
+                hover("stash.chip.menu.playNext", 19)
+                slide(chip, 27)
+                frames(14)
+                slide(x("navBar.library"), 29)
+                lift()
+                compose.onNodeWithTag("library.grid").assertIsDisplayed()
+                tap("home")
+                press(x("navBar.home"))
+                slide(x("stash.chip"), 58)
+                frames(22)
+                lift(54)
+                compose.onNodeWithTag("stash.sheet").assertIsDisplayed()
+                compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                frames(60)
+                compose.onNodeWithTag("home.screen").assertIsDisplayed()
+            } else if (take == "Snap") {
+                press(-72f)
+                slide(72f, 42)
+                slide(-47f, 50)
+                frames(12)
+                rise()
+                compose.onNodeWithTag("navBar.home.menu").assertIsDisplayed()
+                hover("navBar.home.menu.settings", 24)
+                frames(12)
+                slide(-47f, 30)
+                slide(74f, 40)
+                lift()
+                compose.onNodeWithTag("library.grid").assertIsDisplayed()
+            } else if (take == "Taps") {
+                tap("search")
+                compose.onNodeWithTag("search.screen").assertIsDisplayed()
+                tap("library")
+                compose.onNodeWithTag("library.grid").assertIsDisplayed()
+                tap("home")
+                tap("library")
+                tap("search", 9)
+                tap("home", 9)
+                tap("library")
+                tap("home")
+                compose.onNodeWithTag("home.screen").assertIsDisplayed()
+            } else if (take == "Overswipe") {
+                press(-72f)
                 slide(-158f, 35)
                 frames(12)
                 slide(0f, 55)
@@ -153,6 +242,7 @@ class NavBarSlideRecordingTest {
                 lift()
                 compose.onNodeWithTag("home.screen").assertIsDisplayed()
             } else if (take == "Direct") {
+                press(-72f)
                 rise()
                 hover("navBar.home.menu.settings", 24)
                 hover("navBar.home.menu.downloads", 28)
@@ -165,6 +255,7 @@ class NavBarSlideRecordingTest {
                 lift()
                 compose.onNodeWithTag("library.grid").assertIsDisplayed()
             } else if (take == "Across") {
+                press(-72f)
                 slide(0f, 37)
                 frames(12)
                 slide(70f, 37)
@@ -183,6 +274,7 @@ class NavBarSlideRecordingTest {
                 lift()
                 compose.onNodeWithTag("search.screen").assertIsDisplayed()
             } else {
+                press(-72f)
                 slide(22f, 52)
                 frames(18)
                 compose.onNodeWithTag("search.screen").assertIsDisplayed()

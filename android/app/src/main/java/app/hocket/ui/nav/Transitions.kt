@@ -51,8 +51,8 @@ import kotlin.math.roundToInt
  *   from the bottom-sheet footprint with rounded top corners over a softly recessed/dimmed page,
  *   and collapse back downward on pop or predictive back. Sub-pages pushed from inside Settings use
  *   the normal horizontal camera pan.
- * - Switching places from the bottom bar or rail is Material's shared axis (X): the new place
- *   slides a short way in from its tab's side as it fades in, the old one fades out in place.
+ * - Floating tabs carry both pages along with the capsule. The standard bar and rail use
+ *   Material's shared axis (X), fading the old page out in place.
  * - With reduced motion everything is a plain short crossfade (predictive back scrubs a crossfade).
  */
 
@@ -90,6 +90,19 @@ private const val TAB_MS = 240
 private const val TAB_EXIT_MS = 90
 /** How far the incoming place slides in from the side of its tab. */
 private val TAB_SHIFT = 30.dp
+
+// Drive travel and opacity from the same curve as the capsule. Concentrating the
+// blend around the crossing keeps text legible while the incoming page settles.
+private class TabGlide(val millis: Int, val travel: Easing, val shift: androidx.compose.ui.unit.Dp) {
+    val blend = Easing { time ->
+        val x = ((travel.transform(time) - 0.12f) / 0.72f).coerceIn(0f, 1f)
+        x * x * (3f - 2f * x)
+    }
+}
+
+private val TapGlide = TabGlide(TapMillis, TapEasing, 76.dp)
+// A drag already moves both pages with the finger, so only bridge the switch here.
+private val DragGlide = TabGlide(GlideMillis, FastOutSlowInEasing, 24.dp)
 private const val REDUCED_MS = 150
 
 /** Narrow gap separating the two side-by-side pages during a camera pan. */
@@ -306,21 +319,28 @@ internal class ShellTransitionInfo {
         }
     }
 
-    /**
-     * Material's shared axis (X): the new place slides in a short way from the side of its tab
-     * while it fades in; the old one fades out where it is, quickly, so the two barely overlap.
-     */
+    private val tabDirection get() = if (tabForward) sign else -sign
+    private val glide get() = if (tabDragging) DragGlide else TapGlide
+
     private fun tabEnter(): EnterTransition {
-        // During a drag the page layer itself follows the pill. A timed slide here
-        // would keep moving after the finger stopped or changed direction.
-        if (tabDragging) return fadeIn(tween(100, easing = LinearOutSlowInEasing))
-        val dir = if (tabForward) sign else -sign
+        val dir = tabDirection
+        if (barSlide != null) {
+            val g = glide
+            val distance = dir * (g.shift.value * density).roundToInt()
+            return fadeIn(tween(g.millis, easing = g.blend)) +
+                slideInHorizontally(tween(g.millis, easing = g.travel)) { distance }
+        }
         return fadeIn(tween(TAB_MS, delayMillis = TAB_EXIT_MS / 2, easing = LinearOutSlowInEasing)) +
             slideInHorizontally(tween(TAB_MS + 40, easing = FastOutSlowInEasing)) { dir * (TAB_SHIFT.value * density).roundToInt() }
     }
 
-    private fun tabExit(): ExitTransition = if (tabDragging) fadeOut(tween(100, easing = LinearEasing))
-        else fadeOut(tween(TAB_EXIT_MS, easing = FastOutLinearInEasing))
+    private fun tabExit(): ExitTransition {
+        if (barSlide == null) return fadeOut(tween(TAB_EXIT_MS, easing = FastOutLinearInEasing))
+        val g = glide
+        val distance = -tabDirection * (g.shift.value * density).roundToInt()
+        return fadeOut(tween(g.millis, easing = g.blend)) +
+            slideOutHorizontally(tween(g.millis, easing = g.travel)) { distance }
+    }
 }
 
 /**
