@@ -57,8 +57,8 @@ const val REUSE_ROOM_COLLECTION_MS = 15_000.0
  * multi-selection. No business logic lives here — every rule is the core's; this only shapes state
  * for Compose.
  *
- * One instance for the process, owned by the Application, across core restarts ([onCoreStopped]). Screens read the StateFlows with
- * `collectAsStateWithLifecycle` so the position ticker (a `WhileSubscribed` flow) runs only while a
+ * One instance for the process, owned by the Application, across core restarts ([onCoreStopped]).
+ * Screens read the StateFlows with `collectAsStateWithLifecycle` so the position ticker (a `WhileSubscribed` flow) runs only while a
  * screen that shows position is resumed.
  */
 class CoreClient(

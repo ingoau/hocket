@@ -50,8 +50,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.LaunchedEffect
 import androidx.core.content.edit
 import androidx.compose.runtime.getValue
@@ -77,6 +75,8 @@ import app.hocket.ui.LocalCoreClient
 import app.hocket.ui.components.LabelledSlider
 import app.hocket.ui.components.formatAgoPhrase
 import app.hocket.ui.icons.HocketIcons
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 
 /** Opens Connect & devices settings; provided by the app's root, where navigation lives. */
 val LocalOpenConnectSettings = staticCompositionLocalOf<(() -> Unit)?> { null }
