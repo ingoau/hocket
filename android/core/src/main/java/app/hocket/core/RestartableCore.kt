@@ -72,8 +72,13 @@ class RestartableCore(private val scope: CoroutineScope) : CoreHandle {
         target = null
     }
 
-    /** Forgets what is held while no core is attached: the user left, so an old tap must not act later. */
-    fun dropHeld() = synchronized(lock) { if (target == null) held.clear() }
+    /**
+     * The user left before the core was back: forgets the held taps, which must not act later (start
+     * music in the background). The app's own state and account changes still go through.
+     */
+    fun dropHeld() {
+        synchronized(lock) { held.retainAll { it is Command.SetVisibility || it is Command.SignIn || it == Command.SignOut } }
+    }
 
     override fun dispatch(command: Command) = synchronized(lock) {
         val core = opened.value

@@ -52,10 +52,17 @@ class RestartableCoreTest {
     @Test
     fun whatWasHeldIsDroppedWhenTheUserLeaves() = runTest {
         val ui = RestartableCore(backgroundScope)
+        // Attached but still opening (a deferred core), and with none at all.
+        val core = ScriptedCore("a")
         ui.dispatch(Command.Undo)
+        ui.attach(core)
+        ui.dispatch(Command.Redo)
+        ui.dispatch(Command.SignOut)
+        val hidden = Commands.setVisibility(visible = false, focused = false)
+        ui.dispatch(hidden)
         ui.dropHeld()
-        val core = ScriptedCore("a").also { ui.attach(it); ui.open(it) }
-        assertTrue(core.dispatched.isEmpty())
+        ui.open(core)
+        assertEquals("only taps are dropped", listOf(Command.SignOut, hidden), core.dispatched)
     }
 
     @Test

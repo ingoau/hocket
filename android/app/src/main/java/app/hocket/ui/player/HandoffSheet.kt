@@ -50,6 +50,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.LaunchedEffect
 import androidx.core.content.edit
 import androidx.compose.runtime.getValue
@@ -95,9 +97,19 @@ fun HandoffSheet(onDismiss: () -> Unit, onOpenSettings: (() -> Unit)? = LocalOpe
     val client = LocalCoreClient.current
     val picker by client.handoffPicker.collectAsStateWithLifecycle()
     val devices by client.devices.collectAsStateWithLifecycle()
-    DisposableEffect(Unit) {
-        client.dispatch(Command.OpenHandoffPicker)
-        onDispose { client.dispatch(Command.CloseHandoffPicker) }
+    DisposableEffect(Unit) { onDispose { client.dispatch(Command.CloseHandoffPicker) } }
+    LaunchedEffect(client) {
+        var restarted = false
+        client.restarting.collectLatest { restarting ->
+            if (restarting) { restarted = true; return@collectLatest }
+            client.dispatch(Command.OpenHandoffPicker)
+            // The sheet outlived its core: the new one finds the other devices only once it has
+            // connected, and the picker asks those it knows when it opens.
+            if (restarted) {
+                client.devices.first { all -> all.any { !it.isSelf } }
+                client.dispatch(Command.OpenHandoffPicker)
+            }
+        }
     }
     val targets = (if (picker.open) picker.targets else devices.filter { !it.isSelf })
     val context = LocalContext.current

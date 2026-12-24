@@ -44,7 +44,12 @@ class LibraryBrowserTest {
     private val sent = mutableListOf<Command>()
     private val core = object : CoreHandle by fake {
         override fun dispatch(command: Command) { sent += command }
+        override suspend fun query(query: Query): QueryResult {
+            val result = fake.query(query)
+            return if (signedOut && result is QueryResult.SnapshotResult) QueryResult.SnapshotResult(result.data.copy(account = null)) else result
+        }
     }
+    private var signedOut = false
     private val server = fake.library.serverId
     private var serverId: String? = server
     private val browser = LibraryBrowser(app, { core }, { serverId }, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
@@ -109,6 +114,7 @@ class LibraryBrowserTest {
     @Test
     fun noServerMeansEmptySectionsAndUnknownIdsAreErrors() = runBlocking {
         serverId = null
+        signedOut = true
         assertEquals(emptyList<Any>(), browser.children("albums", 0, 10))
         assertNull(browser.children("nonsense", 0, 10))
         assertNull(browser.item("album/x"))
@@ -257,6 +263,13 @@ class LibraryBrowserTest {
     }
 
     @Test
+    fun aRequestBeforeTheCoresFirstStateAsksTheCoreForTheAccount() = runBlocking {
+        serverId = null
+        assertTrue(browser.children("albums", 0, 10)!!.isNotEmpty())
+        assertTrue(browser.children(MediaId.SUGGESTED, 0, 10)!!.isNotEmpty())
+    }
+
+    @Test
     fun nothingLoadedMeansNothingToResume() = runBlocking {
         val empty = object : CoreHandle by fake {
             override suspend fun query(query: Query): QueryResult {
@@ -279,6 +292,7 @@ class LibraryBrowserTest {
         assertEquals("no album twice", albums.size, albums.toSet().size)
         assertTrue(items.all { it.mediaMetadata.isPlayable == true })
         serverId = null
+        signedOut = true
         assertEquals(emptyList<Any>(), browser.children(MediaId.SUGGESTED, 0, 100))
     }
 

@@ -131,7 +131,7 @@ class LibraryBrowser(
             MediaId.Recent -> listOfNotNull(resumeItem()).window(window)
             MediaId.Suggested -> suggestions().window(window)
             is MediaId.Section -> {
-                val server = serverId() ?: return emptyList()
+                val server = server() ?: return emptyList()
                 when (id.section) {
                     LibrarySection.Albums -> (query(Queries.albums("", window)) as? QueryResult.Albums)?.data?.items.orEmpty().map(::album)
                     LibrarySection.Artists -> (query(Queries.artists("", window)) as? QueryResult.Artists)?.data?.items.orEmpty().map(::artist)
@@ -184,7 +184,7 @@ class LibraryBrowser(
     }
 
     private suspend fun searchResults(text: String, limit: Int): SearchResults? {
-        val server = serverId() ?: return null
+        val server = server() ?: return null
         if (text.isBlank()) return null
         return (query(Queries.search("", text.trim(), limit, includeServer = false, requestId = "browse-" + UUID.randomUUID())) as? QueryResult.Search)?.data
     }
@@ -196,7 +196,7 @@ class LibraryBrowser(
      */
     suspend fun resolveSearch(text: String, extras: Bundle?): MediaItem? {
         if (text.isBlank()) return MediaItem.Builder().setMediaId(RESUME).build()
-        val server = serverId() ?: return null
+        val server = server() ?: return null
         val focus = extras?.getString(MediaStore.EXTRA_MEDIA_FOCUS)
         if (focus == MediaStore.Audio.Genres.ENTRY_CONTENT_TYPE) {
             val genre = extras.getString(MediaStore.EXTRA_MEDIA_GENRE)?.takeIf { it.isNotBlank() } ?: text
@@ -251,7 +251,7 @@ class LibraryBrowser(
             is MediaId.OfflineTrack -> Commands.playContext(Commands.filterContext(id.serverId, offlineFilter()), startIndex = id.index)
             is MediaId.QueueItem -> Commands.jumpToQueueItem(id.key)
             is MediaId.Shuffle -> quickPlay(id)
-            is MediaId.Section -> if (id.section == LibrarySection.Offline) serverId()?.let { Commands.playContext(Commands.filterContext(it, offlineFilter())) } else null
+            is MediaId.Section -> if (id.section == LibrarySection.Offline) server()?.let { Commands.playContext(Commands.filterContext(it, offlineFilter())) } else null
             MediaId.Root, MediaId.Recent, MediaId.Suggested, is MediaId.PlaylistFolder, null -> null
         } ?: return false
         dispatch(command)
@@ -330,7 +330,7 @@ class LibraryBrowser(
 
     /** The suggested root: shuffle loved songs, then the albums played most recently on this server. */
     private suspend fun suggestions(): List<MediaItem> {
-        val server = serverId() ?: return emptyList()
+        val server = server() ?: return emptyList()
         val history = (query(Queries.recentlyPlayed(HISTORY_SCAN)) as? QueryResult.History)?.data.orEmpty()
         val albums = history.asSequence().map { it.track }
             .filter { it.serverId == server && it.albumId != null }
@@ -446,6 +446,13 @@ class LibraryBrowser(
     private fun art(coverArt: String?): Uri? = coverArt?.let { ArtworkProvider.uri(context, it) }
 
     // -- queries -----------------------------------------------------------------------------------
+
+    /**
+     * The account's id. Until the core's first state arrives (Auto or Assistant starting the process)
+     * [serverId] knows none: the core is asked, which waits for it to open.
+     */
+    private suspend fun server(): String? =
+        serverId() ?: (query(app.hocket.core.api.Query.Snapshot) as? QueryResult.SnapshotResult)?.data?.account?.id
 
     private suspend fun query(q: app.hocket.core.api.Query): QueryResult? =
         runCatching { core().query(q) }.onFailure { Log.w(TAG, "query failed: ${it.message}") }.getOrNull()

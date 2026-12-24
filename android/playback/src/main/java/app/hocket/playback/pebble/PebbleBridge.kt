@@ -463,7 +463,7 @@ class PebbleBridge(
 
     /** Selecting a row that is not browsable: play it, jump to it, or hand off to it. */
     private suspend fun activate(rawPath: String, item: String) {
-        serverId() ?: return
+        server() ?: return
         val path = resolve(rawPath) ?: return
         val (kind, id) = split(path)
         when (kind) {
@@ -589,7 +589,7 @@ class PebbleBridge(
 
     /** One page of [rawPath] from [offset]: the total, the rows and (sometimes) a title for the watch. */
     internal suspend fun list(rawPath: String, offset: Int): Triple<Int, List<Row>, String?> {
-        val server = serverId()
+        val server = server()
         val path = resolve(rawPath) ?: return Triple(0, emptyList(), null)
         val (kind, id) = split(path)
         val title = if (rawPath == "goAlbum" || rawPath == "goArtist") session?.metadata?.let { if (rawPath == "goAlbum") it.album else it.artist } else null
@@ -886,6 +886,10 @@ class PebbleBridge(
     // -- helpers -------------------------------------------------------------------------------------
 
     private fun dispatch(command: Command) = core().dispatch(command)
+
+    /** The account's id; asks the core (and so waits for it to open) while its first state hasn't arrived. */
+    private suspend fun server(): String? =
+        serverId() ?: (query(app.hocket.core.api.Query.Snapshot) as? QueryResult.SnapshotResult)?.data?.account?.id
 
     private suspend fun query(q: app.hocket.core.api.Query): QueryResult? =
         runCatching { core().query(q) }.onFailure { PebbleLog.w("query ${q::class.simpleName} failed: ${it.message}") }.getOrNull()

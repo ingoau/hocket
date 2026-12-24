@@ -270,7 +270,8 @@ private fun AppContent(
         val coreReady = (replayed && !restarting) || client.kind == CoreKind.Fake
         // Once shown, the app stays up while the core restarts (it stops when idle in the
         // background); only a core that doesn't come back brings the loading screen.
-        var shown by remember(client) { mutableStateOf(false) }
+        // An activity recreated between cores (a font size or language change) carries on likewise.
+        var shown by remember(client) { mutableStateOf(client.started.value && client.restarting.value) }
         var stalled by remember(client) { mutableStateOf(false) }
         if (coreReady && started) SideEffect { shown = true; stalled = false }
         val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -404,16 +405,19 @@ private fun ToastCollector(host: SnackbarHostState) {
     val offlineNothing = stringResource(R.string.player_notice_offline_nothing)
     LaunchedEffect(client) {
         launch {
-            // Seed from the startup snapshot. A restored history isn't a new edit.
-            client.started.first { it }
-            val announced = client.undo.value.history.mapTo(linkedSetOf()) { it.id }
-            client.undo.collectLatest { state ->
-                val entry = state.history.firstOrNull() ?: return@collectLatest
-                if (!state.canUndo || entry.replacesQueue != true || !announced.add(entry.id)) return@collectLatest
-                if (announced.size > 100) announced.remove(announced.first())
-                val target = app.hocket.ui.components.SnackbarRedirect.host ?: host
-                if (target.showSnackbar(entry.label, actionLabel = undoLabel, duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
-                    client.dispatch(app.hocket.core.Commands.undoEntry(entry.id))
+            client.restarting.collectLatest { restarting ->
+                if (restarting) return@collectLatest
+                // Seed from each core's first snapshot. A restored history isn't a new edit.
+                client.started.first { it }
+                val announced = client.undo.value.history.mapTo(linkedSetOf()) { it.id }
+                client.undo.collectLatest { state ->
+                    val entry = state.history.firstOrNull() ?: return@collectLatest
+                    if (!state.canUndo || entry.replacesQueue != true || !announced.add(entry.id)) return@collectLatest
+                    if (announced.size > 100) announced.remove(announced.first())
+                    val target = app.hocket.ui.components.SnackbarRedirect.host ?: host
+                    if (target.showSnackbar(entry.label, actionLabel = undoLabel, duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
+                        client.dispatch(app.hocket.core.Commands.undoEntry(entry.id))
+                    }
                 }
             }
         }

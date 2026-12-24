@@ -6,6 +6,8 @@ import android.os.Bundle
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
+import app.hocket.core.CoreKind
+import app.hocket.playback.CoreHost
 import app.hocket.playback.ExternalControl
 import app.hocket.playback.LibraryBrowser
 import kotlinx.coroutines.flow.filterNotNull
@@ -48,7 +50,13 @@ class MediaSearchActivity : ComponentActivity() {
         val extras = intent.extras
         lifecycleScope.launch {
             val client = withTimeoutOrNull(READY_MS) {
-                app.client.filterNotNull().first().also { c -> c.account.first { it != null } }
+                app.client.filterNotNull().first().also { c ->
+                    c.account.first { it != null }
+                    // The last core's account is still there while the next one starts: queries would
+                    // wait for it with no limit.
+                    c.restarting.first { !it }
+                    if (c.kind == CoreKind.Native) CoreHost.credentialsReplayed.first { it }
+                }
             }
             val server = client?.account?.value?.id
             if (client == null || server == null) { openSearch(query); return@launch }
