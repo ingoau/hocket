@@ -3,6 +3,8 @@ package app.hocket
 import android.app.Application
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.hocket.core.CoreHandle
+import app.hocket.core.CoreKind
+import app.hocket.core.RestartableCore
 import app.hocket.core.api.Command
 import app.hocket.core.api.CommandAnswerDiagnosticsRequestInner
 import app.hocket.core.api.Query
@@ -48,8 +50,9 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
 
     private val _client = MutableStateFlow<CoreClient?>(null)
     val client: StateFlow<CoreClient?> = _client.asStateFlow()
-    /** Answers the other devices' diagnostics requests for the current client. */
-    private var diagnosticsAnswers: Job? = null
+    private val uiCore = RestartableCore(scope)
+    /** Opens [uiCore] to the attached core once its sign-in is replayed. */
+    private var opening: Job? = null
 
     override fun attachBaseContext(base: android.content.Context) {
         super.attachBaseContext(base)
@@ -71,7 +74,7 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
         CastSetup.install()
         connection = PlaybackServiceConnection(this)
         scope.launch {
-            // The client exists for a handle the service delivered that CoreHost still runs: the
+            // The client follows a handle the service delivered that CoreHost still runs: the
             // connection keeps the handle across an unbind, CoreHost drops it when the service stops.
             combine(connection.core, CoreHost.handle) { delivered, live -> delivered?.takeIf { it === live } }
                 .collect { handle -> attach(handle) }
@@ -80,7 +83,10 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
         // process can go after the task is removed. Media3 keeps it alive while playing.
         ProcessLifecycleOwner.get().lifecycle.addObserver(ForegroundBinder(connection))
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
-            override fun onStop(owner: androidx.lifecycle.LifecycleOwner) = HocketBackupAgent.dataChanged(this@HocketApp)
+            override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
+                uiCore.dropHeld()
+                HocketBackupAgent.dataChanged(this@HocketApp)
+            }
         })
         scope.launch(Dispatchers.Default) { prefs.shortcuts.distinctUntilChanged().collect { AppShortcuts.publish(this@HocketApp, it) } }
         followReportUploads()
@@ -163,21 +169,34 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
         Thread({ runCatching { CoreHost.prewarm(this) }.onFailure { android.util.Log.w("HocketApp", "core prewarm failed", it) } }, "hocket-prewarm").start()
     }
 
-    /** Swap in a different core (UI tests). */
-    fun attach(handle: CoreHandle?) {
-        val previous = _client.value
-        if (previous?.core !== handle) diagnosticsAnswers?.cancel()
-        if (handle == null) {
-            previous?.close()
-            _client.value = null
-            return
+    /**
+     * The service's core came ([handle]) or went (null). The client is made once, for the first core,
+     * and then outlives each: while the next one starts (the app reopened after the service's idle
+     * stop) screens keep showing the last state, and taps and queries wait for it ([RestartableCore]).
+     */
+    private fun attach(handle: CoreHandle?) {
+        val client = _client.value
+        if (uiCore.attached === handle) return
+        if (uiCore.attached != null) {
+            uiCore.detach()
+            client?.onCoreStopped()
         }
-        if (previous?.core === handle) return
-        previous?.close()
-        val client = CoreClient(handle, scope)
-        _client.value = client
-        client.requestSnapshot()
-        diagnosticsAnswers = answerDiagnosticsRequests(client)
+        if (handle == null) return
+        uiCore.attach(handle)
+        if (client != null) {
+            client.onCoreRestarted()
+        } else {
+            val first = CoreClient(uiCore, scope)
+            _client.value = first
+            first.requestSnapshot()
+            answerDiagnosticsRequests(first)
+        }
+        opening?.cancel()
+        opening = scope.launch {
+            // The fake core has no sign-in to replay.
+            if (handle.kind == CoreKind.Native) CoreHost.credentialsReplayed.first { it }
+            uiCore.open(handle)
+        }
     }
 
     /**

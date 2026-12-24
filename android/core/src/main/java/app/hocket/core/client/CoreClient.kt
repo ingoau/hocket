@@ -57,7 +57,7 @@ const val REUSE_ROOM_COLLECTION_MS = 15_000.0
  * multi-selection. No business logic lives here — every rule is the core's; this only shapes state
  * for Compose.
  *
- * One instance per bound core, owned by the Application. Screens read the StateFlows with
+ * One instance for the process, owned by the Application, across core restarts ([onCoreStopped]). Screens read the StateFlows with
  * `collectAsStateWithLifecycle` so the position ticker (a `WhileSubscribed` flow) runs only while a
  * screen that shows position is resumed.
  */
@@ -69,7 +69,7 @@ class CoreClient(
 ) {
     /**
      * Everything this client runs (the event collector, derived flows, the position ticker, page
-     * fetches), cancelled together by [close]: a client replaced after a service restart must not
+     * fetches), cancelled together by [close]: a client that is replaced must not
      * leave its coroutines, and through them itself and its caches, behind in the app's scope.
      */
     private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[kotlinx.coroutines.Job]))
@@ -175,6 +175,9 @@ class CoreClient(
     private val _started = MutableStateFlow(false)
     /** True once the first snapshot has arrived; screens show a loading indicator before that. */
     val started: StateFlow<Boolean> = _started.asStateFlow()
+    private val _restarting = MutableStateFlow(false)
+    /** The core has stopped ([onCoreStopped]) and the next one hasn't sent its state yet: the flows hold the last known one. */
+    val restarting: StateFlow<Boolean> = _restarting.asStateFlow()
 
     // -- one-shot streams --------------------------------------------------------------------------
     private val _toasts = MutableSharedFlow<Toast>(extraBufferCapacity = 16)
@@ -694,6 +697,42 @@ class CoreClient(
         _syncProgress.value = s.syncProgress
         s.session?.let { _savedQueues.value = it.savedQueues }
         _started.value = true
+        _restarting.value = false
+    }
+
+    /**
+     * The core behind [core] has stopped (the playback service's idle stop) and another will take
+     * its place ([app.hocket.core.RestartableCore]). What it was doing has ended with it; everything
+     * else stays as it was, for screens to keep showing.
+     */
+    fun onCoreStopped() {
+        if (!_started.value) return
+        _restarting.value = true
+        _jobs.value = emptyList()
+        _syncProgress.value = null
+        reportUploadEvents++
+        _reportUpload.value = null
+        _preview.value = null
+        _playerNotice.value = null
+        val last = clockTransport
+        if (last.position.isPlaying) {
+            val stopped = last.copy(position = last.position.copy(positionMs = positionNow().toUInt(), takenAt = now(), isPlaying = false))
+            clockTransport = stopped
+            _transport.value = stopped
+        }
+    }
+
+    /**
+     * The next core is attached: ask it for its state, and have screens refetch what they show, as
+     * a change it made before this client was listening went unseen.
+     */
+    fun onCoreRestarted() {
+        requestSnapshot()
+        trackPages.invalidate()
+        albumPages.invalidate()
+        artistPages.invalidate()
+        playlistTrackPages.invalidate()
+        _account.value?.let { onEvent(Event.LibraryChanged(EventLibraryChangedInner(it.id, emptyList(), emptyList()))) }
     }
 
     fun onEvent(event: Event) {

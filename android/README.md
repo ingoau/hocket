@@ -209,8 +209,12 @@ the one core for the process through `CoreHost`:
   for Media3) only while some UI is started (`ForegroundBinder` on `ProcessLifecycleOwner`), with a
   plain `startService` (never `startForegroundService`: Media3 promotes the service itself once
   something plays). The service stops itself after five idle minutes with no UI bound, and goes
-  when the task is swiped away while idle. `HocketApp` builds the single `CoreClient` for the
-  delivered handle while `CoreHost` still runs it.
+  when the task is swiped away while idle. `HocketApp` keeps one `CoreClient` for the process, over a
+  `RestartableCore` that follows the delivered handle while `CoreHost` still runs it. Reopening the
+  app after the idle stop shows the last screen at once: commands are held and queries wait until
+  the next core has its sign-in, and the loading screen only shows if that takes over 10 s.
+- A core never opens on the main thread: `CoreHost.acquire` hands out a prewarmed core or a
+  `DeferredCore` that opens on a worker thread.
 - `CoreHost` owns the core's lifetime: `Started` (once per core) triggers the one keystore
   credential replay (`AddServer` per stored login); `RequestSnapshot` re-emits state as `Snapshot`
   and never replays. A setup login is stored only once the core reports the server reachable with
