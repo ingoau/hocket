@@ -203,12 +203,21 @@ internal fun Modifier.navItemQuickMenuAnchor(
     data: ShellQuickMenuData,
     enabled: Boolean,
 ): Modifier {
-    val hasMenu = enabled && navItemHasQuickMenu(item, navItems, data)
+    return navItemQuickMenuAnchor(state, item, enabled && navItemHasQuickMenu(item, navItems, data), parentHandlesGesture = false)
+}
+
+@Composable
+internal fun Modifier.navItemQuickMenuAnchor(
+    state: HoldSwipeMenuState,
+    item: NavItem,
+    hasMenu: Boolean,
+    parentHandlesGesture: Boolean,
+): Modifier {
     val allowLongPress = !item.opensMenuOnTap()
     val menuId = ShellQuickMenu.Nav(item)
     val label = navItemQuickMenuLabel(item)
     return this
-        .holdSwipeMenuAnchor(state, menuId, enabled = hasMenu, allowLongPress = allowLongPress)
+        .holdSwipeMenuAnchor(state, menuId, enabled = hasMenu, allowLongPress = allowLongPress, parentHandlesGesture = parentHandlesGesture)
         .semantics {
             if (hasMenu && allowLongPress) {
                 onLongClick(label) { state.openForTap(menuId); true }

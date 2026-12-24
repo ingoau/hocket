@@ -52,6 +52,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -593,10 +594,10 @@ val BottomOverlayInset: Dp
 private val ShortNavBarHeight = 64.dp
 
 /** How much the page behind the full player shrinks as it opens (a share of its size). */
-private const val RecedeScale = 0.05f
+internal const val RecedeScale = 0.05f
 
 /** The receding page's corners with the player fully open. */
-private val RecedeCorner = 20.dp
+internal val RecedeCorner = 20.dp
 
 /** The collapsed wide navigation rail's width, before it is measured. */
 internal val CollapsedRailWidth = 96.dp
@@ -675,6 +676,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
         val overChrome = remember { OverChrome() }
         CompositionLocalProvider(LocalChromeAway provides chromeAway, LocalMiniThumb provides miniThumb, LocalOverChrome provides overChrome, app.hocket.ui.player.LocalOpenQueues provides openQueues, LocalPlayerVisible provides playerVisible, LocalMiniBesideBar provides barRow, LocalStashRoom provides stashRoom, app.hocket.ui.components.LocalSongMenu provides songMenu, LocalSharedArtwork provides sharedArtwork, app.hocket.ui.LocalScreenCache provides screenCache, app.hocket.ui.player.LocalOpenConnectSettings provides openConnectSettings) {
             val items = navItems()
+            val slide = remember(items) { NavBarSlide(items) }
             val backStack by nav.currentBackStack.collectAsStateWithLifecycle()
             // The root entry of the stack last switched to (see selectedPlace).
             var rootEntryId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -721,12 +723,14 @@ private fun MainShell(snackbar: SnackbarHostState) {
             // Transitions: what the last bar/rail switch was, so the NavHost can tell it from a push.
             val transitions = remember { ShellTransitionInfo() }
             transitions.reducedMotion = LocalReducedMotion.current
+            transitions.barSlide = slide.takeIf { floatingBar && !wide && !transitions.reducedMotion }
             transitions.layoutDirection = LocalLayoutDirection.current
             transitions.density = density.density
             val reselected = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
             val asPanel by rememberUpdatedState(shellLayout.panel)
-            val currentSelected by rememberUpdatedState(selected)
             val currentItems by rememberUpdatedState(items)
+            // A fast slide can cross several places before the next composition.
+            fun currentSelected() = selectedPlace(nav.currentBackStack.value, currentItems, rootEntryId)
             val go: (NavItem) -> Unit = remember(nav) {
                 go@{ item ->
                     // Devices opens its sheet over whatever shows, the side panel's page included.
@@ -734,7 +738,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     // A place in the bar hands the main screen back from the panel's lyrics or queue.
                     if (asPanel && sheet.isExpanded && !sheet.fullScreen) sheet.closePanelPage()
                     if (item.route() == null) { openQueues(); return@go }
-                    val from = currentSelected
+                    val from = currentSelected()
                     val handled = from == item && when (nav.reselectPlace(item)) {
                         Reselect.AtRoot -> { reselected.tryEmit(Unit); true }
                         Reselect.Popped -> true
@@ -742,10 +746,16 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     }
                     if (!handled) {
                         val list = currentItems
+                        val drag = transitions.barSlide?.takeIf { it.target == item }
+                        transitions.tabDragging = drag != null
                         transitions.tabFromId = nav.currentBackStackEntry?.id
                         transitions.tabForward = list.indexOf(item) >= list.indexOf(from)
                         rootEntryId = nav.goToPlace(item)
                         transitions.tabTargetId = nav.currentBackStackEntry?.id
+                        if (drag != null) {
+                            transitions.tabFromId?.let { drag.pageSlots[it] = list.indexOf(from) }
+                            transitions.tabTargetId?.let { drag.pageSlots[it] = list.indexOf(item) }
+                        }
                     }
                 }
             }
@@ -755,7 +765,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
             val haptics = LocalHapticFeedback.current
             val tap: (NavItem) -> Unit = remember(go, haptics) {
                 { item ->
-                    haptics.performHapticFeedback(if (item == currentSelected) HapticFeedbackType.SegmentFrequentTick else HapticFeedbackType.SegmentTick)
+                    haptics.performHapticFeedback(if (item == currentSelected()) HapticFeedbackType.SegmentFrequentTick else HapticFeedbackType.SegmentTick)
                     go(item)
                 }
             }
@@ -768,7 +778,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     launch { sheet.collapse() }
                     // Already in the Search tab but on a page opened from it: pop back to the search
                     // page so the query shows (without a reselect's scroll-up at the root).
-                    if (NavItem.Search in currentItems) { if (currentSelected != NavItem.Search) go(NavItem.Search) else nav.reselectPlace(NavItem.Search) }
+                    if (NavItem.Search in currentItems) { if (currentSelected() != NavItem.Search) go(NavItem.Search) else nav.reselectPlace(NavItem.Search) }
                     else nav.navigate(Route.Search) { launchSingleTop = true }
                 }
             }
@@ -924,7 +934,7 @@ private fun MainShell(snackbar: SnackbarHostState) {
                         LocalPanelSurface provides if (panelOpen) MaterialTheme.colorScheme.surface else null,
                     ) {
                         // Under the panel's lyrics or queue, the page leaves the accessibility tree.
-                        AppNavHost(nav, transitions, Modifier.fillMaxSize().padding(end = panelRoom).then(if (panelOpen && sheet.panelPage != null) Modifier.clearAndSetSemantics { } else Modifier))
+                        AppNavHost(nav, transitions, slide, Modifier.fillMaxSize().padding(end = panelRoom).then(if (panelOpen && sheet.panelPage != null) Modifier.clearAndSetSemantics { } else Modifier))
                     }
                     // The panel's Lyrics and Queue take over the main screen beside it (the lyrics'
                     // backdrop runs on behind the panel too).
@@ -1041,22 +1051,17 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     .then(hiddenWhenCovered)
                 if (floatingBar) {
                     FloatingNavBar(
-                        items = items,
+                        slide = slide,
                         selected = selected,
                         onSelect = tap,
                         modifier = barModifier,
                         stash = if (stashAlone) emptyList() else stash,
                         onOpenStash = { stashOpen = true },
                         alignment = if (barRow) Alignment.CenterStart else Alignment.Center,
-                        itemModifier = { item ->
-                            Modifier.navItemQuickMenuAnchor(
-                                state = shellQuickMenu,
-                                item = item,
-                                navItems = items,
-                                data = shellQuickData,
-                                enabled = quickMenusEnabled && !covered && !stashOpen && !selecting,
-                            )
-                        },
+                        menuState = shellQuickMenu,
+                        menuItems = if (quickMenusEnabled && !covered && !stashOpen && !selecting) {
+                            items.filter { navItemHasQuickMenu(it, items, shellQuickData) }
+                        } else emptyList(),
                         stashChipModifier = stashChipQuickModifier,
                     )
                 } else {
@@ -1250,13 +1255,18 @@ private inline fun <reified T : Any> NavGraphBuilder.screen(transitions: ShellTr
 }
 
 @Composable
-private fun AppNavHost(nav: NavHostController, transitions: ShellTransitionInfo, modifier: Modifier) {
+private fun AppNavHost(nav: NavHostController, transitions: ShellTransitionInfo, slide: NavBarSlide, modifier: Modifier) {
+    val currentSlide by rememberUpdatedState(slide)
+    val backdrop = MaterialTheme.colorScheme.surfaceContainerHighest
     SharedTransitionLayout(modifier) {
         CompositionLocalProvider(LocalSharedTransitionScope provides this, LocalShellTransitions provides transitions) {
             NavHost(
                 nav,
                 startDestination = Route.Home,
-                modifier = Modifier.fillMaxSize().clipToBounds(),
+                modifier = Modifier.fillMaxSize().clipToBounds().drawBehind {
+                    val depth = transitions.barSlide?.pageTracking?.value ?: 0f
+                    if (depth > 0f) drawRect(backdrop, alpha = depth.coerceAtMost(1f))
+                },
                 enterTransition = { transitions.enter(this) },
                 exitTransition = { transitions.exit(this) },
                 popEnterTransition = { transitions.popEnter(this) },
@@ -1267,7 +1277,10 @@ private fun AppNavHost(nav: NavHostController, transitions: ShellTransitionInfo,
             ) {
         screen<Route.Home>(transitions) { HomeScreen(nav) }
         screen<Route.Library>(transitions) { LibraryScreen(nav) }
-        screen<Route.Search>(transitions) { SearchScreen(nav) }
+        screen<Route.Search>(transitions) { entry ->
+            // Don't summon the keyboard while sliding through Search on the way elsewhere.
+            SearchScreen(nav, autoFocus = currentSlide.target == null && nav.currentBackStackEntry == entry)
+        }
         screen<Route.Settings>(transitions) { SettingsScreen(nav) }
         screen<Route.Downloads>(transitions) { DownloadsScreen(nav) }
         screen<Route.Albums>(transitions) { app.hocket.ui.screens.library.LibraryListScreen(nav, app.hocket.ui.screens.library.LibraryList.Albums) }

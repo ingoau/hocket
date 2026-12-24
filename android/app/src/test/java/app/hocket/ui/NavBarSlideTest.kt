@@ -1,0 +1,219 @@
+package app.hocket.ui
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.hocket.InMemoryNavBarPrefs
+import app.hocket.core.Commands
+import app.hocket.core.SettingKeys
+import app.hocket.ui.nav.AppRoot
+import app.hocket.ui.nav.overswipeDistance
+import app.hocket.ui.nav.LocalNavBarPrefs
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [35], application = android.app.Application::class, qualifiers = "w411dp-h891dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class NavBarSlideTest {
+    @get:Rule val compose = createComposeRule()
+    private val ticks = mutableListOf<HapticFeedbackType>()
+    private val haptics = object : HapticFeedback {
+        override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+            ticks += hapticFeedbackType
+        }
+    }
+
+    private fun start(middle: String = "search", floating: Boolean = true, direction: LayoutDirection = LayoutDirection.Ltr) {
+        val core = TestCore(startPlaying = false)
+        val prefs = InMemoryNavBarPrefs(listOf("home", middle, "library"))
+        compose.setThemedContent(core) {
+            CompositionLocalProvider(
+                LocalHapticFeedback provides haptics,
+                LocalNavBarPrefs provides prefs,
+                LocalLayoutDirection provides direction,
+            ) {
+                AppRoot(core.client)
+            }
+        }
+        core.start()
+        compose.waitUntil(5_000) { core.client.started.value }
+        if (!floating) core.client.dispatch(Commands.setSetting(SettingKeys.DISPLAY_FLOATING_NAV_BAR, "false"))
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.waitForIdle()
+    }
+
+    private fun center(id: String) = compose.onNodeWithTag("navBar.$id").fetchSemanticsNode().boundsInRoot.center
+
+    private fun move(point: Offset) {
+        compose.onRoot().performTouchInput { moveTo(point, 32) }
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun pagesChangeBeforeLiftAndReversingTicksOnlyOnEachCrossing() {
+        start()
+        val home = center("home")
+        val search = center("search")
+        val library = center("library")
+        compose.onRoot().performTouchInput { down(home) }
+        move(search)
+        compose.onNodeWithTag("search.screen").assertIsDisplayed()
+        compose.onNodeWithTag("search.input").assertIsNotFocused()
+        move(center("search"))
+        move(library)
+        compose.onNodeWithTag("library.grid").assertIsDisplayed()
+        move(center("search"))
+        compose.onNodeWithTag("search.screen").assertIsDisplayed()
+        compose.onRoot().performTouchInput { up() }
+        compose.onNodeWithTag("navBar.search").assertIsSelected()
+        compose.onNodeWithTag("search.input").assertIsFocused()
+        assertEquals(List(3) { HapticFeedbackType.SegmentTick }, ticks)
+    }
+
+    @Test
+    fun passingOverASheetDoesNotOpenItOrReselectTheUnderlyingPage() {
+        start(middle = "devices")
+        val home = center("home")
+        val devices = center("devices")
+        val library = center("library")
+        compose.onRoot().performTouchInput { down(home) }
+        move(devices)
+        move(center("home"))
+        move(library)
+        compose.onRoot().performTouchInput { up() }
+        compose.onNodeWithTag("library.grid").assertIsDisplayed()
+        assertEquals(listOf(HapticFeedbackType.SegmentTick), ticks)
+    }
+
+    @Test
+    fun sheetOpensOnlyOnLift() {
+        start(middle = "devices")
+        val home = center("home")
+        compose.onRoot().performTouchInput { down(home) }
+        move(center("devices"))
+        compose.onNodeWithTag("handoff.sheet").assertDoesNotExist()
+        compose.onRoot().performTouchInput { up() }
+        compose.onNodeWithTag("handoff.sheet").assertIsDisplayed()
+        assertEquals(listOf(HapticFeedbackType.SegmentTick), ticks)
+    }
+
+    @Test
+    fun fastRoundTripBeforeRecompositionStillTicksTwice() {
+        start()
+        val home = center("home")
+        val search = center("search")
+        compose.onRoot().performTouchInput {
+            down(home)
+            moveTo(search, 16)
+            moveTo(home, 16)
+            up()
+        }
+        compose.onNodeWithTag("navBar.home").assertIsSelected()
+        assertEquals(List(2) { HapticFeedbackType.SegmentTick }, ticks)
+    }
+
+    @Test
+    fun rtlSlideUsesMirroredCellsAndCancellationDoesNotOpenASheet() {
+        start(middle = "devices", direction = LayoutDirection.Rtl)
+        val home = center("home")
+        val library = center("library")
+        check(home.x > library.x)
+        compose.onRoot().performTouchInput { down(home) }
+        move(library)
+        compose.onNodeWithTag("library.grid").assertIsDisplayed()
+        move(center("devices"))
+        compose.onRoot().performTouchInput { cancel() }
+        compose.onNodeWithTag("handoff.sheet").assertDoesNotExist()
+        compose.onNodeWithTag("navBar.library").assertIsSelected()
+        assertEquals(listOf(HapticFeedbackType.SegmentTick), ticks)
+    }
+
+    @Test
+    fun overswipeIsSymmetricResistedAndBounded() {
+        fun pull(x: Float) = overswipeDistance(x, width = 300f, count = 3, limit = 16f)
+        assertEquals(0f, pull(50f), 0f)
+        assertEquals(0f, pull(250f), 0f)
+        assertEquals(-pull(-60f), pull(360f), 0.001f)
+        val near = pull(270f)
+        val far = pull(290f)
+        check(near > 0f && far > near && far - near < near)
+        check(pull(1_000f) < 16f)
+    }
+
+    @Test
+    fun pageTracksPartialDragsAndSpringsBackFromOverswipe() {
+        start()
+        fun page() = compose.onNodeWithTag("home.screen").fetchSemanticsNode().boundsInRoot
+        val rest = page()
+        val home = center("home")
+        compose.onRoot().performTouchInput { down(home) }
+        move(Offset(home.x / 2, home.y))
+        check(page().left > rest.left + 4f)
+        val tab = center("home")
+        val step = center("search").x - tab.x
+        move(tab)
+        assertEquals(rest.center.x, page().center.x, 3f)
+        val centered = page().right
+        move(tab + Offset(step * 0.36f, 0f))
+        val shifted = page().right
+        check(shifted < centered - 4f)
+        move(tab + Offset(step * 0.18f, 0f))
+        check(page().right > shifted)
+        move(Offset(home.x / 2, home.y))
+        check(page().left > rest.left + 4f)
+        compose.onRoot().performTouchInput { up() }
+        compose.waitForIdle()
+        assertEquals(rest.left, page().left, 1f)
+        assertEquals(rest.right, page().right, 1f)
+        assertEquals(emptyList<HapticFeedbackType>(), ticks)
+    }
+
+    @Test
+    fun pullingPastBothEndsKeepsTheEndPagesWithoutExtraTicks() {
+        start()
+        val home = center("home")
+        val library = center("library")
+        val left = Offset(home.x * 0.25f, home.y)
+        val right = Offset(library.x + home.x * 0.5f, library.y)
+        compose.onRoot().performTouchInput { down(home) }
+        move(left)
+        compose.onNodeWithTag("navBar.home").assertIsSelected()
+        assertEquals(emptyList<HapticFeedbackType>(), ticks)
+        move(center("search"))
+        move(library)
+        move(right)
+        move(library)
+        move(right)
+        compose.onRoot().performTouchInput { up() }
+        compose.onNodeWithTag("navBar.library").assertIsSelected()
+        assertEquals(List(2) { HapticFeedbackType.SegmentTick }, ticks)
+    }
+
+    @Test
+    fun standardBarIgnoresSlides() {
+        start(floating = false)
+        val home = center("home")
+        val library = center("library")
+        compose.onRoot().performTouchInput { down(home); moveTo(library, 100); up() }
+        compose.onNodeWithTag("navBar.home").assertIsSelected()
+        assertEquals(emptyList<HapticFeedbackType>(), ticks)
+    }
+}

@@ -2,7 +2,7 @@ package app.hocket.ui.nav
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandHorizontally
@@ -11,7 +11,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,16 +36,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.offset
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -78,16 +85,18 @@ import app.hocket.ui.a11y.LocalReducedMotion
  */
 @Composable
 internal fun FloatingNavBar(
-    items: List<NavItem>,
+    slide: NavBarSlide,
     selected: NavItem?,
     onSelect: (NavItem) -> Unit,
     modifier: Modifier = Modifier,
     stash: List<app.hocket.core.api.StashItem> = emptyList(),
     onOpenStash: () -> Unit = {},
     alignment: Alignment = Alignment.Center,
-    itemModifier: @Composable (NavItem) -> Modifier = { Modifier },
+    menuState: app.hocket.ui.components.HoldSwipeMenuState,
+    menuItems: List<NavItem>,
     stashChipModifier: Modifier = Modifier,
 ) {
+    val items = slide.items
     val client = app.hocket.ui.LocalCoreClient.current
     val nowPlaying by client.nowPlaying.collectAsStateWithLifecycle()
     val colours = navBarColours(nowPlayingScheme(nowPlaying?.track?.coverArt) ?: MaterialTheme.colorScheme)
@@ -113,46 +122,104 @@ internal fun FloatingNavBar(
         val held = remember { arrayOf(stash) }
         if (hasStash) held[0] = stash
         val shownStash = held[0]
+        val dragging = slide.target != null
+        val morph = rememberPillMorph(slide, reduced)
+        val tracking = dragging || morph != null
+        // Share the space vacated by the label equally as it folds. Use the width on
+        // touch slop, so starting another slide mid-animation doesn't stretch the pill.
+        val cellWidth = with(LocalDensity.current) { FloatingNavBarDefaults.ItemWidth.toPx() }
+        val extra = animateFloatAsState(
+            if (dragging) (slide.startWidth.toFloat() / items.size - cellWidth).coerceAtLeast(0f) else 0f,
+            when {
+                reduced -> snap()
+                morph != null && !dragging -> NavItemMotion.Grow
+                else -> NavItemMotion.Fold
+            },
+            label = "slideCellExtra",
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier
-                .height(FloatingNavBarDefaults.PillHeight)
-                .shadow(FloatingNavBarDefaults.Elevation, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
-                .background(colours.container, CircleShape)
-                .padding(FloatingNavBarDefaults.Padding)
-                .selectableGroup(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            items.forEach { item ->
-                FloatingNavItem(item, item == selected, colours, labelMax, onClick = { onSelect(item) }, modifier = itemModifier(item))
+            Row(
+                Modifier
+                    .height(FloatingNavBarDefaults.PillHeight)
+                    .pillOverswipe(slide, menuState.isOpen, hasStash, reduced)
+                    .shadow(FloatingNavBarDefaults.Elevation, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
+                    .background(colours.container, CircleShape)
+                    .padding(FloatingNavBarDefaults.Padding)
+                    .selectableGroup()
+                    .slideAcrossNavBar(slide, selected, onSelect, menuState, menuItems)
+                    .slideHighlight(slide, colours, morph, selected),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items.forEachIndexed { index, item ->
+                    FloatingNavItem(
+                        item, item == (slide.target ?: selected), colours, labelMax,
+                        iconsOnly = dragging, tracking = tracking, extraWidth = extra,
+                        onClick = { onSelect(item) },
+                        modifier = Modifier.navItemQuickMenuAnchor(menuState, item, item in menuItems, parentHandlesGesture = true)
+                            .onSizeChanged { slide.widths[index] = it.width },
+                    )
+                }
+            }
+            // The chip grows out of the pill's end: the pair re-centres as it widens, the chip
+            // scaling up from its start with a little overshoot. Unclipped, so its shadow shows
+            // throughout; the room opens from the chip's starting scale, so it never overhangs much.
+            AnimatedVisibility(
+                visible = hasStash,
+                enter = if (reduced) fadeIn() else expandHorizontally(spring(dampingRatio = 0.8f, stiffness = 380f), expandFrom = Alignment.Start, clip = false) { (it * 0.4f).toInt() } +
+                    androidx.compose.animation.scaleIn(spring(dampingRatio = 0.55f, stiffness = 380f), initialScale = 0.4f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(pillSideX, 0.5f)) +
+                    fadeIn(androidx.compose.animation.core.tween(120)),
+                exit = if (reduced) fadeOut() else fadeOut(androidx.compose.animation.core.tween(90)) +
+                    androidx.compose.animation.scaleOut(spring(stiffness = 600f), targetScale = 0.4f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(pillSideX, 0.5f)) +
+                    shrinkHorizontally(spring(dampingRatio = 1f, stiffness = 600f), shrinkTowards = Alignment.Start, clip = false),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.width(StashGap))
+                    app.hocket.ui.stash.StashChip(
+                        shownStash,
+                        onClick = onOpenStash,
+                        modifier = stashChipModifier,
+                        height = FloatingNavBarDefaults.PillHeight,
+                        container = colours.container,
+                        content = colours.selected,
+                        elevation = FloatingNavBarDefaults.Elevation,
+                    )
+                }
             }
         }
-        // The chip grows out of the pill's end: the pair re-centres as it widens, the chip
-        // scaling up from its start with a little overshoot. Unclipped, so its shadow shows
-        // throughout; the room opens from the chip's starting scale, so it never overhangs much.
-        AnimatedVisibility(
-            visible = hasStash,
-            enter = if (reduced) fadeIn() else expandHorizontally(spring(dampingRatio = 0.8f, stiffness = 380f), expandFrom = Alignment.Start, clip = false) { (it * 0.4f).toInt() } +
-                androidx.compose.animation.scaleIn(spring(dampingRatio = 0.55f, stiffness = 380f), initialScale = 0.4f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(pillSideX, 0.5f)) +
-                fadeIn(androidx.compose.animation.core.tween(120)),
-            exit = if (reduced) fadeOut() else fadeOut(androidx.compose.animation.core.tween(90)) +
-                androidx.compose.animation.scaleOut(spring(stiffness = 600f), targetScale = 0.4f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(pillSideX, 0.5f)) +
-                shrinkHorizontally(spring(dampingRatio = 1f, stiffness = 600f), shrinkTowards = Alignment.Start, clip = false),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.width(StashGap))
-                app.hocket.ui.stash.StashChip(
-                    shownStash,
-                    onClick = onOpenStash,
-                    modifier = stashChipModifier,
-                    height = FloatingNavBarDefaults.PillHeight,
-                    container = colours.container,
-                    content = colours.selected,
-                    elevation = FloatingNavBarDefaults.Elevation,
-                )
+    }
+}
+
+private fun Modifier.slideHighlight(
+    slide: NavBarSlide,
+    colours: NavBarColours,
+    morph: PillMorph?,
+    selected: NavItem?,
+): Modifier {
+    if (slide.target == null && morph == null) return this
+    val items = slide.items
+    // Isolate the icons so the moving capsule tints only the part of each glyph
+    // it covers. Pinned artwork always keeps its own colours.
+    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+        val cell = size.width / items.size
+        val rtl = layoutDirection == LayoutDirection.Rtl
+        val left = slide.position(size.width) * cell
+        val finger = Rect(left, 0f, left + cell, size.height)
+        val rect = morph?.bounds(slide, selected, finger, size.width, rtl) ?: finger
+        val radius = CornerRadius(rect.height / 2)
+        drawContent()
+        var edge = 0f
+        items.forEachIndexed { i, item ->
+            val next = edge + slide.widths[i]
+            if (item !is NavItem.Pinned) {
+                val l = if (rtl) size.width - next else edge
+                val r = if (rtl) size.width - edge else next
+                clipRect(left = l, right = r) {
+                    drawRoundRect(colours.selected, rect.topLeft, rect.size, radius, blendMode = BlendMode.SrcAtop)
+                }
             }
+            edge = next
         }
-        }
+        drawRoundRect(colours.indicator, rect.topLeft, rect.size, radius, blendMode = BlendMode.DstOver)
     }
 }
 
@@ -181,30 +248,60 @@ internal fun stashFitsBesideBar(width: Dp, places: Int, fontScale: Float): Boole
 private val SelectedChrome = 16.dp + 24.dp + 8.dp + 16.dp
 
 @Composable
-private fun FloatingNavItem(item: NavItem, selected: Boolean, colours: NavBarColours, labelMax: Dp, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun FloatingNavItem(
+    item: NavItem,
+    selected: Boolean,
+    colours: NavBarColours,
+    labelMax: Dp,
+    iconsOnly: Boolean,
+    tracking: Boolean,
+    extraWidth: androidx.compose.runtime.State<Float>,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val reduced = LocalReducedMotion.current
     val label = item.barLabel()
     // How open the place is (0, an icon-only cell; 1, the capsule round its label). It drives the
     // layout without overshoot, so the bar's own width never bulges past where it lands; the
     // capsule's drawn width follows [bounce], which overshoots, and so it alone springs.
     val open = remember { androidx.compose.animation.core.Animatable(if (selected) 1f else 0f) }
-    val content = lerp(colours.unselected, colours.selected, open.value.coerceIn(0f, 1f))
+    val expanded = selected && !iconsOnly
+    // The tracking capsule moves with the finger. A spring here would leave a light
+    // icon on the bare bar for several frames after the capsule has passed it.
+    val highlight by animateFloatAsState(
+        if (selected) 1f else 0f,
+        if (reduced || tracking) snap() else if (selected) NavItemMotion.Grow else NavItemMotion.Fold,
+        label = "navItemHighlight",
+    )
+    val content = when {
+        tracking && item !is NavItem.Pinned -> colours.unselected
+        tracking -> if (selected) colours.selected else colours.unselected
+        else -> lerp(colours.unselected, colours.selected, highlight)
+    }
     val bounce = remember { androidx.compose.animation.core.Animatable(if (selected) 1f else 0f) }
     val interactions = remember { MutableInteractionSource() }
     val press = app.hocket.ui.theme.rememberPressScale(interactions, app.hocket.ui.theme.PressScale.CONTROL)
     // The icon pops (dips, then springs past full size) as its place becomes the selected one.
     val iconPop = remember { androidx.compose.animation.core.Animatable(1f) }
     val wasSelected = remember { arrayOf(selected) }
-    androidx.compose.runtime.LaunchedEffect(selected, reduced) {
+    androidx.compose.runtime.LaunchedEffect(selected, expanded, reduced) {
         val became = selected && !wasSelected[0]
         wasSelected[0] = selected
-        val target = if (selected) 1f else 0f
+        val target = if (expanded) 1f else 0f
         if (reduced) {
             open.snapTo(target); bounce.snapTo(target); iconPop.snapTo(1f)
             return@LaunchedEffect
         }
-        launch { open.animateTo(target, if (selected) NavItemMotion.Grow else NavItemMotion.Fold) }
-        launch { bounce.animateTo(target, if (selected) NavItemMotion.Bounce else NavItemMotion.Fold) }
+        launch { open.animateTo(target, if (expanded) NavItemMotion.Grow else NavItemMotion.Fold) }
+        launch {
+            // Leave the shared shape exactly at the measured cell when the label reopens.
+            val motion = when {
+                !expanded -> NavItemMotion.Fold
+                tracking -> NavItemMotion.Grow
+                else -> NavItemMotion.Bounce
+            }
+            bounce.animateTo(target, motion)
+        }
         if (became) {
             iconPop.snapTo(NavItemMotion.POP_FROM)
             iconPop.animateTo(1f, NavItemMotion.Pop)
@@ -214,8 +311,8 @@ private fun FloatingNavItem(item: NavItem, selected: Boolean, colours: NavBarCol
         }
     }
     val labelAlpha by androidx.compose.animation.core.animateFloatAsState(
-        if (selected) 1f else 0f,
-        if (reduced) snap() else if (selected) androidx.compose.animation.core.tween(160, delayMillis = 90) else androidx.compose.animation.core.tween(70),
+        if (expanded) 1f else 0f,
+        if (reduced) snap() else if (expanded) androidx.compose.animation.core.tween(160, delayMillis = 90) else androidx.compose.animation.core.tween(70),
         label = "navItemLabel",
     )
     // Read in composition only through here, so the place recomposes when the label comes or goes,
@@ -231,8 +328,8 @@ private fun FloatingNavItem(item: NavItem, selected: Boolean, colours: NavBarCol
             // (spread to both sides, at most the bar's padding each way so it never pokes past the
             // bar's ends), so it overshoots and settles while the place does not.
             .drawBehind {
-                val frac = open.value.coerceIn(0f, 1f)
-                if (frac > 0f) {
+                val frac = highlight.coerceIn(0f, 1f)
+                if (!tracking && frac > 0f) {
                     val most = FloatingNavBarDefaults.Padding.toPx() * 2
                     val extra = ((bounce.value - open.value) * (labelRoomPx[0] + 2 * (16.dp - cellPadding).toPx())).coerceIn(-most, most)
                     drawRoundRect(
@@ -249,7 +346,7 @@ private fun FloatingNavItem(item: NavItem, selected: Boolean, colours: NavBarCol
             .testTag("navBar." + item.id)
             .layout { measurable, constraints ->
                 // Side padding from the cell's to the capsule's as the place opens.
-                val pad = lerp(cellPadding, 16.dp, open.value).roundToPx()
+                val pad = (lerp(cellPadding, 16.dp, open.value).toPx() + extraWidth.value / 2).roundToInt()
                 val placeable = measurable.measure(constraints.offset(horizontal = -pad * 2))
                 layout(placeable.width + pad * 2, placeable.height) { placeable.place(pad, 0) }
             },
@@ -259,7 +356,7 @@ private fun FloatingNavItem(item: NavItem, selected: Boolean, colours: NavBarCol
         // width springs.
         Row(Modifier.graphicsLayer { val s = press.value; scaleX = s; scaleY = s }, verticalAlignment = Alignment.CenterVertically) {
             NavItemIcon(item, selected, tint = content, modifier = Modifier.size(24.dp).graphicsLayer { val s = iconPop.value; scaleX = s; scaleY = s })
-            if (selected || showLabel) {
+            if (expanded || showLabel) {
                 Row(
                     Modifier
                         .clipToBounds()
