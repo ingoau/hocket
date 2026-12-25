@@ -1,6 +1,7 @@
 package app.hocket.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
@@ -31,6 +32,7 @@ import app.hocket.ui.nav.AppRoot
 import app.hocket.ui.nav.NavBarSlide
 import app.hocket.ui.nav.NavItem
 import app.hocket.ui.nav.PillMorph
+import app.hocket.ui.nav.SlidePages
 import app.hocket.ui.nav.rememberPillMorph
 import app.hocket.ui.nav.overswipeDistance
 import app.hocket.ui.nav.LocalNavBarPrefs
@@ -323,6 +325,33 @@ class NavBarSlideTest {
         val far = pull(290f)
         check(near > 0f && far > near && far - near < near)
         check(pull(1_000f) < 16f)
+    }
+
+    @Test
+    fun drawerReturnAcrossTwoTabsDisplacesTheRetainedMiddlePage() {
+        val pages = SlidePages("home", 0)
+        compose.setContent { LaunchedEffect(pages) { pages.follow() } }
+        compose.mainClock.autoAdvance = false
+        try {
+            fun visit(id: String, index: Int) {
+                compose.runOnUiThread {
+                    pages.visit(id, index)
+                    Snapshot.sendApplyNotifications()
+                }
+                compose.mainClock.advanceTimeBy(64)
+            }
+            visit("search", 1)
+            visit("library", 2)
+            assertEquals(2, pages.slots["library"])
+            visit("home", 0)
+            assertEquals(1, pages.slots["home"])
+            check("search" in pages.slots && pages.slots["search"] == null)
+            visit("search", 1)
+            assertEquals(2, pages.slots["search"])
+            check(pages.slots["library"] == null)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
     }
 
     @Test

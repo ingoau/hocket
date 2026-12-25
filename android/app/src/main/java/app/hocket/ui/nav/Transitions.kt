@@ -374,6 +374,7 @@ internal fun AnimatedVisibilityScope.PageTransitionLayer(transitions: ShellTrans
         androidx.compose.runtime.snapshotFlow { progress }.collect { chrome.reportProgress(entryId, it, transitions.topEntryId, transitions.coveredEntryId) }
     }
     androidx.compose.runtime.DisposableEffect(chrome, entryId) { onDispose { chrome.clearProgress(entryId) } }
+    val exiting = transition.targetState == EnterExitState.PostExit
     Box(
         Modifier
             .fillMaxSize()
@@ -383,7 +384,11 @@ internal fun AnimatedVisibilityScope.PageTransitionLayer(transitions: ShellTrans
                 val slide = transitions.barSlide
                 val depth = slide?.pageTracking?.value?.coerceIn(0f, 1f) ?: 0f
                 val page = slide?.pages?.slots?.get(entryId)
-                if (page != null && (depth > 0f || (transitions.motion == PageMotion.Tab && transitions.tabDragging))) {
+                val sliding = transitions.motion == PageMotion.Tab && transitions.tabDragging
+                if (sliding && exiting && page == null) {
+                    // A new slide or a jump back from a drawer can displace a retained page.
+                    alpha = 0f
+                } else if (page != null && (depth > 0f || sliding)) {
                     if (depth > 0f) {
                         scaleX = 1f - RecedeScale * depth
                         scaleY = scaleX

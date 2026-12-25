@@ -33,7 +33,8 @@ import kotlinx.coroutines.launch
 internal class SlidePages(entryId: String?, index: Int) {
     private data class Stop(val tab: Int, val page: Int)
 
-    val slots = mutableStateMapOf<String, Int>()
+    // A displaced entry still belongs to the tab transition, but has no visible slot.
+    val slots = mutableStateMapOf<String, Int?>()
     private var shown = Stop(index, 0)
     private var destination by mutableStateOf(shown)
     private val scroll = Animatable(0f)
@@ -48,6 +49,9 @@ internal class SlidePages(entryId: String?, index: Int) {
     fun visit(id: String, tab: Int) {
         // Sheet-only tabs and tabs skipped between frames don't occupy space.
         val page = shown.page + tab.compareTo(shown.tab)
+        // A drawer can return straight to the starting tab while the page in
+        // between is still mounted. Give the returning entry sole use of its slot.
+        slots.entries.firstOrNull { it.value == page && it.key != id }?.let { slots[it.key] = null }
         slots[id] = page
         destination = Stop(tab, page)
     }
