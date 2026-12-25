@@ -134,6 +134,7 @@ import app.hocket.ui.nav.Route
 import app.hocket.ui.nav.ScrollToTopOnReselect
 import app.hocket.ui.nav.rememberArtworkShareSource
 import app.hocket.ui.screens.library.FilterMenuSheet
+import app.hocket.ui.screens.library.KeepTopAsItemsArrive
 import app.hocket.ui.screens.library.rememberSettledGeneration
 import kotlinx.coroutines.launch
 import app.hocket.ui.theme.fromArtwork
@@ -251,6 +252,10 @@ fun HomeScreen(nav: NavHostController) {
     // scroll back to the top (reselecting Home) clears it too. The bar never moves.
     val listState = rememberLazyListState()
     val scrolled by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 } }
+    // Spotlight, a shelf or a section can land after the reveal (a slow start, a first sync), above
+    // what's already showing: a page still at its top stays there, rather than opening scrolled past it.
+    val sectionsIn = (if (heroFirst) 1 else 0) + shown.count { it.shelf?.albums?.isNotEmpty() == true } + (feed ?: partial).values.count { !it.isEmpty }
+    KeepTopAsItemsArrive(sectionsIn, { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }) { listState.requestScrollToItem(0) }
     // Over the cover (Spotlight first, the page not scrolled under the bar) the bar's mark, icons
     // and the status bar take the ink that reads on the top of the slide in view.
     val overArt = heroFirst && !scrolled
