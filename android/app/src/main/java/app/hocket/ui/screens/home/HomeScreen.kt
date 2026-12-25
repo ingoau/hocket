@@ -134,6 +134,7 @@ import app.hocket.ui.nav.Route
 import app.hocket.ui.nav.ScrollToTopOnReselect
 import app.hocket.ui.nav.rememberArtworkShareSource
 import app.hocket.ui.screens.library.FilterMenuSheet
+import app.hocket.ui.screens.library.KeepTopAsItemsArrive
 import app.hocket.ui.screens.library.rememberSettledGeneration
 import kotlinx.coroutines.launch
 import app.hocket.ui.theme.fromArtwork
@@ -251,6 +252,12 @@ fun HomeScreen(nav: NavHostController) {
     // scroll back to the top (reselecting Home) clears it too. The bar never moves.
     val listState = rememberLazyListState()
     val scrolled by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 } }
+    // Nothing until the reveal says so, even a feed that's in (the skeleton's minimum, the entrance).
+    val loaded = if (reveal.phase == RevealPhase.Shown) feed ?: partial else null
+    val drawn = drawnSections(shown, loaded.orEmpty(), feedIn = feed != null, hasFilters = filters.isNotEmpty(), hasQueues = saved.isNotEmpty())
+    // Spotlight, a shelf or a section can land after the reveal (a slow start, a first sync), above
+    // what's already showing: a page still at its top stays there, rather than opening scrolled past it.
+    KeepTopAsItemsArrive(if (heroFirst) HomeSection.Spotlight else drawn.firstOrNull()?.id, { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }) { listState.requestScrollToItem(0) }
     // Over the cover (Spotlight first, the page not scrolled under the bar) the bar's mark, icons
     // and the status bar take the ink that reads on the top of the slide in view.
     val overArt = heroFirst && !scrolled
@@ -309,8 +316,6 @@ fun HomeScreen(nav: NavHostController) {
         },
         snackbarHost = { SnackbarHost(snackbar, Modifier.padding(bottom = app.hocket.ui.nav.BottomOverlayInset)) },
     ) { padding ->
-        // Nothing until the reveal says so, even a feed that's in (the skeleton's minimum, the entrance).
-        val loaded = if (reveal.phase == RevealPhase.Shown) feed ?: partial else null
         ScrollToTopOnReselect(listState)
         ShimmerHost {
             SyncRefreshBox(refresh, topInset = padding.calculateTopPadding()) {
@@ -339,10 +344,9 @@ fun HomeScreen(nav: NavHostController) {
                             )
                         }
                     }
-                    shown.forEach { pref ->
+                    drawn.forEach { pref ->
                         val shelf = pref.shelf
                         if (shelf != null) {
-                            if (shelf.albums.isEmpty()) return@forEach
                             any = true
                             val step = order++
                             item(key = "h.${pref.id}", contentType = "sectionHeader") {
@@ -356,23 +360,14 @@ fun HomeScreen(nav: NavHostController) {
                             return@forEach
                         }
                         val section = pref.section ?: return@forEach
-                        if (section == HomeSection.Spotlight) return@forEach
                         val content = loaded[section]
                         if (content == null) {
                             // Revealed at the cap before this one was read: hold its place until it is.
-                            if (feed == null) {
-                                any = true
-                                item(key = "sk.h.${pref.id}", contentType = "sectionSkeleton") { SectionHeaderSkeleton(Modifier.animateItem()) }
-                                item(key = "sk.s.${pref.id}", contentType = "stripSkeleton") { AlbumStripSkeleton(Modifier.animateItem()) }
-                            }
+                            any = true
+                            item(key = "sk.h.${pref.id}", contentType = "sectionSkeleton") { SectionHeaderSkeleton(Modifier.animateItem()) }
+                            item(key = "sk.s.${pref.id}", contentType = "stripSkeleton") { AlbumStripSkeleton(Modifier.animateItem()) }
                             return@forEach
                         }
-                        val empty = when (section) {
-                            HomeSection.Filters -> filters.isEmpty()
-                            HomeSection.RecentQueues -> saved.isEmpty()
-                            else -> content.isEmpty
-                        }
-                        if (empty) return@forEach
                         any = true
                         val step = order++
                         item(key = "h.${pref.id}", contentType = "sectionHeader") {

@@ -2,7 +2,9 @@ package app.hocket.ui.screens
 
 import app.hocket.ui.screens.home.HomeSection
 import app.hocket.ui.screens.home.HomeSections
+import app.hocket.ui.screens.home.SectionContent
 import app.hocket.ui.screens.home.SectionPref
+import app.hocket.ui.screens.home.drawnSections
 import app.hocket.ui.screens.library.LibraryPins
 import app.hocket.ui.screens.library.PinEntry
 import app.hocket.ui.screens.library.GroupEdges
@@ -42,6 +44,18 @@ class HomeLibraryLogicTest {
         assertEquals(SectionPref("fromTheFuture", true, "wall"), parsed[2])
         assertEquals(HomeSection.entries.size + 1, parsed.size)
         assertEquals(listOf(false), parsed.drop(3).map { it.on }.distinct())
+    }
+
+    /** What Home draws, in order: its first entry is what keeps the page at its top as sections land. */
+    @Test
+    fun drawnSectionsLeaveOutEmptyOnesAndHoldPlacesUntilTheFeedIsIn() {
+        val shown = listOf(HomeSection.Spotlight, HomeSection.RecentQueues, HomeSection.Rediscover, HomeSection.Stats).map { SectionPref(it.id, true, null) }
+        val loaded = mapOf(HomeSection.RecentQueues to SectionContent.FromFlow, HomeSection.Rediscover to SectionContent.Albums(emptyList()))
+        fun drawn(feedIn: Boolean, hasQueues: Boolean) = drawnSections(shown, loaded, feedIn, hasFilters = false, hasQueues = hasQueues).map { it.section }
+        assertEquals(listOf(HomeSection.Stats), drawn(feedIn = false, hasQueues = false))
+        assertEquals(emptyList<HomeSection>(), drawn(feedIn = true, hasQueues = false))
+        // The first saved queue brings its section in, ahead of the rest.
+        assertEquals(listOf(HomeSection.RecentQueues), drawn(feedIn = true, hasQueues = true))
     }
 
     /** The core's shelves are sections too, laid out as on the desktop (`lib/home-library.test.ts`). */

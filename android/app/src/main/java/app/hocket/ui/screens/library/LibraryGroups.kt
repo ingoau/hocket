@@ -174,13 +174,15 @@ internal fun ListHeader(title: String, modifier: Modifier = Modifier, start: Dp 
  * Items arriving above a list that has started showing (the pins, a list's groups): while the list
  * is still at its very top, it stays there, so they appear in view (a lazy list would otherwise keep
  * its first visible item in place and push the new ones off the top). Call in composition, before
- * those items are emitted; [shown] is how many there are, [atTop] whether the list is at its top.
+ * those items are emitted; [shown] changes as they arrive (how many there are, or which is first),
+ * [atTop] whether the list is at its top. The list's content must take the items from values read in
+ * composition: reading the state itself, it could measure them before this has asked for the top.
  */
 @Composable
-internal fun KeepTopAsItemsArrive(shown: Int, atTop: () -> Boolean, requestTop: () -> Unit) {
-    val last = remember { intArrayOf(0) }
+internal fun KeepTopAsItemsArrive(shown: Any?, atTop: () -> Boolean, requestTop: () -> Unit) {
+    val last = remember { arrayOf<Any?>(null) }
     if (shown != last[0]) {
-        // Read only when the count changes, so scrolling never recomposes the list for it.
+        // Read only when [shown] changes, so scrolling never recomposes the list for it.
         if (atTop()) requestTop()
         last[0] = shown
     }
