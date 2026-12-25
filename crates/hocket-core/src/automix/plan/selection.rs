@@ -500,9 +500,10 @@ fn entrance(
     style: MixStyle,
 ) -> Option<MixEffect> {
     let lead = p.handover_ms.checked_sub(p.incoming_at_ms)?;
+    let swap = p.bass_swap?;
     if !matches!(p.kind, TransitionKind::Blend | TransitionKind::TempoBlend)
         || lead < 4000
-        || p.bass_swap?.to_db > -18.
+        || swap.to_db > -18.
     {
         return None;
     }
@@ -533,7 +534,9 @@ fn entrance(
         }
         let cue = p.incoming_at_ms + (start - from);
         layer.get_or_insert(MixEffect::Layer { cue });
-        if style != MixStyle::Dj {
+        // A tease doesn't fully recover until the main fader exchange.
+        // Once B carries the bass, keep it up through that exchange.
+        if style != MixStyle::Dj || swap.start_ms + swap.len_ms < p.handover_ms {
             break;
         }
         // Leave a beat to pull back and at least another beat to return.
@@ -624,7 +627,9 @@ fn dj_performance(c: &mut Candidate, a: &AnalysisRecord, b: &AnalysisRecord) {
         return;
     }
     let cue = p.handover_ms - 4 * beat;
-    if !clear(cue, p.handover_ms) {
+    // The cuts pull B back on the middle beat. Finish the entire
+    // pattern before B takes over the low end.
+    if p.bass_swap.is_some_and(|s| s.start_ms < cue + 3 * beat) || !clear(cue, p.handover_ms) {
         return;
     }
     let audible = (cue..cue + 3 * beat).step_by(beat as usize).all(|t| {
@@ -1191,6 +1196,23 @@ mod tests {
                 beat: 500
             })
         );
+        c.plan.bass_swap = Some(ShelfMove {
+            freq_hz: 145.,
+            from_db: 0.,
+            to_db: -26.,
+            start_ms: 7840,
+            len_ms: 160,
+        });
+        assert!(matches!(
+            entrance(&c.plan, &a, &b, MixStyle::Dj),
+            Some(MixEffect::Tease { .. })
+        ));
+        c.plan.bass_swap.as_mut().unwrap().start_ms = 2840;
+        c.plan.effect = entrance(&c.plan, &a, &b, MixStyle::Dj);
+        assert_eq!(c.plan.effect, Some(MixEffect::Layer { cue: 2000 }));
+        dj_performance(&mut c, &a, &b);
+        assert_eq!(c.plan.effect, Some(MixEffect::Layer { cue: 2000 }));
+        c.plan.bass_swap.as_mut().unwrap().start_ms = 7840;
         c.plan.effect = Some(MixEffect::Layer { cue: 2000 });
         dj_performance(&mut c, &a, &b);
         assert_eq!(

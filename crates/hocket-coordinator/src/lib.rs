@@ -1676,6 +1676,7 @@ mod tests {
                 downbeats_ms: vec![],
                 beat_confidence: 0.0,
                 created_at: 0.0,
+                ..Default::default()
             },
         };
         assert_eq!(analysis_chunks(vec![]).len(), 1, "one empty answer");

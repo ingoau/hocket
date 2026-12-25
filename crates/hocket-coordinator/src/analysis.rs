@@ -567,6 +567,7 @@ mod tests {
             },
             beat_confidence: if beats { 0.9 } else { 0.0 },
             created_at,
+            ..Default::default()
         }
     }
 

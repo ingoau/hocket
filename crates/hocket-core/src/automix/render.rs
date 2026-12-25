@@ -303,9 +303,12 @@ fn echo_throw(out: &mut [f32], plan: &TransitionPlan, channels: usize, rate: u32
     }
     let hand = ms_to_frames(plan.handover_ms as f64, rate).clamp(at + delay, frames);
     let ramp = (delay / 4).max(1);
-    for i in at + delay..frames {
+    // Start with dry audio on the first frame that has a delayed sample.
+    let first = at + delay;
+    let rise = hand.saturating_sub(first).max(1) as f32;
+    for i in first..frames {
         let mix = (i.saturating_sub(hand - ramp) as f32 / ramp as f32).min(1.);
-        let lead = 0.22 * (i - at) as f32 / (hand - at) as f32;
+        let lead = 0.22 * (i - first) as f32 / rise;
         let feedback = lead + (0.74 - lead) * mix;
         let dry = (1. - lead) * (1. - mix);
         for c in 0..channels {
@@ -790,10 +793,13 @@ mod tests {
         p.bass_swap = None;
         let mut click = vec![0.; RATE as usize * 4];
         click[0] = 1.;
+        let offset = RATE as usize / 100;
+        click[offset] = 1.;
         let tail = render_tail(&p, &click, 1, RATE);
         assert_eq!(tail.len(), click.len());
-        assert!(tail[1..RATE as usize / 2].iter().all(|v| *v == 0.));
-        assert!(tail[RATE as usize / 2] > 0.);
+        let first = RATE as usize / 2;
+        assert!(tail[offset + 1..first + offset].iter().all(|v| *v == 0.));
+        assert!(tail[first + offset] > 0.);
         assert!(tail.iter().all(|v| v.is_finite() && v.abs() <= 1.));
     }
 
