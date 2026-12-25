@@ -127,19 +127,37 @@ pub fn plan_transition(input: &PlanInput<'_>) -> Option<TransitionPlan> {
     let plan = match input.settings.mode {
         TransitionMode::Off => return None,
         TransitionMode::Crossfade => fixed_fade(input, input.settings.crossfade_ms()),
-        TransitionMode::AutoMix
-            if input.settings.style == MixStyle::Subtle
-                || input.a.record.is_some_and(|a| !a.tail_bands.mid.is_empty()) =>
-        {
-            candidates(input)
-                .into_iter()
-                .next()
-                .map(|c| c.plan)
-                .unwrap_or_else(|| automix(input))
+        TransitionMode::AutoMix => {
+            // Preloading commits only the tail start. Reconstruct the full
+            // choice first: a constrained search omits some placements (e.g.
+            // an earlier start for a pickup). Replan only if the new choice
+            // no longer fits the committed start.
+            let preferred = choose_automix(&PlanInput {
+                fixed_tail_start_ms: None,
+                ..*input
+            });
+            if input
+                .fixed_tail_start_ms
+                .is_some_and(|start| start != preferred.tail_start_ms)
+            {
+                choose_automix(input)
+            } else {
+                preferred
+            }
         }
-        TransitionMode::AutoMix => automix(input),
     };
     Some(plan)
+}
+
+fn choose_automix(input: &PlanInput<'_>) -> TransitionPlan {
+    if input.settings.style == MixStyle::Subtle
+        || input.a.record.is_some_and(|a| !a.tail_bands.mid.is_empty())
+    {
+        if let Some(best) = candidates(input).into_iter().next() {
+            return best.plan;
+        }
+    }
+    automix(input)
 }
 
 fn automix(input: &PlanInput<'_>) -> TransitionPlan {
@@ -341,9 +359,7 @@ pub fn smart_fade(input: &PlanInput<'_>, ra: &AnalysisRecord) -> Option<Transiti
     let end = input.a.audible_end();
     let fit = |overlap: Ms| fit_overlap(input, overlap);
     if let Some(fixed) = input.fixed_tail_start_ms {
-        let overlap = end
-            .saturating_sub(fixed)
-            .clamp(SMART_MIN_OVERLAP_MS, SMART_MAX_OVERLAP_MS);
+        let overlap = end.saturating_sub(fixed).min(SMART_MAX_OVERLAP_MS);
         return Some(fade_at(input, fixed, fit(overlap)));
     }
     let mix_out = fade_out_start(&ra.tail, end)?;
@@ -1328,6 +1344,17 @@ mod tests {
     }
 
     #[test]
+    fn locked_smart_fade_fits_the_remaining_audible_tail() {
+        let s = settings(TransitionMode::AutoMix);
+        let (a, b) = (loud(DUR), loud(DUR));
+        let fixed = a.audible_end_ms - 1_940;
+        let p = plan(&input(&s, Some(&a), Some(&b), Some(fixed)));
+        assert_eq!(p.kind, TransitionKind::Fade);
+        assert_eq!(p.tail_len_ms, 1_940);
+        assert_eq!(p.handover_ms, 970);
+    }
+
+    #[test]
     fn steady_close_tempos_tempo_blend() {
         let s = settings(TransitionMode::AutoMix);
         let a = beats(DUR, 120.0, 4, 250.0);
@@ -2119,6 +2146,27 @@ mod tests {
     }
 
     #[test]
+    fn a_quieter_last_line_holds_the_lead_but_reverb_can_trail_off() {
+        let mut a = detailed(120.);
+        let mut b = detailed(120.);
+        let mut p = fade_plan(100_000, 121_000, 500, 16_000);
+        p.kind = TransitionKind::Blend;
+        b.head_vocals = voice(0, 60_000, &[]);
+        a.tail_bands.mid[..450].fill(-14);
+        a.tail_bands.mid[450..].fill(-24);
+        assert_eq!(dynamics::lead(&p, &a, &b), Some(6000));
+        a.tail_vocals = voice(61_000, 60_000, &[(106_000, 111_000)]);
+        assert_eq!(dynamics::lead(&p, &a, &b), None);
+        a.tail_bands.mid[450..].fill(-38);
+        assert_eq!(dynamics::lead(&p, &a, &b), Some(6000));
+        // A wide background part with weaker vocal evidence can also ring out.
+        a.tail_bands.mid[450..].fill(-24);
+        a.tail_bands.width[450..].fill(-3);
+        a.tail_vocals.voice[450..500].fill(0.65);
+        assert_eq!(dynamics::lead(&p, &a, &b), Some(6000));
+    }
+
+    #[test]
     fn exposed_attack_eases_back_to_unity_and_leaves_deliberate_drops_alone() {
         let mut a = detailed(120.);
         let mut b = detailed(120.);
@@ -2251,6 +2299,13 @@ mod tests {
         assert_eq!(p.incoming_from_ms, 0);
         assert!(p.handover_position_ms() <= 5200);
         assert!(a.downbeats_ms.contains(&(p.tail_start_ms + 500)));
+        assert_eq!(
+            plan(&PlanInput {
+                fixed_tail_start_ms: Some(p.tail_start_ms),
+                ..i
+            }),
+            p
+        );
         assert_eq!(p.tail_start_ms + p.tail_source_ms, a.audible_end_ms);
         assert!(p
             .bass_swap

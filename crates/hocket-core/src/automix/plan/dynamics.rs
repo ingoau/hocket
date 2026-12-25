@@ -1,7 +1,11 @@
 //! Plan the bass, lead and level on separate clocks. All timestamps are
 //! on the output timeline until converted to an individual track position.
 use super::*;
-use crate::automix::{loudness::curve_at, render::fader_gains, structure::HOP};
+use crate::automix::{
+    loudness::curve_at,
+    render::fader_gains,
+    structure::{voice_role, HOP},
+};
 
 fn outgoing(p: &TransitionPlan, t: Ms) -> Ms {
     p.tail_start_ms
@@ -24,8 +28,20 @@ fn release(p: &TransitionPlan, a: &AnalysisRecord, bass: bool) -> Option<Ms> {
         return None;
     }
     let threshold = (peak - if bass { 10 } else { 8 }).max(-34);
+    // A last sung line can be quieter than the instruments that preceded
+    // it. Apply the ending detector's lower threshold to foreground voices
+    // while still allowing reverb and backing parts under the next track.
+    let active = |t| {
+        let db = level(t)?;
+        Some(
+            db >= threshold
+                || (!bass
+                    && db >= (peak - 15).max(-32)
+                    && voice_role(&a.tail_bands, &a.tail_vocals, outgoing(p, t)).weight() >= 0.9),
+        )
+    };
     let mut t = h;
-    while t >= start + HOP && level(t - HOP / 2)? < threshold {
+    while t >= start + HOP && !active(t - HOP / 2)? {
         t -= HOP;
     }
     // Check beyond the cue as well, so a short drum fill does not
@@ -34,7 +50,7 @@ fn release(p: &TransitionPlan, a: &AnalysisRecord, bass: bool) -> Option<Ms> {
     if h - t < 500
         || (h..end)
             .step_by(HOP as usize)
-            .any(|at| level(at).is_some_and(|x| x >= threshold))
+            .any(|at| active(at).unwrap_or(false))
     {
         return None;
     }

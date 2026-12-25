@@ -68,7 +68,7 @@ fn corpus_plans_match_the_reference() {
                 style,
                 ..Default::default()
             };
-            let plan = plan_transition(&PlanInput {
+            let input = PlanInput {
                 settings: &settings,
                 a: PlanTrack {
                     duration_ms: ra.duration_ms,
@@ -79,8 +79,19 @@ fn corpus_plans_match_the_reference() {
                     record: Some(&rb),
                 },
                 fixed_tail_start_ms: None,
+            };
+            let plan = plan_transition(&input).unwrap();
+            // Playback commits only the start when preloading, then plans
+            // again with that constraint before rendering the transition.
+            let playback = plan_transition(&PlanInput {
+                fixed_tail_start_ms: Some(plan.tail_start_ms),
+                ..input
             })
             .unwrap();
+            assert_eq!(
+                playback, plan,
+                "preload changed {a} -> {b} ({label}, {style:?})"
+            );
             plans.insert(style, plan);
         }
         let path = dir().join("plans").join(format!("{a}_{b}.json"));
