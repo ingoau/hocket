@@ -174,7 +174,7 @@ export class FakeCore implements CoreHandle {
   /** Each seeded setting's default (JSON), for setupSettings. */
   private settingDefaults = new Map<string, string>();
   private audio: AudioSettings;
-  private transitions: TransitionSettings = { mode: "off", crossfadeSeconds: 6 };
+  private transitions: TransitionSettings = { mode: "off", style: "seamless", crossfadeSeconds: 6 };
   /**
    * The AutoMix / crossfade transition playing out (see `mixTick`): started a fade's length before
    * the end, handed over halfway, gone once the outgoing tail has faded out. The fake plays no

@@ -29,7 +29,7 @@ describe("settings search", () => {
   });
 
   it("finds Transitions by the words for mixing", () => {
-    for (const q of ["crossfade", "transition", "automix", "mix", "dj", "blend"]) expect(ids(q)).toContain("transitions");
+    for (const q of ["crossfade", "transition", "automix", "mix", "dj", "blend", "subtle", "original automix"]) expect(ids(q)).toContain("transitions");
     expect(ids("gapless")).toEqual(["gapless"]);
   });
 

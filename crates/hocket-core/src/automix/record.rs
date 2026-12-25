@@ -6,10 +6,10 @@ use std::cmp::Ordering;
 use crate::api::{AnalysisProducer, AnalysisRecord, SourceFingerprint};
 
 /// Version of every analysis algorithm (beats, loudness curve, silence
-/// edges, voice, key; 3 added keys). Bump on any change that would change a
+/// edges, voice, key, structure; 4 adds band dynamics and phrases). Bump on any change that would change a
 /// record's contents; records of any other version are ignored, never
 /// migrated.
-pub const ANALYSIS_VERSION: u32 = 3;
+pub const ANALYSIS_VERSION: u32 = 4;
 
 /// Duration tolerance between a record's source and the track.
 pub const FINGERPRINT_DURATION_TOLERANCE_MS: u32 = 1_000;

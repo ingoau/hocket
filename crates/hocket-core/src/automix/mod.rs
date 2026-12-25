@@ -25,6 +25,7 @@ pub mod render;
 pub mod rules;
 pub mod store;
 pub mod stretch;
+pub mod structure;
 
 pub use crate::api::{
     AnalysisProducer, AnalysisRecord, FadeCurve, LoudnessCurve, MusicalKey, ShelfMove,
@@ -101,9 +102,13 @@ mod tests {
         let s = TransitionSettings {
             mode: TransitionMode::AutoMix,
             crossfade_seconds: 8.0,
+            style: Default::default(),
         };
         let json = serde_json::to_string(&s).unwrap();
-        assert_eq!(json, r#"{"mode":"autoMix","crossfadeSeconds":8.0}"#);
+        assert_eq!(
+            json,
+            r#"{"mode":"autoMix","crossfadeSeconds":8.0,"style":"seamless"}"#
+        );
         assert_eq!(
             serde_json::from_str::<TransitionSettings>(&json).unwrap(),
             s

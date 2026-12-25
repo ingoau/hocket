@@ -2746,10 +2746,12 @@ mod tests {
             handover_ms: handover,
             out_curve: FadeCurve::EqualPower,
             in_curve: FadeCurve::EqualPower,
+            effect: None,
             tempo: None,
             bass_swap: None,
             high_cut: None,
             incoming_gain_db: 0.0,
+            level_trim_db: None,
         }
     }
 

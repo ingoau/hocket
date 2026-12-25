@@ -628,10 +628,12 @@ mod tests {
             handover_ms: 600,
             out_curve: FadeCurve::Linear,
             in_curve: FadeCurve::Linear,
+            effect: None,
             tempo: None,
             bass_swap: None,
             high_cut: None,
             incoming_gain_db: 0.0,
+            level_trim_db: None,
         }
     }
 

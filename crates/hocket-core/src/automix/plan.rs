@@ -25,8 +25,12 @@
 //! The caller has already decided to mix ([`super::rules::should_mix`]) and
 //! filtered records to usable ones ([`super::record::is_usable`]).
 
+mod dynamics;
+mod selection;
+pub use selection::{candidates, Candidate};
+
 use crate::api::{
-    AnalysisRecord, FadeCurve, LoudnessCurve, Ms, ShelfMove, TempoRamp, TransitionKind,
+    AnalysisRecord, FadeCurve, LoudnessCurve, MixStyle, Ms, ShelfMove, TempoRamp, TransitionKind,
     TransitionMode, TransitionPlan, TransitionSettings, VocalCurve,
 };
 
@@ -47,6 +51,8 @@ pub const BAR_TOLERANCE: f64 = 0.04;
 pub const MIN_STEADY_SHARE: f64 = 0.85;
 /// Largest tempo gap a blend stretches over.
 pub const MAX_STRETCH_GAP: f64 = 0.08;
+/// Allow a wider, gradual pitch-preserving ramp for DJ sets.
+const DJ_STRETCH_GAP: f64 = 0.12;
 /// Accumulated drift over the overlap below which a blend needs no stretch.
 pub const MAX_UNSTRETCHED_DRIFT_MS: f64 = 25.0;
 /// Bars of tempo ramp before a `TempoBlend` overlap.
@@ -121,9 +127,37 @@ pub fn plan_transition(input: &PlanInput<'_>) -> Option<TransitionPlan> {
     let plan = match input.settings.mode {
         TransitionMode::Off => return None,
         TransitionMode::Crossfade => fixed_fade(input, input.settings.crossfade_ms()),
-        TransitionMode::AutoMix => automix(input),
+        TransitionMode::AutoMix => {
+            // Preloading commits only the tail start. Reconstruct the full
+            // choice first: a constrained search omits some placements (e.g.
+            // an earlier start for a pickup). Replan only if the new choice
+            // no longer fits the committed start.
+            let preferred = choose_automix(&PlanInput {
+                fixed_tail_start_ms: None,
+                ..*input
+            });
+            if input
+                .fixed_tail_start_ms
+                .is_some_and(|start| start != preferred.tail_start_ms)
+            {
+                choose_automix(input)
+            } else {
+                preferred
+            }
+        }
     };
     Some(plan)
+}
+
+fn choose_automix(input: &PlanInput<'_>) -> TransitionPlan {
+    if input.settings.style == MixStyle::Subtle
+        || input.a.record.is_some_and(|a| !a.tail_bands.mid.is_empty())
+    {
+        if let Some(best) = candidates(input).into_iter().next() {
+            return best.plan;
+        }
+    }
+    automix(input)
 }
 
 fn automix(input: &PlanInput<'_>) -> TransitionPlan {
@@ -168,10 +202,12 @@ fn fade_plan(tail_start: Ms, a_duration_ms: Ms, b_from: Ms, overlap_ms: Ms) -> T
         handover_ms: overlap_ms / 2,
         out_curve: FadeCurve::EqualPower,
         in_curve: FadeCurve::EqualPower,
+        effect: None,
         tempo: None,
         bass_swap: None,
         high_cut: None,
         incoming_gain_db: 0.0,
+        level_trim_db: None,
     }
 }
 
@@ -237,6 +273,10 @@ pub fn late_fade_at(
     tail_start_ms: Ms,
     a_duration_ms: Ms,
 ) -> Option<TransitionPlan> {
+    if plan.kind == TransitionKind::Cut {
+        // A late seek cannot turn a protected ending into an early fade.
+        return None;
+    }
     let left = a_duration_ms.saturating_sub(tail_start_ms);
     if left < 1_000 {
         return None;
@@ -319,9 +359,7 @@ pub fn smart_fade(input: &PlanInput<'_>, ra: &AnalysisRecord) -> Option<Transiti
     let end = input.a.audible_end();
     let fit = |overlap: Ms| fit_overlap(input, overlap);
     if let Some(fixed) = input.fixed_tail_start_ms {
-        let overlap = end
-            .saturating_sub(fixed)
-            .clamp(SMART_MIN_OVERLAP_MS, SMART_MAX_OVERLAP_MS);
+        let overlap = end.saturating_sub(fixed).min(SMART_MAX_OVERLAP_MS);
         return Some(fade_at(input, fixed, fit(overlap)));
     }
     let mix_out = fade_out_start(&ra.tail, end)?;
@@ -983,10 +1021,24 @@ fn blend(
     };
     let src_lead = (da[o] - tail_start) as f64;
     let src_overlap = (da[o + bars] - da[o]) as f64;
+    // A good average tempo can conceal a missing downbeat or an extra
+    // half-bar. A single constant ratio cannot repair that local drift.
+    let ratio = src_overlap / (db[k + bars] - db[k]) as f64;
+    if (1..bars).any(|i| {
+        let at = (da[o + i] - da[o]) as f64 / ratio;
+        (at - (db[k + i] - db[k]) as f64).abs() > 80.
+    }) {
+        return None;
+    }
     let (tempo, incoming_at, overlap_out) = if stretched {
         // The ratio is stored as f32: compute from the stored value so planner and renderer agree.
-        let r = ((src_overlap / bars as f64) / b_bar) as f32 as f64;
-        if (r - 1.0).abs() > MAX_STRETCH_GAP + 0.005 {
+        let r = ratio as f32 as f64;
+        let limit = if input.settings.style == MixStyle::Dj {
+            DJ_STRETCH_GAP
+        } else {
+            MAX_STRETCH_GAP
+        };
+        if (r - 1.0).abs() > limit + 0.005 {
             return None;
         }
         // Linear ramp 1 → r consuming exactly the lead-in: out = 2·src / (1 + r).
@@ -1021,6 +1073,7 @@ fn blend(
         handover_ms: mid,
         out_curve: FadeCurve::EqualPower,
         in_curve: FadeCurve::EqualPower,
+        effect: None,
         tempo,
         // Over the bar before the midpoint downbeat: complete as B takes over.
         bass_swap: Some(ShelfMove {
@@ -1038,6 +1091,7 @@ fn blend(
             len_ms: tail_len - mid,
         }),
         incoming_gain_db: 0.0,
+        level_trim_db: None,
     })
 }
 
@@ -1069,10 +1123,12 @@ fn aligned_fade(
         handover_ms: incoming_at + overlap / 2,
         out_curve: FadeCurve::EqualPower,
         in_curve: FadeCurve::EqualPower,
+        effect: None,
         tempo: None,
         bass_swap: None,
         high_cut: None,
         incoming_gain_db: 0.0,
+        level_trim_db: None,
     })
 }
 
@@ -1088,6 +1144,7 @@ mod tests {
         TransitionSettings {
             mode,
             crossfade_seconds: 6.0,
+            style: Default::default(),
         }
     }
 
@@ -1199,6 +1256,7 @@ mod tests {
         let s = TransitionSettings {
             mode: TransitionMode::Crossfade,
             crossfade_seconds: 8.0,
+            style: Default::default(),
         };
         let i = input(&s, None, None, None);
         let p = plan(&i);
@@ -1228,6 +1286,7 @@ mod tests {
         let s = TransitionSettings {
             mode: TransitionMode::AutoMix,
             crossfade_seconds: 11.0,
+            style: Default::default(),
         };
         let i = input(&s, None, None, None);
         let p = plan(&i);
@@ -1282,6 +1341,17 @@ mod tests {
             lend - (p.tail_start_ms + p.tail_len_ms) <= MAX_CUT_MS,
             "{p:?}"
         );
+    }
+
+    #[test]
+    fn locked_smart_fade_fits_the_remaining_audible_tail() {
+        let s = settings(TransitionMode::AutoMix);
+        let (a, b) = (loud(DUR), loud(DUR));
+        let fixed = a.audible_end_ms - 1_940;
+        let p = plan(&input(&s, Some(&a), Some(&b), Some(fixed)));
+        assert_eq!(p.kind, TransitionKind::Fade);
+        assert_eq!(p.tail_len_ms, 1_940);
+        assert_eq!(p.handover_ms, 970);
     }
 
     #[test]
@@ -1552,6 +1622,7 @@ mod tests {
         let s = TransitionSettings {
             mode: TransitionMode::AutoMix,
             crossfade_seconds: 10.0,
+            style: Default::default(),
         };
         let b = loud(DUR);
         let p = late_edit_fade(
@@ -1601,10 +1672,12 @@ mod tests {
             handover_ms: 9_000,
             out_curve: FadeCurve::Linear,
             in_curve: FadeCurve::Linear,
+            effect: None,
             tempo: None,
             bass_swap: None,
             high_cut: None,
             incoming_gain_db: 1.5,
+            level_trim_db: None,
         };
         let p = late_fade_at(&planned, 139_500, DUR).unwrap();
         assert_eq!(p.kind, TransitionKind::Fade);
@@ -2030,5 +2103,550 @@ mod tests {
         let p = plan(&input(&s, Some(&a), Some(&b), None));
         assert_eq!((p.tail_start_ms, p.incoming_from_ms), (222_250, 3_000));
         assert!(span(&p, &a, &b).is_clean());
+    }
+
+    pub(super) fn detailed(bpm: f64) -> AnalysisRecord {
+        let mut r = beats(121_000, bpm, 4, 500.);
+        let bands = crate::api::BandEnvelope {
+            start_ms: 0,
+            bass: vec![-15; 600],
+            mid: vec![-18; 600],
+            air: vec![-25; 600],
+            width: vec![-12; 600],
+        };
+        r.head_bands = bands.clone();
+        r.tail_bands = crate::api::BandEnvelope {
+            start_ms: 61_000,
+            ..bands
+        };
+        r.ending = crate::api::Ending::Outro;
+        r
+    }
+
+    #[test]
+    fn kick_can_arrive_under_a_last_line_without_moving_the_lead() {
+        let mut a = detailed(120.);
+        let mut b = detailed(120.);
+        let mut p = fade_plan(100_000, 121_000, 500, 16_000);
+        p.kind = TransitionKind::Blend;
+        a.tail_bands.bass[466..470].fill(-55);
+        assert_eq!(dynamics::bass(&p, &a, &b), None, "gap between kicks");
+        a.tail_bands.bass[450..].fill(-55);
+        b.head_vocals = voice(0, 60_000, &[]);
+        assert_eq!(dynamics::bass(&p, &a, &b), Some(6000));
+        assert_eq!(dynamics::lead(&p, &a, &b), None);
+        a.tail_bands.mid[450..].fill(-55);
+        assert_eq!(dynamics::lead(&p, &a, &b), Some(6000));
+        b.head_vocals = voice(0, 60_000, &[(6700, 7800)]);
+        assert_eq!(dynamics::lead(&p, &a, &b), None);
+        b.head_vocals = Default::default();
+        assert_eq!(dynamics::lead(&p, &a, &b), None);
+        b.head_bands.bass.fill(-55);
+        assert_eq!(dynamics::bass(&p, &a, &b), None);
+    }
+
+    #[test]
+    fn a_quieter_last_line_holds_the_lead_but_reverb_can_trail_off() {
+        let mut a = detailed(120.);
+        let mut b = detailed(120.);
+        let mut p = fade_plan(100_000, 121_000, 500, 16_000);
+        p.kind = TransitionKind::Blend;
+        b.head_vocals = voice(0, 60_000, &[]);
+        a.tail_bands.mid[..450].fill(-14);
+        a.tail_bands.mid[450..].fill(-24);
+        assert_eq!(dynamics::lead(&p, &a, &b), Some(6000));
+        a.tail_vocals = voice(61_000, 60_000, &[(106_000, 111_000)]);
+        assert_eq!(dynamics::lead(&p, &a, &b), None);
+        a.tail_bands.mid[450..].fill(-38);
+        assert_eq!(dynamics::lead(&p, &a, &b), Some(6000));
+        // A wide background part with weaker vocal evidence can also ring out.
+        a.tail_bands.mid[450..].fill(-24);
+        a.tail_bands.width[450..].fill(-3);
+        a.tail_vocals.voice[450..500].fill(0.65);
+        assert_eq!(dynamics::lead(&p, &a, &b), Some(6000));
+    }
+
+    #[test]
+    fn exposed_attack_eases_back_to_unity_and_leaves_deliberate_drops_alone() {
+        let mut a = detailed(120.);
+        let mut b = detailed(120.);
+        let mut p = fade_plan(105_000, 121_000, 500, 16_000);
+        p.kind = TransitionKind::Blend;
+        a.tail_bands.bass.fill(-50);
+        a.tail_bands.mid.fill(-50);
+        assert!(dynamics::level_trim(&p, &a, &b).is_none());
+        b.head_bands.bass[..85].fill(-45);
+        b.head_bands.mid[..85].fill(-45);
+        b.head_bands.air[..85].fill(-45);
+        let trim = dynamics::level_trim(&p, &a, &b).unwrap();
+        assert_eq!((trim[0], trim[80]), (0., 0.));
+        assert!(trim[41] <= -3. && trim[42] <= -3.);
+        assert!(trim.iter().all(|x| (-4.0..=0.0).contains(x)));
+        assert!(trim
+            .windows(2)
+            .all(|w| (-3.501..=0.601).contains(&(w[1] - w[0]))));
+        p.kind = TransitionKind::DropSwap;
+        assert!(dynamics::level_trim(&p, &a, &b).is_none());
+        p.kind = TransitionKind::Blend;
+        b.integrated_lufs = None;
+        assert!(dynamics::level_trim(&p, &a, &b).is_none());
+    }
+
+    #[test]
+    fn loud_finish_and_quiet_opening_at_unrelated_tempos_keep_both_edges() {
+        let a = detailed(120.);
+        let mut b = detailed(85.);
+        b.head.lufs[..35].fill(-28.);
+        let mut s = settings(TransitionMode::AutoMix);
+        for style in [MixStyle::Seamless, MixStyle::Dj] {
+            s.style = style;
+            for fixed in [None, Some(86_000)] {
+                let p = plan(&input(&s, Some(&a), Some(&b), fixed));
+                assert_eq!(p.kind, TransitionKind::Cut);
+                assert!(p.tail_start_ms + p.incoming_at_ms >= a.audible_end_ms);
+                assert_eq!(p.incoming_from_ms, b.audible_start_ms);
+                assert_eq!(p.tail_len_ms - p.incoming_at_ms, 12);
+            }
+        }
+    }
+
+    #[test]
+    fn seamless_promotes_clean_wider_tempo_matches_without_the_dj_moves() {
+        let mut a = detailed(120.);
+        a.tail_vocals = voice(61_000, 60_000, &[]);
+        let mut b = detailed(132.);
+        b.head_vocals = voice(0, 60_000, &[]);
+        let mut s = settings(TransitionMode::AutoMix);
+        let seamless = plan(&input(&s, Some(&a), Some(&b), None));
+        assert_eq!(seamless.kind, TransitionKind::TempoBlend);
+        assert!((seamless.tempo.unwrap().ratio_end - 1.1).abs() < 0.005);
+        assert!(!matches!(
+            seamless.effect,
+            Some(crate::api::MixEffect::Tease { .. } | crate::api::MixEffect::LongLayer { .. })
+        ));
+        s.style = MixStyle::Dj;
+        let dj = plan(&input(&s, Some(&a), Some(&b), None));
+        assert_eq!(seamless.incoming_from_ms, dj.incoming_from_ms);
+        assert_eq!(seamless.tail_start_ms, dj.tail_start_ms);
+        assert_eq!(seamless.handover_ms, dj.handover_ms);
+        s.style = MixStyle::Subtle;
+        assert!(plan(&input(&s, Some(&a), Some(&b), None)).tempo.is_none());
+    }
+
+    #[test]
+    fn echoes_cannot_skip_past_an_exposed_pickup() {
+        let mut s = settings(TransitionMode::AutoMix);
+        let mut a = detailed(120.);
+        a.tail_vocals = voice(61_000, 60_000, &[]);
+        let mut b = detailed(85.);
+        b.head_vocals = voice(0, 60_000, &[]);
+        for style in [MixStyle::Dj, MixStyle::Seamless] {
+            s.style = style;
+            let echoes = |b: &AnalysisRecord| {
+                candidates(&input(&s, Some(&a), Some(b), None))
+                    .into_iter()
+                    .any(|c| c.plan.kind == TransitionKind::Echo)
+            };
+            assert!(echoes(&b));
+            b.head.lufs[..25].fill(-25.);
+            assert!(!echoes(&b));
+            b.head.lufs[..25].fill(-9.);
+            b.head_vocals.voice[..20].fill(1.);
+            assert!(!echoes(&b));
+            b.head_vocals.voice[..20].fill(0.);
+        }
+    }
+
+    #[test]
+    fn subtle_protects_exposed_endings_even_with_a_committed_tail() {
+        let mut s = settings(TransitionMode::AutoMix);
+        s.style = MixStyle::Subtle;
+        let mut a = detailed(120.);
+        let b = detailed(124.);
+        for ending in [
+            crate::api::Ending::Vocal,
+            crate::api::Ending::Hit,
+            crate::api::Ending::Stop,
+        ] {
+            a.ending = ending;
+            for fixed in [None, Some(86_000)] {
+                let i = input(&s, Some(&a), Some(&b), fixed);
+                assert_eq!(plan(&i).kind, TransitionKind::Cut);
+            }
+        }
+    }
+
+    #[test]
+    fn subtle_keeps_pickups_and_follows_the_first_line_without_effects() {
+        let mut s = settings(TransitionMode::AutoMix);
+        s.style = MixStyle::Subtle;
+        let a = detailed(120.);
+        let mut b = detailed(120.);
+        b.audible_start_ms = 0;
+        b.phrases.push(crate::api::Phrase {
+            start_ms: 8500,
+            role: crate::api::Section::Drop,
+        });
+        b.head_vocals = VocalCurve {
+            start_ms: 0,
+            hop_ms: 100,
+            voice: vec![1.; 600],
+        };
+        b.head_vocals.voice[..52].fill(0.);
+        let i = input(&s, Some(&a), Some(&b), None);
+        let p = plan(&i);
+        assert_eq!(p.kind, TransitionKind::Blend);
+        assert_eq!(p.incoming_from_ms, 0);
+        assert!(p.handover_position_ms() <= 5200);
+        assert!(a.downbeats_ms.contains(&(p.tail_start_ms + 500)));
+        assert_eq!(
+            plan(&PlanInput {
+                fixed_tail_start_ms: Some(p.tail_start_ms),
+                ..i
+            }),
+            p
+        );
+        assert_eq!(p.tail_start_ms + p.tail_source_ms, a.audible_end_ms);
+        assert!(p
+            .bass_swap
+            .is_some_and(|m| m.len_ms >= 1000 && m.to_db >= -12.));
+        assert!(p.high_cut.is_none_or(|m| m.to_db >= -8.));
+        for c in candidates(&i) {
+            assert!(c.cut_ms <= 100 && c.skipped_ms <= 100);
+            assert!(!matches!(
+                c.plan.kind,
+                TransitionKind::DropSwap | TransitionKind::Echo
+            ));
+            assert_eq!(
+                (c.plan.out_curve, c.plan.in_curve),
+                (FadeCurve::EqualPower, FadeCurve::EqualPower)
+            );
+        }
+    }
+
+    #[test]
+    fn subtle_uses_gentle_tempo_corrections_even_with_older_records() {
+        let mut s = settings(TransitionMode::AutoMix);
+        s.style = MixStyle::Subtle;
+        let mut a = detailed(120.);
+        for _ in 0..2 {
+            let b = detailed(124.);
+            let i = input(&s, Some(&a), Some(&b), None);
+            assert_eq!(plan(&i).kind, TransitionKind::TempoBlend);
+            for bpm in [128., 85.] {
+                let b = detailed(bpm);
+                let options = candidates(&input(&s, Some(&a), Some(&b), None));
+                assert!(options.iter().all(|c| c.plan.tempo.is_none()
+                    && c.plan.kind != TransitionKind::Echo
+                    && c.skipped_ms <= 100
+                    && c.cut_ms <= 100));
+            }
+            a.tail_bands = Default::default();
+        }
+    }
+
+    #[test]
+    fn an_instrumental_intro_can_surface_before_the_bass_trade() {
+        use crate::api::MixEffect;
+        let mut settings = settings(TransitionMode::AutoMix);
+        let mut a = detailed(120.);
+        let mut b = detailed(120.);
+        a.tail_vocals = VocalCurve {
+            start_ms: 61000,
+            hop_ms: 100,
+            voice: vec![0.; 600],
+        };
+        b.head_vocals = VocalCurve {
+            start_ms: 0,
+            hop_ms: 100,
+            voice: vec![0.; 600],
+        };
+        let choose =
+            |s: &TransitionSettings, b: &AnalysisRecord| plan(&input(s, Some(&a), Some(b), None));
+        let layered = choose(&settings, &b);
+        let Some(MixEffect::Layer { cue }) = layered.effect else {
+            panic!("{layered:?}")
+        };
+        assert!(cue > layered.incoming_at_ms && cue < layered.handover_ms);
+        assert!(b.downbeats_ms.contains(&layered.incoming_position_at(cue)));
+        assert_eq!(
+            layered.bass_swap.unwrap().start_ms + 160,
+            layered.handover_ms
+        );
+        settings.style = MixStyle::Dj;
+        let dj = choose(&settings, &b);
+        let Some(MixEffect::LongLayer { cue, retreat }) = dj.effect else {
+            panic!("{dj:?}")
+        };
+        assert_eq!(retreat - cue, 4000);
+        assert!(retreat < dj.handover_ms);
+        assert!(candidates(&input(&settings, Some(&a), Some(&b), None))
+            .iter()
+            .any(|c| matches!(c.plan.effect, Some(MixEffect::Tease {cue, retreat}) if retreat - cue == 2000)));
+        let restored: TransitionPlan =
+            serde_json::from_str(&serde_json::to_string(&dj).unwrap()).unwrap();
+        assert_eq!(restored, dj);
+        for style in [MixStyle::Natural, MixStyle::Subtle] {
+            settings.style = style;
+            assert_eq!(choose(&settings, &b).effect, None);
+        }
+        settings.style = MixStyle::Seamless;
+        b.head_vocals.voice[..60].fill(1.);
+        assert!(candidates(&input(&settings, Some(&a), Some(&b), None))
+            .iter()
+            .filter(|c| c.plan.incoming_from_ms < 6000)
+            .all(|c| c.plan.effect.is_none()));
+        // An analysed instrumental pickup still qualifies for the same
+        // placement. Missing coverage after it rules out the early layer.
+        b.head_vocals = voice(0, 4000, &[]);
+        let plain = choose(&settings, &b);
+        assert!(plain.effect.is_none());
+        assert_eq!(plain.handover_ms, layered.handover_ms);
+        assert_eq!(plain.bass_swap, layered.bass_swap);
+        b.head_vocals = VocalCurve::default();
+        let conservative = choose(&settings, &b);
+        assert_eq!(conservative.incoming_from_ms, b.audible_start_ms);
+        assert!(conservative.effect.is_none());
+    }
+
+    #[test]
+    fn subtle_setting_round_trips_without_changing_the_default() {
+        let mut s = settings(TransitionMode::AutoMix);
+        assert_eq!(s.style, MixStyle::Seamless);
+        s.style = MixStyle::Subtle;
+        let json = serde_json::to_value(s).unwrap();
+        assert_eq!(json["style"], "subtle");
+        let restored: TransitionSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.style, MixStyle::Subtle);
+    }
+
+    #[test]
+    fn preserves_the_final_word_and_committed_tail() {
+        let s = settings(TransitionMode::AutoMix);
+        let mut a = detailed(120.);
+        let b = detailed(120.);
+        a.ending = crate::api::Ending::Vocal;
+        for fixed in [None, Some(110_000)] {
+            let p = plan(&input(&s, Some(&a), Some(&b), fixed));
+            assert_eq!(p.kind, TransitionKind::Cut);
+            assert_eq!(p.tail_start_ms + p.incoming_at_ms, 120_500);
+            assert_eq!(p.tail_len_ms - p.incoming_at_ms, 12);
+            if let Some(t) = fixed {
+                assert_eq!(p.tail_start_ms, t);
+            }
+            assert_eq!(p.incoming_from_ms, b.audible_start_ms);
+        }
+    }
+
+    #[test]
+    fn preserves_active_pickups_and_ranks_deterministically() {
+        let s = settings(TransitionMode::AutoMix);
+        let a = detailed(120.);
+        let mut b = detailed(120.);
+        b.audible_start_ms = 0;
+        let i = input(&s, Some(&a), Some(&b), None);
+        let options = candidates(&i);
+        assert!(options.len() >= 3);
+        assert!(options.windows(2).all(|w| w[0].score >= w[1].score));
+        assert!(options.iter().all(|c| c.skipped_ms == 0));
+        assert_eq!(options[0].plan, plan(&i));
+    }
+
+    #[test]
+    fn chooses_a_shorter_join_for_natural_and_does_not_duck_missing_bass() {
+        let mut s = settings(TransitionMode::AutoMix);
+        let a = detailed(120.);
+        let mut b = detailed(120.);
+        b.head_bands.bass.fill(-60);
+        let p = plan(&input(&s, Some(&a), Some(&b), None));
+        assert!(p.bass_swap.is_none());
+        assert_eq!(p.kind, TransitionKind::Blend);
+        s.style = crate::api::MixStyle::Natural;
+        let n = plan(&input(&s, Some(&a), Some(&b), None));
+        assert!(n.tail_len_ms - n.incoming_at_ms < p.tail_len_ms - p.incoming_at_ms);
+    }
+
+    #[test]
+    fn unknown_vocals_limit_skips_and_dj_aligns_the_drop() {
+        let mut s = settings(TransitionMode::AutoMix);
+        let mut a = detailed(120.);
+        a.tail_vocals = VocalCurve {
+            start_ms: 110_000,
+            hop_ms: 100,
+            voice: vec![0.; 110],
+        };
+        let b = detailed(85.);
+        let echoes = |s: &TransitionSettings| {
+            candidates(&input(s, Some(&a), Some(&b), None))
+                .iter()
+                .any(|c| c.plan.kind == TransitionKind::Echo)
+        };
+        assert!(!echoes(&s));
+        s.style = crate::api::MixStyle::Dj;
+        assert!(echoes(&s));
+        let mut b = detailed(120.);
+        b.phrases.push(crate::api::Phrase {
+            start_ms: 8500,
+            role: crate::api::Section::Drop,
+        });
+        let p = plan(&input(&s, Some(&a), Some(&b), None));
+        assert_eq!(p.kind, TransitionKind::DropSwap);
+        assert_eq!(p.handover_position_ms(), 8500);
+    }
+
+    #[test]
+    fn compatible_half_time_grids_swap_on_a_downbeat_without_extreme_stretch() {
+        let s = settings(TransitionMode::AutoMix);
+        for (a_bpm, b_bpm) in [(80., 160.), (160., 80.), (80., 156.)] {
+            let a = detailed(a_bpm);
+            let b = detailed(b_bpm);
+            let p = plan(&input(&s, Some(&a), Some(&b), None));
+            assert!(
+                matches!(p.kind, TransitionKind::Blend | TransitionKind::TempoBlend),
+                "{p:?}"
+            );
+            assert!(p.tempo.is_none_or(|r| (r.ratio_end - 1.).abs() < 0.03));
+            let swap = p.bass_swap.unwrap();
+            assert!(swap.len_ms <= 160 && swap.to_db <= -20.);
+            assert_eq!(swap.start_ms + swap.len_ms, p.handover_ms);
+            assert!(b
+                .downbeats_ms
+                .iter()
+                .any(|d| d.abs_diff(p.handover_position_ms()) <= 2));
+        }
+    }
+
+    #[test]
+    fn instrumental_cues_can_advance_but_an_opening_lead_stays_intact() {
+        let s = settings(TransitionMode::AutoMix);
+        let a = detailed(120.);
+        let mut b = detailed(120.);
+        b.head_vocals = VocalCurve {
+            start_ms: 0,
+            hop_ms: 100,
+            voice: vec![0.; 600],
+        };
+        let skips_bar = |b: &AnalysisRecord| {
+            candidates(&input(&s, Some(&a), Some(b), None))
+                .iter()
+                .any(|c| c.skipped_ms >= 1900 && c.plan.kind == TransitionKind::Blend)
+        };
+        assert!(skips_bar(&b));
+        b.head_vocals.voice[5..24].fill(1.);
+        assert!(!skips_bar(&b));
+    }
+
+    #[test]
+    fn echo_handoff_lands_on_incoming_downbeat_and_keeps_the_last_line() {
+        let mut s = settings(TransitionMode::AutoMix);
+        s.style = crate::api::MixStyle::Dj;
+        let mut a = detailed(120.);
+        a.tail_vocals = VocalCurve {
+            start_ms: 110_000,
+            hop_ms: 100,
+            voice: vec![0.; 110],
+        };
+        let b = detailed(85.);
+        let echoes = |a: &AnalysisRecord| {
+            candidates(&input(&s, Some(a), Some(&b), None))
+                .into_iter()
+                .filter(|c| c.plan.kind == TransitionKind::Echo)
+                .collect::<Vec<_>>()
+        };
+        let options = echoes(&a);
+        assert!(!options.is_empty());
+        for c in options {
+            assert!(b.downbeats_ms.contains(&c.plan.handover_position_ms()));
+        }
+        a.tail_vocals.voice.fill(1.);
+        assert!(echoes(&a).is_empty());
+    }
+
+    #[test]
+    fn local_bars_survive_an_unsteady_bridge_and_a_missing_final_beat() {
+        let s = settings(TransitionMode::AutoMix);
+        let mut a = detailed(120.);
+        a.ending = crate::api::Ending::Fade;
+        // A few bad bars earlier in the last minute, then a straight outro.
+        for i in [34, 37, 40, 43, 46] {
+            a.downbeats_ms[i] += 300;
+        }
+        let n = a.downbeats_ms.len();
+        a.downbeats_ms[n - 2] += 400;
+        assert!(Grid::of(&a, Region::Tail(a.audible_end_ms)).is_none());
+        let b = detailed(124.);
+        let p = plan(&input(&s, Some(&a), Some(&b), None));
+        assert_eq!(p.kind, TransitionKind::TempoBlend);
+        assert_eq!(cut_from_a(&p, a.audible_end_ms), 0);
+        a.beat_confidence = 0.25;
+        assert!(!candidates(&input(&s, Some(&a), Some(&b), None))
+            .iter()
+            .any(|c| c.plan.tempo.is_some()));
+    }
+
+    #[test]
+    fn a_missing_bar_inside_a_blend_cannot_hide_behind_the_average_tempo() {
+        let s = settings(TransitionMode::AutoMix);
+        let a = detailed(120.);
+        let mut b = detailed(120.);
+        b.downbeats_ms[2] += 300;
+        let i = input(&s, Some(&a), Some(&b), None);
+        assert!(blend(
+            &i,
+            &a.downbeats_ms,
+            &b.downbeats_ms,
+            0,
+            4,
+            0,
+            None,
+            a.audible_end_ms
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn a_long_vocal_collision_cannot_win_with_a_phrase_bonus() {
+        let s = settings(TransitionMode::AutoMix);
+        let mut a = detailed(120.);
+        let mut b = detailed(120.);
+        a.tail_vocals = VocalCurve {
+            start_ms: 61_000,
+            hop_ms: 100,
+            voice: vec![1.; 600],
+        };
+        b.head_vocals = VocalCurve {
+            start_ms: 0,
+            hop_ms: 100,
+            voice: vec![1.; 600],
+        };
+        assert!(candidates(&input(&s, Some(&a), Some(&b), None))
+            .iter()
+            .all(|c| matches!(c.plan.kind, TransitionKind::Cut | TransitionKind::Fade)));
+    }
+
+    #[test]
+    fn a_tempo_ramp_has_room_for_an_audible_pickup() {
+        let s = settings(TransitionMode::AutoMix);
+        let a = detailed(120.);
+        let mut b = detailed(124.);
+        b.audible_start_ms = 0;
+        let choices = candidates(&input(&s, Some(&a), Some(&b), None));
+        let p = &choices
+            .iter()
+            .find(|c| c.plan.tempo.is_some())
+            .unwrap()
+            .plan;
+        assert_eq!(p.incoming_from_ms, 0);
+        assert_eq!(p.incoming_at_ms + 500, p.tempo.unwrap().ramp_ms);
+    }
+
+    #[test]
+    fn late_seek_cannot_crossfade_away_a_protected_ending() {
+        let s = settings(TransitionMode::AutoMix);
+        let mut a = detailed(120.);
+        a.ending = crate::api::Ending::Hit;
+        let b = detailed(124.);
+        let p = plan(&input(&s, Some(&a), Some(&b), None));
+        assert!(late_fade_at(&p, 110_000, a.duration_ms).is_none());
     }
 }

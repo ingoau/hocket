@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -200,6 +201,27 @@ class SettingsCategoriesTest {
         compose.onNodeWithTag("settings.category.${category.id}").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("settings.screen").assertExists() }.isSuccess }
         compose.waitForIdle()
+    }
+
+    @Test
+    fun autoMixExplainsEachStyleAndRestoresTheSelectionAfterCrossfade() {
+        openSettings(TestCore(startPlaying = false))
+        open(SettingsCategory.Audio)
+        fun choose(tag: String) = compose.onNodeWithTag(tag).performScrollTo()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        val row = "setting.audio.transitions.style"
+        compose.onNodeWithTag(row).assertDoesNotExist()
+        choose("audio.transitions.choices.AutoMix")
+        choose(row)
+        compose.onNodeWithTag("audio.transitions.style.option.Seamless").assertIsSelected()
+        compose.onNodeWithText("DJ (experimental)").assertExists()
+        compose.onNodeWithText("Try beat loops", substring = true).assertExists()
+        choose("audio.transitions.style.option.Dj")
+        choose("audio.transitions.choices.Crossfade")
+        compose.onNodeWithTag(row).assertDoesNotExist()
+        choose("audio.transitions.choices.AutoMix")
+        choose(row)
+        compose.onNodeWithTag("audio.transitions.style.option.Dj").assertIsSelected()
     }
 
     @Test

@@ -6723,6 +6723,7 @@ mod tests {
             downbeats_ms: vec![],
             beat_confidence: 0.0,
             created_at: 0.0,
+            ..Default::default()
         };
         let entry = AnalysisEntry {
             track_id: "t1".into(),

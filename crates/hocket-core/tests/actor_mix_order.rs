@@ -109,6 +109,7 @@ async fn automix_on(t: &TestCore) {
         settings: TransitionSettings {
             mode: TransitionMode::AutoMix,
             crossfade_seconds: 6.0,
+            style: Default::default(),
         },
     })
     .await;
@@ -244,6 +245,7 @@ async fn a_skip_burst_decides_where_it_lands() {
         settings: TransitionSettings {
             mode: TransitionMode::AutoMix,
             crossfade_seconds: 6.0,
+            style: Default::default(),
         },
     })
     .await;
@@ -302,6 +304,7 @@ async fn a_revisited_track_keeps_the_order_it_had() {
         settings: TransitionSettings {
             mode: TransitionMode::AutoMix,
             crossfade_seconds: 6.0,
+            style: Default::default(),
         },
     })
     .await;
@@ -482,6 +485,7 @@ async fn promotions_reach_the_room_after_the_skip_that_asked_for_them() {
         settings: TransitionSettings {
             mode: TransitionMode::AutoMix,
             crossfade_seconds: 6.0,
+            style: Default::default(),
         },
     })
     .await;

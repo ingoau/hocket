@@ -54,6 +54,8 @@ class SettingsSearchTest {
     fun theIndexMatchesLabelsAndTheWordsPeopleUse() {
         assertEquals(emptyList<String>(), search("  "))
         assertTrue(search("GAPLESS").contains("audio.gapless"))
+        assertTrue(search("subtle").contains("audio.transitions"))
+        assertTrue(search("original automix").contains("audio.transitions"))
         assertEquals("display.theme", search("dark mode").first())
         assertTrue(search("bass").contains("audio.eq"))
         assertTrue(search("watch").contains("connect.pebble"))

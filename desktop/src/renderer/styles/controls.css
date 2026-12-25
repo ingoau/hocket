@@ -100,6 +100,9 @@ label.switch { display: inline-flex; align-items: center; gap: 10px; }
 .m3-option-check { display: inline-flex; width: 18px; flex: 0 0 auto; color: var(--accent-text); }
 .m3-option.active { background: var(--bg-hover); }
 .m3-option.selected { background: var(--state-selected); font-weight: 600; border-radius: var(--shape-full); }
+.m3-select-menu.described { width: min(352px, 100vw - 16px); }
+.m3-select-menu.described .m3-option { flex-shrink: 0; white-space: normal; padding-block: 8px; border-radius: var(--shape-md); }
+.m3-option-description { display: block; margin-top: 2px; font-size: 12px; line-height: 1.4; font-weight: 400; color: var(--fg-muted); }
 .m3-option[aria-disabled="true"] { opacity: 0.38; cursor: default; }
 
 /* ---- Number and colour inputs --------------------------------------------- */

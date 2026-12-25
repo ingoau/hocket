@@ -58,6 +58,7 @@ async fn set_mode(t: &TestCore, mode: TransitionMode) {
         settings: TransitionSettings {
             mode,
             crossfade_seconds: 6.0,
+            style: Default::default(),
         },
     })
     .await;

@@ -29,6 +29,7 @@ async fn set_mode(t: &TestCore, mode: TransitionMode) {
         settings: TransitionSettings {
             mode,
             crossfade_seconds: 6.0,
+            style: Default::default(),
         },
     })
     .await;
@@ -71,9 +72,98 @@ async fn the_setting_round_trips_and_defaults_to_off() {
         QueryResult::Transitions(s) => {
             assert_eq!(s.mode, TransitionMode::AutoMix);
             assert_eq!(s.crossfade_seconds, 6.0);
+            assert_eq!(s.style, hocket_core::api::MixStyle::Seamless);
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_style_change_replans_the_preloaded_song_and_survives_mode_switches() {
+    let t = synced_core("style").await;
+    for id in ["t0", "t4"] {
+        let track = t.open_db().track(id).unwrap().unwrap();
+        let bands = BandEnvelope {
+            bass: vec![-15; 600],
+            mid: vec![-18; 600],
+            air: vec![-25; 600],
+            width: vec![-12; 600],
+            ..Default::default()
+        };
+        let voices = VocalCurve {
+            start_ms: 0,
+            hop_ms: 100,
+            voice: vec![0.; 600],
+        };
+        let record = AnalysisRecord {
+            version: ANALYSIS_VERSION,
+            analyser: "test".into(),
+            produced_by: AnalysisProducer::Desktop,
+            source: fingerprint_of(&track),
+            duration_ms: track.duration_ms,
+            audible_end_ms: track.duration_ms,
+            head_bands: bands.clone(),
+            tail_bands: BandEnvelope {
+                start_ms: 140_000,
+                ..bands
+            },
+            head_vocals: voices.clone(),
+            tail_vocals: VocalCurve {
+                start_ms: 140_000,
+                ..voices
+            },
+            bpm: Some(120.),
+            beat_confidence: 1.,
+            beats_ms: (0..=400).map(|i| i * 500).collect(),
+            downbeats_ms: (0..=100).map(|i| i * 2000).collect(),
+            ending: Ending::Stop,
+            ..Default::default()
+        };
+        t.run(Command::StoreAnalysisRecord {
+            track_id: id.into(),
+            record: Box::new(record),
+        })
+        .await;
+    }
+    let mut settings = TransitionSettings {
+        mode: TransitionMode::AutoMix,
+        style: MixStyle::Dj,
+        crossfade_seconds: 9.,
+    };
+    t.run(Command::SetTransitionSettings {
+        settings: settings.clone(),
+    })
+    .await;
+    play(&t, &["t0", "t4"]).await;
+    let current = || t.backend.next_source().unwrap().mix_in.unwrap();
+    assert_eq!(current().kind, TransitionKind::Blend);
+    settings.style = MixStyle::Natural;
+    t.run(Command::SetTransitionSettings {
+        settings: settings.clone(),
+    })
+    .await;
+    t.run_for(200.).await;
+    assert_eq!(current().kind, TransitionKind::Cut);
+    settings.style = MixStyle::Dj;
+    for mode in [
+        TransitionMode::AutoMix,
+        TransitionMode::Off,
+        TransitionMode::Crossfade,
+        TransitionMode::AutoMix,
+    ] {
+        settings.mode = mode;
+        t.run(Command::SetTransitionSettings {
+            settings: settings.clone(),
+        })
+        .await;
+        t.run_for(200.).await;
+        let QueryResult::Transitions(saved) = t.query(Query::Transitions).await else {
+            panic!("missing transitions")
+        };
+        assert_eq!(saved, settings);
+        settings = saved;
+    }
+    assert_eq!(current().kind, TransitionKind::Blend);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

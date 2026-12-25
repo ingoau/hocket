@@ -249,6 +249,7 @@ fn record(producer: AnalysisProducer, beats: bool) -> AnalysisRecord {
         },
         beat_confidence: if beats { 0.9 } else { 0.0 },
         created_at: 1.0,
+        ..Default::default()
     }
 }
 

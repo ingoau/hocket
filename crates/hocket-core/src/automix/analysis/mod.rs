@@ -34,7 +34,7 @@ use crate::api::{AnalysisProducer, AnalysisRecord, EpochMs, Ms, SourceFingerprin
 use crate::audio::decoder::{decode_file, DecodeError};
 use crate::audio::dsp::loudness::LoudnessMeter;
 
-use super::loudness::{loudness_record, HeadTail, HEAD_TAIL_MS};
+use super::loudness::{base_record, HeadTail, HEAD_TAIL_MS};
 use super::record::compact;
 use key::KeyEstimator;
 pub use model::pool as inference_pool;
@@ -195,6 +195,7 @@ struct Accumulator<'a> {
     frames: u64,
     mono: Vec<f32>,
     key: KeyEstimator,
+    structure: super::structure::Meter,
 }
 
 impl<'a> Accumulator<'a> {
@@ -218,6 +219,7 @@ impl<'a> Accumulator<'a> {
             frames: 0,
             mono: Vec::new(),
             key: KeyEstimator::new(rate),
+            structure: super::structure::Meter::new(rate),
         })
     }
 
@@ -226,6 +228,7 @@ impl<'a> Accumulator<'a> {
         let pcm = &pcm[..pcm.len() - pcm.len() % ch];
         self.frames += (pcm.len() / ch) as u64;
         self.meter.push(pcm);
+        self.structure.push(pcm, ch);
         let room = self.edge_samples - self.head.len();
         self.head.extend_from_slice(&pcm[..room.min(pcm.len())]);
         let keep = pcm.len().min(self.edge_samples);
@@ -256,7 +259,7 @@ impl<'a> Accumulator<'a> {
         let tail_frames = (tail.len() / self.channels) as f64;
         let tail_start_ms =
             ((self.frames as f64 - tail_frames) * 1000.0 / f64::from(self.rate)).round() as Ms;
-        let mut record = loudness_record(
+        let mut record = base_record(
             HeadTail {
                 head: &self.head,
                 tail: &tail,
@@ -283,6 +286,7 @@ impl<'a> Accumulator<'a> {
             downbeats_s: refined(&beats.downbeats, &beats.downbeat_logits),
         };
         apply_grid(&mut record, &raw);
+        self.structure.finish(&mut record);
         Ok((record, raw))
     }
 }

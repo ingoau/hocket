@@ -5,7 +5,7 @@
 // config backup, diagnostics, about.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AccountKind, ActionDescriptor, SignOutPreview, ActionTarget, AudioSettings, MenuItemInfo, MenuSection, MenuTier, EqBand, ReplayGainMode, Setting, TransitionMode, TransitionSettings } from "@core/api";
-import { TransitionModeValues } from "@core/api";
+import { MixStyleValues, TransitionModeValues } from "@core/api";
 import { t, type StringId } from "@shared/strings";
 import { useApp, useSetting } from "../store/app";
 import { useQuery } from "../store/queries";
@@ -272,6 +272,16 @@ function Transitions() {
           {TransitionModeValues.map((m: TransitionMode) => <option key={m} value={m}>{t(`settings.transitions.${m}`)}</option>)}
         </Select>
       </Row>
+      {value.mode === "autoMix" ? (
+        <Row anchor="mixStyle" title={t("settings.mixStyle")} desc={t(`settings.mixStyle.${value.style}Desc`)} settingKey={SK.playbackTransitions}>
+          <Select value={value.style} aria-label={t("settings.mixStyle")} onChange={(e) => {
+            const style = MixStyleValues.find((v) => v === e.target.value);
+            if (style) set({ ...value, style });
+          }} data-testid="setting-mixStyle">
+            {MixStyleValues.map((style) => <option key={style} value={style} data-description={t(`settings.mixStyle.${style}Desc`)}>{t(`settings.mixStyle.${style}`)}</option>)}
+          </Select>
+        </Row>
+      ) : null}
       {value.mode === "crossfade" ? (
         <Row anchor="crossfadeSeconds" title={t("settings.crossfadeSeconds")} settingKey={SK.playbackTransitions}>
           <Slider min={CROSSFADE_MIN} max={CROSSFADE_MAX} step={1} value={seconds} bubble={t("settings.crossfadeSecondsValue", { n: seconds })} onChange={(v) => set(withCrossfade(value, v))} aria-label={t("settings.crossfadeSeconds")} aria-valuetext={t("settings.crossfadeSecondsValue", { n: seconds })} data-testid="setting-crossfadeSeconds" />

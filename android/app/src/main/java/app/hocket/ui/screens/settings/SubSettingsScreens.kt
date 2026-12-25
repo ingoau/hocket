@@ -60,6 +60,7 @@ import app.hocket.core.api.EqBand
 import app.hocket.core.api.Query
 import app.hocket.core.api.QueryResult
 import app.hocket.core.api.ReplayGainMode
+import app.hocket.core.api.MixStyle
 import app.hocket.core.api.TransitionMode
 import app.hocket.core.api.TransitionSettings
 import kotlin.math.roundToInt
@@ -193,7 +194,7 @@ private fun TransitionRows(client: app.hocket.core.client.CoreClient) {
             picked = null
         }
     }
-    val value = picked ?: core ?: TransitionSettings(TransitionMode.Off, 6.0)
+    val value = picked ?: core ?: TransitionSettings(TransitionMode.Off, 6.0, MixStyle.Seamless)
     fun set(next: TransitionSettings) {
         picked = next
         client.dispatch(Commands.setTransitionSettings(next))
@@ -206,6 +207,23 @@ private fun TransitionRows(client: app.hocket.core.client.CoreClient) {
         Triple(TransitionMode.AutoMix, "automix", R.string.settings_transitions_automix),
     ).map { (mode, look, label) -> VisualOption(mode, stringResource(label)) { selected -> TransitionPreview(look, selected) } }
     OptionCards(modes, isSelected = { value.mode == it }, onSelect = { set(value.copy(mode = it)) }, tag = "audio.transitions.choices")
+    if (value.mode == TransitionMode.AutoMix) {
+        val styles = listOf(
+            DialogOption(MixStyle.Natural, stringResource(R.string.settings_mix_natural), description = stringResource(R.string.settings_mix_natural_desc)),
+            DialogOption(MixStyle.Subtle, stringResource(R.string.settings_mix_subtle), description = stringResource(R.string.settings_mix_subtle_desc)),
+            DialogOption(MixStyle.Seamless, stringResource(R.string.settings_mix_seamless), description = stringResource(R.string.settings_mix_seamless_desc)),
+            DialogOption(MixStyle.Dj, stringResource(R.string.settings_mix_dj), description = stringResource(R.string.settings_mix_dj_desc)),
+        )
+        val current = styles.first { it.value == value.style }
+        ChoiceDialogRow(
+            stringResource(R.string.settings_mix_style),
+            styles,
+            selected = value.style,
+            onSelect = { set(value.copy(style = it)) },
+            tag = "audio.transitions.style",
+            valueText = stringResource(R.string.settings_mix_summary, current.label, current.description.orEmpty()),
+        )
+    }
     if (value.mode == TransitionMode.Crossfade) {
         val seconds = value.crossfadeSeconds.roundToInt().coerceIn(1, 12)
         var dragged by remember(seconds) { androidx.compose.runtime.mutableFloatStateOf(seconds.toFloat()) }

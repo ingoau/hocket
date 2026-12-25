@@ -119,6 +119,7 @@ pub fn integrated_lufs(pcm: &[f32], channels: usize, rate: u32) -> Option<f32> {
 
 /// What a loudness-only record is built from: the decoded start and end of a
 /// track, interleaved at `rate`.
+#[derive(Clone, Copy)]
 pub struct HeadTail<'a> {
     /// PCM from position 0 (ideally [`HEAD_TAIL_MS`] long, or the whole track).
     pub head: &'a [f32],
@@ -135,6 +136,19 @@ pub struct HeadTail<'a> {
 /// together: an approximation of the whole track, good enough to compare a
 /// track's ends with its body.
 pub fn loudness_record(
+    pcm: HeadTail<'_>,
+    source: SourceFingerprint,
+    produced_by: AnalysisProducer,
+    created_at: EpochMs,
+) -> AnalysisRecord {
+    let mut r = base_record(pcm, source, produced_by, created_at);
+    r.head_bands = super::structure::edge(pcm.head, pcm.channels, pcm.rate, 0);
+    r.tail_bands = super::structure::edge(pcm.tail, pcm.channels, pcm.rate, pcm.tail_start_ms);
+    r.ending = super::structure::ending(&r);
+    r
+}
+
+pub(super) fn base_record(
     pcm: HeadTail<'_>,
     source: SourceFingerprint,
     produced_by: AnalysisProducer,
@@ -184,6 +198,7 @@ pub fn loudness_record(
         downbeats_ms: Vec::new(),
         beat_confidence: 0.0,
         created_at,
+        ..Default::default()
     })
 }
 
