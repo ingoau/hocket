@@ -99,9 +99,6 @@ private val TapBlend = Easing { time ->
     x * x * (3f - 2f * x)
 }
 
-// Both pages track the finger through pageOffset. Only blend their opacity here,
-// so stopping or reversing a slide doesn't fight a second horizontal animation.
-private val DragBlend = tween<Float>(145, easing = FastOutSlowInEasing)
 private const val REDUCED_MS = 150
 
 /** Narrow gap separating the two side-by-side pages during a camera pan. */
@@ -181,7 +178,7 @@ internal class ShellTransitionInfo {
     private fun isTabSwitch(scope: AnimatedContentTransitionScope<NavBackStackEntry>) =
         scope.targetState.id == tabTargetId && (scope.initialState.id == tabFromId ||
             // Several tabs may be crossed before NavHost sees its next frame.
-            (tabDragging && barSlide?.target != null && barSlide?.pageSlots?.containsKey(scope.initialState.id) == true))
+            (tabDragging && barSlide?.pages?.slots?.containsKey(scope.initialState.id) == true))
 
     /** +1 when "forward" (trailing-edge enter) moves content toward the start (right to left in LTR). */
     private val sign: Int get() = if (layoutDirection == LayoutDirection.Ltr) 1 else -1
@@ -323,7 +320,7 @@ internal class ShellTransitionInfo {
     private fun tabEnter(): EnterTransition {
         val dir = tabDirection
         if (barSlide != null) {
-            if (tabDragging) return fadeIn(DragBlend)
+            if (tabDragging) return EnterTransition.None
             val distance = dir * (TapShift.value * density).roundToInt()
             return fadeIn(tween(TapMillis, easing = TapBlend)) +
                 slideInHorizontally(tween(TapMillis, easing = TapEasing)) { distance }
@@ -334,7 +331,7 @@ internal class ShellTransitionInfo {
 
     private fun tabExit(): ExitTransition {
         if (barSlide == null) return fadeOut(tween(TAB_EXIT_MS, easing = FastOutLinearInEasing))
-        if (tabDragging) return fadeOut(DragBlend)
+        if (tabDragging) return ExitTransition.None
         val distance = -tabDirection * (TapShift.value * density).roundToInt()
         return fadeOut(tween(TapMillis, easing = TapBlend)) +
             slideOutHorizontally(tween(TapMillis, easing = TapEasing)) { distance }
@@ -348,6 +345,12 @@ internal class ShellTransitionInfo {
  */
 @Composable
 internal fun AnimatedVisibilityScope.PageTransitionLayer(transitions: ShellTransitionInfo, entryId: String, content: @Composable () -> Unit) {
+    // Retain the departing page while the spring carries it off screen. A
+    // NavHost fade (even a delayed snap) can restart as a fade on interruption.
+    // Only the shared scroll position should change a sliding page's opacity.
+    transition.animateFloat(transitionSpec = { snap(delayMillis = 320) }, label = "retainSlidingPage") { state ->
+        if (state == EnterExitState.PostExit && transitions.motion == PageMotion.Tab && transitions.tabDragging) 1f else 0f
+    }
     val progress by transition.animateFloat(
         transitionSpec = {
             when (transitions.motion) {
@@ -379,12 +382,16 @@ internal fun AnimatedVisibilityScope.PageTransitionLayer(transitions: ShellTrans
                 // Keep the chrome and gesture coordinates outside this transform.
                 val slide = transitions.barSlide
                 val depth = slide?.pageTracking?.value?.coerceIn(0f, 1f) ?: 0f
-                if (depth > 0f && slide != null && entryId in slide.pageSlots) {
-                    scaleX = 1f - RecedeScale * depth
-                    scaleY = scaleX
-                    shape = RoundedCornerShape(RecedeCorner * depth)
-                    clip = true
-                    translationX = slide.pageOffset(entryId, transitions.layoutDirection == LayoutDirection.Rtl, 27.dp.toPx())
+                val page = slide?.pages?.slots?.get(entryId)
+                if (page != null && (depth > 0f || (transitions.motion == PageMotion.Tab && transitions.tabDragging))) {
+                    if (depth > 0f) {
+                        scaleX = 1f - RecedeScale * depth
+                        scaleY = scaleX
+                        shape = RoundedCornerShape(RecedeCorner * depth)
+                        clip = true
+                    }
+                    alpha = slide.pages.opacity(page)
+                    translationX = slide.pageOffset(page, transitions.layoutDirection == LayoutDirection.Rtl, size.width, depth)
                 }
                 val f = progress
                 if (f > 0f && transitions.motion.isSheet && entryId == transitions.topEntryId) {

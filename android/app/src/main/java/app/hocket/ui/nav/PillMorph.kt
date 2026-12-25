@@ -105,6 +105,8 @@ internal fun TrackPillMotion(
 ) {
     if (reduced) return
     val pull = slide.overswipe
+    val pages = slide.pages
+    LaunchedEffect(pages) { pages.follow() }
     val active = slide.target != null && !menuOpen
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val limit = with(LocalDensity.current) { 38.dp.toPx() }

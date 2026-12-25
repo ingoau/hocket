@@ -780,8 +780,8 @@ private fun MainShell(snackbar: SnackbarHostState) {
                         rootEntryId = nav.goToPlace(item)
                         transitions.tabTargetId = nav.currentBackStackEntry?.id
                         transitions.tabTargetId?.let { id ->
-                            if (drag != null) drag.pageSlots[id] = list.indexOf(item)
-                            else transitions.barSlide?.pageSlots?.remove(id)
+                            if (drag != null) drag.pages.visit(id, list.indexOf(item))
+                            else transitions.barSlide?.pages?.slots?.remove(id)
                         }
                     }
                 }

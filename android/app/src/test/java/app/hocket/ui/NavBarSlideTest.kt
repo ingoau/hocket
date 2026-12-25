@@ -326,6 +326,47 @@ class NavBarSlideTest {
     }
 
     @Test
+    fun slideCarriesThePagesSideBySideAndCanReverseMidway() = checkCrossing(LayoutDirection.Ltr)
+
+    @Test
+    fun rtlSlideMirrorsTheCrossingAndReversal() = checkCrossing(LayoutDirection.Rtl)
+
+    private fun checkCrossing(direction: LayoutDirection) {
+        start(direction = direction)
+        val home = center("home")
+        val outward = (home - center("search")) * 0.3f
+        compose.onRoot().performTouchInput { down(home) }
+        // Let the label fold before testing the page crossing itself.
+        move(home + outward)
+        val first = center("home")
+        move(first)
+        val next = center("search")
+        fun page(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+        val rest = page("home.screen")
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onRoot().performTouchInput { moveTo(next, 32) }
+            compose.mainClock.advanceTimeBy(96)
+            val outgoing = page("home.screen")
+            val incoming = page("search.screen")
+            check(outgoing.width > rest.width * 0.1f && incoming.width > rest.width * 0.1f)
+            val gap = if (direction == LayoutDirection.Ltr) incoming.left - outgoing.right else outgoing.left - incoming.right
+            check(gap in -1f..(rest.width * 0.1f)) {
+                "Page edges should meet across a narrow gap: $outgoing, $incoming"
+            }
+            compose.onRoot().performTouchInput { moveTo(first, 32) }
+            compose.mainClock.advanceTimeBy(112)
+            check(page("home.screen").width > outgoing.width)
+            compose.onRoot().performTouchInput { up() }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.onNodeWithTag("navBar.home").assertIsSelected()
+        compose.onNodeWithTag("search.screen").assertDoesNotExist()
+        assertEquals(List(2) { HapticFeedbackType.SegmentTick }, ticks)
+    }
+
+    @Test
     fun pageTracksPartialDragsAndSpringsBackFromOverswipe() {
         start()
         fun page() = compose.onNodeWithTag("home.screen").fetchSemanticsNode().boundsInRoot

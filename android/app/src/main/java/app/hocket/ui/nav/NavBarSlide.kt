@@ -1,6 +1,7 @@
 package app.hocket.ui.nav
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
@@ -10,6 +11,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -24,6 +26,53 @@ import app.hocket.ui.components.isMenuSwipe
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+
+/** One moving viewport for every page retained by NavHost during a slide. */
+internal class SlidePages(entryId: String?, index: Int) {
+    private data class Stop(val tab: Int, val page: Int)
+
+    val slots = mutableStateMapOf<String, Int>()
+    private var shown = Stop(index, 0)
+    private var destination by mutableStateOf(shown)
+    private val scroll = Animatable(0f)
+
+    init {
+        if (entryId != null) slots[entryId] = 0
+    }
+
+    fun canResume(entryId: String?, index: Int) =
+        entryId != null && index == destination.tab && slots[entryId] == destination.page && scroll.isRunning
+
+    fun visit(id: String, tab: Int) {
+        // Sheet-only tabs and tabs skipped between frames don't occupy space.
+        val page = shown.page + tab.compareTo(shown.tab)
+        slots[id] = page
+        destination = Stop(tab, page)
+    }
+
+    suspend fun follow() = coroutineScope {
+        snapshotFlow { destination }.collect { stop ->
+            shown = stop
+            // Animatable takes over the running spring's velocity on reversal.
+            launch { scroll.animateTo(stop.page.toFloat(), spring(dampingRatio = 1f, stiffness = 450f)) }
+        }
+    }
+
+    // Fade only the outermost sixth of a crossing, including on a reversal.
+    fun opacity(page: Int) = ((1f - abs(page - scroll.value)) * 6f).coerceIn(0f, 1f)
+
+    fun offset(page: Int, width: Float, finger: Float, rtl: Boolean, depth: Float): Float {
+        val center = scroll.value
+        val direction = if (rtl) -1f else 1f
+        // Apply the finger's movement within a cell to the whole strip. Even on
+        // a reversal the trailing and leading edges stay exactly one page apart.
+        val tab = destination.tab + (center - destination.page)
+        val nudge = if (destination.tab < 0) 0f else (tab - finger).coerceIn(-0.65f, 0.65f)
+        return direction * width * ((page - center) + nudge * 0.1f * depth)
+    }
+}
 
 internal class NavBarSlide(
     val items: List<NavItem>,
@@ -39,15 +88,14 @@ internal class NavBarSlide(
     // Pill-local geometry of the last shared highlight, including interrupted folds.
     var lastHighlight: Rect? = null
 
-    // Both pages can be on screen during a crossing. Keep their own tab centres
-    // until the gesture ends, including when the finger reverses mid-transition.
-    val pageSlots = mutableStateMapOf<String, Int>()
+    var pages by mutableStateOf(SlidePages(null, -1))
+        private set
 
     fun begin(width: Int, page: NavItem?) {
         startWidth = width
         startIndex = items.indexOf(page)
-        pageSlots.clear()
-        currentEntryId()?.let { pageSlots[it] = startIndex }
+        val entryId = currentEntryId()
+        if (!pages.canResume(entryId, startIndex)) pages = SlidePages(entryId, startIndex)
     }
 
     val pageTracking = Animatable(0f)
@@ -60,16 +108,10 @@ internal class NavBarSlide(
         return x - 0.095f * kotlin.math.sin(x * 2f * kotlin.math.PI.toFloat())
     }
 
-    fun pageOffset(entryId: String, rtl: Boolean, spacing: Float): Float {
-        val weight = pageTracking.value
-        val pull = overswipe.value
-        if (weight == 0f && pull == 0f) return 0f
-        val index = pageSlots[entryId] ?: return 0f
-        if (index < 0) return 0f
-        val center = if (rtl) items.lastIndex - index else index
-        val delta = (center - position(startWidth.toFloat())).coerceIn(-0.65f, 0.65f)
-        // The viewport moves toward the finger, so the page travels the other way.
-        return delta * spacing * weight - pull
+    fun pageOffset(page: Int, rtl: Boolean, width: Float, depth: Float): Float {
+        val x = position(startWidth.toFloat())
+        val tab = if (rtl) items.lastIndex - x else x
+        return pages.offset(page, width, tab, rtl, depth) - overswipe.value
     }
 
     // Only the initial press uses the measured cells. Once dragging, the highlight,
