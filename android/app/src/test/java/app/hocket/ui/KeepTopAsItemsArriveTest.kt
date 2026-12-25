@@ -31,16 +31,17 @@ class KeepTopAsItemsArriveTest {
 
     private lateinit var list: LazyListState
     private var hero by mutableStateOf(false)
+    private var sections by mutableStateOf((0 until 10).toList())
 
     private fun show(keepTop: Boolean) = rule.setContent {
         list = rememberLazyListState()
         if (keepTop) {
-            KeepTopAsItemsArrive(if (hero) 11 else 10, { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }) { list.requestScrollToItem(0) }
+            KeepTopAsItemsArrive(if (hero) "spotlight" else sections.first(), { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }) { list.requestScrollToItem(0) }
         }
         // As Home: the bar's inset goes when Spotlight comes in under it.
         LazyColumn(Modifier.size(300.dp), list, contentPadding = PaddingValues(top = if (hero) 0.dp else 64.dp)) {
             if (hero) item(key = "spotlight") { Box(Modifier.fillMaxWidth().height(250.dp)) }
-            items(10, key = { "s.$it" }) { Box(Modifier.fillMaxWidth().height(100.dp)) }
+            items(sections.size, key = { "s.${sections[it]}" }) { Box(Modifier.fillMaxWidth().height(100.dp)) }
         }
     }
 
@@ -55,6 +56,12 @@ class KeepTopAsItemsArriveTest {
     @Test fun aLateSpotlightShowsWhenTheListIsAtItsTop() {
         show(keepTop = true)
         rule.runOnIdle { hero = true }
+        assertEquals(0 to 0, position())
+    }
+
+    @Test fun movingTheFirstSectionDownKeepsTheTop() {
+        show(keepTop = true)
+        rule.runOnIdle { sections = listOf(1, 0) + (2 until 10) }
         assertEquals(0 to 0, position())
     }
 

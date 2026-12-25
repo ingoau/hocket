@@ -42,6 +42,22 @@ private val REDISCOVER: FilterNode = FilterNode.All(listOf(
     FilterNode.Rule(FilterRule(FilterField.LastPlayed, FilterOp.NotInTheLast, FilterValue.Days(90u))),
 ))
 
+/**
+ * The sections of [shown] the page draws, in order: those with something in them and, until the
+ * whole feed is in ([feedIn]), a placeholder for each one not read yet. Spotlight is drawn apart.
+ */
+internal fun drawnSections(shown: List<SectionPref>, loaded: Map<HomeSection, SectionContent>, feedIn: Boolean, hasFilters: Boolean, hasQueues: Boolean): List<SectionPref> = shown.filter { pref ->
+    pref.shelf?.let { return@filter it.albums.isNotEmpty() }
+    val section = pref.section ?: return@filter false
+    if (section == HomeSection.Spotlight) return@filter false
+    val content = loaded[section] ?: return@filter !feedIn
+    when (section) {
+        HomeSection.Filters -> hasFilters
+        HomeSection.RecentQueues -> hasQueues
+        else -> !content.isEmpty
+    }
+}
+
 /** Listening stats for favourites: the last month's, or the year's when the month has no plays. */
 internal suspend fun favouriteStats(client: CoreClient): ListeningStats? {
     val month = (client.query(Queries.stats(30)) as? QueryResult.Stats)?.data
