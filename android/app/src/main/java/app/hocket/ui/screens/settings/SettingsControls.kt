@@ -113,8 +113,8 @@ fun <T> OptionCards(options: List<VisualOption<T>>, isSelected: (T) -> Boolean, 
     }
 }
 
-/** One choice of a [ChoiceDialogRow]: its value, its name and, optionally, an icon. */
-class DialogOption<T>(val value: T, val label: String, val icon: ImageVector? = null)
+/** A choice can explain its effect before the user selects it. */
+class DialogOption<T>(val value: T, val label: String, val icon: ImageVector? = null, val description: String? = null)
 
 /**
  * A setting with a longer list of choices (sizes, intervals, actions): one row showing the current
@@ -155,7 +155,12 @@ fun <T> ChoiceDialogRow(
                             RadioButton(selected = on, onClick = null)
                             Spacer(Modifier.width(12.dp))
                             option.icon?.let { Icon(it, null, tint = MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.width(12.dp)) }
-                            Text(option.label, style = MaterialTheme.typography.bodyLarge)
+                            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                                Text(option.label, style = MaterialTheme.typography.bodyLarge)
+                                option.description?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
                         }
                     }
                 }

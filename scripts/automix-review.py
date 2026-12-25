@@ -77,12 +77,27 @@ def version(folder, name, a, b):
                 b=overlays(b, "head", lambda t: t-lead+plan["incomingFromMs"], lead, round(length*1000)))
 
 
+def previous_take(last, title, compare_styles):
+    if not last:
+        return None
+    if not compare_styles:
+        return last["mixes"][1] if last["title"] == title else None
+    style, _, songs = title.partition(" · ")
+    if last["title"].split(" · ", 1)[-1] != (songs or title):
+        return None
+    labels = last.get("labels")
+    if labels:
+        return last["mixes"][labels.index(style)] if style in labels else None
+    # Older, unlabelled rounds always put the new take in slot B.
+    return last["mixes"][1]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ["pairs", "before", "after", "corpus", "output"]:
         parser.add_argument(key, type=Path)
     parser.add_argument("--previous-player", type=Path,
-                        help="Use the last listening round's B clips as A for matching pairs.")
+                        help="Use the previous take for matching pairs, matching the style when labelled.")
     takes = parser.add_mutually_exclusive_group()
     takes.add_argument("--subtle", action="store_true",
                        help="Use Subtle renders for A and keep any previous player as a third take.")
@@ -100,9 +115,6 @@ def main():
             parser.error("Expected a Hocket AutoMix review player")
         prior, _ = json.JSONDecoder().raw_decode(source)
         previous = {row["id"]: row for row in prior}
-    def songs(value):
-        return value.split(" · ", 1)[-1] if args.compare_styles else value
-
     rows = []
     for line in args.pairs.read_text().splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
@@ -111,14 +123,13 @@ def main():
         name = f"{left}_{right}"
         a, b = record(args.corpus, left), record(args.corpus, right)
         title = " ".join(label) or f"{left} → {right}"
-        last = previous.get(name)
-        prior = last["mixes"][1] if last and songs(last["title"]) == songs(title) else None
+        prior = previous_take(previous.get(name), title, args.compare_styles)
         dj = bool(args.dj and (args.dj / f"{name}.plan.json").exists())
         after = version(args.after, name, a, b)
         labels = None
         if args.compare_styles:
             style = title.partition(" · ")[0]
-            title = songs(title)
+            title = title.split(" · ", 1)[-1]
             mixes, labels = [after], [style]
             if prior:
                 mixes.insert(0, prior)

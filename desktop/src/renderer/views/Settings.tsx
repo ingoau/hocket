@@ -278,7 +278,7 @@ function Transitions() {
             const style = MixStyleValues.find((v) => v === e.target.value);
             if (style) set({ ...value, style });
           }} data-testid="setting-mixStyle">
-            {MixStyleValues.map((style) => <option key={style} value={style}>{t(`settings.mixStyle.${style}`)}</option>)}
+            {MixStyleValues.map((style) => <option key={style} value={style} data-description={t(`settings.mixStyle.${style}Desc`)}>{t(`settings.mixStyle.${style}`)}</option>)}
           </Select>
         </Row>
       ) : null}

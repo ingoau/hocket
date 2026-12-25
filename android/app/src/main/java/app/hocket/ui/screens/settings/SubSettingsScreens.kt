@@ -208,25 +208,20 @@ private fun TransitionRows(client: app.hocket.core.client.CoreClient) {
     ).map { (mode, look, label) -> VisualOption(mode, stringResource(label)) { selected -> TransitionPreview(look, selected) } }
     OptionCards(modes, isSelected = { value.mode == it }, onSelect = { set(value.copy(mode = it)) }, tag = "audio.transitions.choices")
     if (value.mode == TransitionMode.AutoMix) {
+        val styles = listOf(
+            DialogOption(MixStyle.Natural, stringResource(R.string.settings_mix_natural), description = stringResource(R.string.settings_mix_natural_desc)),
+            DialogOption(MixStyle.Subtle, stringResource(R.string.settings_mix_subtle), description = stringResource(R.string.settings_mix_subtle_desc)),
+            DialogOption(MixStyle.Seamless, stringResource(R.string.settings_mix_seamless), description = stringResource(R.string.settings_mix_seamless_desc)),
+            DialogOption(MixStyle.Dj, stringResource(R.string.settings_mix_dj), description = stringResource(R.string.settings_mix_dj_desc)),
+        )
+        val current = styles.first { it.value == value.style }
         ChoiceDialogRow(
             stringResource(R.string.settings_mix_style),
-            listOf(
-                DialogOption(MixStyle.Natural, stringResource(R.string.settings_mix_natural)),
-                DialogOption(MixStyle.Subtle, stringResource(R.string.settings_mix_subtle)),
-                DialogOption(MixStyle.Seamless, stringResource(R.string.settings_mix_seamless)),
-                DialogOption(MixStyle.Dj, stringResource(R.string.settings_mix_dj)),
-            ),
+            styles,
             selected = value.style,
             onSelect = { set(value.copy(style = it)) },
             tag = "audio.transitions.style",
-            valueText = stringResource(
-                when (value.style) {
-                    MixStyle.Natural -> R.string.settings_mix_natural_desc
-                    MixStyle.Subtle -> R.string.settings_mix_subtle_desc
-                    MixStyle.Seamless -> R.string.settings_mix_seamless_desc
-                    MixStyle.Dj -> R.string.settings_mix_dj_desc
-                },
-            ),
+            valueText = stringResource(R.string.settings_mix_summary, current.label, current.description.orEmpty()),
         )
     }
     if (value.mode == TransitionMode.Crossfade) {

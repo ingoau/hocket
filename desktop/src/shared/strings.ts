@@ -983,7 +983,7 @@ const STRINGS = {
   "settings.mixStyle": "AutoMix style",
   "settings.mixStyle.natural": "Natural",
   "settings.mixStyle.seamless": "Seamless",
-  "settings.mixStyle.dj": "DJ",
+  "settings.mixStyle.dj": "DJ (experimental)",
   "settings.mixStyle.subtle": "Subtle",
   "settings.mixStyle.naturalDesc": "Keep intros and endings intact with short transitions.",
   "settings.mixStyle.seamlessDesc": "Match beats and phrases, sometimes skipping instrumental intros or outros.",

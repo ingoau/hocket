@@ -1,15 +1,96 @@
 {
-  "kind": "fade",
-  "tailStartMs": 161085,
-  "tailSourceMs": 6779,
-  "tailLenMs": 6779,
-  "incomingAtMs": 0,
-  "incomingFromMs": 909,
-  "handoverMs": 3389,
-  "outCurve": "equalPower",
-  "inCurve": "equalPower",
-  "tempo": null,
-  "bassSwap": null,
-  "highCut": null,
-  "incomingGainDb": 0.0
+  "natural": {
+    "kind": "cut",
+    "tailStartMs": 167106,
+    "tailSourceMs": 862,
+    "tailLenMs": 862,
+    "incomingAtMs": 850,
+    "incomingFromMs": 174,
+    "handoverMs": 856,
+    "outCurve": "equalPower",
+    "inCurve": "equalPower",
+    "effect": null,
+    "tempo": null,
+    "bassSwap": null,
+    "highCut": null,
+    "incomingGainDb": 0.0,
+    "levelTrimDb": null
+  },
+  "subtle": {
+    "kind": "cut",
+    "tailStartMs": 167106,
+    "tailSourceMs": 862,
+    "tailLenMs": 862,
+    "incomingAtMs": 850,
+    "incomingFromMs": 174,
+    "handoverMs": 856,
+    "outCurve": "equalPower",
+    "inCurve": "equalPower",
+    "effect": null,
+    "tempo": null,
+    "bassSwap": null,
+    "highCut": null,
+    "incomingGainDb": 0.0,
+    "levelTrimDb": null
+  },
+  "seamless": {
+    "kind": "echo",
+    "tailStartMs": 161104,
+    "tailSourceMs": 6760,
+    "tailLenMs": 6760,
+    "incomingAtMs": 0,
+    "incomingFromMs": 327,
+    "handoverMs": 3380,
+    "outCurve": "handoff",
+    "inCurve": "handoff",
+    "effect": null,
+    "tempo": null,
+    "bassSwap": {
+      "freqHz": 145.0,
+      "fromDb": 0.0,
+      "toDb": -21.0,
+      "startMs": 3220,
+      "lenMs": 160
+    },
+    "highCut": {
+      "freqHz": 2200.0,
+      "fromDb": 0.0,
+      "toDb": -18.0,
+      "startMs": 2535,
+      "lenMs": 2253
+    },
+    "incomingGainDb": -3.0,
+    "levelTrimDb": null
+  },
+  "dj": {
+    "kind": "echo",
+    "tailStartMs": 161104,
+    "tailSourceMs": 6760,
+    "tailLenMs": 6760,
+    "incomingAtMs": 0,
+    "incomingFromMs": 327,
+    "handoverMs": 3380,
+    "outCurve": "handoff",
+    "inCurve": "handoff",
+    "effect": {
+      "type": "pingPong"
+    },
+    "tempo": null,
+    "bassSwap": {
+      "freqHz": 145.0,
+      "fromDb": 0.0,
+      "toDb": -26.0,
+      "startMs": 3220,
+      "lenMs": 160
+    },
+    "highCut": {
+      "freqHz": 2200.0,
+      "fromDb": 0.0,
+      "toDb": -18.0,
+      "startMs": 2535,
+      "lenMs": 2253
+    },
+    "incomingGainDb": -3.0,
+    "levelTrimDb": null
+  }
 }

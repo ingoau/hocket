@@ -2038,7 +2038,7 @@ pub struct PreviewClip {
 
 /// The musical choices used when AutoMix is enabled.
 #[typeshare]
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum MixStyle {
     Natural,
@@ -2047,6 +2047,10 @@ pub enum MixStyle {
     #[default]
     Seamless,
     Dj,
+}
+
+impl MixStyle {
+    pub const ALL: [Self; 4] = [Self::Natural, Self::Subtle, Self::Seamless, Self::Dj];
 }
 
 /// How consecutive tracks join. Synced across devices with the other playback settings.

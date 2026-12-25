@@ -1164,8 +1164,9 @@ tracks, the tracks in the pair list, random songs to fill, and a
 `tracks.json` of their metadata. Committed under
 `crates/hocket-core/src/automix/corpus/`: `pairs.txt` (track ids and the
 case each pair covers), `records/<id>.json` (no audio) and
-`plans/<a>_<b>.json`. `tests/automix_corpus.rs` re-plans every pair from
-the records and compares with the reference plans; after an intended
+`plans/<a>_<b>.json`. Each file holds a plan for every AutoMix style.
+`tests/automix_corpus.rs` verifies the analysis version and band data,
+then compares the four plans for every pair. After an intended
 planner change, `HOCKET_BLESS=1 cargo test -p hocket-core --test
 automix_corpus` rewrites them.
 
@@ -1192,8 +1193,8 @@ to the Python script. In this mode a matching previous clip is available
 as a third take. Alternatively, pass `--dj path/to/dj/renders` to
 offer a third DJ take for the pairs present in that directory. Add
 `--compare-styles` with labels such as `Seamless · Track A → Track B`
-to compare the new renders directly and prepend a matching previous
-B clip when available. The mint line marks the early entrance and the
+to compare the new renders directly and prepend a previous clip of the
+same style. Unlabelled rounds use the previous B clip. The mint line marks the early entrance and the
 dotted line marks a retreat. When bass moves separately, the pink line
 and the bass button locate the exchange.
 Append a fragment such as `#12_34`

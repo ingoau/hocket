@@ -11,7 +11,7 @@
 //   options, replacing the platform's <select> popup. It takes the same
 //   <option> children and calls onChange with `{ target: { value } }`, so
 //   call sites only swap the tag.
-import { Children, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { Children, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 import { usePresence } from "../lib/presence";
@@ -81,6 +81,7 @@ export function Switch({ checked, onChange, disabled, id, className, ...aria }: 
 interface Opt {
   value: string;
   label: ReactNode;
+  description?: string;
   text: string;
   disabled: boolean;
 }
@@ -91,8 +92,8 @@ function optionsOf(children: ReactNode): Opt[] {
   const out: Opt[] = [];
   Children.forEach(children, (c) => {
     if (!isValidElement(c)) return;
-    const el = c as ReactElement<{ value?: string | number; children?: ReactNode; disabled?: boolean }>;
-    if (el.type === "option") out.push({ value: String(el.props.value ?? textOf(el.props.children)), label: el.props.children, text: textOf(el.props.children), disabled: !!el.props.disabled });
+    const el = c as ReactElement<{ value?: string | number; children?: ReactNode; disabled?: boolean; "data-description"?: string }>;
+    if (el.type === "option") out.push({ value: String(el.props.value ?? textOf(el.props.children)), label: el.props.children, description: el.props["data-description"], text: textOf(el.props.children), disabled: !!el.props.disabled });
     else if (el.props.children) out.push(...optionsOf(el.props.children));
   });
   return out;
@@ -114,6 +115,7 @@ export interface SelectProps {
 /** A select-only combobox with an M3 menu. Keys: Enter/Space/Alt+↓/↑/↓ open; ↑/↓/Home/End/type-ahead move; Enter/Space pick; Escape/Tab close. */
 export function Select({ value, onChange, children, disabled, className, style, id, ...aria }: SelectProps) {
   const options = optionsOf(children);
+  const described = options.some((o) => o.description);
   const current = options.find((o) => o.value === String(value));
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -126,14 +128,15 @@ export function Select({ value, onChange, children, disabled, className, style, 
   // The closed menu stays mounted, inert, while its exit plays.
   const menu = usePresence(open || undefined, list);
 
-  const place = () => {
+  const place = useCallback(() => {
     const r = button.current?.getBoundingClientRect();
     if (!r) return;
     const below = window.innerHeight - r.bottom - 12;
     const above = r.top - 12;
     const up = below < 220 && above > below;
-    setPos({ left: Math.max(8, Math.min(r.left, window.innerWidth - Math.max(r.width, 180) - 8)), minWidth: r.width, maxHeight: Math.min(360, up ? above : below), ...(up ? { bottom: window.innerHeight - r.top + 6 } : { top: r.bottom + 6 }) });
-  };
+    const minWidth = described ? Math.min(352, window.innerWidth - 16) : r.width;
+    setPos({ left: Math.max(8, Math.min(r.left, window.innerWidth - Math.max(minWidth, 180) - 8)), minWidth, maxHeight: Math.min(360, up ? above : below), ...(up ? { bottom: window.innerHeight - r.top + 6 } : { top: r.bottom + 6 }) });
+  }, [described]);
   const openMenu = (at?: number) => {
     if (disabled || !options.length) return;
     place();
@@ -198,7 +201,7 @@ export function Select({ value, onChange, children, disabled, className, style, 
       window.removeEventListener("resize", resize);
       cancelAnimationFrame(raf);
     };
-  }, [open]);
+  }, [open, place]);
   useLayoutEffect(() => {
     if (open) list.current?.querySelector<HTMLElement>(`#${CSS.escape(optId(active))}`)?.scrollIntoView({ block: "nearest" });
   });
@@ -238,13 +241,13 @@ export function Select({ value, onChange, children, disabled, className, style, 
         <Icon name="chevronDown" size={20} className="m3-select-chevron" />
       </button>
       {menu.value && pos ? createPortal(
-        <div {...menu.exitProps} id={listId} role="listbox" className={`m3-menu m3-select-menu ${menu.closing ? "closing" : ""}`} aria-label={aria["aria-label"]} aria-labelledby={aria["aria-labelledby"]} style={{ left: pos.left, top: pos.top, bottom: pos.bottom, minWidth: pos.minWidth, maxHeight: pos.maxHeight }} data-testid={aria["data-testid"] ? `${aria["data-testid"]}-menu` : undefined}
+        <div {...menu.exitProps} id={listId} role="listbox" className={`m3-menu m3-select-menu ${described ? "described" : ""} ${menu.closing ? "closing" : ""}`} aria-label={aria["aria-label"]} aria-labelledby={aria["aria-labelledby"]} style={{ left: pos.left, top: pos.top, bottom: pos.bottom, minWidth: pos.minWidth, maxHeight: pos.maxHeight }} data-testid={aria["data-testid"] ? `${aria["data-testid"]}-menu` : undefined}
           onMouseDown={(e) => e.preventDefault()}>
           {options.map((o, i) => (
             <div key={o.value} id={optId(i)} role="option" aria-selected={o.value === String(value)} aria-disabled={o.disabled || undefined} className={`m3-option ${i === active ? "active" : ""} ${o.value === String(value) ? "selected" : ""}`} data-value={o.value}
               onPointerEnter={() => setActive(i)} onClick={() => pick(i)}>
               <span className="m3-option-check" aria-hidden="true">{o.value === String(value) ? <Icon name="check" size={18} /> : null}</span>
-              <span className="m3-option-label">{o.label}</span>
+              <span className="m3-option-label">{o.label}{o.description && <span className="m3-option-description">{o.description}</span>}</span>
             </div>
           ))}
         </div>,

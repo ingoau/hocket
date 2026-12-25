@@ -6,10 +6,10 @@
 //! After an intended planner change, re-bless the plans (no audio needed):
 //! `HOCKET_BLESS=1 cargo test -p hocket-core --test automix_corpus`.
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
-use hocket_core::api::AnalysisRecord;
-use hocket_core::automix::record::compact;
+use hocket_core::api::{AnalysisRecord, MixStyle};
+use hocket_core::automix::record::{compact, ANALYSIS_VERSION};
 use hocket_core::automix::{
     plan_transition, PlanInput, PlanTrack, TransitionMode, TransitionPlan, TransitionSettings,
 };
@@ -41,6 +41,13 @@ fn records_are_compact() {
     for (a, b, _) in pairs() {
         for id in [a, b] {
             let r = record(&id);
+            assert_eq!(r.version, ANALYSIS_VERSION, "re-analyse record {id}");
+            for bands in [&r.head_bands, &r.tail_bands] {
+                assert!(!bands.mid.is_empty(), "missing band analysis in {id}");
+                assert_eq!(bands.bass.len(), bands.mid.len());
+                assert_eq!(bands.air.len(), bands.mid.len());
+                assert_eq!(bands.width.len(), bands.mid.len());
+            }
             assert_eq!(compact(r.clone()), r, "record {id} is not compacted");
         }
     }
@@ -48,43 +55,51 @@ fn records_are_compact() {
 
 #[test]
 fn corpus_plans_match_the_reference() {
-    let settings = TransitionSettings {
-        mode: TransitionMode::AutoMix,
-        crossfade_seconds: 6.0,
-        style: Default::default(),
-    };
     let bless = std::env::var_os("HOCKET_BLESS").is_some();
     let mut failures = Vec::new();
     let pairs = pairs();
     assert!(pairs.len() >= 10, "pair list too short");
     for (a, b, label) in pairs {
         let (ra, rb) = (record(&a), record(&b));
-        let plan = plan_transition(&PlanInput {
-            settings: &settings,
-            a: PlanTrack {
-                duration_ms: ra.duration_ms,
-                record: Some(&ra),
-            },
-            b: PlanTrack {
-                duration_ms: rb.duration_ms,
-                record: Some(&rb),
-            },
-            fixed_tail_start_ms: None,
-        })
-        .unwrap();
+        let mut plans = BTreeMap::new();
+        for style in MixStyle::ALL {
+            let settings = TransitionSettings {
+                mode: TransitionMode::AutoMix,
+                style,
+                ..Default::default()
+            };
+            let plan = plan_transition(&PlanInput {
+                settings: &settings,
+                a: PlanTrack {
+                    duration_ms: ra.duration_ms,
+                    record: Some(&ra),
+                },
+                b: PlanTrack {
+                    duration_ms: rb.duration_ms,
+                    record: Some(&rb),
+                },
+                fixed_tail_start_ms: None,
+            })
+            .unwrap();
+            plans.insert(style, plan);
+        }
         let path = dir().join("plans").join(format!("{a}_{b}.json"));
         if bless {
-            std::fs::write(&path, serde_json::to_string_pretty(&plan).unwrap() + "\n").unwrap();
+            std::fs::write(&path, serde_json::to_string_pretty(&plans).unwrap() + "\n").unwrap();
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-        let reference: TransitionPlan = serde_json::from_str(&text).unwrap();
-        if plan != reference {
-            failures.push(format!(
-                "{a} -> {b} ({label}):\n  reference {}\n  now       {}",
-                serde_json::to_string(&reference).unwrap(),
-                serde_json::to_string(&plan).unwrap()
-            ));
+        let reference: BTreeMap<MixStyle, TransitionPlan> = serde_json::from_str(&text).unwrap();
+        assert_eq!(reference.len(), plans.len(), "missing style in {path:?}");
+        for (style, plan) in plans {
+            let reference = &reference[&style];
+            if plan != *reference {
+                failures.push(format!(
+                    "{a} -> {b} ({label}, {style:?}):\n  reference {}\n  now       {}",
+                    serde_json::to_string(reference).unwrap(),
+                    serde_json::to_string(&plan).unwrap()
+                ));
+            }
         }
     }
     assert!(

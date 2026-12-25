@@ -129,7 +129,7 @@ enum Cmd {
         /// Skip rendering (plans only).
         #[arg(long)]
         no_render: bool,
-        /// Also write the reference set: `<dir>/records/<id>.json` and `<dir>/plans/<a>_<b>.json`.
+        /// Also write the reference records and plans for all four AutoMix styles.
         #[arg(long)]
         reference: Option<PathBuf>,
     },
@@ -248,7 +248,7 @@ fn main() -> Result<()> {
                 let fb = find_track(&corpus, &idb)?;
                 let name = format!("{ida}_{idb}");
                 eprintln!("{name} ({label})");
-                let plan = lab.pair(&fa, &fb, &settings, &out, &name, !no_render)?;
+                lab.pair(&fa, &fb, &settings, &out, &name, !no_render)?;
                 if let Some(dir) = &reference {
                     std::fs::create_dir_all(dir.join("records"))?;
                     std::fs::create_dir_all(dir.join("plans"))?;
@@ -259,9 +259,18 @@ fn main() -> Result<()> {
                             serde_json::to_string(&r)? + "\n",
                         )?;
                     }
+                    let mut plans = BTreeMap::new();
+                    for style in hocket_core::api::MixStyle::ALL {
+                        let settings = TransitionSettings {
+                            mode: TransitionMode::AutoMix,
+                            style,
+                            ..Default::default()
+                        };
+                        plans.insert(style, lab.plan(&fa, &fb, &settings)?.2);
+                    }
                     std::fs::write(
                         dir.join("plans").join(format!("{name}.json")),
-                        serde_json::to_string_pretty(&plan)? + "\n",
+                        serde_json::to_string_pretty(&plans)? + "\n",
                     )?;
                 }
             }
