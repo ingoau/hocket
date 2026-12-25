@@ -213,6 +213,7 @@ async fn the_window_is_fetched_once_and_own_records_are_uploaded() {
         settings: TransitionSettings {
             mode: TransitionMode::AutoMix,
             crossfade_seconds: 6.0,
+            style: Default::default(),
         },
     })
     .await;

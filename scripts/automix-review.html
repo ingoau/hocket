@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hocket · AutoMix listening room</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:clamp(16px,5vw,64px) 18px;max-width:940px;background:#101419;color:#f5f5f2;font:16px/1.5 system-ui,sans-serif}
+header,nav,.flex{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;color:#91edc3;letter-spacing:.09em;font-size:13px;font-weight:700}
+h1{font-size:clamp(24px,4vw,38px);letter-spacing:-.04em;line-height:1.16;margin:32px 0 18px}
+select,button,textarea{color:inherit;background:#232c34;border:1px solid #414e59;border-radius:10px;padding:11px 16px;font:inherit;max-width:100%}
+button,select,summary,canvas{cursor:pointer}
+button:hover{border-color:#91edc3}
+button[aria-pressed=true]{background:#91edc3;color:#0c2821;border-color:transparent;font-weight:650}
+#pair{width:100%;margin-bottom:20px}
+audio,canvas,textarea{width:100%;display:block;margin:14px 0}
+canvas{border-radius:12px;touch-action:pan-y}
+p,.legend,small,pre{color:#bdc8d1}
+details{border-block:1px solid #35424e;padding:16px 0;margin-top:18px}
+pre{white-space:pre-wrap;font:14px/1.6 ui-monospace,monospace}
+label{display:block;margin:14px 0 6px}
+#progress{letter-spacing:0}
+</style>
+<header><span>HOCKET &nbsp; / &nbsp; AUTOMIX</span><span id="progress"></span></header>
+<h1>Listen to the handover</h1>
+<select aria-label="Track pair" id="pair"></select>
+<nav><button id="before">A · Before</button><button id="after">B · After</button><button id="previous" hidden>Previous mix</button><button id="replay">Replay transition</button><button id="focus" hidden>Hear the entrance</button><button id="bass" hidden>Hear the bass swap</button><button id="handoff">Hear the handover</button></nav>
+<audio id="player" controls preload="metadata"></audio>
+<p id="listen" hidden></p>
+<canvas width="1600" height="456" id="graph" aria-label="Transition waveform with two beat grids, voice activity and band levels"></canvas>
+<div class="legend flex"><span style="color:#91edc3">Bass</span><span style="color:#89b6ff">Mids</span><span style="color:#bd9de5">Treble</span><span style="color:#ffa996">Voice</span><span>│ Beats &nbsp; ┃ Bars</span></div>
+<p id="why"></p>
+<details><summary>Planner decisions</summary><pre id="scores"></pre></details>
+<div class="flex"><label for="vote">Preference</label>
+<select id="vote"><option value="">Unrated</option><option id="voteA">A · Before</option><option id="voteB">B · After</option><option id="votePrevious" hidden>Previous mix</option><option>Tie</option><option>Neither</option></select></div>
+<textarea id="note" placeholder="What did you hear?" aria-label="Listening notes" rows="2"></textarea>
+<div class="flex"><button id="next">Next pair →</button><button id="save">Export ratings</button></div>
+<p><small>All audio and analysis are embedded. Switching versions follows the handover. Click the graph to seek. Export ratings to keep a copy.</small></p>
+<script>
+const rows=/*PAIRS*/;
+const el=id=>document.getElementById(id);
+const player=el("player"), graph=el("graph"), ctx=graph.getContext("2d");
+let index=0, take=1, mix, answers={};
+const key="hocket-mixlab:"+rows.map(r=>r.title+JSON.stringify(r.mixes.map(m=>m.plan))).join("|");
+if(rows[0].subtle){
+  el("before").textContent=el("voteA").textContent="A · Subtle";
+}
+try{answers=JSON.parse(localStorage.getItem(key))||{}}catch{}
+rows.forEach((r,i)=>el("pair").add(new Option(r.title+(r.labels?(r.labels[0]==="Last round"?" · Revisited":""):r.dj?" · DJ take included":r.mixes.length>2?" · Revisited":""),i)));
+// Compare at the same musical instant, including on the old take which
+// has no effect marker of its own.
+function cuePlan(){
+  const row=rows[index];
+  if(row.labels)return mix.plan;
+  return row.mixes[row.dj&&take===2?2:1].plan;
+}
+function cueTime(ms){
+  return mix.handover+(ms-cuePlan().handoverMs)/1000;
+}
+function bassTime(){
+  const s=mix.plan.bassSwap;
+  return s?mix.entry+(s.startMs+s.lenMs-mix.plan.incomingAtMs)/1000:null;
+}
+function cueControls(){
+  const bass=bassTime();
+  const separate=bass!==null&&Math.abs(mix.handover-bass)>.25;
+  el("bass").hidden=!separate;
+  el("bass").onclick=()=>{player.currentTime=Math.max(0,bass-2);player.play()};
+  const swap=separate?"The pink line marks the bass swap. The gold line marks the handover.":"The gold line marks the handover.";
+  const fx=cuePlan().effect;
+  const button=el("focus"),hint=el("listen");
+  button.hidden=!fx;
+  hint.hidden=!fx&&!separate&&mix.plan.kind!=="cut";
+  if(!fx){
+    hint.textContent=mix.plan.kind==="cut"?"The first song finishes before the next one begins.":swap;
+    return;
+  }
+  const echo=fx.type==="pingPong",tease=fx.type==="tease";
+  const move={beatRoll:["Hear the roll","for one beat repeating as two half-beats before the drop."],
+    beatCut:["Hear the cuts","for the two tracks trading places on the beat."],
+    longLayer:["Hear the layer","for the incoming groove staying underneath the first track."]}[fx.type];
+  button.textContent=move?move[0]:echo?"Hear the echo":tease?"Hear the tease":"Hear the entrance";
+  button.onclick=()=>{
+    player.currentTime=Math.max(0,echo?mix.handover-1:cueTime(fx.data.cue)-1.5);
+    player.play();
+  };
+  const name=rows[index].title.split(" → ").at(-1);
+  const label=rows[index].labels?"ABC"[take]:take===2&&rows[index].dj?"C":"B";
+  hint.textContent="On "+label+", listen "+(move?move[1]+" "+swap:echo?"in stereo for the last beat moving left and right after the gold line.":
+    "for "+name+" at the mint line. "+(tease?"It pulls back at the dotted line. "+swap:swap));
+}
+function draw(){
+  const w=graph.width,h=graph.height,scale=w/mix.length;
+  function rect(c,x,y,width,height){ctx.fillStyle=c;ctx.fillRect(x,y,width,height)}
+  rect("#19212a",0,0,w,h);
+  rect("#2b4144",mix.entry*scale,0,mix.overlap*scale,h);
+  mix.peaks.forEach((p,i)=>rect("#cce3df",i*scale/40,95-p*.31,scale/40+1,p*.62));
+  [mix.a,mix.b].forEach((lane,n)=>{
+    const y=183+n*135;
+    for(const [ms,tick,voice,...bands] of lane){
+      const x=ms*scale/1000;
+      if(tick) rect(tick===2?"#b6c9d8":"#536273",x,y,tick===2?3:1,114);
+      bands.forEach((db,i)=>rect(["#91edc3","#89b6ff","#bd9de5"][i],x,y+94-Math.max(0,50+db)*1.55,scale/10+1,4));
+      if(voice>0)rect("#ffa996",x,y+114-voice*16,scale/10+1,voice*16);
+    }
+    ctx.fillStyle="#f0f6f9";ctx.font="bold 23px system-ui";ctx.fillText(n?"IN":"OUT",10,y+22);
+  });
+  const cues=cuePlan().effect?.data;
+  if(cues){
+    rect("#91edc3",cueTime(cues.cue)*scale,0,4,h);
+    if(cues.retreat!=null)for(let y=0;y<h;y+=16)rect("#91edc3",cueTime(cues.retreat)*scale,y,4,8);
+  }
+  const bass=bassTime();
+  if(bass!==null&&Math.abs(mix.handover-bass)>.25)rect("#ff98c1",bass*scale,0,4,h);
+  rect("#ffd489",mix.handover*scale,0,3,h);
+  rect("#fff",player.currentTime*scale,0,4,h);
+}
+function show(n,which){
+  const same=n===index && !!mix, playing=same && !player.paused;
+  const offset=same?player.currentTime-mix.handover:0;
+  index=n;take=rows[n].mixes[which]?which:1;
+  const row=rows[n], answer=answers[row.id]||{};
+  if(row.subtle||row.mixes[1].plan.effect){
+    const style=row.title.match(/^(Seamless|DJ|Natural) · /)?.[1]||"New mix";
+    el("after").textContent=el("voteB").textContent="B · "+style;
+  }else el("after").textContent=el("voteB").textContent="B · After";
+  el("previous").hidden=el("votePrevious").hidden=row.mixes.length<3;
+  el("previous").textContent=el("votePrevious").textContent=row.dj?"C · DJ":"Previous mix";
+  if(row.labels){
+    row.labels.forEach((name,i)=>{
+      const control=["before","after","previous"][i],vote=["voteA","voteB","votePrevious"][i];
+      el(control).textContent=el(vote).textContent="ABC"[i]+" · "+name;
+    });
+  }
+  mix=row.mixes[take];
+  cueControls();
+  el("pair").value=n;
+  el("progress").textContent=(n+1)+" / "+rows.length;
+  el("vote").value=answer.vote||"";el("note").value=answer.note||"";
+  ["before","after","previous"].forEach((id,i)=>el(id).setAttribute("aria-pressed",take===i));
+  const best=mix.choices[0],p=mix.plan;
+  const details=[best?.reason,p.kind,mix.overlap.toFixed(2)+" s overlap"];
+  if(p.tempo)details.push(((p.tempo.ratioEnd-1)*100).toFixed(1)+"% tempo change");
+  if(p.bassSwap){
+    const early=mix.handover-bassTime();
+    details.push(p.bassSwap.lenMs+" ms bass swap"+(early>.25?" · "+early.toFixed(2)+" s before handover":""));
+  }
+  if(p.levelTrimDb?.length)details.push("Level reduced by up to "+(-Math.min(...p.levelTrimDb)).toFixed(1)+" dB");
+  if(best?.skipped_ms>500)details.push((best.skipped_ms/1000).toFixed(1)+" s of intro skipped");
+  if(best?.cut_ms>500)details.push((best.cut_ms/1000).toFixed(1)+" s of outro skipped");
+  el("why").textContent=details.filter(Boolean).join(" · ");
+  el("scores").textContent="Outgoing tail starts at "+(p.tailStartMs/1000).toFixed(2)+" s. Incoming starts at "+(p.incomingFromMs/1000).toFixed(2)+" s.\n"+
+    (best?mix.choices.map(c=>c.score.toFixed(1)+"   "+c.plan.kind+" · "+((c.plan.tailLenMs-c.plan.incomingAtMs)/1000).toFixed(1)+" s · "+c.reason+"\n      Vocal conflict "+c.voice_conflict_ms+" ms · Cut "+c.cut_ms+" ms · Intro skipped "+c.skipped_ms+" ms").join("\n"):"Original planner. No candidate scores.");
+  const seek=same&&player.currentTime>0?Math.max(0,Math.min(mix.length-.2,mix.handover+offset)):0;
+  player.onloadedmetadata=()=>{player.currentTime=seek;draw()};
+  player.src="data:audio/mpeg;base64,"+mix.audio;
+  if(playing)player.play();
+  draw();
+}
+el("pair").onchange=e=>show(+e.target.value,take);
+el("before").onclick=()=>show(index,0);
+el("after").onclick=()=>show(index,1);
+el("previous").onclick=()=>show(index,2);
+el("replay").onclick=()=>{player.currentTime=Math.max(0,mix.entry-4);player.play()};
+el("handoff").onclick=()=>{player.currentTime=Math.max(0,mix.handover-2.5);player.play()};
+el("next").onclick=()=>show((index+1)%rows.length,take);
+graph.onclick=e=>{player.currentTime=mix.length*e.offsetX/graph.clientWidth};
+player.ontimeupdate=draw;
+el("vote").onchange=el("note").oninput=()=>{
+  const r=rows[index];
+  answers[r.id]={title:r.title,vote:el("vote").value,note:el("note").value};
+  try{localStorage.setItem(key,JSON.stringify(answers))}catch{}
+};
+el("save").onclick=()=>{
+  const a=document.createElement("a");a.download="automix-ratings.json";
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(answers,null,2)],{type:"application/json"}));
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+function openPair(){show(Math.max(0,rows.findIndex(r=>r.id===location.hash.slice(1))),1)}
+window.addEventListener("hashchange",openPair);
+openPair();
+</script>
+</html>

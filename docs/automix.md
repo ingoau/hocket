@@ -64,7 +64,8 @@ src/automix/
 
 ```rust
 enum TransitionMode { Off, Crossfade, AutoMix }      // default Off
-struct TransitionSettings { mode: TransitionMode, crossfade_seconds: f64 } // 1..=12, default 6
+enum MixStyle { Natural, Subtle, Seamless, Dj } // default Seamless
+struct TransitionSettings { mode: TransitionMode, crossfade_seconds: f64, style: MixStyle } // 1..=12, default 6
 ```
 
 Synced across devices through the existing synced-settings mechanism, so the
@@ -72,7 +73,7 @@ same queue sounds the same whichever device plays it.
 
 ### AnalysisRecord
 
-One per track, JSON, a few KB.
+One per track, JSON. Full analyses store band envelopes for the first and last minute and compact phrase summaries for the rest.
 
 ```rust
 struct AnalysisRecord {
@@ -88,6 +89,11 @@ struct AnalysisRecord {
     tail: LoudnessCurve,          // short-term loudness of the last ~60 s
     head_vocals: VocalCurve,      // voice probability of the first ~36 s (empty: not analysed)
     tail_vocals: VocalCurve,      // voice probability of the last ~36 s
+    head_bands: BandEnvelope,     // 100 ms bass, mid, air and stereo width
+    tail_bands: BandEnvelope,
+    ending: Ending,               // Stop, Hit, Vocal, Outro, Fade, Ambient or Unknown
+    phrases: Vec<Phrase>,         // start_ms and estimated section role
+    energy: Option<u32>,          // 0–100 relative energy
     key: Option<MusicalKey>,      // the whole track's key (None: loudness-only)
     head_key: Option<MusicalKey>, // the first ~60 s
     tail_key: Option<MusicalKey>, // the last ~60 s
@@ -122,8 +128,8 @@ records have them.
   (sorted beats, downbeats ⊂ beats, curve values to 0.1 LU, voice
   probabilities and key strengths to 0.01, keys with a tonic out of range
   dropped).
-- Version 3 added the keys; version-2 records are ignored, so the worker
-  re-analyses the library after a coordinator update.
+- Version 4 adds section, energy and ending information. Older records are
+  ignored and the worker re-analyses the library after a coordinator update.
 
 ### TransitionPlan
 
@@ -131,7 +137,7 @@ Computed by the core, carried to the backend on the incoming source.
 
 ```rust
 struct TransitionPlan {
-    kind: TransitionKind,         // Fade | Blend | TempoBlend
+    kind: TransitionKind,         // Fade | Blend | TempoBlend | Cut | DropSwap | Echo
     tail_start_ms: u32,           // A position where normal playback stops and the rendered tail begins
     tail_source_ms: u32,          // how much of A (from tail_start) the tail consumes
     tail_len_ms: u32,             // rendered tail length in output time
@@ -140,13 +146,20 @@ struct TransitionPlan {
     handover_ms: u32,             // output offset from tail start of the handover
     out_curve: FadeCurve,         // outgoing gain over the overlap
     in_curve: FadeCurve,          // incoming gain over the overlap
+    effect: Option<MixEffect>,    // additional fader or stereo automation
     tempo: Option<TempoRamp>,     // outgoing stretch: ratio 1.0 -> ratio_end over ramp_ms from tail start
     bass_swap: Option<ShelfMove>, // low shelf (~100 Hz) automation, see render.rs
     high_cut: Option<ShelfMove>,  // high shelf automation on the outgoing tail
     incoming_gain_db: f32,        // extra gain on B at the overlap start, easing to 0 dB by its end; usually 0
+    level_trim_db: Option<Vec<f32>>, // gain shared by both tracks, evenly spaced across the overlap
 }
-enum TransitionKind { Fade, Blend, TempoBlend }
-enum FadeCurve { EqualPower, Linear }          // out side runs 1 -> 0, in side 0 -> 1
+enum TransitionKind { Fade, Blend, TempoBlend, Cut, DropSwap, Echo }
+enum FadeCurve { EqualPower, Linear, Handoff } // out side runs 1 -> 0, in side 0 -> 1
+enum MixEffect {
+    Layer { cue: u32 }, Tease { cue: u32, retreat: u32 }, PingPong,
+    LongLayer { cue: u32, retreat: u32 },
+    BeatCut { cue: u32, beat: u32 }, BeatRoll { cue: u32, beat: u32 },
+}
 struct TempoRamp { ratio_end: f32, ramp_ms: u32 } // ratio = speed (source ms per output ms)
 struct ShelfMove { freq_hz: f32, from_db: f32, to_db: f32, start_ms: u32, len_ms: u32 }
 ```
@@ -315,9 +328,91 @@ playback biases what plays toward pairs that blend. Decisions (issue #256):
 - **Records ahead**: phones only read records, so the actor fetches the
   records of the next `ORDER_AHEAD + ORDER_WINDOW` = 16 entries (every
   entry the chain looks at) in batched `AnalysisFetch`es, nearest first; a
-  planner run per candidate is microseconds, and records are a few KB each.
+  planner run per candidate uses cached records without decoding audio.
 
-## Planner (plan.rs)
+## Selecting transitions
+
+The AutoMix style syncs with the transition setting. The existing album
+and playback exclusions apply before planning. Off and Crossfade ignore
+the style and keep the saved choice for the next time AutoMix is enabled.
+
+- Natural favours short joins and preserves intros and endings. It can
+  still match beats and shape bass when the two tracks fit.
+- Subtle favours gradual beatmatched blends with the original shuffle
+  scoring. It ranks candidates for timing, vocal overlap and clarity,
+  preserves audible intros and endings within 100 ms of grid alignment,
+  and limits tempo changes to 5%. It can shift the midpoint of the fade
+  between vocal lines. It avoids echoes, drop swaps and sharp EQ changes.
+- Seamless is the default within AutoMix. It can skip instrumental material
+  to match phrases, align a drop or keep a quiet pickup clear.
+- DJ adds beat loops, rhythmic cuts, longer instrumental layers, one-bar
+  teases and stereo echoes when the music supports them.
+
+No style requires a coordinator. Desktop can produce full analyses locally.
+Android can use previously cached full records offline. With only local
+loudness and band measurements, it can choose fade timing but cannot
+match beats. A coordinator with full records provides the beat and voice
+data for those tracks.
+
+`structure.rs` measures power in three bands and the stereo difference
+every 100 ms. It compares nearby levels to distinguish a stop, a final
+accent with decay, an exposed vocal, a fade and a lower-energy outro.
+The speech, sustained, background, chop and lead labels estimate how much
+a detected voice will compete with another. These are heuristics based
+on the existing singing detector, centre energy, persistence and bass.
+They cannot identify a speaker or separate stems.
+
+Full analysis compares bar fingerprints across the track. Changes in
+level, instrumentation and quarter-bar dynamics vote for the phase of
+four-bar phrases. Strong local changes can add a boundary. Repeated loud
+patterns suggest choruses, bass returns suggest drops and relative
+energy changes distinguish builds and breakdowns. The actor uses the last
+few measured energy values in its ordering window to favour gentle rises
+and recovery after sustained peaks. The shuffle pass limit still applies.
+
+`plan/selection.rs` compares the base plan below with shorter and longer
+blends, alternative placements, fades and a cut. Candidates lose points
+for simultaneous vocals, bass competition, loudness differences relative
+to each track, clashing keys, stretch and lost content. Phrase matches earn
+a bonus. Rhythmic candidates with more than 1.2 seconds of estimated vocal
+conflict are discarded. Final hits and exposed voices get a short de-click
+after the last sound. They can use up to 750 ms of padding to reach a bar
+or beat. A hard stop can take a matched instrumental overlap only if the
+plan preserves the end. Natural keeps hard stops separate.
+When the outgoing track stays loud, the next opening is unusually quiet
+and the tempos are too far apart to match, the planner lets the first
+song finish so the pickup stays audible.
+
+Seamless and DJ can trade up to sixteen seconds of instrumental intro or
+outro for a better beat match. The planner checks the
+skipped passage for lead vocals and falls back to conservative level
+checks when the voice detector has no coverage. A pickup that fits
+inside the tempo ramp can play before the first matched beat.
+
+Both styles compare a wider search against a conservative placement.
+Seamless uses the wider search only for beat matches with vocal analysis
+and at most 300 ms of estimated vocal conflict. It keeps its gentler EQ.
+When the searches pick nearly the same blend, the planner checks for
+another clean phrase or a later exchange within 2.5 points of its top choice.
+The two songs must shift by at least 2.6 seconds relative to each other.
+The alternative may add at most half a second of lost outro and must
+keep estimated vocal overlap within 300 ms.
+
+If the whole minute is irregular, six steady 4/4 bars at the edge can
+still support a mix. Half-time and double-time tracks share a grid by
+matching two fast bars to one slow bar. An intermediate downbeat more
+than 80 ms out of alignment disqualifies the blend. The wider search permits a gradual
+tempo adjustment of up to 12%, with the same half-point allowance for
+local timing discrepancies as the base planner.
+
+When tempos differ too much, the planner can align an incoming downbeat
+with an echo of the outgoing beat. It checks the first two audible
+seconds of the incoming song before any trim. A detected voice or a
+quiet pickup rules out the echo. The planner also checks for an audible
+source beat and protects the material the repeats would replace. The
+two-bar effect stays inside the outgoing file.
+
+## Base planner (plan.rs)
 
 Inputs: both records (optional, already checked usable), both tracks'
 durations, mode, crossfade seconds, `fixed_tail_start_ms`. Mode Off plans
@@ -410,6 +505,59 @@ leaves no time to render the planned tail; see Fallback below).
 The planner is deterministic: same inputs → same plan on every device.
 
 ## Renderer (render.rs)
+
+For a matched blend with the Handoff curve, both decks use the same
+handover timing. The planner looks for a gap between the outgoing line
+and the first sustained incoming voice, preferring a downbeat in that
+gap. Later ad-libs do not delay the opening line. The incoming
+rhythm rises underneath A, the lead changes over up to 2.2 seconds around
+the cue, and A's filtered tail decays over B. A typical bass exchange
+finishes on that cue in 160 ms. If A's bass has already dropped away,
+Seamless and DJ can open B's low end over 300 ms on an earlier beat
+while A finishes singing. A sustained midrange decay can move the lead
+earlier when B has a clear instrumental passage. A drop swap exchanges
+bass in 70 ms and changes the lead over
+up to 1.4 seconds. For an echo, a one-beat feedback loop
+captures A before the shelves, so the repeats lose bass and treble as B
+takes over. Ordinary fades keep their original curves.
+
+For the chosen blend or fade, the planner estimates the combined level
+at roughly 200 ms intervals using the faders, the bass shelves and each
+track's loudness relative to its own integrated level. It checks how
+much of a rise is caused by the mix. During a blend it also checks for
+a sharp attack in B as A dies away. The latter check excludes drop swaps.
+Both decks get the same reduction of up to 4 dB, interpolated in linear
+gain per frame and eased back to unity by the end. The adjustment is
+omitted when analysis is incomplete. Fixed Crossfade is unchanged.
+
+The first audible entrance can precede the bass trade. The planner
+chooses the two tracks and their timing before adding any of these moves.
+The cue and retreat use the same output clock as `handover_ms`.
+
+- Seamless and DJ can bring up an instrumental bar early. This requires
+  at least four seconds before the handover, vocal coverage with no
+  detected incoming line, midrange or treble to hear, and at least 18 dB
+  of bass attenuation. Both faders follow the same equal-power curve.
+- DJ can expose one bar, ease back over its last beat, then return at
+  the original handover. The exposed bar must also be clear of outgoing
+  vocals. A gradual entrance remains available when there is no such bar.
+- DJ can pan successive echo repeats on stereo output. The pan is
+  applied outside the feedback loop and preserves the mono sum. Mono
+  playback uses the ordinary echo.
+- DJ can hold a stronger instrumental layer for at least two clear bars.
+  It eases back before the bass and lead change. On shorter exchanges,
+  DJ can instead alternate the foreground between the decks on three
+  beats and return to the planned faders on the fourth.
+- Before a drop, DJ can capture an outgoing instrumental beat and replay
+  it once in full and twice at half length. The loop uses the stretched
+  tail, has short crossfades at each splice and ends on the drop. These
+  moves require a steady measured grid and vocal coverage on both tracks.
+  The planner chooses at most one effect and preserves the playback clock.
+
+The separate fader and EQ controls draw on the
+[DAFx study of DJ mixer gains](https://dafx2020.mdw.ac.at/proceedings/papers/DAFx20in22_paper_33.pdf)
+and the [Native Instruments bass swap technique](https://www.native-instruments.com/blogs/blog/dj-transitions).
+The timing thresholds and gain curves are Hocket's own.
 
 - `render_tail(plan, pcm, channels, rate) -> Vec<f32>`: `pcm` is A from
   `tail_start_ms` (at least `tail_source_ms` long), interleaved f32 at `rate`,
@@ -1020,3 +1168,37 @@ case each pair covers), `records/<id>.json` (no audio) and
 the records and compares with the reference plans; after an intended
 planner change, `HOCKET_BLESS=1 cargo test -p hocket-core --test
 automix_corpus` rewrites them.
+
+
+## Auditioning planner changes
+
+Save renders from the original binary first. Give each build a private
+corpus directory with identical audio and its own analysis sidecars.
+The pair list accepts two file stems followed by a display label on each
+line. Use the same list for both runs.
+
+```sh
+before/hocket-mixlab batch pairs.txt --corpus before/tracks --out before/renders
+after/hocket-mixlab --style seamless batch pairs.txt --corpus after/tracks --out after/renders
+python3 scripts/automix-review.py pairs.txt before/renders after/renders after/tracks review.html
+```
+
+The Python script needs ffmpeg. For subsequent rounds, pass
+`--previous-player review.html` and choose a new output filename. The
+previous B clip becomes A for a matching pair and title. The before
+directory supplies any new pairs. To compare a new style with Subtle,
+render the before directory with `--style subtle` and pass `--subtle`
+to the Python script. In this mode a matching previous clip is available
+as a third take. Alternatively, pass `--dj path/to/dj/renders` to
+offer a third DJ take for the pairs present in that directory. Add
+`--compare-styles` with labels such as `Seamless · Track A → Track B`
+to compare the new renders directly and prepend a matching previous
+B clip when available. The mint line marks the early entrance and the
+dotted line marks a retreat. When bass moves separately, the pink line
+and the bass button locate the exchange.
+Append a fragment such as `#12_34`
+to open a specific pair. Open the resulting HTML locally. A and B
+follow the same handover, marked in gold. The waveform is the rendered
+mix. The two lanes show the source beats, bars, band levels and detected
+voice. Check the candidate reasons, record a preference and export the
+notes as JSON. Keep the comparison private because it embeds the clips.

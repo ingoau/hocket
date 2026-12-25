@@ -60,6 +60,14 @@ test.describe("settings search", () => {
     await chooseOption(mode, "autoMix");
     await expect(page.getByTestId("setting-crossfadeSeconds")).toHaveCount(0);
     await expect(page.locator("#setting-transitions")).toContainText("never within albums");
+    const style = page.getByTestId("setting-mixStyle");
+    await expect(style).toHaveAttribute("data-value", "seamless");
+    await chooseOption(style, "subtle");
+    await expect(page.locator("#setting-mixStyle")).toContainText("leave room for vocals");
+    await chooseOption(mode, "off");
+    await expect(style).toHaveCount(0);
+    await chooseOption(mode, "autoMix");
+    await expect(style).toHaveAttribute("data-value", "subtle");
   });
 
   test("\"join key\" lands on the Coordinator section, on its address field", async ({ hocket }) => {

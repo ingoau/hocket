@@ -3,6 +3,7 @@ package app.hocket.playback
 import app.hocket.core.api.AnalysisRecord
 import app.hocket.core.api.Query
 import app.hocket.core.api.QueryResult
+import app.hocket.core.api.MixStyle
 import app.hocket.core.api.TransitionMode
 import app.hocket.core.api.TransitionSettings
 import kotlinx.coroutines.CompletableDeferred
@@ -36,7 +37,7 @@ class LoudnessRecorderTest {
                 when (q) {
                     is Query.Transitions -> {
                         gate.await()
-                        QueryResult.Transitions(TransitionSettings(TransitionMode.AutoMix, 6.0))
+                        QueryResult.Transitions(TransitionSettings(TransitionMode.AutoMix, 6.0, MixStyle.Seamless))
                     }
                     is Query.TrackAnalysis -> {
                         looked += q.data.track_id

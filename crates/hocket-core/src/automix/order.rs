@@ -47,10 +47,14 @@ pub fn mix_score(
     let Some(plan) = plan else {
         return 0.0;
     };
+    if plan.kind == TransitionKind::Cut {
+        // A deliberate ending is a good join even when it cannot blend.
+        return 0.4;
+    }
     let overlap = f64::from(plan.tail_len_ms.saturating_sub(plan.incoming_at_ms));
     let blend = matches!(
         plan.kind,
-        TransitionKind::Blend | TransitionKind::TempoBlend
+        TransitionKind::Blend | TransitionKind::TempoBlend | TransitionKind::DropSwap
     );
     let mut score = if blend {
         let stretch = plan
@@ -89,6 +93,21 @@ pub fn mix_score(
     score.clamp(0.0, 1.0)
 }
 
+/// Follow a gentle rise over several songs, then give a sustained peak
+/// room to breathe. Missing measurements are neutral. This only biases
+/// the existing window, never bypassing the pass limit or user ordering.
+pub fn energy_bias(recent: &[u32], next: Option<u32>) -> f64 {
+    let (Some(&current), Some(next)) = (recent.last(), next) else {
+        return 0.;
+    };
+    let target = if recent.len() >= 3 && recent.iter().rev().take(3).all(|&v| v >= 65) {
+        current.saturating_sub(14)
+    } else {
+        current.saturating_add(5).min(90)
+    };
+    (0.08 - f64::from(next.abs_diff(target)) * 0.006).clamp(-0.16, 0.08)
+}
+
 /// Which candidate should play next: an index into `scores` (the window in
 /// shuffle order; `None`: no record to judge by). `front_passes` is how many
 /// times `scores[0]`'s entry has already been passed over.
@@ -122,10 +141,12 @@ mod tests {
             handover_ms: overlap / 2,
             out_curve: FadeCurve::EqualPower,
             in_curve: FadeCurve::EqualPower,
+            effect: None,
             tempo: None,
             bass_swap: None,
             high_cut: None,
             incoming_gain_db: 0.0,
+            level_trim_db: None,
         }
     }
 
@@ -180,5 +201,12 @@ mod tests {
         assert_eq!(choose(&[Some(0.0), None], 0), 1);
         // Passed over enough: it plays.
         assert_eq!(choose(&[Some(0.0), Some(0.9)], MAX_PASSES), 0);
+    }
+
+    #[test]
+    fn energy_progression_rests_after_a_peak() {
+        assert!(energy_bias(&[43, 48, 50], Some(55)) > energy_bias(&[43, 48, 50], Some(24)));
+        assert!(energy_bias(&[68, 71, 77], Some(63)) > energy_bias(&[68, 71, 77], Some(85)));
+        assert_eq!(energy_bias(&[90], None), 0.);
     }
 }

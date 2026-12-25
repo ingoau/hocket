@@ -98,6 +98,23 @@ pub fn validate(track_id: &str, r: &AnalysisRecord) -> Result<(), String> {
         }
     }
     let limit = r.duration_ms.saturating_add(1_000);
+    for b in [&r.head_bands, &r.tail_bands] {
+        if b.bass.len() > MAX_CURVE_POINTS
+            || b.start_ms > limit
+            || [&b.bass, &b.mid, &b.air, &b.width]
+                .iter()
+                .any(|v| v.len() != b.bass.len() || v.iter().any(|x| !(-90..=90).contains(x)))
+        {
+            return Err("bad band envelope".into());
+        }
+    }
+    if r.energy.is_some_and(|e| e > 100)
+        || r.phrases.len() > 512
+        || r.phrases.iter().any(|p| p.start_ms > limit)
+        || !r.phrases.windows(2).all(|w| w[0].start_ms < w[1].start_ms)
+    {
+        return Err("bad structure".into());
+    }
     if r.beats_ms.iter().chain(&r.downbeats_ms).any(|b| *b > limit)
         || r.audible_start_ms > limit
         || r.audible_end_ms > limit
@@ -812,6 +829,9 @@ mod tests {
             |r| r.downbeats_ms = vec![1; r.beats_ms.len() + 1],
             |r| r.head.lufs = vec![-10.0; MAX_CURVE_POINTS + 1],
             |r| r.tail.hop_ms = 0,
+            |r| r.tail_bands.mid.push(-10),
+            |r| r.head_bands.start_ms = r.duration_ms + 2_000,
+            |r| r.energy = Some(101),
             |r| r.beats_ms.push(r.duration_ms + 5_000),
             |r| r.bpm = Some(f32::NAN),
             |r| r.integrated_lufs = Some(f32::INFINITY),

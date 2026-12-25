@@ -198,17 +198,28 @@ impl Actor {
             if run.iter().any(|i| look.coming(i)) {
                 return (steps, true);
             }
+            let recent: Vec<_> = if self.transition_settings().style == crate::api::MixStyle::Subtle
+            {
+                Vec::new()
+            } else {
+                list[j.saturating_sub(3)..=j]
+                    .iter()
+                    .filter_map(|item| look.facts(item)?.record.as_ref()?.energy)
+                    .collect()
+            };
             let scores: Vec<Option<f64>> = run
                 .iter()
                 .map(|i| {
                     let b = look.facts(i)?;
                     b.record.as_ref()?;
                     let plan = self.plan_between(&a, &b, None, false);
-                    Some(mix_score(
-                        plan.as_ref(),
-                        a.record.as_ref(),
-                        b.record.as_ref(),
-                    ))
+                    Some(
+                        mix_score(plan.as_ref(), a.record.as_ref(), b.record.as_ref())
+                            + crate::automix::order::energy_bias(
+                                &recent,
+                                b.record.as_ref()?.energy,
+                            ),
+                    )
                 })
                 .collect();
             let front_passes = self.mix_order.passes.get(&run[0].key).copied().unwrap_or(0)

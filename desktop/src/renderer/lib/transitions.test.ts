@@ -10,8 +10,8 @@ describe("transition settings", () => {
   });
 
   it("changing the mode keeps the length, and changing the length keeps the mode", () => {
-    expect(withMode({ mode: "off", crossfadeSeconds: 9 }, "autoMix")).toEqual({ mode: "autoMix", crossfadeSeconds: 9 });
-    expect(withCrossfade({ mode: "crossfade", crossfadeSeconds: 6 }, 20)).toEqual({ mode: "crossfade", crossfadeSeconds: 12 });
+    expect(withMode({ mode: "off", style: "dj", crossfadeSeconds: 9 }, "autoMix")).toEqual({ mode: "autoMix", style: "dj", crossfadeSeconds: 9 });
+    expect(withCrossfade({ mode: "crossfade", style: "dj", crossfadeSeconds: 6 }, 20)).toEqual({ mode: "crossfade", style: "dj", crossfadeSeconds: 12 });
   });
 
   it("knows the three modes", () => {

@@ -2036,6 +2036,19 @@ pub struct PreviewClip {
 // AutoMix (transitions between tracks; `crate::automix`, docs/automix.md)
 // ---------------------------------------------------------------------------
 
+/// The musical choices used when AutoMix is enabled.
+#[typeshare]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum MixStyle {
+    Natural,
+    /// Gradual beatmatched blends that keep song openings and endings.
+    Subtle,
+    #[default]
+    Seamless,
+    Dj,
+}
+
 /// How consecutive tracks join. Synced across devices with the other playback settings.
 #[typeshare]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -2057,6 +2070,7 @@ pub struct TransitionSettings {
     pub mode: TransitionMode,
     /// Crossfade length, 1..=12 (clamped where used). Also the late-edit fade's basis in AutoMix.
     pub crossfade_seconds: f64,
+    pub style: MixStyle,
 }
 
 impl Default for TransitionSettings {
@@ -2064,6 +2078,7 @@ impl Default for TransitionSettings {
         Self {
             mode: TransitionMode::Off,
             crossfade_seconds: 6.0,
+            style: MixStyle::default(),
         }
     }
 }
@@ -2132,6 +2147,53 @@ pub struct MusicalKey {
     pub strength: f32,
 }
 
+/// Band RMS in integer dBFS per 100 ms. Width is side level relative to mid.
+#[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BandEnvelope {
+    pub start_ms: Ms,
+    pub bass: Vec<i32>,
+    pub mid: Vec<i32>,
+    pub air: Vec<i32>,
+    pub width: Vec<i32>,
+}
+
+#[typeshare]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Ending {
+    #[default]
+    Unknown,
+    Fade,
+    Outro,
+    Stop,
+    Vocal,
+    Hit,
+    Ambient,
+}
+
+#[typeshare]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Section {
+    Intro,
+    Verse,
+    Chorus,
+    Build,
+    Drop,
+    Breakdown,
+    Outro,
+}
+
+#[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Phrase {
+    pub start_ms: Ms,
+    pub role: Section,
+}
+
 /// One track's analysis: loudness envelope of head and tail, silence edges and (when a beat
 /// tracker ran) beats and downbeats. JSON, a few KB. Positions are milliseconds into the track.
 #[typeshare]
@@ -2160,6 +2222,17 @@ pub struct AnalysisRecord {
     /// Voice in the last ~36 s (empty for loudness-only records).
     #[serde(default)]
     pub tail_vocals: VocalCurve,
+    #[serde(default)]
+    pub head_bands: BandEnvelope,
+    #[serde(default)]
+    pub tail_bands: BandEnvelope,
+    #[serde(default)]
+    pub ending: Ending,
+    #[serde(default)]
+    pub phrases: Vec<Phrase>,
+    /// Relative energy on a 0–100 scale. Absent for edge-only analysis.
+    #[serde(default)]
+    pub energy: Option<u32>,
     /// Key of the whole track (`None` for loudness-only records).
     #[serde(default)]
     pub key: Option<MusicalKey>,
@@ -2190,6 +2263,12 @@ pub enum TransitionKind {
     Blend,
     /// As `Blend`, with the outgoing tail time-stretched onto the incoming tempo.
     TempoBlend,
+    /// Short de-click at a musical boundary, with no sustained overlap.
+    Cut,
+    /// Beat-synchronised delay on the outgoing voice or instruments.
+    Echo,
+    /// Aligned change of bass at an incoming drop.
+    DropSwap,
 }
 
 /// Gain shape over the overlap. The outgoing side runs it from 1 down to 0, the incoming side
@@ -2201,6 +2280,8 @@ pub enum FadeCurve {
     /// `cos`/`sin` quarter wave: constant power for uncorrelated material.
     EqualPower,
     Linear,
+    /// Equal-power gains with a change of lead around the selected cue.
+    Handoff,
 }
 
 /// Outgoing tail stretch: the playback ratio (source time per output time, i.e. speed) moves
@@ -2227,6 +2308,26 @@ pub struct ShelfMove {
     pub len_ms: Ms,
 }
 
+/// Optional automation in output milliseconds from the tail start. Neither
+/// the incoming track position nor the now-playing cue moves with the fader.
+#[typeshare]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", tag = "type", content = "data")]
+pub enum MixEffect {
+    /// Bring the incoming rhythm forward by this downbeat, under A.
+    Layer { cue: Ms },
+    /// Show a bar, pull it back on the next downbeat, then bring it back.
+    Tease { cue: Ms, retreat: Ms },
+    /// Alternate the delayed beat across the stereo field.
+    PingPong,
+    /// Repeat one instrumental beat, then two halves, into a drop.
+    BeatRoll { cue: Ms, beat: Ms },
+    /// Trade the foreground between decks on consecutive beats.
+    BeatCut { cue: Ms, beat: Ms },
+    /// Hold an instrumental layer above the usual backing level for several bars.
+    LongLayer { cue: Ms, retreat: Ms },
+}
+
 /// A planned transition from the current source (A) into the next (B). Computed by the core
 /// (`crate::automix::plan`), carried to the backend on B's source. `tail_start_ms` and
 /// `incoming_from_ms` are track positions; the other `*_ms` are output time from the tail start.
@@ -2249,6 +2350,7 @@ pub struct TransitionPlan {
     pub handover_ms: Ms,
     pub out_curve: FadeCurve,
     pub in_curve: FadeCurve,
+    pub effect: Option<MixEffect>,
     pub tempo: Option<TempoRamp>,
     /// Low shelf on A falling (and, mirrored, on B rising).
     pub bass_swap: Option<ShelfMove>,
@@ -2256,6 +2358,9 @@ pub struct TransitionPlan {
     pub high_cut: Option<ShelfMove>,
     /// Extra gain on B at the start of the overlap, easing to 0 dB by its end. Usually 0.
     pub incoming_gain_db: f32,
+    /// Shared gain trim in dB at evenly spaced points from entry to overlap end.
+    /// Both decks use this curve, with unity gain at both ends.
+    pub level_trim_db: Option<Vec<f32>>,
 }
 
 // ---------------------------------------------------------------------------

@@ -29,6 +29,7 @@ async fn set_mode(t: &TestCore, mode: TransitionMode) {
         settings: TransitionSettings {
             mode,
             crossfade_seconds: 6.0,
+            style: Default::default(),
         },
     })
     .await;
@@ -71,6 +72,7 @@ async fn the_setting_round_trips_and_defaults_to_off() {
         QueryResult::Transitions(s) => {
             assert_eq!(s.mode, TransitionMode::AutoMix);
             assert_eq!(s.crossfade_seconds, 6.0);
+            assert_eq!(s.style, hocket_core::api::MixStyle::Seamless);
         }
         other => panic!("{other:?}"),
     }

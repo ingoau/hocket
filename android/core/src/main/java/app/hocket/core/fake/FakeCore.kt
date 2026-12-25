@@ -112,7 +112,7 @@ class FakeCore(
     private val settings = LinkedHashMap<String, Setting>()
     private val defaults = HashMap<String, String>()
     private var audio = AudioSettings(ReplayGainMode.Auto, 0.0, false, EqSettings(false, 0.0, defaultBands(), null), true, null, false)
-    private var transitions = TransitionSettings(TransitionMode.Off, 6.0)
+    private var transitions = TransitionSettings(TransitionMode.Off, 6.0, MixStyle.Seamless)
     private var sleepTimer: SleepTimer? = null
     private var network: NetworkState? = null
     /** What the platform last reported (`SetNetworkState`); [network] is it unless offline mode is on. */

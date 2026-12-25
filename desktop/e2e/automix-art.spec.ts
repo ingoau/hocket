@@ -21,7 +21,7 @@ const out = process.env.HOCKET_SCREENSHOT_DIR;
 
 /** AutoMix on, then the first songs of three albums, `leadMs` before the first one's fade starts. */
 async function playMix(page: Page, leadMs: number): Promise<Track[]> {
-  await page.evaluate(() => window.hocket.dispatch({ type: "setTransitionSettings", data: { settings: { mode: "autoMix", crossfadeSeconds: 6 } } }));
+  await page.evaluate(() => window.hocket.dispatch({ type: "setTransitionSettings", data: { settings: { mode: "autoMix", style: "seamless", crossfadeSeconds: 6 } } }));
   const account = (await page.evaluate(() => window.hocket.query({ type: "account" }))) as { data: AccountInfo };
   const tracks: Track[] = [];
   for (const id of ["al-1", "al-2", "al-3"]) {

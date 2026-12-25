@@ -9,7 +9,7 @@ export const CROSSFADE_MIN = 1;
 export const CROSSFADE_MAX = 12;
 
 /** The core's default: Off, with a 6 s crossfade ready for when Crossfade is picked. */
-export const DEFAULT_TRANSITIONS: TransitionSettings = { mode: "off", crossfadeSeconds: 6 };
+export const DEFAULT_TRANSITIONS: TransitionSettings = { mode: "off", style: "seamless", crossfadeSeconds: 6 };
 
 /** Whole seconds in 1..=12; anything unreadable falls back to the default length. */
 export function clampCrossfade(seconds: number): number {
@@ -23,7 +23,7 @@ export function isTransitionMode(v: string): v is TransitionMode {
 
 /** Settings with `mode` picked, keeping the crossfade length (AutoMix bases its late-edit fade on it). */
 export function withMode(s: TransitionSettings, mode: TransitionMode): TransitionSettings {
-  return { mode, crossfadeSeconds: clampCrossfade(s.crossfadeSeconds) };
+  return { ...s, mode, crossfadeSeconds: clampCrossfade(s.crossfadeSeconds) };
 }
 
 export function withCrossfade(s: TransitionSettings, seconds: number): TransitionSettings {

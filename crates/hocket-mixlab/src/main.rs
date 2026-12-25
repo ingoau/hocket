@@ -39,6 +39,8 @@ use hocket_core::automix::{
 #[derive(Parser)]
 #[command(name = "hocket-mixlab", about = "AutoMix lab")]
 struct Cli {
+    #[arg(long, global = true, value_enum, default_value = "seamless")]
+    style: Style,
     /// Inference threads (0: one per core).
     #[arg(long, global = true, default_value_t = 0)]
     threads: usize,
@@ -58,19 +60,34 @@ struct Cli {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum Style {
+    Natural,
+    Seamless,
+    Dj,
+    /// Gradual beatmatched blends that retain intros and endings.
+    Subtle,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum Mode {
     Crossfade,
     Automix,
 }
 
 impl Mode {
-    fn settings(self, crossfade_seconds: f64) -> TransitionSettings {
+    fn settings(self, crossfade_seconds: f64, style: Style) -> TransitionSettings {
         TransitionSettings {
             mode: match self {
                 Mode::Crossfade => TransitionMode::Crossfade,
                 Mode::Automix => TransitionMode::AutoMix,
             },
             crossfade_seconds,
+            style: match style {
+                Style::Natural => hocket_core::api::MixStyle::Natural,
+                Style::Seamless => hocket_core::api::MixStyle::Seamless,
+                Style::Dj => hocket_core::api::MixStyle::Dj,
+                Style::Subtle => hocket_core::api::MixStyle::Subtle,
+            },
         }
     }
 }
@@ -214,7 +231,7 @@ fn main() -> Result<()> {
             crossfade,
             out,
         } => {
-            let settings = mode.settings(crossfade);
+            let settings = mode.settings(crossfade, cli.style);
             lab.pair(&a, &b, &settings, &out, "pair", true)?;
         }
         Cmd::Batch {
@@ -225,7 +242,7 @@ fn main() -> Result<()> {
             no_render,
             reference,
         } => {
-            let settings = mode.settings(6.0);
+            let settings = mode.settings(6.0, cli.style);
             for (ida, idb, label) in read_pairs(&pairs)? {
                 let fa = find_track(&corpus, &ida)?;
                 let fb = find_track(&corpus, &idb)?;
@@ -256,14 +273,21 @@ fn main() -> Result<()> {
             mode,
             check,
             list,
-        } => lab.stats(&dir, pairs, seed, &mode.settings(6.0), check, list)?,
+        } => lab.stats(
+            &dir,
+            pairs,
+            seed,
+            &mode.settings(6.0, cli.style),
+            check,
+            list,
+        )?,
         Cmd::Keys { dir } => lab.keys(&dir)?,
         Cmd::Keytest { files, params } => keytest(&files, &params)?,
         Cmd::Order {
             dir,
             sessions,
             seed,
-        } => lab.order(&dir, sessions, seed)?,
+        } => lab.order(&dir, sessions, seed, cli.style)?,
     }
     Ok(())
 }
@@ -447,6 +471,24 @@ impl Lab {
             );
         }
         if render {
+            if settings.mode == TransitionMode::AutoMix {
+                let options = hocket_core::automix::plan::candidates(&PlanInput {
+                    settings,
+                    a: PlanTrack {
+                        duration_ms: ra.duration_ms,
+                        record: Some(&ra),
+                    },
+                    b: PlanTrack {
+                        duration_ms: rb.duration_ms,
+                        record: Some(&rb),
+                    },
+                    fixed_tail_start_ms: None,
+                });
+                std::fs::write(
+                    out.join(format!("{name}.candidates.json")),
+                    serde_json::to_string_pretty(&options)?,
+                )?;
+            }
             let r = render::render_pair(a, b, &plan)?;
             println!("  {}", r.check.summary());
             r.check.verify()?;
@@ -538,7 +580,10 @@ impl Lab {
             let skip_b = plan.incoming_from_ms.saturating_sub(rb.audible_start_ms) as f64 / 1000.0;
             let ratio = plan.tempo.map(|t| t.ratio_end as f64).unwrap_or(1.0);
             let kind = format!("{:?}", plan.kind);
-            let blend = plan.kind != TransitionKind::Fade;
+            let blend = matches!(
+                plan.kind,
+                TransitionKind::Blend | TransitionKind::TempoBlend | TransitionKind::DropSwap
+            );
             let h = harmonies
                 .entry(format!("{:?}", harmony(ra, rb)))
                 .or_default();
@@ -776,13 +821,13 @@ impl Lab {
         Ok(())
     }
 
-    fn order(&mut self, dir: &Path, sessions: usize, seed: u64) -> Result<()> {
+    fn order(&mut self, dir: &Path, sessions: usize, seed: u64, style: Style) -> Result<()> {
         let (_, records) = self.load_dir(dir)?;
         let n = records.len();
         if n < ORDER_WINDOW + 2 {
             bail!("need more tracks");
         }
-        let settings = Mode::Automix.settings(6.0);
+        let settings = Mode::Automix.settings(6.0, style);
         let plan = |a: usize, b: usize| {
             plan_transition(&PlanInput {
                 settings: &settings,
@@ -816,7 +861,10 @@ impl Lab {
                 let (ra, rb) = (&records[w[0]], &records[w[1]]);
                 t.pairs += 1;
                 t.score += score(w[0], w[1]);
-                if p.kind != TransitionKind::Fade {
+                if matches!(
+                    p.kind,
+                    TransitionKind::Blend | TransitionKind::TempoBlend | TransitionKind::DropSwap
+                ) {
                     t.blends += 1;
                 }
                 match harmony(ra, rb) {
@@ -840,8 +888,26 @@ impl Lab {
             let mut passes = vec![0u8; n];
             for i in 1..n.saturating_sub(1) {
                 let window: Vec<usize> = q[i + 1..].iter().copied().take(ORDER_WINDOW).collect();
-                let scores: Vec<Option<f64>> =
-                    window.iter().map(|&c| Some(score(q[i], c))).collect();
+                let recent: Vec<_> = if matches!(style, Style::Subtle) {
+                    Vec::new()
+                } else {
+                    q[i.saturating_sub(3)..=i]
+                        .iter()
+                        .filter_map(|&x| records[x].energy)
+                        .collect()
+                };
+                let scores: Vec<Option<f64>> = window
+                    .iter()
+                    .map(|&c| {
+                        Some(
+                            score(q[i], c)
+                                + hocket_core::automix::order::energy_bias(
+                                    &recent,
+                                    records[c].energy,
+                                ),
+                        )
+                    })
+                    .collect();
                 let pick = choose(&scores, passes[window[0]]);
                 if pick > 0 {
                     for &skipped in &window[..pick] {
@@ -944,6 +1010,9 @@ fn keytest(files: &[PathBuf], params: &[String]) -> Result<()> {
 
 fn describe(plan: &TransitionPlan, ra: &AnalysisRecord, rb: &AnalysisRecord) -> String {
     let kind = match plan.kind {
+        TransitionKind::Cut => "Cut",
+        TransitionKind::Echo => "Echo",
+        TransitionKind::DropSwap => "DropSwap",
         TransitionKind::Fade => "Fade",
         TransitionKind::Blend => "Blend",
         TransitionKind::TempoBlend => "TempoBlend",
@@ -1031,4 +1100,25 @@ fn vocals(files: &[PathBuf], threads: usize, tags: bool) -> Result<()> {
     }
     eprintln!("detector total {total:.2} s for {} files", files.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subtle_is_opt_in() {
+        let style = |args: &[&str]| {
+            let cli = Cli::try_parse_from(args.iter().copied()).unwrap();
+            Mode::Automix.settings(6.0, cli.style).style
+        };
+        assert_eq!(
+            style(&["hocket-mixlab", "analyse"]),
+            hocket_core::api::MixStyle::Seamless
+        );
+        assert_eq!(
+            style(&["hocket-mixlab", "--style", "subtle", "analyse"]),
+            hocket_core::api::MixStyle::Subtle
+        );
+    }
 }

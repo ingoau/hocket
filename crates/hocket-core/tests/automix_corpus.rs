@@ -51,6 +51,7 @@ fn corpus_plans_match_the_reference() {
     let settings = TransitionSettings {
         mode: TransitionMode::AutoMix,
         crossfade_seconds: 6.0,
+        style: Default::default(),
     };
     let bless = std::env::var_os("HOCKET_BLESS").is_some();
     let mut failures = Vec::new();
