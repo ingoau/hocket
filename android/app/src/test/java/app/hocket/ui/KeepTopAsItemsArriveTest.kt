@@ -35,6 +35,10 @@ class KeepTopAsItemsArriveTest {
 
     private fun show(keepTop: Boolean) = rule.setContent {
         list = rememberLazyListState()
+        // Read here, not in the list's content, as Home does: a list reading them itself could
+        // measure the new items before the helper has asked for the top.
+        val hero = hero
+        val sections = sections
         if (keepTop) {
             KeepTopAsItemsArrive(if (hero) "spotlight" else sections.first(), { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }) { list.requestScrollToItem(0) }
         }
