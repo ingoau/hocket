@@ -758,8 +758,8 @@ private fun MainShell(snackbar: SnackbarHostState) {
             val currentItems by rememberUpdatedState(items)
             // A fast slide can cross several places before the next composition.
             fun currentSelected() = selectedPlace(nav.currentBackStack.value, currentItems, rootEntryId)
-            val go: (NavItem) -> Unit = remember(nav) {
-                go@{ item ->
+            val navigatePlace: (NavItem, Boolean) -> Unit = remember(nav) {
+                go@{ item, tapped ->
                     // Devices opens its sheet over whatever shows, the side panel's page included.
                     if (item == NavItem.Devices) { devicesOpen = true; return@go }
                     // A place in the bar hands the main screen back from the panel's lyrics or queue.
@@ -773,27 +773,29 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     }
                     if (!handled) {
                         val list = currentItems
-                        val drag = transitions.barSlide?.takeIf { it.target == item }
-                        transitions.tabDragging = drag != null
+                        val slide = transitions.barSlide?.takeIf { tapped || it.target == item }
+                        transitions.tabSliding = slide != null
+                        if (tapped) slide?.beginTap(from)
                         transitions.tabFromId = nav.currentBackStackEntry?.id
                         transitions.tabForward = list.indexOf(item) >= list.indexOf(from)
                         rootEntryId = nav.goToPlace(item)
                         transitions.tabTargetId = nav.currentBackStackEntry?.id
                         transitions.tabTargetId?.let { id ->
-                            if (drag != null) drag.pages.visit(id, list.indexOf(item))
+                            if (slide != null) slide.pages.visit(id, list.indexOf(item))
                             else transitions.barSlide?.pages?.slots?.remove(id)
                         }
                     }
                 }
             }
+            val go: (NavItem) -> Unit = remember(navigatePlace) { { navigatePlace(it, false) } }
             // A tap on a bar or rail place: a tick as the page changes (a lighter one on a reselect,
-            // which scrolls up or pops back), then [go]. Places opened from elsewhere (links, the
+            // which scrolls up or pops back), then navigate. Places opened from elsewhere (links, the
             // shell navigator) stay silent.
             val haptics = LocalHapticFeedback.current
-            val tap: (NavItem) -> Unit = remember(go, haptics) {
+            val tap: (NavItem) -> Unit = remember(navigatePlace, haptics) {
                 { item ->
                     haptics.performHapticFeedback(if (item == currentSelected()) HapticFeedbackType.SegmentFrequentTick else HapticFeedbackType.SegmentTick)
-                    go(item)
+                    navigatePlace(item, true)
                 }
             }
             val shell = remember(items, nav) { ShellNavigator(items, goTo = go, openAccount = { accountOpen = true }, openAvailableOffline = { nav.navigate(Route.AvailableOffline) { launchSingleTop = true } }) }

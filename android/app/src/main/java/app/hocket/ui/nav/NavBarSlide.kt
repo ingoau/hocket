@@ -94,12 +94,24 @@ internal class NavBarSlide(
 
     var pages by mutableStateOf(SlidePages(null, -1))
         private set
+    var tapping by mutableStateOf(false)
+        private set
+
+    fun beginTap(page: NavItem?) {
+        tapping = true
+        preparePages(items.indexOf(page))
+    }
 
     fun begin(width: Int, page: NavItem?) {
+        tapping = false
         startWidth = width
         startIndex = items.indexOf(page)
+        preparePages(startIndex)
+    }
+
+    private fun preparePages(index: Int) {
         val entryId = currentEntryId()
-        if (!pages.canResume(entryId, startIndex)) pages = SlidePages(entryId, startIndex)
+        if (!pages.canResume(entryId, index)) pages = SlidePages(entryId, index)
     }
 
     val pageTracking = Animatable(0f)
@@ -113,6 +125,9 @@ internal class NavBarSlide(
     }
 
     fun pageOffset(page: Int, rtl: Boolean, width: Float, depth: Float): Float {
+        // A tap can interrupt a release. Carry the spring velocity forward
+        // without inheriting any overswipe or horizontal pull from the finger.
+        if (tapping) return pages.offset(page, width, 0f, rtl, 0f)
         val x = position(startWidth.toFloat())
         val tab = if (rtl) items.lastIndex - x else x
         return pages.offset(page, width, tab, rtl, depth) - overswipe.value

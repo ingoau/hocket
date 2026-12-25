@@ -230,6 +230,9 @@ class NavBarSlideTest {
             compose.mainClock.advanceTimeBy(96)
             val outgoing = compose.onNodeWithTag("home.screen").fetchSemanticsNode().boundsInRoot
             val incoming = compose.onNodeWithTag("search.screen").fetchSemanticsNode().boundsInRoot
+            val gap = if (direction == LayoutDirection.Ltr) incoming.left - outgoing.right else outgoing.left - incoming.right
+            check(outgoing.width > rest.width * 0.1f && incoming.width > rest.width * 0.1f)
+            check(gap in 0f..(rest.width * 0.05f)) { "Tap should pan adjacent pages: $outgoing, $incoming" }
             if (direction == LayoutDirection.Ltr) {
                 check(outgoing.right < rest.right - 2f && incoming.left > rest.left + 2f)
             } else {
@@ -240,6 +243,30 @@ class NavBarSlideTest {
         } finally {
             compose.mainClock.autoAdvance = true
         }
+    }
+
+    @Test
+    fun tappingBackMidPanKeepsBothPagesTogetherAndSettlesAtHome() {
+        start()
+        fun page(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+        val rest = page("home.screen")
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithTag("navBar.search").performClick()
+            compose.mainClock.advanceTimeBy(96)
+            val before = page("home.screen")
+            compose.onNodeWithTag("navBar.home").performClick()
+            compose.mainClock.advanceTimeBy(112)
+            val after = page("home.screen")
+            check(after.right > before.right)
+            check(page("search.screen").left - after.right in 0f..(rest.width * 0.05f))
+            compose.mainClock.advanceTimeBy(500)
+            assertEquals(rest, page("home.screen"))
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.onNodeWithTag("search.screen").assertDoesNotExist()
+        compose.onNodeWithTag("navBar.home").assertIsSelected()
     }
 
     @Test
