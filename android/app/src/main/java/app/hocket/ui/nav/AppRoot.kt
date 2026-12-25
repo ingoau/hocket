@@ -696,11 +696,18 @@ private fun MainShell(snackbar: SnackbarHostState) {
         val overChrome = remember { OverChrome() }
         CompositionLocalProvider(LocalChromeAway provides chromeAway, LocalMiniThumb provides miniThumb, LocalOverChrome provides overChrome, app.hocket.ui.player.LocalOpenQueues provides openQueues, LocalPlayerVisible provides playerVisible, LocalMiniBesideBar provides barRow, LocalStashRoom provides stashRoom, app.hocket.ui.components.LocalSongMenu provides songMenu, LocalSharedArtwork provides sharedArtwork, app.hocket.ui.LocalScreenCache provides screenCache, app.hocket.ui.player.LocalOpenConnectSettings provides openConnectSettings) {
             val items = navItems()
-            val slide = remember(items, nav) { NavBarSlide(items) { nav.currentBackStackEntry?.id } }
             val backStack by nav.currentBackStack.collectAsStateWithLifecycle()
             // The root entry of the stack last switched to (see selectedPlace).
             var rootEntryId by rememberSaveable { mutableStateOf<String?>(null) }
             val selected = selectedPlace(backStack, items, rootEntryId)
+            val slide = remember(items, nav) {
+                NavBarSlide(items, currentEntryId = { nav.currentBackStackEntry?.id }) {
+                    // A place opened outside the bar (e.g. Stats) can still be the
+                    // stack that needs restoring when the gesture ends on a drawer.
+                    val stack = nav.currentBackStack.value
+                    selectedPlace(stack, items, rootEntryId) ?: selectedPlace(stack, NavItem.PLACES, rootEntryId)
+                }
+            }
             val scope = rememberCoroutineScope()
             val density = LocalDensity.current
             var accountOpen by rememberSaveable { mutableStateOf(false) }
@@ -751,8 +758,8 @@ private fun MainShell(snackbar: SnackbarHostState) {
             val currentItems by rememberUpdatedState(items)
             // A fast slide can cross several places before the next composition.
             fun currentSelected() = selectedPlace(nav.currentBackStack.value, currentItems, rootEntryId)
-            val go: (NavItem) -> Unit = remember(nav) {
-                go@{ item ->
+            val navigatePlace: (NavItem, Boolean) -> Unit = remember(nav) {
+                go@{ item, tapped ->
                     // Devices opens its sheet over whatever shows, the side panel's page included.
                     if (item == NavItem.Devices) { devicesOpen = true; return@go }
                     // A place in the bar hands the main screen back from the panel's lyrics or queue.
@@ -766,27 +773,29 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     }
                     if (!handled) {
                         val list = currentItems
-                        val drag = transitions.barSlide?.takeIf { it.target == item }
-                        transitions.tabDragging = drag != null
+                        val slide = transitions.barSlide?.takeIf { tapped || it.target == item }
+                        transitions.tabSliding = slide != null
+                        if (tapped) slide?.beginTap(from)
                         transitions.tabFromId = nav.currentBackStackEntry?.id
                         transitions.tabForward = list.indexOf(item) >= list.indexOf(from)
                         rootEntryId = nav.goToPlace(item)
                         transitions.tabTargetId = nav.currentBackStackEntry?.id
                         transitions.tabTargetId?.let { id ->
-                            if (drag != null) drag.pageSlots[id] = list.indexOf(item)
-                            else transitions.barSlide?.pageSlots?.remove(id)
+                            if (slide != null) slide.pages.visit(id, list.indexOf(item))
+                            else transitions.barSlide?.pages?.slots?.remove(id)
                         }
                     }
                 }
             }
+            val go: (NavItem) -> Unit = remember(navigatePlace) { { navigatePlace(it, false) } }
             // A tap on a bar or rail place: a tick as the page changes (a lighter one on a reselect,
-            // which scrolls up or pops back), then [go]. Places opened from elsewhere (links, the
+            // which scrolls up or pops back), then navigate. Places opened from elsewhere (links, the
             // shell navigator) stay silent.
             val haptics = LocalHapticFeedback.current
-            val tap: (NavItem) -> Unit = remember(go, haptics) {
+            val tap: (NavItem) -> Unit = remember(navigatePlace, haptics) {
                 { item ->
                     haptics.performHapticFeedback(if (item == currentSelected()) HapticFeedbackType.SegmentFrequentTick else HapticFeedbackType.SegmentTick)
-                    go(item)
+                    navigatePlace(item, true)
                 }
             }
             val shell = remember(items, nav) { ShellNavigator(items, goTo = go, openAccount = { accountOpen = true }, openAvailableOffline = { nav.navigate(Route.AvailableOffline) { launchSingleTop = true } }) }
@@ -844,10 +853,12 @@ private fun MainShell(snackbar: SnackbarHostState) {
                     shellQuickMenu.close()
                 }
             }
+            val stashAvailable = stash.isNotEmpty() && !covered && !stashOpen && !selecting
+            val stashMenuEnabled = quickMenusEnabled && stashAvailable
             val stashChipQuickModifier = Modifier.holdSwipeMenuAnchor(
                 shellQuickMenu,
                 ShellQuickMenu.Stash,
-                enabled = quickMenusEnabled && stash.isNotEmpty() && !covered && !stashOpen && !selecting,
+                enabled = stashMenuEnabled,
                 allowLongPress = false,
             )
             CompositionLocalProvider(LocalShellNavigator provides shell, LocalTabReselected provides reselected, LocalBottomBarInset provides bottomInset, LocalBarPins provides barPins) {
@@ -1077,13 +1088,14 @@ private fun MainShell(snackbar: SnackbarHostState) {
                         onSlide = go,
                         modifier = barModifier,
                         stash = if (stashAlone) emptyList() else stash,
-                        onOpenStash = { stashOpen = true },
+                        onOpenStash = if (stashAvailable) ({ stashOpen = true }) else null,
                         alignment = if (barRow) Alignment.CenterStart else Alignment.Center,
                         menuState = shellQuickMenu,
                         menuItems = if (quickMenusEnabled && !covered && !stashOpen && !selecting) {
                             items.filter { navItemHasQuickMenu(it, items, shellQuickData) }
                         } else emptyList(),
                         stashChipModifier = stashChipQuickModifier,
+                        stashMenuEnabled = stashMenuEnabled,
                     )
                 } else {
                     // Transparent over the scrim, along the bottom edge.

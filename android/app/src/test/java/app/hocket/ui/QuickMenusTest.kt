@@ -13,6 +13,10 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.InMemoryNavBarPrefs
@@ -407,6 +411,123 @@ class QuickMenusTest {
 
         swipeUpAndSelect("navBar.home", "navBar.home.menu.settings")
         compose.waitUntil(5_000) { exists("settings.categories") }
+    }
+
+    @Test
+    fun drawerSlideRestoresHomeBeforeOpeningRecentQueues() {
+        startShell(navIds = listOf("home", "recentQueues", "library"), startPlaying = false)
+        val home = bounds("navBar.home").center
+        compose.onRoot().performTouchInput { down(home) }
+        moveFinger(bounds("navBar.library").center)
+        assertTrue(exists("library.grid"))
+        moveFinger(bounds("navBar.recentQueues").center)
+        assertFalse(exists("queueSwitcher.sheet"))
+        compose.onRoot().performTouchInput { up() }
+        compose.waitUntil(5_000) { exists("queueSwitcher.sheet") }
+        compose.waitForIdle()
+        assertTrue(exists("home.screen"))
+        assertFalse(exists("library.grid"))
+    }
+
+    @Test
+    fun drawerSlideRestoresTheStartingTabsNestedScreen() {
+        startShell(navIds = listOf("home", "devices", "library"), startPlaying = false)
+        compose.onNodeWithTag("navBar.library").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("library.grid") }
+        compose.onNodeWithTag("library.grid").performScrollToNode(hasTestTag("library.browse.albums"))
+        compose.onNodeWithTag("library.browse.albums").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("libraryList.albums") }
+        val library = bounds("navBar.library").center
+        compose.onRoot().performTouchInput { down(library) }
+        moveFinger(bounds("navBar.home").center)
+        assertTrue(exists("home.screen"))
+        moveFinger(bounds("navBar.devices").center)
+        compose.onRoot().performTouchInput { up() }
+        compose.waitUntil(5_000) { exists("handoff.sheet") }
+        compose.waitForIdle()
+        assertTrue("Expected Albums behind Devices. Home visible: " + exists("home.screen") +
+            ", Library root visible: " + exists("library.grid"), exists("libraryList.albums"))
+        compose.onNode(hasAnyAncestor(hasTestTag("handoff.sheet")) and SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss), useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.Dismiss)
+        compose.waitUntil(5_000) { !exists("handoff.sheet") }
+        assertTrue(exists("libraryList.albums"))
+    }
+
+    @Test
+    fun drawerSlideRestoresAPlaceOutsideTheBar() {
+        startShell(navIds = listOf("home", "devices", "library"), startPlaying = false)
+        compose.onNodeWithTag("account.button").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("account.stats") }
+        compose.onNodeWithTag("account.stats").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { exists("stats.period.30") }
+        val home = bounds("navBar.home").center
+        compose.onRoot().performTouchInput { down(home) }
+        moveFinger(bounds("navBar.library").center)
+        assertTrue(exists("library.grid"))
+        moveFinger(bounds("navBar.devices").center)
+        compose.onRoot().performTouchInput { up() }
+        compose.waitUntil(5_000) { exists("handoff.sheet") }
+        compose.waitForIdle()
+        assertTrue(exists("stats.period.30"))
+    }
+
+    @Test
+    fun releasingAStashMenuActionReturnsToTheStartingPage() {
+        startShell(startPlaying = false)
+        core.client.dispatch(Command.StashAdd(CommandStashAddInner(listOf(core.fake.library.tracks.first().ref))))
+        compose.waitUntil(5_000) { exists("stash.chip") }
+        compose.mainClock.advanceTimeBy(500)
+        val home = bounds("navBar.home").center
+        compose.onRoot().performTouchInput { down(home) }
+        moveFinger(bounds("navBar.library").center)
+        assertTrue(exists("library.grid"))
+        moveFinger(bounds("stash.chip").center)
+        moveFinger(bounds("stash.chip").center - Offset(0f, 48f * dp))
+        moveFinger(bounds("stash.chip.menu.clear").center)
+        compose.onRoot().performTouchInput { up() }
+        compose.waitUntil(5_000) { core.client.stash.value.isEmpty() }
+        compose.waitForIdle()
+        assertTrue(exists("home.screen"))
+        assertFalse(exists("stash.sheet"))
+    }
+
+    @Test
+    fun stashSlideResistsTheGapAndCanSteerItsMenuOrOpenOverTheStartingPage() {
+        startShell(startPlaying = false)
+        core.client.dispatch(Command.StashAdd(CommandStashAddInner(listOf(core.fake.library.tracks.first().ref))))
+        compose.waitUntil(5_000) { exists("stash.chip") }
+        compose.mainClock.advanceTimeBy(500)
+        val home = bounds("navBar.home").center
+        val chip = bounds("stash.chip")
+        compose.onRoot().performTouchInput { down(home) }
+        moveFinger(Offset(chip.left, home.y))
+        assertTrue(exists("library.grid"))
+        compose.onRoot().performTouchInput { up() }
+        compose.waitForIdle()
+        assertFalse(exists("stash.sheet"))
+        val library = bounds("navBar.library").center
+        compose.onRoot().performTouchInput { down(library) }
+        moveFinger(bounds("navBar.home").center)
+        moveFinger(bounds("stash.chip").center)
+        assertFalse(exists("stash.sheet"))
+        moveFinger(bounds("stash.chip").center - Offset(0f, 48f * dp))
+        assertTrue(exists("stash.chip.menu"))
+        moveFinger(bounds("stash.chip.menu.playNext").center)
+        moveFinger(bounds("stash.chip").center)
+        assertFalse(exists("stash.chip.menu"))
+        moveFinger(bounds("navBar.home").center)
+        compose.onRoot().performTouchInput { up() }
+        compose.waitForIdle()
+        assertFalse(exists("stash.sheet"))
+        assertTrue(exists("home.screen"))
+        val start = bounds("navBar.home").center
+        compose.onRoot().performTouchInput { down(start) }
+        moveFinger(bounds("navBar.library").center)
+        moveFinger(bounds("stash.chip").center)
+        compose.onRoot().performTouchInput { up() }
+        compose.waitUntil(5_000) { exists("stash.sheet") }
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.waitUntil(5_000) { !exists("stash.sheet") && exists("home.screen") }
     }
 
     /**

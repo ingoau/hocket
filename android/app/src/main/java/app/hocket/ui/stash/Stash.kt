@@ -103,6 +103,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -166,20 +167,21 @@ fun StashChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     height: Dp = StashChipDefaults.StandaloneHeight,
-    container: Color = MaterialTheme.colorScheme.secondaryContainer,
+    container: (() -> Color)? = null,
     content: Color = MaterialTheme.colorScheme.onSecondaryContainer,
     elevation: Dp = 6.dp,
 ) {
     val reduced = LocalReducedMotion.current
     val count = items.size
     val description = pluralStringResource(R.plurals.stash_chip_description, count, count)
+    val defaultContainer = MaterialTheme.colorScheme.secondaryContainer
     val art = (height - 16.dp).coerceAtMost(32.dp)
     Row(
         modifier
             .height(height)
             .shadow(elevation, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
             .clip(CircleShape)
-            .background(container)
+            .drawBehind { drawRect(container?.invoke() ?: defaultContainer) }
             .testTag("stash.chip")
             .clickable(role = Role.Button, onClick = onClick)
             .clearAndSetSemantics { contentDescription = description; role = Role.Button }

@@ -51,8 +51,8 @@ import kotlin.math.roundToInt
  *   from the bottom-sheet footprint with rounded top corners over a softly recessed/dimmed page,
  *   and collapse back downward on pop or predictive back. Sub-pages pushed from inside Settings use
  *   the normal horizontal camera pan.
- * - Switching places from the bottom bar or rail is Material's shared axis (X): the new place
- *   slides a short way in from its tab's side as it fades in, the old one fades out in place.
+ * - Floating tabs carry both pages along with the capsule. The standard bar and rail use
+ *   Material's shared axis (X), fading the old page out in place.
  * - With reduced motion everything is a plain short crossfade (predictive back scrubs a crossfade).
  */
 
@@ -90,6 +90,14 @@ private const val TAB_MS = 240
 private const val TAB_EXIT_MS = 90
 /** How far the incoming place slides in from the side of its tab. */
 private val TAB_SHIFT = 30.dp
+
+// Programmatic switches (e.g. app links) keep their short shift and crossfade.
+private val TapShift = 76.dp
+private val TapBlend = Easing { time ->
+    val x = ((TapEasing.transform(time) - 0.12f) / 0.72f).coerceIn(0f, 1f)
+    x * x * (3f - 2f * x)
+}
+
 private const val REDUCED_MS = 150
 
 /** Narrow gap separating the two side-by-side pages during a camera pan. */
@@ -137,7 +145,7 @@ internal class ShellTransitionInfo {
     var tabFromId: String? = null
     var tabTargetId: String? = null
     var tabForward: Boolean = true
-    var tabDragging: Boolean = false
+    var tabSliding: Boolean = false
     var barSlide: NavBarSlide? by mutableStateOf(null)
     var reducedMotion: Boolean = false
     var layoutDirection: LayoutDirection = LayoutDirection.Ltr
@@ -169,7 +177,7 @@ internal class ShellTransitionInfo {
     private fun isTabSwitch(scope: AnimatedContentTransitionScope<NavBackStackEntry>) =
         scope.targetState.id == tabTargetId && (scope.initialState.id == tabFromId ||
             // Several tabs may be crossed before NavHost sees its next frame.
-            (tabDragging && barSlide?.target != null && barSlide?.pageSlots?.containsKey(scope.initialState.id) == true))
+            (tabSliding && barSlide?.pages?.slots?.containsKey(scope.initialState.id) == true))
 
     /** +1 when "forward" (trailing-edge enter) moves content toward the start (right to left in LTR). */
     private val sign: Int get() = if (layoutDirection == LayoutDirection.Ltr) 1 else -1
@@ -306,21 +314,27 @@ internal class ShellTransitionInfo {
         }
     }
 
-    /**
-     * Material's shared axis (X): the new place slides in a short way from the side of its tab
-     * while it fades in; the old one fades out where it is, quickly, so the two barely overlap.
-     */
+    private val tabDirection get() = if (tabForward) sign else -sign
+
     private fun tabEnter(): EnterTransition {
-        // During a drag the page layer itself follows the pill. A timed slide here
-        // would keep moving after the finger stopped or changed direction.
-        if (tabDragging) return fadeIn(tween(100, easing = LinearOutSlowInEasing))
-        val dir = if (tabForward) sign else -sign
+        val dir = tabDirection
+        if (barSlide != null) {
+            if (tabSliding) return EnterTransition.None
+            val distance = dir * (TapShift.value * density).roundToInt()
+            return fadeIn(tween(TapMillis, easing = TapBlend)) +
+                slideInHorizontally(tween(TapMillis, easing = TapEasing)) { distance }
+        }
         return fadeIn(tween(TAB_MS, delayMillis = TAB_EXIT_MS / 2, easing = LinearOutSlowInEasing)) +
             slideInHorizontally(tween(TAB_MS + 40, easing = FastOutSlowInEasing)) { dir * (TAB_SHIFT.value * density).roundToInt() }
     }
 
-    private fun tabExit(): ExitTransition = if (tabDragging) fadeOut(tween(100, easing = LinearEasing))
-        else fadeOut(tween(TAB_EXIT_MS, easing = FastOutLinearInEasing))
+    private fun tabExit(): ExitTransition {
+        if (barSlide == null) return fadeOut(tween(TAB_EXIT_MS, easing = FastOutLinearInEasing))
+        if (tabSliding) return ExitTransition.None
+        val distance = -tabDirection * (TapShift.value * density).roundToInt()
+        return fadeOut(tween(TapMillis, easing = TapBlend)) +
+            slideOutHorizontally(tween(TapMillis, easing = TapEasing)) { distance }
+    }
 }
 
 /**
@@ -330,6 +344,12 @@ internal class ShellTransitionInfo {
  */
 @Composable
 internal fun AnimatedVisibilityScope.PageTransitionLayer(transitions: ShellTransitionInfo, entryId: String, content: @Composable () -> Unit) {
+    // Retain the departing page while the spring carries it off screen. A
+    // NavHost fade (even a delayed snap) can restart as a fade on interruption.
+    // Only the shared scroll position should change a sliding page's opacity.
+    transition.animateFloat(transitionSpec = { snap(delayMillis = 320) }, label = "retainSlidingPage") { state ->
+        if (state == EnterExitState.PostExit && transitions.motion == PageMotion.Tab && transitions.tabSliding) 1f else 0f
+    }
     val progress by transition.animateFloat(
         transitionSpec = {
             when (transitions.motion) {
@@ -353,6 +373,7 @@ internal fun AnimatedVisibilityScope.PageTransitionLayer(transitions: ShellTrans
         androidx.compose.runtime.snapshotFlow { progress }.collect { chrome.reportProgress(entryId, it, transitions.topEntryId, transitions.coveredEntryId) }
     }
     androidx.compose.runtime.DisposableEffect(chrome, entryId) { onDispose { chrome.clearProgress(entryId) } }
+    val exiting = transition.targetState == EnterExitState.PostExit
     Box(
         Modifier
             .fillMaxSize()
@@ -360,13 +381,23 @@ internal fun AnimatedVisibilityScope.PageTransitionLayer(transitions: ShellTrans
                 // Give the moving page the same inset as the page under the player.
                 // Keep the chrome and gesture coordinates outside this transform.
                 val slide = transitions.barSlide
-                val depth = slide?.pageTracking?.value?.coerceIn(0f, 1f) ?: 0f
-                if (depth > 0f && slide != null && entryId in slide.pageSlots) {
-                    scaleX = 1f - RecedeScale * depth
-                    scaleY = scaleX
-                    shape = RoundedCornerShape(RecedeCorner * depth)
-                    clip = true
-                    translationX = slide.pageOffset(entryId, transitions.layoutDirection == LayoutDirection.Rtl, 27.dp.toPx())
+                val depth = if (slide == null || slide.tapping) 0f else slide.pageTracking.value.coerceIn(0f, 1f)
+                val page = slide?.pages?.slots?.get(entryId)
+                val sliding = transitions.motion == PageMotion.Tab && transitions.tabSliding
+                if (sliding && exiting && page == null) {
+                    // A new slide or a jump back from a drawer can displace a retained page.
+                    alpha = 0f
+                } else if (page != null && (depth > 0f || sliding)) {
+                    if (depth > 0f) {
+                        scaleX = 1f - RecedeScale * depth
+                        scaleY = scaleX
+                        shape = RoundedCornerShape(RecedeCorner * depth)
+                        clip = true
+                    }
+                    alpha = slide.pages.opacity(page)
+                    // Dragging already creates a gutter by scaling the pages down.
+                    val stride = if (slide.tapping) size.width + 8.dp.toPx() else size.width
+                    translationX = slide.pageOffset(page, transitions.layoutDirection == LayoutDirection.Rtl, stride, depth)
                 }
                 val f = progress
                 if (f > 0f && transitions.motion.isSheet && entryId == transitions.topEntryId) {
