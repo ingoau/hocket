@@ -833,7 +833,9 @@ class CoreClient(
                 val next = LinkedHashMap<TrackId, Lyrics?>(prev.size + 1)
                 for ((id, doc) in prev) if (id != event.data.track_id) next[id] = doc
                 next[event.data.track_id] = event.data.lyrics
-                while (next.size > LYRICS_CACHE_CAP) next.remove(next.keys.first())
+                // Never the playing track's: other songs' come in too (a song's details show them).
+                val playing = _nowPlaying.value?.track?.id
+                while (next.size > LYRICS_CACHE_CAP) next.remove(next.keys.first { it != playing })
                 next
             }
             // The core refetches the playing track's lyrics after this (a LyricsChanged).

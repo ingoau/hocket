@@ -350,6 +350,20 @@ class CoreClientTest {
     }
 
     @Test
+    fun lyricsCacheKeepsThePlayingTracksDocument() = runTest {
+        val core = FakeCore(seed = 3, startPlaying = true, timers = false, now = { clock }, dispatcher = Dispatchers.Unconfined)
+        val client = CoreClient(core, backgroundScope, now = { clock })
+        client.requestSnapshot()
+        runCurrent()
+        val playing = client.nowPlaying.value!!.track.id
+        client.onEvent(Event.LyricsChanged(EventLyricsChangedInner(playing, null)))
+        // Many other songs' details opened while it plays.
+        repeat(CoreClient.LYRICS_CACHE_CAP + 5) { i -> client.onEvent(Event.LyricsChanged(EventLyricsChangedInner("t$i", null))) }
+        assertEquals(CoreClient.LYRICS_CACHE_CAP, client.lyrics.value.size)
+        assertTrue(client.lyrics.value.containsKey(playing))
+    }
+
+    @Test
     fun selectionPublishesToCore() = runTest {
         val core = FakeCore(seed = 3, timers = false, now = { clock }, dispatcher = Dispatchers.Unconfined)
         val client = CoreClient(core, backgroundScope, now = { clock })

@@ -1688,8 +1688,9 @@
     <string name="about_disc">Disc %1$d</string>
     <string name="about_similar_songs">Similar songs</string>
     <string name="about_nothing">Your server has nothing more about this song.</string>
-    <string name="about_more">More</string>
-    <string name="about_less">Less</string>
+    <string name="about_lyrics">Lyrics</string>
+    <!-- What tapping the lyrics card does, for a screen reader. -->
+    <string name="about_lyrics_open">Show all lyrics</string>
     <string name="about_quality">Quality</string>
     <plurals name="about_channels"><item quantity="one">%d channel</item><item quantity="other">%d channels</item></plurals>
     <string name="about_rg_track">Track %1$s</string>

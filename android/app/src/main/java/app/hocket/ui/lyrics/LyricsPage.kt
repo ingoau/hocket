@@ -3,24 +3,14 @@ package app.hocket.ui.lyrics
 import app.hocket.ui.components.trayPlacement
 import app.hocket.core.has
 import app.hocket.core.engaged
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -55,7 +45,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -106,7 +95,6 @@ import app.hocket.core.api.LyricsTier
 import app.hocket.core.api.QueryResult
 import app.hocket.core.lyrics.LyricsCursor
 import app.hocket.ui.LocalCoreClient
-import app.hocket.ui.components.DragSelectCallbacks
 import app.hocket.ui.components.EmptyState
 import app.hocket.ui.components.LocalDragSelectHost
 import app.hocket.ui.components.ProvideDragSelectHost
@@ -307,18 +295,24 @@ internal class PlayheadSmoother {
     }
 }
 
-/**
- * The current track's lyrics: the core's live copy once it has one, else fetched once per track
- * (and again after the core forgets its cached lyrics, so a stale copy never shows).
- * [CurrentLyrics.loaded] tells "none" (loaded, null) from "still asking" (not loaded).
- */
+/** The lyrics of the track playing ([rememberLyrics]). */
 @Composable
 internal fun rememberCurrentLyrics(): CurrentLyrics {
     val client = LocalCoreClient.current
     val entry by client.nowPlaying.collectAsStateWithLifecycle()
+    return rememberLyrics(entry?.track?.id)
+}
+
+/**
+ * [trackId]'s lyrics: the core's live copy once it has one, else fetched once per track
+ * (and again after the core forgets its cached lyrics, so a stale copy never shows).
+ * [CurrentLyrics.loaded] tells "none" (loaded, null) from "still asking" (not loaded).
+ */
+@Composable
+internal fun rememberLyrics(trackId: String?): CurrentLyrics {
+    val client = LocalCoreClient.current
     val lyricsMap by client.lyrics.collectAsStateWithLifecycle()
     val generation by client.lyricsGeneration.collectAsStateWithLifecycle()
-    val trackId = entry?.track?.id
     var fetched by remember { mutableStateOf<Lyrics?>(null) }
     var fetchedFor by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(trackId, generation) {
@@ -330,7 +324,7 @@ internal fun rememberCurrentLyrics(): CurrentLyrics {
     return CurrentLyrics(trackId, lyrics, loaded = live || (trackId != null && fetchedFor == trackId))
 }
 
-/** See [rememberCurrentLyrics]. */
+/** See [rememberLyrics]. */
 @androidx.compose.runtime.Immutable
 internal data class CurrentLyrics(val trackId: String?, val lyrics: Lyrics?, val loaded: Boolean)
 
@@ -535,16 +529,13 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
     val scope = rememberCoroutineScope()
     val scroller = remember(listState, feel) { StaggeredScroll(listState, scope, feel) }
     val dragged by listState.interactionSource.collectIsDraggedAsState()
-    var dragSelected by remember(doc.trackId) { mutableStateOf<Set<Int>>(emptySet()) }
-    var lastDragCount by remember(doc.trackId) { mutableIntStateOf(1) }
-    if (dragSelected.isNotEmpty()) lastDragCount = dragSelected.size
+    // Keyed on trackId (not doc) so offset/tier updates keep drag state.
+    val dragSelection = remember(doc.trackId) { LyricsDragSelection() }
     // Snapshot revealed background lines and active interlude when drag-select begins so playback
     // never opens/collapses slots and shifts lyrics under a held finger mid-drag.
     var frozenRevealed by remember(doc.trackId) { mutableStateOf<Set<Int>?>(null) }
     var frozenGap by remember(doc.trackId) { mutableStateOf<Interlude?>(null) }
-    // Anchor and latest line indices keyed on trackId (not doc) so offset/tier updates keep drag state.
-    val dragIndices = remember(doc.trackId) { IntArray(2) { -1 } }
-    val dragSelecting = dragSelected.isNotEmpty()
+    val dragSelecting = dragSelection.active
     val effectiveGap = if (dragSelecting) frozenGap else gap
     // The user's hold on the list: a drag, an active drag-select, and the fling (or wheel, key or
     // accessibility scroll) after it; the scroller's own moves don't count (they take no scroll lock).
@@ -580,10 +571,6 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
     // Lines drawn as with reduced motion (no rise, swell, sweep or scale); [simple] alone still scrolls and fades.
     val still = reducedMotion || simple
     val instrumental = stringResource(R.string.lyrics_instrumental)
-    val listCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val lineCoords = remember(doc.trackId) { mutableMapOf<Int, LayoutCoordinates>() }
-    val view = LocalView.current
-    val haptics = LocalHapticFeedback.current
 
     fun isLiveRevealed(i: Int): Boolean {
         val line = doc.lines.getOrNull(i) ?: return false
@@ -605,101 +592,21 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
         return line.text.isNotBlank() && isLineRevealed(i)
     }
 
-    val latestIsLinePickable by rememberUpdatedState(::isLinePickable)
-    val latestIsLiveRevealed by rememberUpdatedState(::isLiveRevealed)
-    val latestGap by rememberUpdatedState(gap)
-    val latestOnShare by rememberUpdatedState(onShare)
-    val lyricsDragSelect = remember(doc, items, haptics, view, scroller, dragIndices) {
-        object : DragSelectCallbacks {
-            private var capNotified = false
-
-            private fun lineIndexAt(lazyIndex: Int): Int? =
-                (items.getOrNull(lazyIndex) as? LyricsSlot.Line)?.index
-
-            override fun isSelectable(lazyIndex: Int): Boolean {
-                val i = lineIndexAt(lazyIndex) ?: return false
-                return latestIsLinePickable(i)
-            }
-
-            override fun onStart(anchorIndex: Int): Boolean {
-                val i = lineIndexAt(anchorIndex) ?: return false
-                if (!latestIsLinePickable(i)) return false
-                scroller.stop()
-                frozenRevealed = doc.lines.indices.filterTo(HashSet()) { idx ->
-                    doc.lines[idx].background && latestIsLiveRevealed(idx)
-                }
-                frozenGap = latestGap
-                dragIndices[0] = i
-                dragIndices[1] = i
-                capNotified = false
-                dragSelected = setOf(i)
-                return true
-            }
-
-            override fun onRangeChange(anchorIndex: Int, currentIndex: Int) {
-                val start = dragIndices[0].takeIf { it in doc.lines.indices } ?: lineIndexAt(anchorIndex) ?: return
-                val end = lineIndexAt(currentIndex) ?: return
-                dragIndices[1] = end
-                val next = dragSharedLineRange(doc, start, end, isPickable = { latestIsLinePickable(it) })
-                if (next.isNotEmpty() && next != dragSelected) {
-                    dragSelected = next
-                    if (next.size < MAX_SHARED_LINES) capNotified = false
-                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                } else if (next.size >= MAX_SHARED_LINES && !capNotified && end !in next) {
-                    capNotified = true
-                    haptics.performHapticFeedback(HapticFeedbackType.Reject)
-                }
-            }
-
-            override fun canAutoScroll(direction: Int): Boolean {
-                // Once the share cap is reached, don't keep scrolling further away from the anchor
-                // (which would push the selected lines off screen); scrolling back toward the anchor
-                // stays enabled.
-                if (dragSelected.size < MAX_SHARED_LINES) return true
-                val anchor = dragIndices[0]
-                val last = dragIndices[1]
-                return when {
-                    direction > 0 -> last < anchor
-                    direction < 0 -> last > anchor
-                    else -> true
-                }
-            }
-
-            override fun onEnd(cancelled: Boolean) {
-                val picked = dragSelected
-                val anchor = dragIndices[0]
-                dragSelected = emptySet()
-                frozenRevealed = null
-                frozenGap = null
-                dragIndices[0] = -1
-                dragIndices[1] = -1
-                if (!cancelled && picked.isNotEmpty()) {
-                    latestOnShare(
-                        LyricsShareRequest(
-                            lines = picked,
-                            anchorLine = if (anchor in picked) anchor else picked.min(),
-                            source = {
-                                val visible = screenBounds(view, listCoords[0])
-                                var union: androidx.compose.ui.geometry.Rect? = null
-                                for (idx in picked) {
-                                    val c = lineCoords[idx] ?: continue
-                                    val bounds = screenBounds(view, c) ?: continue
-                                    if (visible != null && !isLineVisibleInViewport(bounds, visible)) continue
-                                    union = if (union == null) bounds else androidx.compose.ui.geometry.Rect(
-                                        left = minOf(union.left, bounds.left),
-                                        top = minOf(union.top, bounds.top),
-                                        right = maxOf(union.right, bounds.right),
-                                        bottom = maxOf(union.bottom, bounds.bottom),
-                                    )
-                                }
-                                union?.let(::SourceLine)
-                            },
-                        ),
-                    )
-                }
-            }
-        }
-    }
+    val lyricsDragSelect = rememberLyricsDragCallbacks(
+        doc, dragSelection,
+        lineAt = { (items.getOrNull(it) as? LyricsSlot.Line)?.index },
+        isPickable = ::isLinePickable,
+        onShare = onShare,
+        onBegin = {
+            scroller.stop()
+            frozenRevealed = doc.lines.indices.filterTo(HashSet()) { doc.lines[it].background && isLiveRevealed(it) }
+            frozenGap = gap
+        },
+        onEnd = {
+            frozenRevealed = null
+            frozenGap = null
+        },
+    )
 
     @Composable
     fun LineRow(i: Int, line: LyricLine, lazy: Int) {
@@ -722,19 +629,19 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
         LyricLineView(
             i, line, doc.tier, lit, focused, lit || distance <= 1, revealed, side, duet, lineCursor, past, still, blur.dp,
             simple = simple,
-            dragSelected = i in dragSelected,
+            dragSelected = i in dragSelection.lines,
             dragSelecting = dragSelecting,
             lag = { scroller.lag(lazy) },
             onShift = { scroller.shift(lazy, it) },
             shifts = remember(scroller, lazy) { LineShifts(scroller, lazy) },
-            viewport = { view -> screenBounds(view, listCoords[0]) },
-            onCoords = { c -> if (c != null) lineCoords[i] = c else lineCoords.remove(i) },
+            viewport = { view -> screenBounds(view, dragSelection.list) },
+            onCoords = { c -> dragSelection.place(i, c) },
             onClick = { line.startMs?.let { onSeek((it.toLong() + doc.offsetMs).coerceAtLeast(0)) } },
             onShare = { onShare(LyricsShareRequest(i, it)) },
         )
     }
 
-    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { listCoords[0] = it }) {
+    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { dragSelection.list = it }) {
         // Room above and below for the first and last lines to reach the focus line.
         val padding = PaddingValues(start = 24.dp, end = 24.dp, top = maxHeight * LyricsMotion.FOCUS_POSITION, bottom = maxHeight * (1 - LyricsMotion.FOCUS_POSITION))
         ProvideDragSelectHost { dragHost ->
@@ -776,34 +683,7 @@ private fun LyricsList(doc: Lyrics, position: () -> Long, reducedMotion: Boolean
                 }
             }
         }
-        // Floating pill showing the live drag-selection count and cap while dragging across lines.
-        AnimatedVisibility(
-            visible = dragSelecting,
-            enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(120)) + scaleIn(tween(150), initialScale = 0.92f),
-            exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(100)) + scaleOut(tween(120), targetScale = 0.92f),
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = Color.Black.copy(alpha = 0.78f),
-                contentColor = Color.White,
-                shadowElevation = 4.dp,
-                modifier = Modifier.testTag("lyrics.dragSelect.badge"),
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(HocketIcons.Filled.Share, null, Modifier.size(16.dp), tint = Color.White)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        stringResource(R.string.lyrics_share_drag_count, lastDragCount, MAX_SHARED_LINES),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White,
-                    )
-                }
-            }
-        }
+        LyricsDragBadge(dragSelection, Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
     }
 }
 

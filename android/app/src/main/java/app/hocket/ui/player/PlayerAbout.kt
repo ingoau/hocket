@@ -1,5 +1,54 @@
 package app.hocket.ui.player
 
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.TwoWayConverter
+import androidx.compose.animation.core.VectorizedFiniteAnimationSpec
+import androidx.compose.animation.core.rememberTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.util.lerp
+import app.hocket.core.api.Lyrics
+import app.hocket.ui.components.BACK_PEEK
+import app.hocket.ui.components.ExpandableText
+import app.hocket.ui.components.PAGE_MS
+import app.hocket.ui.components.PredictiveBackEasing
+import app.hocket.ui.components.backPulled
+import app.hocket.ui.components.trayPlacement
+import app.hocket.ui.lyrics.LyricsPreviewCard
+import app.hocket.ui.lyrics.SongLyricsPage
+import app.hocket.ui.lyrics.hasWords
+import app.hocket.ui.lyrics.rememberLyrics
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.DropdownMenu
@@ -9,7 +58,6 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
@@ -23,7 +71,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.mutableIntStateOf
@@ -94,15 +141,43 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
+/** What the song's details show: the details, or the song's lyrics ([SongLyricsPage]). */
+private enum class AboutPage { Info, Lyrics }
+
 /**
- * The song's details, the info sheet's content (from a tap on the player's title or artist line,
- * or a song menu's "Song info"): a header (the cover, the title, the artist and album, which go to
- * their pages; with several artists the artist string opens a menu of them), then three tabs as a connected button
- * group. Song: plays and last played, the rating (one adjustable control, tag `rating`), length,
- * track, year and genre as tiles, the album and each of the song's artists as links, the comment. About: what the server adds from Last.fm and MusicBrainz (the album's
- * notes, the artist's biography, similar songs and artists, the two sites). File: format, quality,
- * bitrate, size, ReplayGain, the path and MusicBrainz id (copyable). Fetched once per track; while
- * that loads, the summary's fields show on their own. No other actions.
+ * The song's details in a sheet: from a tap on the player's title or artist line ([track] null: the
+ * song playing), or a song menu's "Song info". Its lyrics open over the whole sheet, and back goes
+ * back to the details ([PlayerAbout]).
+ */
+@Composable
+internal fun SongInfoSheet(
+    onDismiss: () -> Unit,
+    testTag: String,
+    onOpenAlbum: ((String) -> Unit)?,
+    onOpenArtist: ((String) -> Unit)?,
+    track: TrackSummary? = null,
+    title: String = stringResource(R.string.menu_song_info),
+) {
+    val backPull = remember { Animatable(0f) }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().backPulled { backPull.value }.testTag(testTag)) {
+        PlayerAbout(Modifier.fillMaxWidth().navigationBarsPadding(), onOpenAlbum = onOpenAlbum, onOpenArtist = onOpenArtist, track = track, title = title, onClose = onDismiss, backPull = backPull)
+    }
+}
+
+/**
+ * The song's details, the content of [SongInfoSheet]: a header (the cover, the title, the artist and
+ * album, which go to their pages; with several artists the artist string opens a menu of them), then
+ * three tabs as a connected button group. Song: plays and last played, the rating (one adjustable
+ * control, tag `rating`), length, track, year and genre as tiles, the album and each of the song's
+ * artists as links, how its lyrics start (a tap opens them all, [SongLyricsPage]), the comment.
+ * About: what the server adds from Last.fm and MusicBrainz (the album's notes, the artist's
+ * biography, similar songs and artists, the two sites). File: format, quality, bitrate, size,
+ * ReplayGain, the path and MusicBrainz id (copyable). Fetched once per track; while that loads, the
+ * summary's fields show on their own. No other actions.
+ *
+ * The sheet follows its content's size and snaps to it if that jumps, so what changes its height
+ * glides here: from one tab to another, and to the lyrics and back. [backPull] follows a predictive
+ * back gesture out of the lyrics, for the sheet to draw in with it.
  */
 @Composable
 internal fun PlayerAbout(
@@ -113,8 +188,10 @@ internal fun PlayerAbout(
     track: TrackSummary? = null,
     title: String = stringResource(R.string.player_about_title),
     onClose: (() -> Unit)? = null,
+    backPull: Animatable<Float, AnimationVector1D>? = null,
 ) {
     val client = LocalCoreClient.current
+    val scope = rememberCoroutineScope()
     val entry by client.nowPlaying.collectAsStateWithLifecycle()
     // [track] when given (a song menu's "Song info"), otherwise the song playing.
     val summary = track ?: entry?.track
@@ -142,32 +219,138 @@ internal fun PlayerAbout(
         value = emptyList()
         value = id?.let { (client.query(Queries.related(it, 4)) as? QueryResult.Related)?.data }.orEmpty()
     }
+    val lyrics = rememberLyrics(id).lyrics?.takeIf { it.hasWords() }
+
+    val pages = remember { SeekableTransitionState(AboutPage.Info) }
+    val pageTransition = rememberTransition(pages, label = "aboutPage")
+    var page by remember { mutableStateOf(AboutPage.Info) }
+    // The song and lyrics being read, as they were opened: the player moving on to its next song
+    // doesn't take them away.
+    var reading by remember { mutableStateOf<Pair<TrackSummary, Lyrics>?>(null) }
+    fun goTo(to: AboutPage) {
+        page = to
+        scope.launch { pages.animateTo(to) }
+    }
+    // As a menu's sub-pages ([app.hocket.ui.components.MenuSheet]): the gesture draws the sheet in and
+    // scrubs the first part of the way back to the details, letting go plays the rest.
+    PredictiveBackHandler(enabled = page == AboutPage.Lyrics) { events ->
+        val settle = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+        // Back while the lyrics are still opening goes back from where they are.
+        val midSlide = pages.currentState == AboutPage.Info
+        val start = if (midSlide) pages.fraction else 1f
+        try {
+            events.collect { e ->
+                val p = PredictiveBackEasing.transform(e.progress)
+                backPull?.snapTo(p)
+                if (midSlide) pages.seekTo((start * (1f - p * BACK_PEEK)).coerceIn(0f, 1f), AboutPage.Lyrics)
+                else pages.seekTo(p * BACK_PEEK, AboutPage.Info)
+            }
+            scope.launch { backPull?.animateTo(0f, settle) }
+            goTo(AboutPage.Info)
+        } catch (e: CancellationException) {
+            scope.launch { backPull?.animateTo(0f, settle) }
+            if (page == AboutPage.Lyrics) scope.launch { pages.animateTo(AboutPage.Lyrics) }
+            throw e
+        }
+    }
+
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val listState = rememberLazyListState()
+    // What a tab or the details had open (an album's notes) is still open on coming back to them.
+    val kept = rememberSaveableStateHolder()
     val dot = stringResource(R.string.dot_separator)
-    LazyColumn(
-        modifier.testTag("player.about"),
-        contentPadding = PaddingValues(top = contentPadding.calculateTopPadding(), bottom = contentPadding.calculateBottomPadding() + 32.dp),
-    ) {
-        if (summary == null) return@LazyColumn
-        item(key = "head") { AboutHeader(summary, title, onClose, onOpenAlbum, onOpenArtist) }
-        item(key = "tabs") {
-            val tabs = listOf(R.string.about_tab_song, R.string.about_tab_about, R.string.about_tab_file)
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
-                tabs.forEachIndexed { i, label ->
-                    ToggleButton(
-                        checked = tab == i, onCheckedChange = { tab = i },
-                        shapes = when (i) { 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes(); tabs.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes(); else -> ButtonGroupDefaults.connectedMiddleButtonShapes() },
-                        colors = ToggleButtonDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { role = Role.Tab; selected = tab == i }.testTag("player.about.tab.$i"),
-                    ) { Text(stringResource(label)) }
+    // The tallest the details can be (px; not state: read as a tab's height starts to glide).
+    val room = remember { IntArray(1) }
+    val foot = contentPadding.calculateBottomPadding() + 32.dp
+    val below = with(LocalDensity.current) { foot.roundToPx() }
+    pageTransition.AnimatedContent(
+        modifier,
+        transitionSpec = { slideAcross(forward = targetState == AboutPage.Lyrics) using SizeTransform(clip = false) { _, _ -> tween(PAGE_MS, easing = FastOutSlowInEasing) } },
+        contentAlignment = Alignment.TopCenter,
+    ) { shownPage ->
+        val read = reading
+        if (shownPage == AboutPage.Lyrics) {
+            if (read != null) SongLyricsPage(read.first, read.second, onBack = { goTo(AboutPage.Info) })
+            return@AnimatedContent
+        }
+        LazyColumn(
+            Modifier.fillMaxWidth().layout { measurable, constraints ->
+                room[0] = constraints.maxHeight
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }.testTag("player.about"),
+            state = listState,
+            contentPadding = PaddingValues(top = contentPadding.calculateTopPadding(), bottom = foot),
+        ) {
+            if (summary == null) return@LazyColumn
+            item(key = "head") { AboutHeader(summary, title, onClose, onOpenAlbum, onOpenArtist) }
+            item(key = "tabs") {
+                val tabs = listOf(R.string.about_tab_song, R.string.about_tab_about, R.string.about_tab_file)
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+                    tabs.forEachIndexed { i, label ->
+                        ToggleButton(
+                            checked = tab == i, onCheckedChange = { tab = i },
+                            shapes = when (i) { 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes(); tabs.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes(); else -> ButtonGroupDefaults.connectedMiddleButtonShapes() },
+                            colors = ToggleButtonDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { role = Role.Tab; selected = tab == i }.testTag("player.about.tab.$i"),
+                        ) { Text(stringResource(label)) }
+                    }
+                }
+            }
+            item(key = "tab") {
+                AnimatedContent(
+                    tab,
+                    transitionSpec = {
+                        slideAcross(forward = targetState > initialState) using SizeTransform(clip = false) { _, _ ->
+                            // Read once, unobserved: this runs as the list is measured.
+                            val top = Snapshot.withoutReadObservation { listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "tab" }?.offset ?: 0 }
+                            // Down to the list's bottom padding, which a tab's content shows through on its way.
+                            VisibleHeightSpec((room[0] - top - below).coerceAtLeast(0))
+                        }
+                    },
+                    contentAlignment = Alignment.TopCenter,
+                    label = "aboutTab",
+                ) { shown ->
+                    kept.SaveableStateProvider(shown) {
+                        when (shown) {
+                            0 -> SongTab(summary, d, album, dot, onOpenAlbum, onOpenArtist, lyrics) { doc -> reading = summary to doc; goTo(AboutPage.Lyrics) }
+                            1 -> AboutTab(albumInfo, artistInfo, similar, summary, onOpenArtist)
+                            else -> FileTab(d)
+                        }
+                    }
                 }
             }
         }
-        when (tab) {
-            0 -> item(key = "song") { SongTab(summary, d, album, dot, onOpenAlbum, onOpenArtist) }
-            1 -> item(key = "about") { AboutTab(albumInfo, artistInfo, similar, summary, onOpenArtist) }
-            else -> item(key = "file") { FileTab(d) }
+    }
+}
+
+/** One page giving way to the next: in from the end and out to the start going [forward], the other way back. */
+private fun slideAcross(forward: Boolean): ContentTransform {
+    val spec = tween<IntOffset>(PAGE_MS, easing = FastOutSlowInEasing)
+    return (slideInHorizontally(spec) { w -> if (forward) w / 4 else -w / 4 } + fadeIn(tween(PAGE_MS / 2, delayMillis = PAGE_MS / 6)))
+        .togetherWith(slideOutHorizontally(spec) { w -> if (forward) -w / 4 else w / 4 } + fadeOut(tween(PAGE_MS / 3)))
+}
+
+/**
+ * A tab's height easing into the next one's, counting only the [room] it has on screen: a tab that
+ * runs on below the fold starts and ends at the fold, so the sheet moves for the whole of the glide
+ * rather than waiting out the part nobody sees.
+ */
+private class VisibleHeightSpec(private val room: Int) : FiniteAnimationSpec<IntSize> {
+    override fun <V : AnimationVector> vectorize(converter: TwoWayConverter<IntSize, V>): VectorizedFiniteAnimationSpec<V> = object : VectorizedFiniteAnimationSpec<V> {
+        private val nanos = PAGE_MS * 1_000_000L
+
+        override fun getDurationNanos(initialValue: V, targetValue: V, initialVelocity: V): Long = nanos
+
+        override fun getValueFromNanos(playTimeNanos: Long, initialValue: V, targetValue: V, initialVelocity: V): V {
+            if (playTimeNanos >= nanos) return targetValue
+            val from = converter.convertFromVector(initialValue)
+            val to = converter.convertFromVector(targetValue)
+            val t = FastOutSlowInEasing.transform((playTimeNanos.toFloat() / nanos).coerceIn(0f, 1f))
+            return converter.convertToVector(IntSize(to.width, lerp(minOf(from.height, room), minOf(to.height, room), t)))
         }
+
+        override fun getVelocityFromNanos(playTimeNanos: Long, initialValue: V, targetValue: V, initialVelocity: V): V = converter.convertToVector(IntSize.Zero)
     }
 }
 
@@ -264,7 +447,7 @@ private fun TileValue(value: String, suffix: String? = null) {
 }
 
 @Composable
-private fun SongTab(summary: TrackSummary, d: Track?, album: Album?, dot: String, onOpenAlbum: ((String) -> Unit)?, onOpenArtist: ((String) -> Unit)?) {
+private fun SongTab(summary: TrackSummary, d: Track?, album: Album?, dot: String, onOpenAlbum: ((String) -> Unit)?, onOpenArtist: ((String) -> Unit)?, lyrics: Lyrics?, onOpenLyrics: (Lyrics) -> Unit) {
     val client = LocalCoreClient.current
     val gap = ListItemDefaults.SegmentedGap
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(gap)) {
@@ -314,6 +497,10 @@ private fun SongTab(summary: TrackSummary, d: Track?, album: Album?, dot: String
             LinkRow(first + i, count, stringResource(R.string.player_about_artist), a.name, Modifier.testTag("player.about.artistLink.$i"), onClick = { onOpenArtist!!(a.id!!) }) {
                 Artwork(artistCover(a.id!!), ArtworkSizes.THUMB, null, Modifier.size(52.dp), CircleShape)
             }
+        }
+        // How the lyrics start. They may come from the server a moment after the rest: the sheet makes room.
+        AnimatedVisibility(lyrics != null, enter = expandVertically(tween(PAGE_MS, easing = FastOutSlowInEasing)) + fadeIn(tween(PAGE_MS)), exit = ExitTransition.None) {
+            lyrics?.let { LyricsPreviewCard(it, RoundedCornerShape(Big), onOpen = { onOpenLyrics(it) }, modifier = Modifier.padding(top = 14.dp)) }
         }
         d?.comment?.takeIf { it.isNotBlank() }?.let { c ->
             Spacer(Modifier.height(14.dp))
@@ -422,17 +609,10 @@ private fun AboutTab(albumInfo: ExternalInfo?, artistInfo: ExternalInfo?, simila
     }
 }
 
-/** A titled card of server-provided text, clamped with More / Less. */
+/** A titled card of server-provided text, a few rows of it until tapped. */
 @Composable
 private fun TextCard(title: String, text: String, shape: Shape) {
-    var open by rememberSaveable(text) { mutableStateOf(false) }
-    Surface(shape = shape, color = segmentColor()) {
-        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
-            Text(text, style = MaterialTheme.typography.bodyMedium, maxLines = if (open) Int.MAX_VALUE else 5, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
-            TextButton(onClick = { open = !open }, modifier = Modifier.offset(x = (-12).dp)) { Text(stringResource(if (open) R.string.about_less else R.string.about_more)) }
-        }
-    }
+    Surface(shape = shape, color = segmentColor()) { ExpandableText(text, title = title, padding = PaddingValues(16.dp)) }
 }
 
 @Composable

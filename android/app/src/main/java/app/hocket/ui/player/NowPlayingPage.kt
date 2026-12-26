@@ -1,6 +1,5 @@
 package app.hocket.ui.player
 
-import app.hocket.ui.components.trayPlacement
 import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -55,12 +54,10 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconToggleButtonColors
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SplitButtonDefaults
 import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
@@ -538,7 +535,7 @@ internal fun FullPlayer(
     if (handoff) HandoffSheet(onDismiss = { handoff = false; handoffPull?.dismiss(); handoffPull = null }, pull = handoffPull)
     if (queues) QueuesSheet(onDismiss = { queues = false })
     if (lyricsTiming) app.hocket.ui.lyrics.LyricsTimingSheet(onDismiss = { lyricsTiming = false })
-    if (info) SongInfoSheet(onDismiss = { info = false }, onOpenAlbum = { info = false; onOpenAlbum(it) }, onOpenArtist = { info = false; onOpenArtist(it) })
+    if (info) SongInfoSheet(onDismiss = { info = false }, testTag = "player.info", title = stringResource(R.string.player_about_title), onOpenAlbum = { info = false; onOpenAlbum(it) }, onOpenArtist = { info = false; onOpenArtist(it) })
     if (addTo && track != null) PlaylistPicker(Commands.tracks(listOf(track.ref)), onDismiss = { addTo = false })
 }
 
@@ -1601,18 +1598,6 @@ internal fun deviceIcon(platform: Platform): ImageVector = when (platform) {
     Platform.Android -> HocketIcons.Filled.PhoneAndroid
     Platform.Coordinator -> HocketIcons.Filled.Speaker
     else -> HocketIcons.Filled.Computer
-}
-
-/**
- * The song's details (the old About mode) in a sheet, from a tap on the title or the artist line:
- * the rating, then
- * what the library knows of the track. Album and artist rows go to their pages.
- */
-@Composable
-private fun SongInfoSheet(onDismiss: () -> Unit, onOpenAlbum: (String) -> Unit, onOpenArtist: (String) -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("player.info")) {
-        PlayerAbout(Modifier.fillMaxWidth().navigationBarsPadding(), onOpenAlbum = onOpenAlbum, onOpenArtist = onOpenArtist, onClose = onDismiss)
-    }
 }
 
 /**

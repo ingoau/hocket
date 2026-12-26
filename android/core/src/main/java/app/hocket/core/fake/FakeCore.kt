@@ -2373,10 +2373,10 @@ class FakeCore(
         }
         // Made-up Last.fm details, so the song info and artist pages have something to show.
         is Query.ArtistInfo -> QueryResult.ExternalInfo(library.artist(q.data.id)?.let { a ->
-            ExternalInfo(text = "${a.name} make quiet, close-miked songs about leaving and coming home.", lastFmUrl = "https://www.last.fm/music/${a.name.replace(' ', '+')}",
+            ExternalInfo(text = "${a.name} make quiet, close-miked songs about leaving and coming home. They met at a ferry terminal, missed the last boat and wrote the first three songs before morning. Most of what followed was recorded in borrowed rooms, with whoever was passing through on the second chair.", lastFmUrl = "https://www.last.fm/music/${a.name.replace(' ', '+')}",
                 similarArtists = library.artists.filter { it.id != a.id }.take(5))
         })
-        is Query.AlbumInfo -> QueryResult.ExternalInfo(library.album(q.data.id)?.let { al -> ExternalInfo(text = "${al.name} was recorded over two winters with the windows open.", lastFmUrl = "https://www.last.fm/music/${(al.artist ?: al.name).replace(' ', '+')}") })
+        is Query.AlbumInfo -> QueryResult.ExternalInfo(library.album(q.data.id)?.let { al -> ExternalInfo(text = "${al.name} was recorded over two winters with the windows open. The street gets into nearly every take: a tram bell under the second chorus, rain on the skylight, a neighbour learning the accordion. The band kept all of it and mixed the record at night, so that what you hear is the building as much as the songs.", lastFmUrl = "https://www.last.fm/music/${(al.artist ?: al.name).replace(' ', '+')}") })
         is Query.ArtistTopSongs -> QueryResult.TrackList(library.artistAlbums(q.data.id).flatMap { library.albumTracks(it.id) }.sortedByDescending { it.playCount }.take(q.data.count.toInt()))
         is Query.Genres -> QueryResult.Genres(library.genres.toList())
         is Query.Playlists -> QueryResult.Playlists(library.playlists.toList())

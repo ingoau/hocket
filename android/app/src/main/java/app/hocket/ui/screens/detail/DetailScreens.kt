@@ -106,6 +106,7 @@ import app.hocket.ui.components.ActionSheet
 import app.hocket.ui.components.Artwork
 import app.hocket.ui.components.Badge
 import app.hocket.ui.components.EmptyState
+import app.hocket.ui.components.ExpandableText
 import app.hocket.ui.components.DragSelectCallbacks
 import app.hocket.ui.components.DragSelectHost
 import app.hocket.ui.components.FastScrollbar
@@ -127,7 +128,6 @@ import app.hocket.ui.components.TrackRowSkeleton
 import app.hocket.ui.components.skeleton
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import app.hocket.ui.components.formatDurationWords
 import app.hocket.ui.nav.ArtworkShare
 import app.hocket.ui.nav.flyingCoverArt
@@ -500,7 +500,7 @@ fun AlbumDetailScreen(nav: NavHostController, id: String, embedded: Boolean = fa
             HeroShuffleButton(onClick = { client.dispatch(Commands.playContext(context, shuffle = true)) }, pos = GroupPos.Middle)
             HeroMoreButton(onClick = { albumSheet = true })
         },
-        heroFooter = notes?.let { text -> { DetailNotes(text, PaddingValues(horizontal = 18.dp, vertical = 14.dp)) } },
+        heroFooter = notes?.let { text -> { ExpandableText(text, Modifier.testTag("album.notes"), padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) } },
         overlay = {
             SelectionDrawer(Modifier.matchParentSize(), kinds = paneSelectionKinds(embedded), screen = MenuScreen.AlbumPage,
                 onPeekHeight = { albumDrawerPeekPx = it },
@@ -1088,19 +1088,6 @@ fun PlaylistDetailScreen(nav: NavHostController, id: String, embedded: Boolean =
         // Choosing songs starts here (a long press on one does too).
         extras = if (entries.isNullOrEmpty()) emptyList() else listOf(app.hocket.ui.components.SongMenuExtra(resources.getString(R.string.detail_select), HocketIcons.Filled.SelectAll,
             onClick = { selectMode = true }, testTag = "playlist.selectSongs")))
-}
-
-/** An album's notes, in their card: three lines, then the rest behind More (tapping anywhere on the card toggles). */
-@Composable
-private fun DetailNotes(text: String, padding: PaddingValues, modifier: Modifier = Modifier) {
-    var expanded by rememberSaveable(text) { mutableStateOf(false) }
-    var overflows by remember(text) { mutableStateOf(false) }
-    Column(modifier.fillMaxWidth().clickable(enabled = overflows || expanded, onClickLabel = stringResource(if (expanded) R.string.detail_notes_less else R.string.detail_notes_more)) { expanded = !expanded }.padding(padding).testTag("album.notes")) {
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = if (expanded) Int.MAX_VALUE else 3,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, onTextLayout = { if (!expanded) overflows = it.hasVisualOverflow })
-        if (overflows || expanded) Text(stringResource(if (expanded) R.string.detail_notes_less else R.string.detail_notes_more), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary, modifier = Modifier.align(Alignment.End).padding(top = 2.dp).clearAndSetSemantics { })
-    }
 }
 
 /** A small pill over a playlist's name (Public, Smart, Read-only). */

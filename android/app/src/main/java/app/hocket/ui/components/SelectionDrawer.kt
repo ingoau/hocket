@@ -472,13 +472,11 @@ private fun Drawer(
         }
     }
     songInfo?.let { t ->
-        ModalBottomSheet(onDismissRequest = { songInfo = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("selectionMenu.infoSheet")) {
-            app.hocket.ui.player.PlayerAbout(
-                Modifier.fillMaxWidth().navigationBarsPadding(), track = t, title = stringResource(R.string.menu_song_info), onClose = { songInfo = null },
-                onOpenAlbum = navigator?.let { n -> { id -> songInfo = null; client.clearSelection(); n.openAlbum(id) } },
-                onOpenArtist = navigator?.let { n -> { id -> songInfo = null; client.clearSelection(); n.openArtist(id) } },
-            )
-        }
+        app.hocket.ui.player.SongInfoSheet(
+            onDismiss = { songInfo = null }, testTag = "selectionMenu.infoSheet", track = t,
+            onOpenAlbum = navigator?.let { n -> { id -> songInfo = null; client.clearSelection(); n.openAlbum(id) } },
+            onOpenArtist = navigator?.let { n -> { id -> songInfo = null; client.clearSelection(); n.openArtist(id) } },
+        )
     }
     albumInfo?.let { a ->
         ModalBottomSheet(onDismissRequest = { albumInfo = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("selectionMenu.infoSheet")) {
