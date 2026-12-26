@@ -8,7 +8,11 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.ui.components.ExpandableText
@@ -81,10 +85,47 @@ class ExpandableTextTest {
 
     private val text = androidx.compose.runtime.mutableStateOf("")
 
+    /** Another text in the opened one's place (the next song's album) starts closed. */
+    @Test
+    fun anotherTextStartsClosed() {
+        text.value = "Recorded over two winters with the windows open. ".repeat(12)
+        compose.setThemedContent(TestCore()) { ExpandableText(text.value, Modifier.width(300.dp).testTag("notes")) }
+        compose.waitForIdle()
+        val closed = height()
+        compose.onNodeWithTag("notes").performClick()
+        compose.waitForIdle()
+        assertTrue(height() > closed)
+        compose.runOnUiThread { text.value = "Made in a week, in one room, by four people. ".repeat(12) }
+        compose.waitForIdle()
+        assertEquals(closed, height())
+        assertEquals("More", action())
+    }
+
+    /** A screen reader finds the title by its headings, and the text as one item to open. */
+    @Test
+    fun theTitleIsAHeadingOfItsOwn() {
+        compose.setThemedContent(TestCore()) { ExpandableText("Recorded over two winters. ".repeat(20), Modifier.width(300.dp).testTag("notes"), title = "About the album") }
+        compose.waitForIdle()
+        val title = compose.onNodeWithText("About the album").fetchSemanticsNode().config
+        assertTrue(title.contains(SemanticsProperties.Heading) && !title.contains(SemanticsActions.OnClick))
+        assertEquals("More", action())
+        assertFalse(node().config[SemanticsProperties.Text].any { it.text == "About the album" })
+    }
+
+    /** Text reads the way its own words do, so "More" goes where its rows end. */
+    @Test
+    fun rightToLeftTextReadsItsOwnWay() {
+        show("سُجّل هذا الألبوم على مدى شتاءين والنوافذ مفتوحة. ".repeat(12))
+        val rows = mutableListOf<TextLayoutResult>()
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(rows)
+        assertEquals(ResolvedTextDirection.Rtl, rows.single().getParagraphDirection(0))
+    }
+
     @Test
     fun shortTextIsJustText() {
         show("Recorded at home.\n")
-        assertTrue("nothing to tap", node().config.contains(SemanticsProperties.Disabled))
+        assertFalse("nothing to tap", node().config.contains(SemanticsActions.OnClick))
+        assertFalse("nor a control that is off", node().config.contains(SemanticsProperties.Disabled))
         assertFalse(node().size.height == 0)
     }
 }

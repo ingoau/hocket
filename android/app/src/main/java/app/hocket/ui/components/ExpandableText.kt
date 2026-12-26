@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.ResolvedTextDirection
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
@@ -54,6 +56,8 @@ import kotlin.math.roundToInt
  * its first [lines] rows, the last fading out under "More" at its end, and the rest once tapped,
  * with "Less" beside the last row (or under it, where that row is full). Tapping anywhere on it
  * toggles, so give it the whole card, with the card's [padding]. Text that fits is just text.
+ *
+ * Accessibility: the title is a heading of its own, the text one item whose click says "More" or "Less".
  */
 @Composable
 fun ExpandableText(
@@ -66,12 +70,16 @@ fun ExpandableText(
     color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     val words = remember(text) { text.trim() }
-    var expanded by rememberSaveable(words) { mutableStateOf(false) }
+    // Which text was opened, not only that one was: another in its place (the next song's album) starts closed.
+    var openedText by rememberSaveable { mutableStateOf<Int?>(null) }
+    val expanded = openedText == words.hashCode()
     var overflows by remember(words) { mutableStateOf(false) }
-    val open = animateFloatAsState(if (expanded) 1f else 0f, tween(PAGE_MS, easing = FastOutSlowInEasing), label = "expandableText")
+    val open = key(words) { animateFloatAsState(if (expanded) 1f else 0f, tween(PAGE_MS, easing = FastOutSlowInEasing), label = "expandableText") }
     val toggle = stringResource(if (expanded) R.string.detail_notes_less else R.string.detail_notes_more)
-    Column(modifier.fillMaxWidth().clickable(enabled = overflows, onClickLabel = toggle) { expanded = !expanded }.padding(padding)) {
-        if (title != null) Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 8.dp).semantics { heading() })
+    val tap = if (overflows) Modifier.clickable(onClickLabel = toggle) { openedText = if (expanded) null else words.hashCode() } else Modifier.semantics(mergeDescendants = true) { }
+    Column(modifier.fillMaxWidth().then(tap).padding(padding)) {
+        // Merging on its own keeps it out of the card's item, where a heading can't be found.
+        if (title != null) Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 8.dp).semantics(mergeDescendants = true) { heading() })
         ClampedText(words, lines, style = style, color = color, open = { open.value }, onOverflow = { overflows = it })
     }
 }
@@ -83,7 +91,8 @@ fun ExpandableText(
  *
  * Says whether there is more than shows ([onOverflow]); without more there is no label, unless
  * [always] (the text stands for something longer). [fadeDown] fades the rows out toward the last.
- * The labels are for the eye only: whoever makes this tappable says what a tap does.
+ * The labels are for the eye only: whoever makes this tappable says what a tap does. The text reads
+ * the way its own words do, whatever the app's language, and the labels go where its rows end.
  */
 @Composable
 internal fun ClampedText(
@@ -104,7 +113,7 @@ internal fun ClampedText(
     Layout(
         modifier = modifier.clipToBounds(),
         content = {
-            Text(text, style = style, color = color, onTextLayout = { rows = it; overflow(it.lineCount > lines) }, modifier = Modifier.drawWithContent { drawCut(cut, fadeDown) })
+            Text(text, style = style.copy(textDirection = TextDirection.Content), color = color, onTextLayout = { rows = it; overflow(it.lineCount > lines) }, modifier = Modifier.drawWithContent { drawCut(cut, fadeDown) })
             Text(stringResource(R.string.detail_notes_more), style = label, maxLines = 1, modifier = Modifier.clearAndSetSemantics { }.graphicsLayer { alpha = (1f - 2f * open()).coerceIn(0f, 1f) })
             Text(stringResource(R.string.detail_notes_less), style = label, maxLines = 1, modifier = Modifier.clearAndSetSemantics { }.graphicsLayer { alpha = (2f * open() - 1f).coerceIn(0f, 1f) })
         },
@@ -120,9 +129,8 @@ internal fun ClampedText(
         val more = moreM.measure(Constraints())
         val less = lessM.measure(Constraints())
         val gap = 12.dp.roundToPx()
-        // The labels go where the text's rows end, whichever way the app itself reads.
-        val rtl = r.getParagraphDirection(0) == ResolvedTextDirection.Rtl
         val lastShown = minOf(lines, r.lineCount) - 1
+        val rtl = r.getParagraphDirection(r.getLineStart(lastShown)) == ResolvedTextDirection.Rtl
         val last = r.lineCount - 1
         val beside = (if (rtl) r.getLineLeft(last) else width - r.getLineRight(last)) >= less.width + gap
         val moreY = (r.getLineBaseline(lastShown) - more[FirstBaseline]).roundToInt()

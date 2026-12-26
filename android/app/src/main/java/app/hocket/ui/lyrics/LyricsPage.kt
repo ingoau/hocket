@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
@@ -86,13 +87,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.hocket.R
 import app.hocket.core.Commands
-import app.hocket.core.Queries
 import app.hocket.core.SettingKeys
 import app.hocket.core.api.LyricLine
 import app.hocket.core.api.Lyrics
 import app.hocket.core.api.LyricsSource
 import app.hocket.core.api.LyricsTier
-import app.hocket.core.api.QueryResult
 import app.hocket.core.lyrics.LyricsCursor
 import app.hocket.ui.LocalCoreClient
 import app.hocket.ui.components.EmptyState
@@ -307,21 +306,36 @@ internal fun rememberCurrentLyrics(): CurrentLyrics {
  * [trackId]'s lyrics: the core's live copy once it has one, else fetched once per track
  * (and again after the core forgets its cached lyrics, so a stale copy never shows).
  * [CurrentLyrics.loaded] tells "none" (loaded, null) from "still asking" (not loaded).
+ *
+ * [pinned]: the screen stays on this track whatever plays (a song's details). Lyrics still on their
+ * way when another song starts are asked for again, as the core then stops the fetches for all but
+ * that song and the next.
  */
 @Composable
-internal fun rememberLyrics(trackId: String?): CurrentLyrics {
+internal fun rememberLyrics(trackId: String?, pinned: Boolean = false): CurrentLyrics {
     val client = LocalCoreClient.current
     val lyricsMap by client.lyrics.collectAsStateWithLifecycle()
     val generation by client.lyricsGeneration.collectAsStateWithLifecycle()
-    var fetched by remember { mutableStateOf<Lyrics?>(null) }
-    var fetchedFor by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(trackId, generation) {
-        fetched = null; fetchedFor = null
-        if (trackId != null) { fetched = (client.query(Queries.lyrics(trackId)) as? QueryResult.LyricsResult)?.data; fetchedFor = trackId }
+    var held by remember(trackId, generation) { mutableStateOf<CurrentLyrics?>(null) }
+    LaunchedEffect(trackId, generation, pinned) {
+        if (trackId == null) return@LaunchedEffect
+        suspend fun ask() {
+            val doc = client.lyricsOf(trackId)
+            if (held?.lyrics == null) held = CurrentLyrics(trackId, doc, loaded = true)
+        }
+        var playing = client.nowPlaying.value?.track?.id
+        ask()
+        if (pinned) client.nowPlaying.collect {
+            val now = it?.track?.id
+            val moved = now != playing
+            playing = now
+            if (moved && held?.lyrics == null && !client.lyrics.value.containsKey(trackId)) ask()
+        }
     }
-    val live = trackId != null && lyricsMap.containsKey(trackId)
-    val lyrics: Lyrics? = if (live) lyricsMap[trackId] else if (fetchedFor == trackId) fetched else null
-    return CurrentLyrics(trackId, lyrics, loaded = live || (trackId != null && fetchedFor == trackId))
+    val live = trackId?.takeIf { lyricsMap.containsKey(it) }?.let { CurrentLyrics(it, lyricsMap[it], loaded = true) }
+    // Kept here too: the client lets go of older songs' lyrics, which may still be on screen.
+    if (live != null) SideEffect { held = live }
+    return live ?: held ?: CurrentLyrics(trackId, null, loaded = false)
 }
 
 /** See [rememberLyrics]. */

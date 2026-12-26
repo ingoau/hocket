@@ -14,12 +14,15 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.core.Commands
 import app.hocket.core.api.Command
+import app.hocket.core.api.Event
+import app.hocket.core.api.EventLyricsChangedInner
 import app.hocket.core.api.LyricLine
 import app.hocket.core.api.Lyrics
 import app.hocket.core.api.LyricsSource
 import app.hocket.core.api.LyricsTier
 import app.hocket.core.api.Track
 import app.hocket.core.api.TrackRef
+import app.hocket.core.client.CoreClient
 import app.hocket.core.toSummary
 import app.hocket.ui.lyrics.opening
 import app.hocket.ui.player.SongInfoSheet
@@ -60,8 +63,10 @@ class SongInfoSheetTest {
         val page = compose.onNodeWithTag("songLyrics").fetchSemanticsNode()
         assertTrue("the lyrics fill the screen (${page.boundsInWindow} in $sheet)", page.size.height > compose.activity.window.decorView.height * 0.8f)
 
+        val at = page.boundsInWindow
         gesture(0.6f, commit = false)
-        assertTrue("a cancelled back gesture stays on the lyrics", has("songLyrics"))
+        assertTrue("a cancelled back gesture stays on the lyrics", has("songLyrics") && !has("player.about"))
+        assertEquals("back where they were", at, compose.onNodeWithTag("songLyrics").fetchSemanticsNode().boundsInWindow)
         gesture(1f, commit = true)
         assertTrue("back returns to the details", has("player.about") && !has("songLyrics"))
         assertEquals(0, dismissed)
@@ -135,6 +140,67 @@ class SongInfoSheetTest {
         assertFalse("the second song has no lyrics to show", has("player.about.lyrics"))
     }
 
+    /** The core has none cached: they come a moment later, and stay while the client lets go of older songs' lyrics. */
+    @Test
+    fun lyricsThatComeLaterGetTheirCardAndKeepIt() {
+        val core = TestCore(startPlaying = false)
+        val track = open(core) { null }
+        assertFalse(has("player.about.lyrics"))
+        announce(core, track.id, lyricsOf(track))
+        settle()
+        assertTrue("the card comes with them", has("player.about.lyrics"))
+        repeat(CoreClient.LYRICS_CACHE_CAP + 1) { announce(core, "other$it", null) }
+        settle()
+        assertFalse(core.client.lyrics.value.containsKey(track.id))
+        assertTrue("and stays", has("player.about.lyrics"))
+    }
+
+    /** "None" from while the server was out of reach: the core has found some since, without saying so. */
+    @Test
+    fun lyricsFoundSinceReplaceNone() {
+        val core = TestCore(startPlaying = false)
+        announce(core, core.fake.library.tracks.first().id, null)
+        open(core)
+        assertTrue(has("player.about.lyrics"))
+    }
+
+    /** The core drops this song's fetch when another starts playing: the sheet asks again. */
+    @Test
+    fun lyricsAreAskedForAgainWhenAnotherSongStarts() {
+        val core = TestCore(startPlaying = false)
+        val track = open(core) { null }
+        core.fake.library.lyricsByTrack[track.id] = lyricsOf(track)
+        settle()
+        assertFalse(has("player.about.lyrics"))
+        val other = core.fake.library.tracks[1]
+        core.client.dispatch(Commands.playTracks(listOf(TrackRef(core.fake.library.serverId, other.id)), 0, "Other"))
+        compose.waitUntil(5_000) { core.client.nowPlaying.value?.track?.id == other.id }
+        settle()
+        assertTrue(has("player.about.lyrics"))
+    }
+
+    /** Growing with every frame would hold up the sheet's opening: its card is there at once then. */
+    @Test @Config(qualifiers = "w411dp-h1200dp-xxhdpi")
+    fun lyricsThatComeWhileTheSheetOpensDoNotGlideIn() {
+        val core = TestCore(startPlaying = false)
+        val track = core.fake.library.tracks.first()
+        core.fake.library.lyricsByTrack[track.id] = null
+        start(core)
+        compose.mainClock.autoAdvance = false
+        compose.setThemedContent(core) { SongInfoSheet(onDismiss = { dismissed++ }, testTag = "info", onOpenAlbum = {}, onOpenArtist = {}, track = track.toSummary()) }
+        advanceUntil("the details") { has("player.about") }
+        repeat(3) { compose.mainClock.advanceTimeByFrame() }
+        fun height() = compose.onNodeWithTag("player.about").fetchSemanticsNode().size.height
+        val before = height()
+        announce(core, track.id, lyricsOf(track))
+        compose.waitForIdle()
+        repeat(3) { compose.mainClock.advanceTimeByFrame() }
+        val soon = height()
+        settle()
+        assertTrue("the card makes the details taller ($before to ${height()})", height() > before + 60)
+        assertEquals("all at once", height(), soon)
+    }
+
     @Test
     fun aSongWithoutWordsHasNoLyricsCard() {
         open(TestCore(startPlaying = false)) { t -> lyricsOf(t).copy(lines = listOf(line(""), line("  "))) }
@@ -190,13 +256,16 @@ class SongInfoSheetTest {
         compose.waitUntil(5_000) { core.client.started.value }
     }
 
+    private fun announce(core: TestCore, trackId: String, lyrics: Lyrics?) = compose.runOnUiThread { core.client.onEvent(Event.LyricsChanged(EventLyricsChangedInner(trackId, lyrics))) }
+
     /** The sheet for a song that is not playing, with [lyrics]. */
-    private fun open(core: TestCore, lyrics: (Track) -> Lyrics = ::lyricsOf) {
+    private fun open(core: TestCore, lyrics: (Track) -> Lyrics? = ::lyricsOf): Track {
         val track = core.fake.library.tracks.first()
         core.fake.library.lyricsByTrack[track.id] = lyrics(track)
         start(core)
         compose.setThemedContent(core) { SongInfoSheet(onDismiss = { dismissed++ }, testTag = "info", onOpenAlbum = {}, onOpenArtist = {}, track = track.toSummary()) }
         settle()
+        return track
     }
 
     private fun openLyrics() {

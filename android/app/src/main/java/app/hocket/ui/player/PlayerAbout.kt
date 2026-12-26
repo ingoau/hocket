@@ -4,6 +4,7 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
@@ -27,6 +28,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -159,8 +161,9 @@ internal fun SongInfoSheet(
     title: String = stringResource(R.string.menu_song_info),
 ) {
     val backPull = remember { Animatable(0f) }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().backPulled { backPull.value }.testTag(testTag)) {
-        PlayerAbout(Modifier.fillMaxWidth().navigationBarsPadding(), onOpenAlbum = onOpenAlbum, onOpenArtist = onOpenArtist, track = track, title = title, onClose = onDismiss, backPull = backPull)
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, modifier = Modifier.trayPlacement().backPulled { backPull.value }.testTag(testTag)) {
+        PlayerAbout(Modifier.fillMaxWidth().navigationBarsPadding(), onOpenAlbum = onOpenAlbum, onOpenArtist = onOpenArtist, track = track, title = title, onClose = onDismiss, backPull = backPull, settled = { sheet.currentValue == SheetValue.Expanded })
     }
 }
 
@@ -177,7 +180,8 @@ internal fun SongInfoSheet(
  *
  * The sheet follows its content's size and snaps to it if that jumps, so what changes its height
  * glides here: from one tab to another, and to the lyrics and back. [backPull] follows a predictive
- * back gesture out of the lyrics, for the sheet to draw in with it.
+ * back gesture out of the lyrics, for the sheet to draw in with it. Lyrics that come before the sheet
+ * is up ([settled]) are just there: a height changing with every frame would hold up its opening.
  */
 @Composable
 internal fun PlayerAbout(
@@ -189,6 +193,7 @@ internal fun PlayerAbout(
     title: String = stringResource(R.string.player_about_title),
     onClose: (() -> Unit)? = null,
     backPull: Animatable<Float, AnimationVector1D>? = null,
+    settled: () -> Boolean = { true },
 ) {
     val client = LocalCoreClient.current
     val scope = rememberCoroutineScope()
@@ -219,7 +224,7 @@ internal fun PlayerAbout(
         value = emptyList()
         value = id?.let { (client.query(Queries.related(it, 4)) as? QueryResult.Related)?.data }.orEmpty()
     }
-    val lyrics = rememberLyrics(id).lyrics?.takeIf { it.hasWords() }
+    val lyrics = rememberLyrics(id, pinned = track != null).lyrics?.takeIf { it.hasWords() }
 
     val pages = remember { SeekableTransitionState(AboutPage.Info) }
     val pageTransition = rememberTransition(pages, label = "aboutPage")
@@ -300,6 +305,8 @@ internal fun PlayerAbout(
             item(key = "tab") {
                 AnimatedContent(
                     tab,
+                    // Every tab as wide as the sheet, also one with only a line to say: they slide straight across.
+                    Modifier.fillMaxWidth(),
                     transitionSpec = {
                         slideAcross(forward = targetState > initialState) using SizeTransform(clip = false) { _, _ ->
                             // Read once, unobserved: this runs as the list is measured.
@@ -313,7 +320,7 @@ internal fun PlayerAbout(
                 ) { shown ->
                     kept.SaveableStateProvider(shown) {
                         when (shown) {
-                            0 -> SongTab(summary, d, album, dot, onOpenAlbum, onOpenArtist, lyrics) { doc -> reading = summary to doc; goTo(AboutPage.Lyrics) }
+                            0 -> SongTab(summary, d, album, dot, onOpenAlbum, onOpenArtist, lyrics, settled) { doc -> reading = summary to doc; goTo(AboutPage.Lyrics) }
                             1 -> AboutTab(albumInfo, artistInfo, similar, summary, onOpenArtist)
                             else -> FileTab(d)
                         }
@@ -324,11 +331,14 @@ internal fun PlayerAbout(
     }
 }
 
-/** One page giving way to the next: in from the end and out to the start going [forward], the other way back. */
+/**
+ * One page giving way to the next: in from the end and out to the start going [forward], the other
+ * way back, where the old one stays a little longer, so a held back gesture shows both.
+ */
 private fun slideAcross(forward: Boolean): ContentTransform {
     val spec = tween<IntOffset>(PAGE_MS, easing = FastOutSlowInEasing)
     return (slideInHorizontally(spec) { w -> if (forward) w / 4 else -w / 4 } + fadeIn(tween(PAGE_MS / 2, delayMillis = PAGE_MS / 6)))
-        .togetherWith(slideOutHorizontally(spec) { w -> if (forward) -w / 4 else w / 4 } + fadeOut(tween(PAGE_MS / 3)))
+        .togetherWith(slideOutHorizontally(spec) { w -> if (forward) -w / 4 else w / 4 } + fadeOut(tween(if (forward) PAGE_MS / 3 else PAGE_MS / 2)))
 }
 
 /**
@@ -447,7 +457,7 @@ private fun TileValue(value: String, suffix: String? = null) {
 }
 
 @Composable
-private fun SongTab(summary: TrackSummary, d: Track?, album: Album?, dot: String, onOpenAlbum: ((String) -> Unit)?, onOpenArtist: ((String) -> Unit)?, lyrics: Lyrics?, onOpenLyrics: (Lyrics) -> Unit) {
+private fun SongTab(summary: TrackSummary, d: Track?, album: Album?, dot: String, onOpenAlbum: ((String) -> Unit)?, onOpenArtist: ((String) -> Unit)?, lyrics: Lyrics?, settled: () -> Boolean, onOpenLyrics: (Lyrics) -> Unit) {
     val client = LocalCoreClient.current
     val gap = ListItemDefaults.SegmentedGap
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(gap)) {
@@ -498,8 +508,9 @@ private fun SongTab(summary: TrackSummary, d: Track?, album: Album?, dot: String
                 Artwork(artistCover(a.id!!), ArtworkSizes.THUMB, null, Modifier.size(52.dp), CircleShape)
             }
         }
-        // How the lyrics start. They may come from the server a moment after the rest: the sheet makes room.
-        AnimatedVisibility(lyrics != null, enter = expandVertically(tween(PAGE_MS, easing = FastOutSlowInEasing)) + fadeIn(tween(PAGE_MS)), exit = ExitTransition.None) {
+        // How the lyrics start. They may come from the server a moment after the rest: a sheet that is up by then makes room.
+        val glide = remember(lyrics != null) { settled() }
+        AnimatedVisibility(lyrics != null, enter = if (glide) expandVertically(tween(PAGE_MS, easing = FastOutSlowInEasing)) + fadeIn(tween(PAGE_MS)) else EnterTransition.None, exit = ExitTransition.None) {
             lyrics?.let { LyricsPreviewCard(it, RoundedCornerShape(Big), onOpen = { onOpenLyrics(it) }, modifier = Modifier.padding(top = 14.dp)) }
         }
         d?.comment?.takeIf { it.isNotBlank() }?.let { c ->
