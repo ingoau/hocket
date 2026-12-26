@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.navigation.compose.rememberNavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.hocket.RecentSearchPrefs
+import app.hocket.core.toSummary
 import app.hocket.core.ArtworkSizes
 import app.hocket.ui.components.ArtworkPathCache
 import app.hocket.playback.CastDevices
@@ -216,6 +217,24 @@ class RedesignScreenshotTest {
             repeat(2) { settle() }
             shot(outDir!!, "android-light-song-info-$name", false)
         }
+    }
+
+    @Test @Config(qualifiers = "+notnight") fun songInfoSheetLight() = songInfoSheet("light")
+    @Test @Config(qualifiers = "+night") fun songInfoSheetDark() = songInfoSheet("dark")
+
+    /** The song info sheet itself: the lyrics card, its lyrics, and an album's long notes under About. */
+    private fun songInfoSheet(theme: String) {
+        val core = TestCore(startPlaying = true)
+        core.fake.artworkFile = art(640, core)
+        val track = core.fake.library.tracks.first { core.fake.library.lyricsByTrack[it.id]?.lines.orEmpty().size > 8 }
+        capture("$theme-song-info-sheet", core = core, sheet = true) {
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                app.hocket.ui.player.SongInfoSheet(onDismiss = {}, testTag = "info", onOpenAlbum = {}, onOpenArtist = {}, track = track.toSummary())
+            }
+        }
+        compose.onNodeWithTag("player.about.lyrics").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        repeat(2) { settle() }
+        shot(outDir!!, "android-$theme-song-info-lyrics", true)
     }
 
     @Test @Config(qualifiers = "+notnight") fun downloads() = capture("light-downloads") { DownloadsScreen(rememberNavController()) }

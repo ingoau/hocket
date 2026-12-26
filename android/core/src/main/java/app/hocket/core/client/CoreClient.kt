@@ -624,6 +624,18 @@ class CoreClient(
         null
     }
 
+    /**
+     * [id]'s lyrics as the core has them cached; null has it look for some, which come through
+     * [lyrics]. What it has replaces a "none" there: that may be from while the server was out of
+     * reach, and the core says nothing when it finds the lyrics later, ahead of playing the song.
+     */
+    suspend fun lyricsOf(id: TrackId): Lyrics? {
+        val none = _lyrics.value.let { it.containsKey(id) && it[id] == null }
+        val doc = (query(Queries.lyrics(id)) as? QueryResult.LyricsResult)?.data
+        if (none && doc != null) _lyrics.update { if (it.containsKey(id) && it[id] == null) it + (id to doc) else it }
+        return doc
+    }
+
     private val _queryFailures = MutableStateFlow(0)
     /** How many queries failed soft (diagnostics and tests). */
     val queryFailures: StateFlow<Int> = _queryFailures.asStateFlow()
@@ -833,7 +845,9 @@ class CoreClient(
                 val next = LinkedHashMap<TrackId, Lyrics?>(prev.size + 1)
                 for ((id, doc) in prev) if (id != event.data.track_id) next[id] = doc
                 next[event.data.track_id] = event.data.lyrics
-                while (next.size > LYRICS_CACHE_CAP) next.remove(next.keys.first())
+                // Never the playing track's: other songs' come in too (a song's details show them).
+                val playing = _nowPlaying.value?.track?.id
+                while (next.size > LYRICS_CACHE_CAP) next.remove(next.keys.first { it != playing })
                 next
             }
             // The core refetches the playing track's lyrics after this (a LyricsChanged).

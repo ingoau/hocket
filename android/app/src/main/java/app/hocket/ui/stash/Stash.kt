@@ -1,6 +1,5 @@
 package app.hocket.ui.stash
 
-import app.hocket.ui.components.trayPlacement
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.MutatePriority
@@ -66,7 +65,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -86,11 +84,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -637,13 +633,11 @@ fun StashSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, navigator: 
     }
     }
         songInfo?.let { t ->
-            ModalBottomSheet(onDismissRequest = { songInfo = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("stash.menu.infoSheet")) {
-                app.hocket.ui.player.PlayerAbout(
-                    Modifier.fillMaxWidth().navigationBarsPadding(), track = t, title = stringResource(R.string.menu_song_info), onClose = { songInfo = null },
-                    onOpenAlbum = songNavigator?.let { n -> { id -> songInfo = null; n.openAlbum(id) } },
-                    onOpenArtist = songNavigator?.let { n -> { id -> songInfo = null; n.openArtist(id) } },
-                )
-            }
+            app.hocket.ui.player.SongInfoSheet(
+                onDismiss = { songInfo = null }, testTag = "stash.menu.infoSheet", track = t,
+                onOpenAlbum = songNavigator?.let { n -> { id -> songInfo = null; n.openAlbum(id) } },
+                onOpenArtist = songNavigator?.let { n -> { id -> songInfo = null; n.openArtist(id) } },
+            )
         }
 }
 

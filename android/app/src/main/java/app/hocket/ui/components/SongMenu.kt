@@ -1,9 +1,5 @@
 package app.hocket.ui.components
 
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -13,7 +9,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -165,13 +160,11 @@ fun SongMenuHost(controller: SongMenuController, navigator: DetailNavigator?) {
         }
     }
     infoFor?.let { t ->
-        ModalBottomSheet(onDismissRequest = { infoFor = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.trayPlacement().testTag("songMenu.infoSheet")) {
-            app.hocket.ui.player.PlayerAbout(
-                Modifier.fillMaxWidth().navigationBarsPadding(), track = t, title = stringResource(R.string.menu_song_info), onClose = { infoFor = null },
-                onOpenAlbum = navigator?.let { n -> { id -> infoFor = null; n.openAlbum(id) } },
-                onOpenArtist = navigator?.let { n -> { id -> infoFor = null; n.openArtist(id) } },
-            )
-        }
+        app.hocket.ui.player.SongInfoSheet(
+            onDismiss = { infoFor = null }, testTag = "songMenu.infoSheet", track = t,
+            onOpenAlbum = navigator?.let { n -> { id -> infoFor = null; n.openAlbum(id) } },
+            onOpenArtist = navigator?.let { n -> { id -> infoFor = null; n.openArtist(id) } },
+        )
     }
 }
 
