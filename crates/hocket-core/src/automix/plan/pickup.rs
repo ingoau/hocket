@@ -13,7 +13,7 @@ fn level(bands: &BandEnvelope, t: Ms) -> Option<i32> {
 /// the grid through an unmetered ending or count half-time as a close match.
 fn period(beats: &[Ms]) -> Option<f64> {
     let step = bar_length(beats)?;
-    ((300.0..=800.0).contains(&step)
+    ((250.0..=1000.0).contains(&step)
         && beats
             .windows(2)
             .all(|w| (f64::from(w[1].saturating_sub(w[0])) - step).abs() < step * 0.12))
@@ -45,12 +45,34 @@ fn release(a: &AnalysisRecord, end: Ms) -> Option<(Ms, f64)> {
     }
     // Band measurements are 100 ms wide. Use the tracked beat when it
     // falls inside that uncertainty, not a whole extra beat of padding.
-    let cue = if beat.abs_diff(drop) <= HOP {
+    // Don't double a short final kick by snapping back to its attack.
+    let accent = level(bands, last)? >= level(bands, last.checked_sub(HOP)?)? + 6;
+    let cue = if beat.abs_diff(drop) <= HOP && !(beat < drop && accent) {
         beat.min(end)
     } else {
         drop
     };
     Some((cue, step))
+}
+
+fn quiet_pickup(b: &AnalysisRecord, hit: Ms, attack: i32) -> bool {
+    // The attack can start in the frame just before the tracked beat.
+    (0..hit / HOP - 1).map(|i| i * HOP).all(|t| {
+        let Some(v) = level(&b.head_bands, t) else {
+            return false;
+        };
+        if v > attack - 9 {
+            return false;
+        }
+        if v < -36 {
+            return true;
+        }
+        // The voice detector spans several seconds and can hear the
+        // following lead in the final, low-level rise into the beat.
+        selection::covered(&b.head_vocals, t)
+            && ((hit - t <= 800 && v <= -30 && v <= attack - 16)
+                || voice_role(&b.head_bands, &b.head_vocals, t).weight() < 0.9)
+    })
 }
 
 fn arrival(b: &AnalysisRecord, step: f64) -> Option<Ms> {
@@ -63,23 +85,13 @@ fn arrival(b: &AnalysisRecord, step: f64) -> Option<Ms> {
             continue;
         }
         let attack = level(bands, hit)?.max(level(bands, hit + HOP)?);
-        if attack < -30 {
-            continue;
-        }
-        // Exclude the attack frame and allow for beat tracking jitter.
-        // A loud pickup or exposed lyric should retain its own space.
-        // Voice estimates span several seconds and can include the lead
-        // that follows the hit. Trust a genuinely low-level buildup.
-        let quiet = (0..hit / HOP - 1).map(|i| i * HOP).all(|t| {
-            level(bands, t).is_some_and(|v| {
-                v <= attack - 9
-                    && (v < -36
-                        || (v <= -30 && v <= attack - 16)
-                        || (selection::covered(&b.head_vocals, t)
-                            && voice_role(bands, &b.head_vocals, t).weight() < 0.9))
-            })
-        });
-        if quiet {
+        // A soft count-in can have a perfect grid. Compare it to the
+        // following four beats before treating it as the main entrance.
+        let peak = (hit..beats[4])
+            .step_by(HOP as usize)
+            .filter_map(|t| level(bands, t))
+            .max()?;
+        if attack >= -30 && attack >= peak - 9 && quiet_pickup(b, hit, attack) {
             return Some(hit);
         }
     }

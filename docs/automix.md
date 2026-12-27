@@ -400,7 +400,7 @@ keep estimated vocal overlap within 300 ms.
 
 When Seamless would otherwise cut, it can tuck a quiet pickup under a
 rhythmic ending. Both edges need eight steady beat intervals at tempos
-within 8% of each other. The planner uses the 100 ms band envelopes to
+between 60 and 240 BPM and within 8% of each other. The planner uses the 100 ms band envelopes to
 locate the last strong sound in A and the first strong beat in B. It lines
 that beat up with the drop in A's energy, without waiting for a later
 downbeat or stretching either recording. Exposed closing vocals and final

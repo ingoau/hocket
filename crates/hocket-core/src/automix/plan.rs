@@ -2142,7 +2142,9 @@ mod tests {
         let hit = b.beats_ms[2];
         let mut s = settings(TransitionMode::AutoMix);
         s.style = MixStyle::Seamless;
-        let pick = |s, a, b, fixed| plan(&input(s, Some(a), Some(b), fixed));
+        let pick = |s: &TransitionSettings, a: &AnalysisRecord, b: &AnalysisRecord, fixed| {
+            plan(&input(s, Some(a), Some(b), fixed))
+        };
         let p = pick(&s, &a, &b, None);
         assert_eq!(p.kind, TransitionKind::Cut);
         assert_eq!(p.in_curve, FadeCurve::Handoff);
@@ -2164,16 +2166,32 @@ mod tests {
             assert_ne!(pick(&s, &a, &b, None).in_curve, FadeCurve::Handoff);
         }
         s.style = MixStyle::Seamless;
-        let unchanged = |a, b| assert_eq!(pick(&s, a, b, None).in_curve, FadeCurve::EqualPower);
+        let unchanged = |a: &AnalysisRecord, b: &AnalysisRecord| {
+            assert_eq!(pick(&s, a, b, None).in_curve, FadeCurve::EqualPower)
+        };
         for ending in [Ending::Vocal, Ending::Hit, Ending::Fade] {
             a.ending = ending;
             unchanged(&a, &b);
         }
         a.ending = Ending::Stop;
+        a.ending = Ending::Outro;
+        // A kick exactly on the last beat should finish before B lands.
+        a.tail_bands.bass[584] = -50;
+        a.tail_bands.bass[585] = -8;
+        let accent = pick(&s, &a, &b, None);
+        assert_eq!(accent.tail_start_ms + accent.handover_ms, 119_600);
+        a.tail_bands.bass[586..588].fill(-13);
+        let ring = pick(&s, &a, &b, None);
+        assert_eq!(ring.tail_start_ms + ring.handover_ms, 119_800);
+        // The quiet count-in is on the grid too, but not the main hit.
+        b.head_vocals = voice(0, 6000, &[]);
+        b.head_bands.air[5] = -29;
+        let count_in = pick(&s, &a, &b, None);
+        assert_eq!(count_in.handover_ms, hit);
         let mut unsafe_intro = b.clone();
         unsafe_intro.head_bands.mid[8] = -17;
         unchanged(&a, &unsafe_intro);
-        unsafe_intro.head_bands.mid[..14].fill(-30);
+        unsafe_intro.head_bands.mid[..14].fill(-32);
         unsafe_intro.head_vocals = voice(0, 60_000, &[(0, 1400)]);
         unchanged(&a, &unsafe_intro);
         let mut faster = b.clone();
