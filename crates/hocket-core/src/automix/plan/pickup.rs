@@ -1,6 +1,5 @@
 //! Keep the outgoing rhythm intact while a quiet intro plays underneath.
-//! The first strong incoming beat belongs at the drop in energy, even when
-//! the next predicted beat or the end of the reverb is much later.
+//! Land on an abrupt release, or on the next pulse after a final accent.
 use super::*;
 use crate::api::{BandEnvelope, Ending};
 use crate::automix::structure::{voice_role, HOP};
@@ -20,7 +19,7 @@ fn period(beats: &[Ms]) -> Option<f64> {
     .then_some(step)
 }
 
-fn release(a: &AnalysisRecord, end: Ms) -> Option<(Ms, f64)> {
+fn release(a: &AnalysisRecord, end: Ms, duration: Ms) -> Option<(Ms, f64)> {
     let bands = &a.tail_bands;
     let peak = (1..=40)
         .filter_map(|i| level(bands, end.checked_sub(i * HOP)?))
@@ -43,11 +42,20 @@ fn release(a: &AnalysisRecord, end: Ms) -> Option<(Ms, f64)> {
     if drop.abs_diff(beat) > step as Ms {
         return None;
     }
-    // Band measurements are 100 ms wide. Use the tracked beat when it
-    // falls inside that uncertainty, not a whole extra beat of padding.
-    // Don't double a short final kick by snapping back to its attack.
-    let accent = level(bands, last)? >= level(bands, last.checked_sub(HOP)?)? + 6;
-    let cue = if beat.abs_diff(drop) <= HOP && !(beat < drop && accent) {
+    // A sustained sound that cuts off on the beat leaves that beat free.
+    // A short attack or a beat with its own audible decay occupies it.
+    // In the latter case keep the pulse using only existing file padding.
+    let last_level = level(bands, last)?;
+    let accent = last_level >= level(bands, last.checked_sub(HOP)?)? + 6;
+    let decay = drop.saturating_sub(beat) > HOP && last_level <= level(bands, beat)? - 6;
+    let next = beat.saturating_add(step as Ms);
+    let cue = if beat < drop && (accent || decay) {
+        if next <= duration {
+            next
+        } else {
+            drop
+        }
+    } else if beat.abs_diff(drop) <= HOP {
         beat.min(end)
     } else {
         drop
@@ -108,13 +116,15 @@ pub(super) fn handoff(input: &PlanInput<'_>, cut: &TransitionPlan) -> Option<Tra
     {
         return None;
     }
-    let end = input.a.audible_end();
-    let (cue, step) = release(a, end)?;
+    let audible_end = input.a.audible_end();
+    let (cue, step) = release(a, audible_end, input.a.duration_ms)?;
+    let end = audible_end.max(cue);
     let hit = arrival(b, step)?;
     let entry = cue.checked_sub(hit)?;
     let start = input.fixed_tail_start_ms.unwrap_or(entry);
     let overlap = end.checked_sub(entry)?;
-    if start > entry
+    if entry >= audible_end
+        || start > entry
         || entry < input.a.audible_start()
         || !overlap_fits(input, overlap, overlap)
         || hit <= input.b.audible_start().saturating_add(HOP)

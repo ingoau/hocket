@@ -400,11 +400,13 @@ keep estimated vocal overlap within 300 ms.
 
 When Seamless would otherwise cut, it can tuck a quiet pickup under a
 rhythmic ending. Both edges need eight steady beat intervals at tempos
-between 60 and 240 BPM and within 8% of each other. The planner uses the 100 ms band envelopes to
-locate the last strong sound in A and the first strong beat in B. It lines
-that beat up with the drop in A's energy, without waiting for a later
-downbeat or stretching either recording. Exposed closing vocals and final
-hits keep their protected cut.
+between 60 and 240 BPM and within 8% of each other. The planner uses 100 ms band
+envelopes to locate the last strong sound in A and the first strong beat
+in B. If A drops away on the beat, B lands there. If A plays a distinct
+final accent or the beat decays into the next frame, B lands one beat
+later when A has enough recorded padding. Otherwise B lands at the energy
+drop. Neither track changes speed. Exposed closing vocals and isolated
+final hits keep their protected cut.
 
 This is a `Cut` with two `Handoff` curves. B plays from the beginning,
 including its buildup. Each deck stays at its recorded level except for a

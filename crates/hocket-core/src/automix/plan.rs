@@ -2125,6 +2125,40 @@ mod tests {
     }
 
     #[test]
+    fn final_beat_with_a_short_decay_uses_the_next_pulse_when_it_fits() {
+        let mut a = detailed(120.);
+        a.ending = crate::api::Ending::Stop;
+        a.downbeats_ms.clear();
+        a.audible_end_ms = 119_750;
+        // A strong beat at 119.5 s rings out through the following frame.
+        a.tail_bands.bass[586] = -27;
+        a.tail_bands.mid[586] = -32;
+        a.tail_bands.air[586] = -40;
+        a.tail_bands.bass[587..].fill(-60);
+        a.tail_bands.mid[587..].fill(-60);
+        a.tail_bands.air[587..].fill(-60);
+        let mut b = detailed(120.);
+        b.head_bands.bass[..15].fill(-55);
+        b.head_bands.mid[..15].fill(-55);
+        b.head_bands.air[..15].fill(-55);
+        let s = settings(TransitionMode::AutoMix);
+        let p = plan(&input(&s, Some(&a), Some(&b), None));
+        assert_eq!(p.in_curve, FadeCurve::Handoff);
+        assert_eq!(p.tail_start_ms + p.handover_ms, 120_000);
+        assert_eq!(p.tail_start_ms + p.tail_source_ms, 120_000);
+        assert_eq!(p.incoming_position_at(p.handover_ms), 1500);
+        assert_eq!(
+            plan(&input(&s, Some(&a), Some(&b), Some(p.tail_start_ms))),
+            p
+        );
+        // No room for the next beat. Never invent silence beyond EOF.
+        a.duration_ms = 119_800;
+        let short = plan(&input(&s, Some(&a), Some(&b), None));
+        assert_eq!(short.tail_start_ms + short.handover_ms, 119_700);
+        assert_eq!(short.tail_start_ms + short.tail_source_ms, a.audible_end_ms);
+    }
+
+    #[test]
     fn seamless_plays_the_quiet_pickup_to_the_drop_not_the_end_of_the_decay() {
         use crate::api::Ending;
         let mut a = detailed(120.);
@@ -2184,7 +2218,7 @@ mod tests {
         a.tail_bands.bass[584] = -50;
         a.tail_bands.bass[585] = -8;
         let accent = pick(&s, &a, &b, None);
-        assert_eq!(accent.tail_start_ms + accent.handover_ms, 119_600);
+        assert_eq!(accent.tail_start_ms + accent.handover_ms, 120_000);
         a.tail_bands.bass[586..588].fill(-13);
         let ring = pick(&s, &a, &b, None);
         assert_eq!(ring.tail_start_ms + ring.handover_ms, 119_800);
