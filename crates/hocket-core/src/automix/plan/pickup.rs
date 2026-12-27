@@ -42,20 +42,27 @@ fn release(a: &AnalysisRecord, end: Ms, duration: Ms) -> Option<(Ms, f64)> {
     if drop.abs_diff(beat) > step as Ms {
         return None;
     }
-    // A sustained sound that cuts off on the beat leaves that beat free.
-    // A short attack or a beat with its own audible decay occupies it.
-    // In the latter case keep the pulse using only existing file padding.
-    let last_level = level(bands, last)?;
-    let accent = last_level >= level(bands, last.checked_sub(HOP)?)? + 6;
-    let decay = drop.saturating_sub(beat) > HOP && last_level <= level(bands, beat)? - 6;
-    let next = beat.saturating_add(step as Ms);
+    // A kick can straddle a frame boundary. Measure its attack against
+    // the frame before the beat, not the one before the end of the sound.
+    let before = level(bands, beat.checked_sub(HOP)?)?;
+    let on = level(bands, beat)?;
+    let after = beat.saturating_add(HOP);
+    let attack = if after < drop {
+        on.max(level(bands, after)?)
+    } else {
+        on
+    };
+    let accent = attack >= before + 6;
+    // A nearly empty trailing frame can just be a sustained sound cut
+    // slightly after the beat. Allow a frame of quantisation plus 1/3
+    // frame of tracking jitter before treating a fall as audible decay.
+    let close = drop.abs_diff(beat) <= HOP + HOP / 3;
+    let decay = !close && level(bands, last)? <= on - 6;
     let cue = if beat < drop && (accent || decay) {
-        if next <= duration {
-            next
-        } else {
-            drop
-        }
-    } else if beat.abs_diff(drop) <= HOP {
+        beat.checked_add(step as Ms)
+            .filter(|&next| next <= duration)
+            .unwrap_or(drop)
+    } else if close {
         beat.min(end)
     } else {
         drop
@@ -116,14 +123,22 @@ pub(super) fn handoff(input: &PlanInput<'_>, cut: &TransitionPlan) -> Option<Tra
     {
         return None;
     }
-    let audible_end = input.a.audible_end();
-    let (cue, step) = release(a, audible_end, input.a.duration_ms)?;
+    // Catalogue durations are often whole seconds. A full analysis has
+    // the decoded length, including any real padding after the last beat.
+    let duration = a.duration_ms;
+    if duration.abs_diff(input.a.duration_ms)
+        > crate::automix::record::FINGERPRINT_DURATION_TOLERANCE_MS
+    {
+        return None;
+    }
+    let audible_end = a.audible_end_ms.min(duration);
+    let (cue, step) = release(a, audible_end, duration)?;
     let end = audible_end.max(cue);
     let hit = arrival(b, step)?;
     let entry = cue.checked_sub(hit)?;
     let start = input.fixed_tail_start_ms.unwrap_or(entry);
     let overlap = end.checked_sub(entry)?;
-    if entry >= audible_end
+    if entry >= audible_end.min(input.a.duration_ms)
         || start > entry
         || entry < input.a.audible_start()
         || !overlap_fits(input, overlap, overlap)
@@ -137,6 +152,51 @@ pub(super) fn handoff(input: &PlanInput<'_>, cut: &TransitionPlan) -> Option<Tra
         handover_ms: cue - start,
         in_curve: FadeCurve::Handoff,
         out_curve: FadeCurve::Handoff,
-        ..fade_plan(start, input.a.duration_ms, 0, end - start)
+        ..fade_plan(start, duration, 0, end - start)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::automix::structure::edge;
+
+    #[test]
+    fn release_is_stable_across_band_frame_offsets() {
+        // At 1 kHz each sample is one millisecond. Offset just the audio
+        // and its grid, keeping the 100 ms analysis frames fixed.
+        for offset in (0..100).step_by(10) {
+            let beat = 4500 + offset;
+            for (length, sustained, exponential) in [
+                (90, false, false),
+                (150, false, false),
+                (300, false, true),
+                (30, true, false),
+            ] {
+                let pcm: Vec<f32> = (0..5500)
+                    .map(|t| {
+                        let signal = (t as f32 * 0.4).sin();
+                        if t >= beat + length || (t < beat && !sustained) {
+                            0.
+                        } else if exponential {
+                            signal * (-((t - beat) as f32) / 60.).exp()
+                        } else {
+                            signal
+                        }
+                    })
+                    .collect();
+                let a = AnalysisRecord {
+                    tail_bands: edge(&pcm, 1, 1000, 0),
+                    beats_ms: (0..=8).map(|i| beat - (8 - i) * 500).collect(),
+                    ..Default::default()
+                };
+                let (cue, _) = release(&a, beat + 400, 5500).unwrap();
+                assert_eq!(
+                    cue,
+                    if sustained { beat } else { beat + 500 },
+                    "offset {offset}, length {length}, exponential {exponential}"
+                );
+            }
+        }
+    }
 }

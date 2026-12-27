@@ -403,10 +403,11 @@ rhythmic ending. Both edges need eight steady beat intervals at tempos
 between 60 and 240 BPM and within 8% of each other. The planner uses 100 ms band
 envelopes to locate the last strong sound in A and the first strong beat
 in B. If A drops away on the beat, B lands there. If A plays a distinct
-final accent or the beat decays into the next frame, B lands one beat
-later when A has enough recorded padding. Otherwise B lands at the energy
-drop. Neither track changes speed. Exposed closing vocals and isolated
-final hits keep their protected cut.
+final accent or the beat has an audible decay, B lands one beat later
+when A has enough recorded padding. The planner checks the decoded
+length because the catalogue can round to whole seconds. Without room
+for that beat, B lands at the energy drop. Neither track changes speed.
+Exposed closing vocals and isolated final hits keep their protected cut.
 
 This is a `Cut` with two `Handoff` curves. B plays from the beginning,
 including its buildup. Each deck stays at its recorded level except for a

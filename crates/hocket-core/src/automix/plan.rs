@@ -2151,11 +2151,20 @@ mod tests {
             plan(&input(&s, Some(&a), Some(&b), Some(p.tail_start_ms))),
             p
         );
+        // Catalogue rounding must neither hide nor invent file padding.
+        a.duration_ms = 120_000;
+        let mut rounded_down = input(&s, Some(&a), Some(&b), None);
+        rounded_down.a.duration_ms = 119_900;
+        assert_eq!(plan_transition(&rounded_down), Some(p));
+
         // No room for the next beat. Never invent silence beyond EOF.
         a.duration_ms = 119_800;
         let short = plan(&input(&s, Some(&a), Some(&b), None));
         assert_eq!(short.tail_start_ms + short.handover_ms, 119_700);
         assert_eq!(short.tail_start_ms + short.tail_source_ms, a.audible_end_ms);
+        let mut rounded_up = input(&s, Some(&a), Some(&b), None);
+        rounded_up.a.duration_ms = 120_000;
+        assert_eq!(plan(&rounded_up), short);
     }
 
     #[test]
@@ -2221,7 +2230,7 @@ mod tests {
         assert_eq!(accent.tail_start_ms + accent.handover_ms, 120_000);
         a.tail_bands.bass[586..588].fill(-13);
         let ring = pick(&s, &a, &b, None);
-        assert_eq!(ring.tail_start_ms + ring.handover_ms, 119_800);
+        assert_eq!(ring.tail_start_ms + ring.handover_ms, 120_000);
         // The quiet count-in is on the grid too, but not the main hit.
         b.head_vocals = voice(0, 6000, &[]);
         b.head_bands.air[5] = -29;
