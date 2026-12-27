@@ -26,6 +26,7 @@
 //! filtered records to usable ones ([`super::record::is_usable`]).
 
 mod dynamics;
+mod pickup;
 mod selection;
 pub use selection::{candidates, Candidate};
 
@@ -2121,6 +2122,65 @@ mod tests {
         };
         r.ending = crate::api::Ending::Outro;
         r
+    }
+
+    #[test]
+    fn seamless_plays_the_quiet_pickup_to_the_drop_not_the_end_of_the_decay() {
+        use crate::api::Ending;
+        let mut a = detailed(120.);
+        let mut b = detailed(124.);
+        a.ending = Ending::Stop;
+        // The last strong frame ends at 119.5 s. There is still half a
+        // second of audible decay, with no trustworthy bars for a blend.
+        a.downbeats_ms.clear();
+        a.tail_bands.bass[585..].fill(-55);
+        a.tail_bands.mid[585..].fill(-55);
+        a.tail_bands.air[585..].fill(-55);
+        b.head_bands.bass[..14].fill(-54);
+        b.head_bands.mid[..14].fill(-54);
+        b.head_bands.air[..14].fill(-54);
+        let hit = b.beats_ms[2];
+        let mut s = settings(TransitionMode::AutoMix);
+        s.style = MixStyle::Seamless;
+        let pick = |s, a, b, fixed| plan(&input(s, Some(a), Some(b), fixed));
+        let p = pick(&s, &a, &b, None);
+        assert_eq!(p.kind, TransitionKind::Cut);
+        assert_eq!(p.in_curve, FadeCurve::Handoff);
+        assert_eq!(p.incoming_from_ms, 0);
+        assert_eq!(p.tail_start_ms + p.incoming_at_ms + hit, 119_500);
+        assert_eq!(p.tail_start_ms + p.handover_ms, 119_500);
+        assert_eq!(p.tail_start_ms + p.tail_source_ms, a.audible_end_ms);
+        assert!(p.tempo.is_none());
+        assert_eq!(p, pick(&s, &a, &b, Some(p.tail_start_ms)));
+        let early = pick(&s, &a, &b, Some(110_000));
+        assert_eq!(early.incoming_at_ms + hit, 9500);
+        assert_eq!(
+            pick(&s, &a, &b, Some(119_000)).in_curve,
+            FadeCurve::EqualPower
+        );
+
+        for style in [MixStyle::Natural, MixStyle::Dj, MixStyle::Subtle] {
+            s.style = style;
+            assert_ne!(pick(&s, &a, &b, None).in_curve, FadeCurve::Handoff);
+        }
+        s.style = MixStyle::Seamless;
+        let unchanged = |a, b| assert_eq!(pick(&s, a, b, None).in_curve, FadeCurve::EqualPower);
+        for ending in [Ending::Vocal, Ending::Hit, Ending::Fade] {
+            a.ending = ending;
+            unchanged(&a, &b);
+        }
+        a.ending = Ending::Stop;
+        let mut unsafe_intro = b.clone();
+        unsafe_intro.head_bands.mid[8] = -17;
+        unchanged(&a, &unsafe_intro);
+        unsafe_intro.head_bands.mid[..14].fill(-30);
+        unsafe_intro.head_vocals = voice(0, 60_000, &[(0, 1400)]);
+        unchanged(&a, &unsafe_intro);
+        let mut faster = b.clone();
+        faster.beats_ms = detailed(150.).beats_ms;
+        unchanged(&a, &faster);
+        b.beats_ms[5] += 150;
+        unchanged(&a, &b);
     }
 
     #[test]

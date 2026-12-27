@@ -398,6 +398,20 @@ The two songs must shift by at least 2.6 seconds relative to each other.
 The alternative may add at most half a second of lost outro and must
 keep estimated vocal overlap within 300 ms.
 
+When Seamless would otherwise cut, it can tuck a quiet pickup under a
+rhythmic ending. Both edges need eight steady beat intervals at tempos
+within 8% of each other. The planner uses the 100 ms band envelopes to
+locate the last strong sound in A and the first strong beat in B. It lines
+that beat up with the drop in A's energy, without waiting for a later
+downbeat or stretching either recording. Exposed closing vocals and final
+hits keep their protected cut.
+
+This is a `Cut` with two `Handoff` curves. B plays from the beginning,
+including its buildup. Each deck stays at its recorded level except for a
+12 ms de-click at its own edge. B takes over as now playing on the hit,
+and A can finish its quiet decay. If a fixed tail starts too late to fit
+the pickup, the original cut stands.
+
 If the whole minute is irregular, six steady 4/4 bars at the edge can
 still support a mix. Half-time and double-time tracks share a grid by
 matching two fast bars to one slow bar. An intermediate downbeat more
