@@ -2173,8 +2173,13 @@ mod tests {
             a.ending = ending;
             unchanged(&a, &b);
         }
-        a.ending = Ending::Stop;
+        // This outro normally earns a fade. Preserve it, but check the
+        // pickup timing separately for an outro that earned a cut.
         a.ending = Ending::Outro;
+        assert_eq!(pick(&s, &a, &b, None).kind, TransitionKind::Fade);
+        let outro = pickup::handoff(&input(&s, Some(&a), Some(&b), None), &p).unwrap();
+        assert_eq!(outro.handover_ms, hit);
+        a.ending = Ending::Stop;
         // A kick exactly on the last beat should finish before B lands.
         a.tail_bands.bass[584] = -50;
         a.tail_bands.bass[585] = -8;
