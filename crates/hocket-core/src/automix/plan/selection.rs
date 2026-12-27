@@ -821,6 +821,10 @@ pub fn candidates(input: &PlanInput<'_>) -> Vec<Candidate> {
     // Only the selected transition is rendered. Keep level analysis off
     // the audio thread and out of the search over placement alternatives.
     if let (Some(best), Some(a), Some(b)) = (choices.first_mut(), input.a.record, input.b.record) {
+        if let Some(plan) = pickup::handoff(input, &best.plan) {
+            *best = score(input, input.settings.style, a, b, plan);
+            best.reason = "Bring the first strong beat in as the outgoing rhythm stops";
+        }
         if input.settings.style == MixStyle::Dj && best.voice_conflict_ms == 0 {
             dj_performance(best, a, b);
         }

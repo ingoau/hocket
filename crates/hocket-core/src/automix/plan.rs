@@ -26,6 +26,7 @@
 //! filtered records to usable ones ([`super::record::is_usable`]).
 
 mod dynamics;
+mod pickup;
 mod selection;
 pub use selection::{candidates, Candidate};
 
@@ -2121,6 +2122,131 @@ mod tests {
         };
         r.ending = crate::api::Ending::Outro;
         r
+    }
+
+    #[test]
+    fn final_beat_with_a_short_decay_uses_the_next_pulse_when_it_fits() {
+        let mut a = detailed(120.);
+        a.ending = crate::api::Ending::Stop;
+        a.downbeats_ms.clear();
+        a.audible_end_ms = 119_750;
+        // A strong beat at 119.5 s rings out through the following frame.
+        a.tail_bands.bass[586] = -27;
+        a.tail_bands.mid[586] = -32;
+        a.tail_bands.air[586] = -40;
+        a.tail_bands.bass[587..].fill(-60);
+        a.tail_bands.mid[587..].fill(-60);
+        a.tail_bands.air[587..].fill(-60);
+        let mut b = detailed(120.);
+        b.head_bands.bass[..15].fill(-55);
+        b.head_bands.mid[..15].fill(-55);
+        b.head_bands.air[..15].fill(-55);
+        let s = settings(TransitionMode::AutoMix);
+        let p = plan(&input(&s, Some(&a), Some(&b), None));
+        assert_eq!(p.in_curve, FadeCurve::Handoff);
+        assert_eq!(p.tail_start_ms + p.handover_ms, 120_000);
+        assert_eq!(p.tail_start_ms + p.tail_source_ms, 120_000);
+        assert_eq!(p.incoming_position_at(p.handover_ms), 1500);
+        assert_eq!(
+            plan(&input(&s, Some(&a), Some(&b), Some(p.tail_start_ms))),
+            p
+        );
+        // Catalogue rounding must neither hide nor invent file padding.
+        a.duration_ms = 120_000;
+        let mut rounded_down = input(&s, Some(&a), Some(&b), None);
+        rounded_down.a.duration_ms = 119_900;
+        assert_eq!(plan_transition(&rounded_down), Some(p));
+
+        // No room for the next beat. Never invent silence beyond EOF.
+        a.duration_ms = 119_800;
+        let short = plan(&input(&s, Some(&a), Some(&b), None));
+        assert_eq!(short.tail_start_ms + short.handover_ms, 119_700);
+        assert_eq!(short.tail_start_ms + short.tail_source_ms, a.audible_end_ms);
+        let mut rounded_up = input(&s, Some(&a), Some(&b), None);
+        rounded_up.a.duration_ms = 120_000;
+        assert_eq!(plan(&rounded_up), short);
+    }
+
+    #[test]
+    fn seamless_plays_the_quiet_pickup_to_the_drop_not_the_end_of_the_decay() {
+        use crate::api::Ending;
+        let mut a = detailed(120.);
+        let mut b = detailed(124.);
+        a.ending = Ending::Stop;
+        // The last strong frame ends at 119.5 s. There is still half a
+        // second of audible decay, with no trustworthy bars for a blend.
+        a.downbeats_ms.clear();
+        a.tail_bands.bass[585..].fill(-55);
+        a.tail_bands.mid[585..].fill(-55);
+        a.tail_bands.air[585..].fill(-55);
+        b.head_bands.bass[..14].fill(-54);
+        b.head_bands.mid[..14].fill(-54);
+        b.head_bands.air[..14].fill(-54);
+        let hit = b.beats_ms[2];
+        let mut s = settings(TransitionMode::AutoMix);
+        s.style = MixStyle::Seamless;
+        let pick = |s: &TransitionSettings, a: &AnalysisRecord, b: &AnalysisRecord, fixed| {
+            plan(&input(s, Some(a), Some(b), fixed))
+        };
+        let p = pick(&s, &a, &b, None);
+        assert_eq!(p.kind, TransitionKind::Cut);
+        assert_eq!(p.in_curve, FadeCurve::Handoff);
+        assert_eq!(p.incoming_from_ms, 0);
+        assert_eq!(p.tail_start_ms + p.incoming_at_ms + hit, 119_500);
+        assert_eq!(p.tail_start_ms + p.handover_ms, 119_500);
+        assert_eq!(p.tail_start_ms + p.tail_source_ms, a.audible_end_ms);
+        assert!(p.tempo.is_none());
+        assert_eq!(p, pick(&s, &a, &b, Some(p.tail_start_ms)));
+        let early = pick(&s, &a, &b, Some(110_000));
+        assert_eq!(early.incoming_at_ms + hit, 9500);
+        assert_eq!(
+            pick(&s, &a, &b, Some(119_000)).in_curve,
+            FadeCurve::EqualPower
+        );
+
+        for style in [MixStyle::Natural, MixStyle::Dj, MixStyle::Subtle] {
+            s.style = style;
+            assert_ne!(pick(&s, &a, &b, None).in_curve, FadeCurve::Handoff);
+        }
+        s.style = MixStyle::Seamless;
+        let unchanged = |a: &AnalysisRecord, b: &AnalysisRecord| {
+            assert_eq!(pick(&s, a, b, None).in_curve, FadeCurve::EqualPower)
+        };
+        for ending in [Ending::Vocal, Ending::Hit, Ending::Fade] {
+            a.ending = ending;
+            unchanged(&a, &b);
+        }
+        // This outro normally earns a fade. Preserve it, but check the
+        // pickup timing separately for an outro that earned a cut.
+        a.ending = Ending::Outro;
+        assert_eq!(pick(&s, &a, &b, None).kind, TransitionKind::Fade);
+        let outro = pickup::handoff(&input(&s, Some(&a), Some(&b), None), &p).unwrap();
+        assert_eq!(outro.handover_ms, hit);
+        a.ending = Ending::Stop;
+        // A kick exactly on the last beat should finish before B lands.
+        a.tail_bands.bass[584] = -50;
+        a.tail_bands.bass[585] = -8;
+        let accent = pick(&s, &a, &b, None);
+        assert_eq!(accent.tail_start_ms + accent.handover_ms, 120_000);
+        a.tail_bands.bass[586..588].fill(-13);
+        let ring = pick(&s, &a, &b, None);
+        assert_eq!(ring.tail_start_ms + ring.handover_ms, 120_000);
+        // The quiet count-in is on the grid too, but not the main hit.
+        b.head_vocals = voice(0, 6000, &[]);
+        b.head_bands.air[5] = -29;
+        let count_in = pick(&s, &a, &b, None);
+        assert_eq!(count_in.handover_ms, hit);
+        let mut unsafe_intro = b.clone();
+        unsafe_intro.head_bands.mid[8] = -17;
+        unchanged(&a, &unsafe_intro);
+        unsafe_intro.head_bands.mid[..14].fill(-32);
+        unsafe_intro.head_vocals = voice(0, 60_000, &[(0, 1400)]);
+        unchanged(&a, &unsafe_intro);
+        let mut faster = b.clone();
+        faster.beats_ms = detailed(150.).beats_ms;
+        unchanged(&a, &faster);
+        b.beats_ms[5] += 150;
+        unchanged(&a, &b);
     }
 
     #[test]

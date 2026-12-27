@@ -219,16 +219,44 @@ impl Handoff {
     }
 }
 
+/// A rhythmic cut plays the quiet pickup at its recorded level under A.
+/// Only de-click the outer edges, without crossfading away A's last beat.
+#[derive(Debug, Clone, Copy)]
+enum Fader {
+    Pickup { scale: f64 },
+    Fade(FadeCurve, Option<Handoff>),
+}
+
+impl Fader {
+    fn new(plan: &TransitionPlan, curve: FadeCurve) -> Self {
+        if plan.kind == TransitionKind::Cut && curve == FadeCurve::Handoff {
+            let overlap = plan.tail_len_ms.saturating_sub(plan.incoming_at_ms);
+            return Self::Pickup {
+                scale: (f64::from(overlap) / 12.).max(1.),
+            };
+        }
+        Self::Fade(curve, Handoff::new(plan, curve))
+    }
+
+    fn gain(self, p: f64, incoming: bool) -> f64 {
+        match self {
+            Self::Pickup { scale } => {
+                let edge = if incoming { p } else { 1. - p };
+                fade_gain(FadeCurve::EqualPower, edge * scale, true)
+            }
+            Self::Fade(curve, handoff) => {
+                fade_gain(curve, handoff.map_or(p, |h| h.progress(p)), incoming)
+            }
+        }
+    }
+}
+
 /// Fader gains before the shared trim. The planner samples the very same
 /// envelope the renderer uses, including a DJ introduction or pullback.
 pub(super) fn fader_gains(plan: &TransitionPlan, progress: f64) -> (f64, f64) {
-    let gain = |curve, incoming| {
-        let angle = Handoff::new(plan, curve).map_or(progress, |h| h.progress(progress));
-        fade_gain(curve, angle, incoming)
-    };
     (
-        gain(plan.out_curve, false),
-        gain(plan.in_curve, true)
+        Fader::new(plan, plan.out_curve).gain(progress, false),
+        Fader::new(plan, plan.in_curve).gain(progress, true)
             * 10f64.powf(plan.incoming_gain_db as f64 * (1. - progress) / 20.),
     )
 }
@@ -448,7 +476,7 @@ pub fn render_tail(plan: &TransitionPlan, pcm: &[f32], channels: usize, rate: u3
             .process(&mut out, channels, 0, 0.0);
     }
 
-    let handoff = Handoff::new(plan, plan.out_curve);
+    let fader = Fader::new(plan, plan.out_curve);
     let trim = Trim::new(plan);
     let start = plan.incoming_at_ms.min(plan.tail_len_ms) as f64;
     let len = plan.tail_len_ms as f64 - start;
@@ -458,8 +486,7 @@ pub fn render_tail(plan: &TransitionPlan, pcm: &[f32], channels: usize, rate: u3
             continue;
         }
         let p = if len > 0.0 { (t - start) / len } else { 1.0 };
-        let g = fade_gain(plan.out_curve, handoff.map_or(p, |h| h.progress(p)), false) as f32
-            * trim.at(p);
+        let g = fader.gain(p, false) as f32 * trim.at(p);
         for s in frame {
             *s *= g;
         }
@@ -473,8 +500,7 @@ pub fn render_tail(plan: &TransitionPlan, pcm: &[f32], channels: usize, rate: u3
 pub struct IncomingShaper {
     channels: usize,
     rate: u32,
-    curve: FadeCurve,
-    handoff: Option<Handoff>,
+    fader: Fader,
     trim: Trim,
     /// Output time (from the tail start) of B's first frame.
     origin_ms: f64,
@@ -503,8 +529,7 @@ impl IncomingShaper {
         Self {
             channels,
             rate,
-            curve: plan.in_curve,
-            handoff: Handoff::new(plan, plan.in_curve),
+            fader: Fader::new(plan, plan.in_curve),
             trim: Trim::new(plan),
             origin_ms,
             overlap_ms: plan.tail_len_ms as f64 - origin_ms,
@@ -545,7 +570,7 @@ impl IncomingShaper {
             } else {
                 1.0
             };
-            let mut g = fade_gain(self.curve, self.handoff.map_or(p, |h| h.progress(p)), true);
+            let mut g = self.fader.gain(p, true);
             if self.gain_db != 0.0 {
                 g *= 10f64.powf(self.gain_db * (1.0 - p) / 20.0);
             }
@@ -598,6 +623,34 @@ mod tests {
             incoming_gain_db: -2.0,
             level_trim_db: None,
         }
+    }
+
+    #[test]
+    fn pickup_cut_holds_both_decks_except_for_edge_declicks() {
+        let p = TransitionPlan {
+            kind: TransitionKind::Cut,
+            tempo: None,
+            bass_swap: None,
+            high_cut: None,
+            incoming_gain_db: 0.,
+            tail_source_ms: 2000,
+            tail_len_ms: 2000,
+            incoming_at_ms: 500,
+            handover_ms: 1800,
+            ..plan()
+        };
+        let a = render_tail(&p, &vec![1.; RATE as usize * 2], 1, RATE);
+        let mut b = vec![1.; RATE as usize * 2];
+        let mut shaper = IncomingShaper::new(&p, 1, RATE);
+        for block in b.chunks_mut(257) {
+            shaper.process(block);
+        }
+        assert_eq!(fader_gains(&p, 0.5), (1., 1.));
+        assert_eq!(a[RATE as usize], 1.);
+        assert!(*a.last().unwrap() < 0.01);
+        assert_eq!(b[0], 0.);
+        assert_eq!(b[RATE as usize / 10], 1.);
+        assert!(shaper.is_done());
     }
 
     /// Stereo noise-ish signal: a few sines including bass.
