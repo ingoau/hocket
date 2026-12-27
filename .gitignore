@@ -28,3 +28,7 @@ desktop/native/index.d.ts
 
 # AutoMix test corpus (tracks fetched from the test server; see docs/automix.md -> Harness)
 automix-corpus/
+
+result
+result-*
+.direnv/
