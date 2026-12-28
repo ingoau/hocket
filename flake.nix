@@ -98,6 +98,15 @@
           ;
       };
 
+      nixosModules.default = import ./nix/module.nix self [
+        "environment"
+        "systemPackages"
+      ];
+      homeModules.default = import ./nix/module.nix self [
+        "home"
+        "packages"
+      ];
+
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.hocket-coordinator ];
