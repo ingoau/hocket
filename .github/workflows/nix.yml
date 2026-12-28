@@ -1,0 +1,33 @@
+name: Nix
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/nix.yml"
+      - "*.nix"
+      - "flake.lock"
+      - "nix/**"
+      - "Cargo.*"
+      - "crates/**"
+      - "desktop/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Nix desktop (x86_64-linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix flake check --all-systems --no-build --no-update-lock-file
+      - name: Check legacy entry points
+        run: |
+          nix-instantiate default.nix | grep -E -- '-hocket-.*\.drv$'
+          nix-instantiate shell.nix | grep -E '\.drv$'
+      # Check in a fresh store before compiling Rust. A mismatch prints the new hash.
+      - name: Verify pnpm dependency hash
+        run: nix build --no-link --print-build-logs --no-update-lock-file .#hocket.pnpmDeps
+      - run: nix build --print-build-logs --no-update-lock-file .#hocket
