@@ -21,6 +21,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # flake-compat reads revCount when evaluating the legacy entry points.
+          fetch-depth: 0
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - run: nix flake check --all-systems --no-build --no-update-lock-file
       - name: Check legacy entry points
