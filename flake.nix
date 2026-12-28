@@ -12,7 +12,6 @@
       systems = [
         "x86_64-linux"
         "aarch64-linux"
-        "x86_64-darwin"
         "aarch64-darwin"
       ];
       forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
@@ -47,10 +46,14 @@
         }:
         pkgs.rustPlatform.buildRustPackage (
           {
-            inherit pname version src doCheck;
+            inherit
+              pname
+              version
+              src
+              doCheck
+              ;
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = [ pkgs.sqlite ];
             cargoBuildFlags = [
               "-p"
               pname
@@ -70,33 +73,33 @@
         );
     in
     {
-      packages = forAllSystems (pkgs: rec {
-        hocket = pkgs.callPackage ./nix/hocket-desktop.nix {
-          inherit version;
-          src = desktopSrc;
-        };
-        hocket-coordinator = mkCrate pkgs {
-          pname = "hocket-coordinator";
-          description = "Headless Hocket coordinator: relay and replica for Connect sessions";
-          extra.postInstall = ''
-            install -Dm644 crates/hocket-core/src/automix/analysis/NOTICE \
-              $out/share/doc/hocket-coordinator/NOTICE
-          '';
-        };
-        hocket-mixlab = mkCrate pkgs {
-          pname = "hocket-mixlab";
-          description = "AutoMix lab: analyse files, plan and render transitions";
-        };
-        default = hocket;
-      });
+      packages = forAllSystems (
+        pkgs:
+        {
+          hocket-coordinator = mkCrate pkgs {
+            pname = "hocket-coordinator";
+            description = "Headless Hocket coordinator: relay and replica for Connect sessions";
+            extra.postInstall = ''
+              install -Dm644 crates/hocket-core/src/automix/analysis/NOTICE \
+                $out/share/doc/hocket-coordinator/NOTICE
+            '';
+          };
+          hocket-mixlab = mkCrate pkgs {
+            pname = "hocket-mixlab";
+            description = "AutoMix lab: analyse files, plan and render transitions";
+          };
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (rec {
+          hocket = pkgs.callPackage ./nix/hocket-desktop.nix {
+            inherit version;
+            src = desktopSrc;
+          };
+          default = hocket;
+        })
+      );
 
-      overlays.default = final: _prev: {
-        inherit (self.packages.${final.stdenv.hostPlatform.system})
-          hocket
-          hocket-coordinator
-          hocket-mixlab
-          ;
-      };
+      overlays.default =
+        final: _prev: removeAttrs (self.packages.${final.stdenv.hostPlatform.system} or { }) [ "default" ];
 
       nixosModules.default = import ./nix/module.nix self [
         "environment"
@@ -125,6 +128,11 @@
             ]
             ++ lib.optional stdenv.hostPlatform.isLinux alsa-lib;
           RUST_SRC_PATH = pkgs.rustPlatform.rustLibSrc;
+          env = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
+            ELECTRON_OVERRIDE_DIST_PATH = "${pkgs.electron_45}/bin";
+            ALSA_PLUGIN_DIR = "${self.packages.${pkgs.stdenv.hostPlatform.system}.hocket.alsaPluginDir}";
+          };
         };
       });
 
