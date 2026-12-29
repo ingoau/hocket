@@ -88,10 +88,10 @@ internal class CastRenderer(
     private var queuedNextKey: String? = null
     /** The receiver's item ids from before the last load: their statuses are about the old queue. */
     private var staleIds: Set<Int> = emptySet()
-    /** Each load's generation; a load reports at most one error. */
-    private var loadGen = 0
-    private var failedGen = -1
     private val status = CastStatus()
+    /** Last position reported for this item, including any transcode offset. */
+    private var lastPositionMs = 0L
+    private var waitingForAdvance: Int? = null
     /** What a failure means this session: the server's reach, a YouTube Music address mismatch, or the item. */
     private val failures = CastFailures()
     /** When [current] was loaded, or (later) first played (elapsed realtime); 0 once it ended. */
@@ -226,15 +226,16 @@ internal class CastRenderer(
         stopPositionLoop()
         staleIds = client.mediaStatus?.queueItems?.map { it.itemId }?.toSet().orEmpty()
         current = source
+        lastPositionMs = 0
         next = follow
         currentItemId = null
         queuedNextKey = follow?.key
-        val gen = ++loadGen
         startedAt = SystemClock.elapsedRealtime()
         startedKey = null
         // `timeOffset` is in whole seconds; the rest is a seek within the stream.
         offsetMs = if (source.transcoded) positionMs / 1000 * 1000 else 0
         status.loading(source.key)
+        val gen = status.generation
         report(BackendReport.Buffering(BackendReportBufferingInner(source.key, true)))
         val items = listOfNotNull(queueItem(source, offsetMs), follow?.let { queueItem(it, 0) })
         val request = MediaLoadRequestData.Builder()
@@ -249,7 +250,7 @@ internal class CastRenderer(
             .setCurrentTime(positionMs - offsetMs)
             .build()
         client.load(request).setResultCallback { result ->
-            if (!result.status.isSuccess && gen == loadGen) {
+            if (!result.status.isSuccess && status.isCurrent(gen)) {
                 PlaybackLog.w("cast load failed: ${result.status.statusCode} ${result.status.statusMessage}")
                 fail(result.status.statusMessage ?: "load failed (${result.status.statusCode})")
             }
@@ -286,6 +287,7 @@ internal class CastRenderer(
             val play = client.mediaStatus?.playerState != MediaStatus.PLAYER_STATE_PAUSED
             load(c, next, positionMs, play)
         } else {
+            lastPositionMs = 0
             client.seek(MediaSeekOptions.Builder().setPosition(positionMs).build())
         }
     }
@@ -306,6 +308,7 @@ internal class CastRenderer(
         if (was != null && itemId != 0 && itemId != was && n != null && playing == n.key) {
             report(BackendReport.Ended(BackendReportEndedInner(c.key)))
             current = n
+            lastPositionMs = 0
             next = null
             offsetMs = 0
             currentItemId = itemId
@@ -349,7 +352,9 @@ internal class CastRenderer(
                 CastStatus.Event.Failed -> fail("the receiver stopped with an error")
             }
         }
-        if (isBusy()) acquireLocks() else releaseLocks()
+        // An idle/error status can arrive during the grace period. Keep the phone
+        // awake until the queued item starts or the pending retry is dispatched.
+        if (isBusy()) acquireLocks() else if (waitingForAdvance != status.generation) releaseLocks()
     }
 
     /**
@@ -368,18 +373,36 @@ internal class CastRenderer(
         current?.key?.let { report(BackendReport.Buffering(BackendReportBufferingInner(it, true))) }
     }
 
+    private fun fail(message: String) {
+        val gen = status.claimFailure() ?: return
+        // Keep the last good position if the failed receiver resets its clock.
+        stopPositionLoop()
+        // Cast can report a decode error just before it starts the queued item.
+        // Retrying immediately would replace that queue and replay the previous song's tail.
+        val durationMs = current?.track?.durationMs?.toLong() ?: 0L
+        if (awaitQueueAdvance(startedKey != null, next != null, lastPositionMs, durationMs)) {
+            waitingForAdvance = gen
+            scope.launch {
+                delay(QUEUE_ADVANCE_GRACE_MS)
+                if (waitingForAdvance == gen) waitingForAdvance = null
+                if (status.isCurrent(gen)) {
+                    reportFailure(message)
+                    if (!isBusy()) releaseLocks()
+                }
+            }
+        } else {
+            reportFailure(message)
+        }
+    }
+
     /**
      * The receiver couldn't play [current]: before anything has played, the server is out of its
      * reach. A YouTube Music item goes to the core (which fetches a fresh URL once, then skips)
      * until [CastFailures] takes it as the address mismatch and says so.
      */
-    private fun fail(message: String) {
+    private fun reportFailure(message: String) {
         val c = current ?: return
         val key = c.key
-        // One load, one error (a media error, the load's result and an error status can all say it).
-        if (failedGen == loadGen) return
-        failedGen = loadGen
-        stopPositionLoop()
         val name = session?.castDevice?.friendlyName ?: context.getString(R.string.cast_receiver)
         when (failures.failed(CastFailures.isYtm(c.url))) {
             CastFailures.Action.Unreachable -> {
@@ -400,7 +423,10 @@ internal class CastRenderer(
         report(BackendReport.Error(BackendReportErrorInner(key, "Cast: $message", true)))
     }
 
-    private fun position(): UInt = ((client?.approximateStreamPosition ?: 0L) + offsetMs).coerceAtLeast(0).toUInt()
+    private fun position(): UInt {
+        lastPositionMs = ((client?.approximateStreamPosition ?: 0L) + offsetMs).coerceAtLeast(0)
+        return lastPositionMs.toUInt()
+    }
 
     private fun startPositionLoop() {
         if (positionJob?.isActive == true) return
@@ -468,6 +494,7 @@ internal class CastRenderer(
 
     companion object {
         const val POSITION_INTERVAL_MS = 1_000L
+        const val QUEUE_ADVANCE_GRACE_MS = 500L
         /** Coarser heartbeat while no UI screen is visible (the core extrapolates between stamps). */
         const val BG_POSITION_INTERVAL_MS = 5_000L
         const val WAKE_LOCK_RENEW_MS = 5 * 60_000L
@@ -477,6 +504,11 @@ internal class CastRenderer(
         /** Renewed by statuses and the position loop while it plays; a lost session can't hold the phone awake for long. */
         const val WAKE_LOCK_TIMEOUT_MS = 10 * 60_000L
         private const val KEY = "hocketKey"
+
+        // The last good sample can be up to five seconds old in the background.
+        // Mid-song failures and unknown durations still get an immediate retry.
+        fun awaitQueueAdvance(started: Boolean, hasNext: Boolean, positionMs: Long, durationMs: Long): Boolean =
+            started && hasNext && positionMs > 0 && durationMs > 0 && durationMs - positionMs <= 10_000L
 
         fun keyOf(item: MediaQueueItem?): String? = item?.media?.customData?.optString(KEY)?.takeIf { it.isNotEmpty() }
 

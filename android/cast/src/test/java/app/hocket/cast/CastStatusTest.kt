@@ -2,6 +2,9 @@ package app.hocket.cast
 
 import com.google.android.gms.cast.MediaStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CastStatusTest {
@@ -38,6 +41,49 @@ class CastStatusTest {
         s.update("k1", MediaStatus.PLAYER_STATE_PLAYING, 0)
         s.transitioned("k2")
         assertEquals(listOf(CastStatus.Event.Playing), s.update("k2", MediaStatus.PLAYER_STATE_PLAYING, 0))
+    }
+
+    @Test
+    fun onlyWaitForAnAdvanceAtTheEndOfAPlayingItemWithAFollowUp() {
+        assertTrue(CastRenderer.awaitQueueAdvance(true, true, 285_059, 293_360))
+        assertTrue(CastRenderer.awaitQueueAdvance(true, true, 230_000, 240_000))
+        assertFalse(CastRenderer.awaitQueueAdvance(true, true, 40_000, 240_000))
+        assertFalse(CastRenderer.awaitQueueAdvance(true, true, 40_000, 0))
+        assertFalse(CastRenderer.awaitQueueAdvance(true, true, 0, 8_000))
+        assertFalse(CastRenderer.awaitQueueAdvance(false, true, 235_000, 240_000))
+        assertFalse(CastRenderer.awaitQueueAdvance(true, false, 235_000, 240_000))
+    }
+
+    @Test
+    fun aQueuedItemStartingSupersedesThePreviousItemsDecodeError() {
+        s.loading("a")
+        s.update("a", MediaStatus.PLAYER_STATE_PLAYING, 0)
+        val error = checkNotNull(s.claimFailure())
+        assertNull(s.claimFailure())
+        s.transitioned("b")
+        assertEquals(listOf(CastStatus.Event.Playing), s.update("b", MediaStatus.PLAYER_STATE_PLAYING, 0))
+        assertFalse(s.isCurrent(error))
+        // The new item can fail in its own right without another explicit load.
+        val nextError = checkNotNull(s.claimFailure())
+        assertTrue(s.isCurrent(nextError))
+        s.transitioned("b")
+        assertFalse(s.isCurrent(nextError))
+    }
+
+    @Test
+    fun onlyAnUnresolvedFailureOfTheSameLoadSurvives() {
+        s.loading("a")
+        val error = checkNotNull(s.claimFailure())
+        s.update("a", MediaStatus.PLAYER_STATE_IDLE, MediaStatus.IDLE_REASON_ERROR)
+        assertTrue(s.isCurrent(error))
+        assertNull(s.claimFailure())
+        s.loading("a")
+        assertFalse(s.isCurrent(error))
+        val retry = checkNotNull(s.claimFailure())
+        s.update("a", MediaStatus.PLAYER_STATE_IDLE, MediaStatus.IDLE_REASON_FINISHED)
+        assertFalse(s.isCurrent(retry))
+        s.reset()
+        assertNull(s.claimFailure())
     }
 
     @Test

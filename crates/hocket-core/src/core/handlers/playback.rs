@@ -1560,7 +1560,11 @@ impl Actor {
                     }
                 }
                 self.set_buffering(false);
-                self.playback.load_failures = 0;
+                // A Cast retry can reach Ready and then hit the same decode error
+                // a few seconds later. Keep its retry count until a new item/load.
+                if self.renderer.is_none() {
+                    self.playback.load_failures = 0;
+                }
                 self.playback.consecutive_skips = 0;
                 self.clear_player_notice();
                 self.emit_transport();
@@ -1582,6 +1586,11 @@ impl Actor {
                 self.playback.focus_suspended = false;
                 if !self.playback.playing {
                     self.playback.playing = true;
+                    // Another Cast controller can resume the receiver directly.
+                    if self.renderer.is_some() {
+                        self.playback.want_playing = true;
+                        self.remote.paused_at = None;
+                    }
                     let actions = self.scrobbler.set_playing(true);
                     self.apply_scrobble_actions(actions);
                 }
@@ -1598,6 +1607,11 @@ impl Actor {
                 self.playback.position_at = now;
                 if self.playback.playing {
                     self.playback.playing = false;
+                    // A pause from Google Home reaches us only as receiver status.
+                    // Remember it so a lease renewal won't start playback again.
+                    if self.renderer.is_some() {
+                        self.playback.want_playing = false;
+                    }
                     self.remote.paused_at = Some(now);
                     let actions = self.scrobbler.set_playing(false);
                     self.apply_scrobble_actions(actions);
@@ -1726,7 +1740,10 @@ impl Actor {
                     let now = self.now();
                     self.playback.sync_transition(now);
                     self.playback.adopted_at = None;
-                    self.playback.playing = true;
+                    // A Cast controller can skip while paused. The queue change
+                    // alone doesn't resume playback. Let the receiver's Playing
+                    // report start the scrobbler and restore the play request.
+                    self.playback.playing = self.renderer.is_none() || self.playback.want_playing;
                     self.playback.position_ms = self.playback.adopted_position_ms;
                     self.playback.position_at = now;
                     self.refresh_next();

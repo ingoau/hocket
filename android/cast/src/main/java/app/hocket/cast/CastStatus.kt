@@ -14,8 +14,13 @@ internal class CastStatus {
     private var key: String? = null
     private var ready = false
     private var last = Last.None
+    /** A retry or a repeat can use the same key for a different receiver item. */
+    var generation = 0
+        private set
+    private var failedGeneration = -1
 
     fun reset() {
+        generation++
         key = null
         ready = false
         last = Last.None
@@ -23,6 +28,7 @@ internal class CastStatus {
 
     /** A load of [key] was sent: it reports `Ready` again. */
     fun loading(key: String) {
+        generation++
         this.key = key
         ready = false
         last = Last.Buffering
@@ -30,9 +36,19 @@ internal class CastStatus {
 
     /** The receiver moved on to [key] by itself (it was preloaded: no `Ready` to wait for). */
     fun transitioned(key: String) {
+        generation++
         this.key = key
         ready = true
         last = Last.None
+    }
+
+    fun isCurrent(gen: Int) = gen == generation && key != null && last != Last.Ended
+
+    /** Media errors, load results and idle statuses can all report the same failure. */
+    fun claimFailure(): Int? {
+        if (!isCurrent(generation) || failedGeneration == generation) return null
+        failedGeneration = generation
+        return generation
     }
 
     fun failed() {

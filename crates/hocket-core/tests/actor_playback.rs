@@ -1521,6 +1521,146 @@ async fn a_receiver_that_failed_on_a_format_gets_it_transcoded_from_then_on() {
     assert!(!source_t1(&t).await.transcoded);
 }
 
+async fn playing_cast(name: &str) -> TestCore {
+    let t = synced_core(name).await;
+    t.run(Command::SetRenderer {
+        renderer: Some(living_room()),
+    })
+    .await;
+    t.run(Command::PlayContext {
+        args: album_args(&t.server_id, "al0"),
+    })
+    .await;
+    t.run_for(1_000.0).await;
+    assert!(t.backend.is_playing());
+    t
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cast_retry_that_reaches_ready_cannot_loop_the_end_of_a_track() {
+    let t = playing_cast("cast-loop").await;
+    t.run(Command::SeekTo {
+        position_ms: 192_000,
+    })
+    .await;
+    let (key, _) = t.backend.current().unwrap();
+    assert_cast_retries_playing(&t, key.clone()).await;
+    // The receiver can load the retry and play a few seconds before
+    // hitting the same decode error again.
+    t.run_for(3_000.0).await;
+    assert!(t.backend.is_playing());
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t0"));
+    t.run(Command::BackendReport {
+        report: BackendReport::Error {
+            key,
+            message: "Cast: ERROR".into(),
+            fatal: true,
+        },
+    })
+    .await;
+    t.run_for(500.0).await;
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t1"));
+    assert!(t.backend.is_playing());
+    // A different item gets its own retry.
+    let (next, _) = t.backend.current().unwrap();
+    assert_cast_retries_playing(&t, next).await;
+}
+
+async fn paused_cast(name: &str) -> TestCore {
+    use hocket_core::audio::PlaybackBackend;
+
+    let t = playing_cast(name).await;
+    // Google Home controls the receiver directly. Hocket only gets its status.
+    t.backend.pause().unwrap();
+    t.run_for(250.0).await;
+    t.backend.clear_log();
+    t
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cast_pause_survives_lease_renewals() {
+    use hocket_core::audio::PlaybackBackend;
+
+    let t = paused_cast("cast-pause").await;
+    let paused = t.transport().await;
+    assert!(!paused.position.is_playing);
+    t.run_for(30_000.0).await;
+    let after = t.transport().await;
+    assert!(after.lease.expires_at > paused.lease.expires_at);
+    assert!(!t.backend.log().contains(&ScriptedCall::Play));
+    assert!(!after.position.is_playing);
+    assert_eq!(after.position.position_ms, paused.position.position_ms);
+
+    t.backend.play().unwrap();
+    t.run_for(250.0).await;
+    assert!(t.transport().await.position.is_playing);
+
+    // A stream retry uses the remembered intent, so a receiver-side resume
+    // must restore it too.
+    let (key, _) = t.backend.current().unwrap();
+    assert_cast_retries_playing(&t, key).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cast_next_while_paused_follows_the_receivers_play_state() {
+    let t = paused_cast("cast-next").await;
+    let (key, _) = t.backend.current().unwrap();
+    let next = t.backend.next_source().unwrap().key;
+    // The Cast renderer reports a queue change before the new item's state.
+    for report in [
+        BackendReport::Ended { key },
+        BackendReport::TransitionedToNext { key: next.clone() },
+        BackendReport::Position {
+            key: next.clone(),
+            position_ms: 0,
+        },
+    ] {
+        t.run(Command::BackendReport { report }).await;
+    }
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t1"));
+    assert!(!t.transport().await.position.is_playing);
+
+    t.run(Command::BackendReport {
+        report: BackendReport::Playing {
+            key: next.clone(),
+            position_ms: 0,
+        },
+    })
+    .await;
+    t.run_for(2_000.0).await;
+    t.run(Command::BackendReport {
+        report: BackendReport::Position {
+            key: next.clone(),
+            position_ms: 2_000,
+        },
+    })
+    .await;
+    assert_eq!(t.transport().await.played_ms, 2_000);
+    assert!(t
+        .server
+        .scrobbles()
+        .iter()
+        .any(|s| !s.submission && s.id == "t1"));
+    assert_cast_retries_playing(&t, next).await;
+}
+
+async fn assert_cast_retries_playing(t: &TestCore, key: QueueKey) {
+    t.backend.clear_log();
+    t.run(Command::BackendReport {
+        report: BackendReport::Error {
+            key,
+            message: "connection reset".into(),
+            fatal: true,
+        },
+    })
+    .await;
+    assert!(t
+        .backend
+        .log()
+        .iter()
+        .any(|c| matches!(c, ScriptedCall::Load { play: true, .. })));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_remote_renderer_reloads_at_the_position_and_pauses_on_the_way_back() {
     let t = synced_core("renderer").await;
