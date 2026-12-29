@@ -1521,9 +1521,7 @@ async fn a_receiver_that_failed_on_a_format_gets_it_transcoded_from_then_on() {
     assert!(!source_t1(&t).await.transcoded);
 }
 
-async fn paused_cast(name: &str) -> TestCore {
-    use hocket_core::audio::PlaybackBackend;
-
+async fn playing_cast(name: &str) -> TestCore {
     let t = synced_core(name).await;
     t.run(Command::SetRenderer {
         renderer: Some(living_room()),
@@ -1535,7 +1533,43 @@ async fn paused_cast(name: &str) -> TestCore {
     .await;
     t.run_for(1_000.0).await;
     assert!(t.backend.is_playing());
+    t
+}
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cast_retry_that_reaches_ready_cannot_loop_the_end_of_a_track() {
+    let t = playing_cast("cast-loop").await;
+    t.run(Command::SeekTo {
+        position_ms: 192_000,
+    })
+    .await;
+    let (key, _) = t.backend.current().unwrap();
+    assert_cast_retries_playing(&t, key.clone()).await;
+    // The receiver can load the retry and play a few seconds before
+    // hitting the same decode error again.
+    t.run_for(3_000.0).await;
+    assert!(t.backend.is_playing());
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t0"));
+    t.run(Command::BackendReport {
+        report: BackendReport::Error {
+            key,
+            message: "Cast: ERROR".into(),
+            fatal: true,
+        },
+    })
+    .await;
+    t.run_for(500.0).await;
+    assert_eq!(t.current_track_id().await.as_deref(), Some("t1"));
+    assert!(t.backend.is_playing());
+    // A different item gets its own retry.
+    let (next, _) = t.backend.current().unwrap();
+    assert_cast_retries_playing(&t, next).await;
+}
+
+async fn paused_cast(name: &str) -> TestCore {
+    use hocket_core::audio::PlaybackBackend;
+
+    let t = playing_cast(name).await;
     // Google Home controls the receiver directly. Hocket only gets its status.
     t.backend.pause().unwrap();
     t.run_for(250.0).await;

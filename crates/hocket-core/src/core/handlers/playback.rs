@@ -1560,7 +1560,11 @@ impl Actor {
                     }
                 }
                 self.set_buffering(false);
-                self.playback.load_failures = 0;
+                // A Cast retry can reach Ready and then hit the same decode error
+                // a few seconds later. Keep its retry count until a new item/load.
+                if self.renderer.is_none() {
+                    self.playback.load_failures = 0;
+                }
                 self.playback.consecutive_skips = 0;
                 self.clear_player_notice();
                 self.emit_transport();
