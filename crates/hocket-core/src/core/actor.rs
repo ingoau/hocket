@@ -1455,26 +1455,21 @@ impl Actor {
     pub(crate) fn reconcile_downloads(&mut self) {
         let result = self
             .downloads
-            .reconcile_downloads()
+            .reconcile_downloads(&self.jobs)
             .map_err(|e| e.to_string());
         self.finish_download_reconcile(result);
     }
 
     fn finish_download_reconcile(
         &mut self,
-        result: Result<(Vec<crate::downloads::TrackKey>, Vec<crate::jobs::JobSpec>), String>,
+        result: Result<Vec<crate::downloads::TrackKey>, String>,
     ) {
         match result {
-            Ok((lost, specs)) if !lost.is_empty() => {
+            Ok(lost) if !lost.is_empty() => {
                 self.log(
                     "warn",
                     format!("{} downloaded file(s) missing; fetching again", lost.len()),
                 );
-                for spec in specs {
-                    if let Err(e) = self.jobs.submit(spec) {
-                        self.error(ErrorKind::Storage, "download job", Some(e.to_string()));
-                    }
-                }
                 self.on_stream_cache_changed(lost);
                 let pins = self.pins();
                 self.emit(Event::PinsChanged { pins });

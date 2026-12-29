@@ -34,17 +34,17 @@ class DiagnosticsReportTest {
     @Test
     fun startupTimingsSurviveMissingLogcatAndKeepOnlyTheFirstOccurrence() = runBlocking {
         val start = Process.getStartUptimeMillis()
-        PerfMarks.mark("first_screen", start + 870)
-        PerfMarks.mark("core_started", start + 515)
-        PerfMarks.mark("first_screen", start + 2000)
+        PerfMarks.mark("test_first_screen", start + 870)
+        PerfMarks.mark("test_core_started", start + 515)
+        PerfMarks.mark("test_first_screen", start + 2000)
         val core = FakeCore(timers = false)
         val client = CoreClient(core, this)
         try {
             val exported = DiagnosticsBundle.collect(ApplicationProvider.getApplicationContext(), client, logcat = { "" })
             assertTrue(exported.logcat.isEmpty())
             assertTrue(exported.text.contains("Startup (ms since process start)"))
-            val timings = exported.text.lines().filter { it.startsWith("first_screen ") || it.startsWith("core_started ") }
-            assertEquals(listOf("core_started 515", "first_screen 870"), timings)
+            val timings = exported.text.lines().filter { it.startsWith("test_first_screen ") || it.startsWith("test_core_started ") }
+            assertEquals(listOf("test_core_started 515", "test_first_screen 870"), timings)
         } finally {
             client.close()
             core.close()

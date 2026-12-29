@@ -95,7 +95,7 @@ pub enum Internal {
     /// Disk checks from an Android cold start, scoped to the account that launched them.
     StartupMaintenance {
         epoch: u64,
-        files: Result<(Vec<crate::downloads::TrackKey>, Vec<crate::jobs::JobSpec>), String>,
+        files: Result<Vec<crate::downloads::TrackKey>, String>,
         cache: Result<Vec<crate::downloads::TrackKey>, String>,
         timings: [(&'static str, u128); 3],
     },

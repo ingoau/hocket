@@ -338,6 +338,18 @@ impl JobQueue {
     }
 
     pub fn submit(&self, spec: JobSpec) -> DbResult<JobId> {
+        let id = self.inner.db.with_tx(|tx| self.insert_job(tx, spec))?;
+        self.jobs_inserted();
+        Ok(id)
+    }
+
+    /// Persist a job atomically with the change that made it necessary.
+    /// Call jobs_inserted only after the transaction has committed.
+    pub(crate) fn insert_job(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        spec: JobSpec,
+    ) -> DbResult<JobId> {
         let id = new_id();
         let now = self.inner.clock.now_ms();
         let total: Option<i64> = if spec.items.is_empty() {
@@ -345,20 +357,22 @@ impl JobQueue {
         } else {
             Some(spec.items.len() as i64)
         };
-        self.inner.db.with_tx(|tx| {
-            tx.execute(
+        tx.execute(
                 "INSERT INTO jobs(id, kind, label, state, payload, done, total, failed, created_at, updated_at, cancellable) VALUES (?1, ?2, ?3, 'queued', ?4, 0, ?5, 0, ?6, ?6, ?7)",
                 params![id, kind_name(spec.kind), spec.label, spec.payload, total, now, spec.cancellable as i64],
             )?;
-            let mut st = tx.prepare_cached("INSERT INTO job_items(job_id, seq, item, state) VALUES (?1, ?2, ?3, 'pending')")?;
-            for (i, item) in spec.items.iter().enumerate() {
-                st.execute(params![id, i as i64, item])?;
-            }
-            Ok(())
-        })?;
+        let mut st = tx.prepare_cached(
+            "INSERT INTO job_items(job_id, seq, item, state) VALUES (?1, ?2, ?3, 'pending')",
+        )?;
+        for (i, item) in spec.items.iter().enumerate() {
+            st.execute(params![id, i as i64, item])?;
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn jobs_inserted(&self) {
         self.inner.notify.notify_one();
         self.emit_jobs();
-        Ok(id)
     }
 
     /// Visible jobs: everything non-terminal plus terminal ones within retention, newest first.

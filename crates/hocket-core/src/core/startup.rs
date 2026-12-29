@@ -98,12 +98,15 @@ impl Actor {
         self.startup.summaries = None;
         let epoch = self.db.account_epoch();
         let downloads = self.downloads.in_account_epoch(epoch);
+        let jobs = self.jobs.clone();
         let db = self.db.in_account_epoch(epoch);
         let tx = self.tx.clone();
         self.spawn(async move {
             let result = tokio::task::spawn_blocking(move || {
                 let start = Instant::now();
-                let files = downloads.reconcile_downloads().map_err(|e| e.to_string());
+                let files = downloads
+                    .reconcile_downloads(&jobs)
+                    .map_err(|e| e.to_string());
                 let verified = Instant::now();
                 let cache = downloads
                     .run_startup_maintenance()

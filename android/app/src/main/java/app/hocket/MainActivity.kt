@@ -17,6 +17,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import app.hocket.core.AppVisibility
 import app.hocket.core.Commands
 import app.hocket.core.PerfMarks
@@ -30,11 +31,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     /** Set once AppRoot shows something other than its loading state: the splash may go. */
     @Volatile private var firstScreenReady = false
-    private var splashExit: CompletableDeferred<Unit>? = null
+    private val splashExit = CompletableDeferred<Unit>()
     /**
      * About when this activity's splash went up and its mark started drawing in (uptime): the
      * process's start for the first activity of a cold start (the system puts the splash up as it
@@ -125,9 +127,19 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             SplashHold.covering.first { !it }
             awaitFrame()
-            splashExit?.await()
+            // System handover can arrive several frames after the keep condition clears.
+            if (!recreated) withTimeoutOrNull(SPLASH_MAX_WAIT_FOR_ICON_MS + SPLASH_EXIT_DELAY_MS + SPLASH_EXIT_MS) {
+                splashExit.await()
+            }
             PerfMarks.mark("first_screen_ready")
-            (application as HocketApp).client.value?.dispatch(Command.FirstScreenReady)
+            // An idle service can restart underneath the same activity. Each replacement
+            // core needs its own signal once its first snapshot reaches the visible UI.
+            val client = (application as HocketApp).client.value ?: return@launch
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                client.restarting.collect { restarting ->
+                    if (!restarting) client.dispatch(Command.FirstScreenReady)
+                }
+            }
         }
     }
 
@@ -154,8 +166,6 @@ class MainActivity : ComponentActivity() {
             provider.remove()
             return
         }
-        val exit = CompletableDeferred<Unit>()
-        splashExit = exit
         // The shell is drawn whole until now (so a launch with no splash just shows it); under the
         // opaque splash it steps back, unseen, to wait for its entrance.
         ShellEntrance.hide()
@@ -198,7 +208,7 @@ class MainActivity : ComponentActivity() {
             .withEndAction {
                 provider.remove()
                 PerfMarks.mark("splash_removed")
-                exit.complete(Unit)
+                splashExit.complete(Unit)
             }
             .start()
     }

@@ -681,6 +681,7 @@ impl Downloads {
         // Unknown index (a database error): only temp files go.
         let known: Option<HashSet<String>> = self
             .db
+            .reader()
             .with_conn(|c| {
                 let mut st = c.prepare_cached("SELECT path FROM cache_entries")?;
                 let rows = st.query_map([], |r| r.get::<_, String>(0))?;
@@ -753,7 +754,7 @@ impl Downloads {
 
     /// The file names `server_id`'s pin rows name.
     fn download_file_names(&self, server_id: &str) -> DbResult<HashSet<String>> {
-        let paths: Vec<String> = self.db.with_conn(|c| {
+        let paths: Vec<String> = self.db.reader().with_conn(|c| {
             let mut st = c.prepare_cached(
                 "SELECT path FROM pin_tracks WHERE server_id = ?1 AND path IS NOT NULL",
             )?;
@@ -1241,7 +1242,20 @@ impl Downloads {
                 .set_track_offline(server_id, m, OfflineState::Downloading)?;
         }
         let missing: Vec<String> = missing.into_iter().map(|(m, _)| m).collect();
-        let (mut label, _) = self.describe(server_id, target)?;
+        let (label, _) = self.describe(server_id, target)?;
+        Ok(Some(self.download_job(
+            server_id, target, transcode, label, missing,
+        )?))
+    }
+
+    fn download_job(
+        &self,
+        server_id: &str,
+        target: &PinTarget,
+        transcode: bool,
+        mut label: String,
+        missing: Vec<String>,
+    ) -> DbResult<JobSpec> {
         // The pin keeps the raw name (the UI names it); the job's title is shown as is.
         if matches!(target, PinTarget::Playlist { .. }) {
             label =
@@ -1253,11 +1267,11 @@ impl Downloads {
             transcode,
         })
         .map_err(DbError::from)?;
-        Ok(Some(
+        Ok(
             JobSpec::new(api::JobKind::Download, format!("Download {label}"))
                 .payload(payload)
                 .items(missing),
-        ))
+        )
     }
 
     /// Fetch jobs for this account's pins with wanted tracks no unfinished
@@ -1907,27 +1921,27 @@ impl Downloads {
         })
     }
 
-    /// Path of a completed download for the track, if the file exists.
+    /// Playback may beat the deferred sweep. Check just this file on demand.
     pub fn downloaded_path(&self, server_id: &str, track_id: &str) -> DbResult<Option<PathBuf>> {
-        let p: Option<String> = self.db.with_conn(|c| {
+        let row: Option<(String, f64, Option<String>)> = self.db.with_conn(|c| {
             Ok(c.query_row(
-                "SELECT path FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND state = 'done' AND path IS NOT NULL LIMIT 1",
+                "SELECT path, bytes, suffix FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND state = 'done' AND path IS NOT NULL LIMIT 1",
                 params![server_id, track_id],
-                |r| r.get(0),
-            )
-            .optional()?)
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ).optional()?)
         })?;
-        Ok(p.map(PathBuf::from).filter(|p| p.exists()))
+        Ok(row
+            .filter(|(path, bytes, suffix)| {
+                file_intact(path, *bytes) && self.decodes(suffix.as_deref())
+            })
+            .map(|(path, ..)| PathBuf::from(path)))
     }
 
-    /// Finished downloads whose file is gone (deleted outside the app, a
-    /// cleared data directory) or no longer the size we stored go back to
-    /// `wanted`, so the track stops showing as downloaded and is fetched
-    /// again. Returns the tracks whose offline state changed and the fetch
-    /// jobs for the pins that lost files. Run at startup and from hourly
-    /// housekeeping.
-    pub fn reconcile_downloads(&self) -> Result<(Vec<TrackKey>, Vec<JobSpec>), DownloadError> {
-        let done: Vec<DoneRow> = self.db.with_conn(|c| {
+    /// Verify completed files off the writer. Each batch commits the reset,
+    /// offline state and fetch jobs together, even if the actor stops before
+    /// the worker reports its result.
+    pub fn reconcile_downloads(&self, jobs: &crate::jobs::JobQueue) -> DbResult<Vec<TrackKey>> {
+        let done: Vec<DoneRow> = self.db.reader().with_conn(|c| {
             let mut st = c.prepare_cached(
                 "SELECT DISTINCT server_id, track_id, path, bytes, suffix FROM pin_tracks WHERE state = 'done'",
             )?;
@@ -1954,18 +1968,28 @@ impl Downloads {
             })
             .map(|(sid, tid, path, ..)| (sid, tid, path))
             .collect();
-        if lost.is_empty() {
-            return Ok((vec![], vec![]));
+        let mut changed = Vec::new();
+        for batch in lost.chunks(64) {
+            self.reset_missing(batch, jobs, &mut changed)?;
         }
+        Ok(changed)
+    }
+
+    fn reset_missing(
+        &self,
+        batch: &[(String, String, Option<String>)],
+        jobs: &crate::jobs::JobQueue,
+        changed: &mut Vec<TrackKey>,
+    ) -> DbResult<()> {
         // A refresh can finish at the very same path while we stat files.
         // Keep new writers out for the reset and removal of damaged files.
         let writes = self.inner.startup_writes.lock();
-        let (targets, lost) = self.db.with_tx(|tx| {
-            let mut targets: Vec<(String, String, String, bool)> = vec![];
+        let lost = self.db.with_tx(|tx| {
+            let mut targets = std::collections::BTreeMap::new();
             let mut reset = vec![];
-            for (sid, tid, path) in lost {
+            for (sid, tid, path) in batch {
                 if writes.as_ref().is_some_and(|names| {
-                    names.contains(&self.downloads_dir(&sid).join(safe_name(&tid)))
+                    names.contains(&self.downloads_dir(sid).join(safe_name(tid)))
                 }) {
                     continue;
                 }
@@ -1980,19 +2004,21 @@ impl Downloads {
                     continue;
                 }
                 let mut st = tx.prepare_cached(
-                    "SELECT t.target_kind, t.target_id, COALESCE(p.transcoded, 0) FROM pin_tracks t
+                    "SELECT t.target_kind, t.target_id, COALESCE(p.transcoded, 0), COALESCE(p.label, t.target_id) FROM pin_tracks t
                      LEFT JOIN pins p ON p.server_id = t.server_id AND p.target_kind = t.target_kind AND p.target_id = t.target_id
-                     WHERE t.server_id = ?1 AND t.track_id = ?2 AND t.state = 'done' AND t.path IS ?3",
+                     WHERE t.server_id = ?1 AND t.track_id = ?2 AND t.state = 'done' AND t.path IS ?3
+                       AND NOT EXISTS (SELECT 1 FROM job_items i JOIN jobs j ON j.id = i.job_id
+                           WHERE i.item = ?2 AND i.state = 'pending' AND j.kind = 'download' AND j.state IN ('queued','running','paused')
+                             AND json_extract(j.payload, '$.serverId') = ?1
+                             AND json_extract(j.payload, '$.target.type') = t.target_kind
+                             AND json_extract(j.payload, '$.target.data.id') = t.target_id)",
                 )?;
                 let rows = st.query_map(params![sid, tid, path], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0))
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, String>(3)?))
                 })?;
                 for row in rows {
-                    let (kind, id, transcoded) = row?;
-                    let t = (sid.clone(), kind, id, transcoded);
-                    if !targets.contains(&t) {
-                        targets.push(t);
-                    }
+                    let (kind, id, transcode, label) = row?;
+                    targets.entry((sid, kind, id, transcode, label)).or_insert_with(Vec::new).push(tid.clone());
                 }
                 let count = tx.execute(
                     "UPDATE pin_tracks SET state = 'wanted', path = NULL, bytes = 0, downloaded_at = NULL, error = NULL
@@ -2000,10 +2026,20 @@ impl Downloads {
                     params![sid, tid, path],
                 )?;
                 if count != 0 {
+                    tx.execute(
+                        "UPDATE tracks SET offline = ?3 WHERE server_id = ?1 AND id = ?2
+                         AND NOT EXISTS (SELECT 1 FROM pin_tracks WHERE server_id = ?1 AND track_id = ?2 AND state = 'done')",
+                        params![sid, tid, crate::db::queries::offline_to_i64(OfflineState::Downloading)],
+                    )?;
                     reset.push((sid, tid, path));
                 }
             }
-            Ok((targets, reset))
+            for ((sid, kind, id, transcode, label), items) in targets {
+                let target = target_from(&kind, &id);
+                let spec = self.download_job(sid, &target, transcode, label, items)?;
+                jobs.insert_job(tx, spec)?;
+            }
+            Ok(reset)
         })?;
         for (_, tid, path) in &lost {
             tracing::warn!(track = %tid, path = ?path, "downloaded file missing, damaged or undecodable here; fetching it again");
@@ -2016,18 +2052,14 @@ impl Downloads {
             }
         }
         drop(writes);
-        let mut changed: Vec<TrackKey> = vec![];
-        for (sid, tid, _) in lost {
-            self.refresh_offline(&sid, &tid)?;
-            changed.push((sid, tid));
+        if !lost.is_empty() {
+            jobs.jobs_inserted();
+            changed.extend(
+                lost.into_iter()
+                    .map(|(sid, tid, _)| (sid.clone(), tid.clone())),
+            );
         }
-        let mut specs = vec![];
-        for (sid, kind, id, transcoded) in targets {
-            if let Some(spec) = self.plan(&sid, &target_from(&kind, &id), transcoded)? {
-                specs.push(spec);
-            }
-        }
-        Ok((changed, specs))
+        Ok(())
     }
 
     /// Recompute `tracks.offline` from pins and cache.
@@ -4244,7 +4276,7 @@ mod tests {
         f.dl.gain("srv", track).unwrap()
     }
 
-    async fn run_job(f: &Fixture, spec: JobSpec) -> api::Job {
+    fn download_queue(f: &Fixture) -> JobQueue {
         let q = JobQueue::new(f.db.clone(), Arc::new(WallClock));
         q.register(
             api::JobKind::Download,
@@ -4254,6 +4286,11 @@ mod tests {
                 Some(Arc::new(f.server.provider())),
             )),
         );
+        q
+    }
+
+    async fn run_job(f: &Fixture, spec: JobSpec) -> api::Job {
+        let q = download_queue(f);
         let id = q.submit(spec).unwrap();
         q.run_until_idle().await.unwrap();
         q.job(&id).unwrap().unwrap()
@@ -4576,8 +4613,11 @@ mod tests {
         let moved = dir.with_extension("away");
         std::fs::rename(&dir, &moved).unwrap();
         // Storage not mounted yet: nothing is reset or fetched again.
-        let (lost, specs) = f.dl.reconcile_downloads().unwrap();
-        assert!(lost.is_empty() && specs.is_empty());
+        assert!(f
+            .dl
+            .reconcile_downloads(&download_queue(&f))
+            .unwrap()
+            .is_empty());
         std::fs::rename(&moved, &dir).unwrap();
         assert_eq!(f.dl.pins("srv").unwrap()[0].downloaded_count, 3);
         assert!(f.dl.downloaded_path("srv", "t1").unwrap().is_some());
@@ -4590,21 +4630,33 @@ mod tests {
         let f = fixture();
         let album = PinTarget::Album { id: "al0".into() };
         run_job(&f, f.dl.pin("srv", &album, false).unwrap().unwrap()).await;
-        let (lost, specs) = f.dl.reconcile_downloads().unwrap();
-        assert!(lost.is_empty() && specs.is_empty());
+        assert!(f
+            .dl
+            .reconcile_downloads(&download_queue(&f))
+            .unwrap()
+            .is_empty());
         let t1 = f.dl.downloaded_path("srv", "t1").unwrap().unwrap();
         let t2 = f.dl.downloaded_path("srv", "t2").unwrap().unwrap();
         std::fs::remove_file(&t1).unwrap();
         std::fs::write(&t2, b"short").unwrap();
+        assert!(f.dl.downloaded_path("srv", "t2").unwrap().is_none());
 
-        let (lost, specs) = f.dl.reconcile_downloads().unwrap();
+        let lost = f.dl.reconcile_downloads(&download_queue(&f)).unwrap();
         let mut lost_ids: Vec<_> = lost.iter().map(|(_, t)| t.as_str()).collect();
         lost_ids.sort();
         assert_eq!(lost_ids, vec!["t1", "t2"]);
-        assert_eq!(specs.len(), 1, "one job for the album pin");
-        let mut items = specs[0].items.clone();
-        items.sort();
-        assert_eq!(items, vec!["t1", "t2"]);
+        // No actor has received the scan result. A new queue can already recover
+        // the exact retry, even after losing the worker that detected the damage.
+        let queue = download_queue(&f);
+        queue.recover().unwrap();
+        let pending = queue
+            .jobs()
+            .unwrap()
+            .into_iter()
+            .filter(|j| j.state == api::JobState::Queued)
+            .collect::<Vec<_>>();
+        assert_eq!(pending.len(), 1, "one job for the album pin");
+        assert_eq!(pending[0].total, Some(2));
         assert!(f.dl.downloaded_path("srv", "t1").unwrap().is_none());
         assert_eq!(
             f.db.track("t1").unwrap().unwrap().offline,
@@ -4617,8 +4669,8 @@ mod tests {
         let pin = f.dl.pins("srv").unwrap().remove(0);
         assert_eq!(pin.downloaded_count, 1);
         // Nothing more to do until the job runs; then it's whole again.
-        assert_eq!(f.dl.reconcile_downloads().unwrap().0, vec![]);
-        run_job(&f, specs.into_iter().next().unwrap()).await;
+        assert!(f.dl.reconcile_downloads(&queue).unwrap().is_empty());
+        queue.run_until_idle().await.unwrap();
         assert!(f.dl.downloaded_path("srv", "t1").unwrap().is_some());
         assert_eq!(std::fs::read(&t2).unwrap().len(), 1000);
         assert_eq!(f.dl.pins("srv").unwrap()[0].downloaded_count, 3);
@@ -6003,13 +6055,17 @@ mod tests {
         f.db.upsert_tracks(&[track.clone()], &[], 1).unwrap();
         let s = f.dl.resolve(&f.server.provider(), "k", &track).unwrap();
         assert!(!s.local && s.transcoded, "streams transcoded: {}", s.url);
-        let (lost, specs) = f.dl.reconcile_downloads().unwrap();
+        let lost = f.dl.reconcile_downloads(&download_queue(&f)).unwrap();
         assert_eq!(lost, vec![("srv".to_string(), "t1".to_string())]);
         assert!(!opus.exists(), "the undecodable file is gone");
-        run_job(&f, specs.into_iter().next().unwrap()).await;
+        download_queue(&f).run_until_idle().await.unwrap();
         let p = f.dl.downloaded_path("srv", "t1").unwrap().unwrap();
         assert_eq!(p.extension().unwrap(), "flac");
-        assert!(f.dl.reconcile_downloads().unwrap().0.is_empty());
+        assert!(f
+            .dl
+            .reconcile_downloads(&download_queue(&f))
+            .unwrap()
+            .is_empty());
         let s = f.dl.resolve(&f.server.provider(), "k", &track).unwrap();
         assert!(s.local, "plays the new download");
     }

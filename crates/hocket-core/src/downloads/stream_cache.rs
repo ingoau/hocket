@@ -237,8 +237,12 @@ impl Downloads {
         })
     }
 
-    fn rows_where(&self, clause: &str, args: &[&dyn rusqlite::ToSql]) -> DbResult<Vec<CacheRow>> {
-        self.db.with_conn(|c| {
+    fn rows_where(
+        db: &crate::db::Db,
+        clause: &str,
+        args: &[&dyn rusqlite::ToSql],
+    ) -> DbResult<Vec<CacheRow>> {
+        db.with_conn(|c| {
             let mut st = c.prepare_cached(&format!(
                 "SELECT {ROW_COLUMNS} FROM cache_entries WHERE {clause}"
             ))?;
@@ -249,7 +253,8 @@ impl Downloads {
 
     /// Every row for the track (any profile), unvalidated.
     pub fn cache_rows(&self, server_id: &str, track_id: &str) -> DbResult<Vec<CacheRow>> {
-        self.rows_where(
+        Self::rows_where(
+            &self.db,
             "server_id = ?1 AND track_id = ?2 ORDER BY last_used_at DESC, rowid DESC",
             &[&server_id, &track_id],
         )
@@ -777,7 +782,7 @@ impl Downloads {
     /// `Cached` without a complete entry are corrected. Returns the tracks
     /// whose offline state changed.
     pub fn reconcile_stream_cache(&self) -> DbResult<Vec<TrackKey>> {
-        let rows = self.rows_where("1 = 1", &[])?;
+        let rows = Self::rows_where(&self.db.reader(), "1 = 1", &[])?;
         let mut changed = vec![];
         for row in rows {
             if self.is_doomed(&row.path) {
@@ -795,7 +800,7 @@ impl Downloads {
                 self.unless_startup_write(&row.path, || self.drop_row(&row, &mut changed))?;
             }
         }
-        let wrong: Vec<(String, String)> = self.db.with_conn(|c| {
+        let wrong: Vec<(String, String)> = self.db.reader().with_conn(|c| {
             let mut st = c.prepare_cached(
                 "SELECT t.server_id, t.id FROM tracks t WHERE t.offline = 1 AND NOT EXISTS (SELECT 1 FROM cache_entries c WHERE c.server_id = t.server_id AND c.track_id = t.id AND c.complete = 1)",
             )?;
