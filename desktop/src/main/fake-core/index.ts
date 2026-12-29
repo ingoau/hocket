@@ -320,6 +320,7 @@ export class FakeCore implements CoreHandle {
         this.reportedNetwork = cmd.data.state;
         this.applyNetwork();
         return;
+      case "firstScreenReady":
       case "setVisibility":
       case "retryFailedFetches":
         return;
