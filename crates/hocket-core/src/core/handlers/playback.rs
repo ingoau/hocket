@@ -1582,6 +1582,11 @@ impl Actor {
                 self.playback.focus_suspended = false;
                 if !self.playback.playing {
                     self.playback.playing = true;
+                    // Another Cast controller can resume the receiver directly.
+                    if self.renderer.is_some() {
+                        self.playback.want_playing = true;
+                        self.remote.paused_at = None;
+                    }
                     let actions = self.scrobbler.set_playing(true);
                     self.apply_scrobble_actions(actions);
                 }
@@ -1598,6 +1603,11 @@ impl Actor {
                 self.playback.position_at = now;
                 if self.playback.playing {
                     self.playback.playing = false;
+                    // A pause from Google Home reaches us only as receiver status.
+                    // Remember it so a lease renewal won't start playback again.
+                    if self.renderer.is_some() {
+                        self.playback.want_playing = false;
+                    }
                     self.remote.paused_at = Some(now);
                     let actions = self.scrobbler.set_playing(false);
                     self.apply_scrobble_actions(actions);

@@ -1522,6 +1522,57 @@ async fn a_receiver_that_failed_on_a_format_gets_it_transcoded_from_then_on() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cast_pause_survives_lease_renewals() {
+    use hocket_core::audio::PlaybackBackend;
+
+    let t = synced_core("cast-pause").await;
+    t.run(Command::SetRenderer {
+        renderer: Some(living_room()),
+    })
+    .await;
+    t.run(Command::PlayContext {
+        args: album_args(&t.server_id, "al0"),
+    })
+    .await;
+    t.run_for(1_000.0).await;
+    assert!(t.backend.is_playing());
+
+    // Google Home controls the receiver directly. Hocket only gets its status.
+    t.backend.pause().unwrap();
+    t.run_for(250.0).await;
+    let paused = t.transport().await;
+    assert!(!paused.position.is_playing);
+    t.backend.clear_log();
+    t.run_for(30_000.0).await;
+    let after = t.transport().await;
+    assert!(after.lease.expires_at > paused.lease.expires_at);
+    assert!(!t.backend.log().contains(&ScriptedCall::Play));
+    assert!(!after.position.is_playing);
+    assert_eq!(after.position.position_ms, paused.position.position_ms);
+
+    t.backend.play().unwrap();
+    t.run_for(250.0).await;
+    assert!(t.transport().await.position.is_playing);
+
+    // A stream retry uses the remembered intent, so a receiver-side resume
+    // must restore it too.
+    let (key, _) = t.backend.current().unwrap();
+    t.run(Command::BackendReport {
+        report: BackendReport::Error {
+            key,
+            message: "connection reset".into(),
+            fatal: true,
+        },
+    })
+    .await;
+    assert!(t
+        .backend
+        .log()
+        .iter()
+        .any(|c| matches!(c, ScriptedCall::Load { play: true, .. })));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_remote_renderer_reloads_at_the_position_and_pauses_on_the_way_back() {
     let t = synced_core("renderer").await;
     let sid = t.server_id.clone();
