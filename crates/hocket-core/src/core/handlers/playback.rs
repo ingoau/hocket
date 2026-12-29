@@ -1736,7 +1736,10 @@ impl Actor {
                     let now = self.now();
                     self.playback.sync_transition(now);
                     self.playback.adopted_at = None;
-                    self.playback.playing = true;
+                    // A Cast controller can skip while paused. The queue change
+                    // alone doesn't resume playback. Let the receiver's Playing
+                    // report start the scrobbler and restore the play request.
+                    self.playback.playing = self.renderer.is_none() || self.playback.want_playing;
                     self.playback.position_ms = self.playback.adopted_position_ms;
                     self.playback.position_at = now;
                     self.refresh_next();
