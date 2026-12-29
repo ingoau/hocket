@@ -291,17 +291,21 @@ class ExoBackend(
     private fun deviceRate(): Int =
         (context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 48_000
 
-    private fun renderersFactory() = object : DefaultRenderersFactory(context) {
-        override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink? {
-            val p = processor ?: return super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
+    private fun renderersFactory(label: String, mix: MixProcessor?) = object : DefaultRenderersFactory(context) {
+        override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink {
+            val builder = DefaultAudioSink.Builder(context)
+            if (mix == null) return builder
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                .buildWithRouteLog(context, label)
             // PCM path only: no float output, no offload (both are off by default), so every buffer
             // reaches the processor.
-            val sink = DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(p)).build()
-            return MixClockSink(sink, onPlayToEnd = p::playToEnd).also { clockSink = it }
+            val sink = builder.setAudioProcessors(arrayOf(mix)).buildWithRouteLog(context, label)
+            return MixClockSink(sink, onPlayToEnd = mix::playToEnd).also { clockSink = it }
         }
     }
 
-    val player: ExoPlayer = ExoPlayer.Builder(context, renderersFactory())
+    val player: ExoPlayer = ExoPlayer.Builder(context, renderersFactory("main", processor))
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
         .setHandleAudioBecomingNoisy(true)
         .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -319,6 +323,7 @@ class ExoBackend(
         AudioOutputs.start(context)
         AudioOutputs.attach { device ->
             preferredDevice = device
+            PlaybackLog.i("app audio preference: ${device?.let(PlaybackLog::route) ?: "system"}")
             player.setPreferredAudioDevice(device)
             previewPlayer?.setPreferredAudioDevice(device)
         }
@@ -451,6 +456,18 @@ class ExoBackend(
 
     init {
         player.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (!events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED)) return
+                val state = when (player.playbackState) {
+                    Player.STATE_IDLE -> "idle"
+                    Player.STATE_BUFFERING -> "buffering"
+                    Player.STATE_READY -> "ready"
+                    Player.STATE_ENDED -> "ended"
+                    else -> "unknown"
+                }
+                PlaybackLog.i("local player: $state playWhenReady=${player.playWhenReady} playing=${player.isPlaying} position=${player.currentPosition}ms")
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val key = currentKey() ?: return
                 when (playbackState) {
@@ -867,7 +884,7 @@ class ExoBackend(
         mixControl.cancelMix()
     }
 
-    private fun ensurePreviewPlayer(): ExoPlayer = previewPlayer ?: ExoPlayer.Builder(context)
+    private fun ensurePreviewPlayer(): ExoPlayer = previewPlayer ?: ExoPlayer.Builder(context, renderersFactory("preview", null))
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
         .setHandleAudioBecomingNoisy(true)
         .setMediaSourceFactory(mediaSourceFactory())
