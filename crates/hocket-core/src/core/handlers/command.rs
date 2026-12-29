@@ -34,6 +34,7 @@ impl Actor {
             Command::Start => self.start(),
             Command::Shutdown => {}
             Command::RequestSnapshot => self.emit_everything(false),
+            Command::FirstScreenReady => self.start_maintenance(),
             Command::SetNetworkState { state } => self.set_network_state(state),
             Command::RetryFailedFetches => self.net_fetches.clear_failures(),
             Command::SetVisibility { visible, focused } => self.set_visibility(visible, focused),

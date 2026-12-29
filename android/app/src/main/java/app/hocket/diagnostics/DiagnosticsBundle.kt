@@ -16,6 +16,7 @@ import androidx.core.content.FileProvider
 import app.hocket.BuildConfig
 import app.hocket.core.DevLog
 import app.hocket.core.NativeCore
+import app.hocket.core.PerfMarks
 import app.hocket.core.SettingKeys
 import app.hocket.core.api.Query
 import app.hocket.core.api.QueryResult
@@ -119,6 +120,11 @@ object DiagnosticsBundle {
         val head = buildString {
             append("Hocket diagnostics\n==================\n")
             facts.forEach { (k, v) -> append(k.padEnd(width)).append("  ").append(v).append('\n') }
+            val startup = PerfMarks.snapshot()
+            if (startup.isNotEmpty()) {
+                append("\nStartup (ms since process start)\n--------------------------------\n")
+                startup.forEach { (name, ms) -> append("$name $ms\n") }
+            }
             append("\nCore\n----\n").append(core.trimEnd()).append('\n')
         }
         DiagnosticsReport(now, head, coreLog, cat, windowMs)
@@ -193,8 +199,11 @@ object DiagnosticsBundle {
             ).joinToString(" ")
         }
         fact("process") {
-            val up = (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()) / 1000
-            "pid ${Process.myPid()}, up $up s, device up ${SystemClock.elapsedRealtime() / 1000} s"
+            val elapsed = SystemClock.elapsedRealtime()
+            val up = elapsed - Process.getStartElapsedRealtime()
+            // A wall-clock anchor to line the startup milestones up with the native log.
+            val started = java.time.Instant.ofEpochMilli(System.currentTimeMillis() - up)
+            "pid ${Process.myPid()}, started $started, up ${up / 1000} s, device up ${elapsed / 1000} s"
         }
         fact("appearance") {
             val settings = client.settings.value

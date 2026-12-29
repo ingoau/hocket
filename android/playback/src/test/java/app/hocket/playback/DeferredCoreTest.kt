@@ -43,14 +43,18 @@ class DeferredCoreTest {
     fun tearDown() = scope.cancel()
 
     @Test
-    fun commandsQueueUntilTheCoreStartsThenFollowItsStartInOrder() {
+    fun startupSubscribersShareSnapshotsWithoutReorderingCommands() {
         val deferred = DeferredCore(CoreKind.Native)
         assertEquals("the expected kind until attached", CoreKind.Native, deferred.kind)
         deferred.dispatch(Command.RequestSnapshot)
         deferred.dispatch(Command.Undo)
+        deferred.dispatch(Command.RequestSnapshot)
+        deferred.dispatch(Command.RequestSnapshot)
         val core = ScriptedCore()
         assertTrue(deferred.attach(core, scope) { core.dispatch(Command.Start) })
-        assertEquals(listOf(Command.Start, Command.RequestSnapshot, Command.Undo), core.dispatched)
+        assertEquals(listOf(Command.Start, Command.Undo, Command.RequestSnapshot), core.dispatched)
+        deferred.dispatch(Command.RequestSnapshot)
+        assertEquals(4, core.dispatched.size)
         deferred.dispatch(Command.Redo)
         assertEquals(Command.Redo, core.dispatched.last())
         assertEquals(CoreKind.Fake, deferred.kind)

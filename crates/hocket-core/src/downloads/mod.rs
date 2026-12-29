@@ -50,7 +50,7 @@ mod stream_cache;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, OnceLock};
 
 pub use housework::ChangeNotify;
 pub use stream_cache::{
@@ -129,11 +129,12 @@ pub trait GainScanner: Send + Sync + 'static {
 }
 
 /// The real scanner: a full EBU R128 pass with the native decoder.
+#[cfg(feature = "decode")]
 struct NativeGainScanner;
 
+#[cfg(feature = "decode")]
 impl GainScanner for NativeGainScanner {
     fn scan(&self, path: &Path) -> Option<(f64, f64)> {
-        #[cfg(feature = "decode")]
         match crate::audio::dsp::loudness::compute_replaygain(path) {
             Ok(rg) => rg.track_gain_db.map(|g| (g, rg.track_peak.unwrap_or(0.0))),
             Err(e) => {
@@ -141,12 +142,13 @@ impl GainScanner for NativeGainScanner {
                 None
             }
         }
-        #[cfg(not(feature = "decode"))]
-        {
-            let _ = path;
-            None
-        }
     }
+}
+
+struct GainWorker {
+    scanner: RwLock<Arc<dyn GainScanner>>,
+    tx: mpsc::Sender<TrackKey>,
+    queued: parking_lot::Mutex<HashSet<TrackKey>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -360,12 +362,10 @@ struct Inner {
     traffic: Traffic,
     /// The traffic totals last persisted.
     traffic_saved: parking_lot::Mutex<Option<TrafficTotals>>,
-    /// Measures ReplayGain for tracks the server left without a track gain.
-    gain_scanner: RwLock<Arc<dyn GainScanner>>,
-    /// Queued (server, track) scans for the worker thread.
-    gain_tx: mpsc::Sender<(String, String)>,
-    /// What the worker has not taken yet (dedup for repeat completions).
-    gain_queued: parking_lot::Mutex<HashSet<(String, String)>>,
+    /// Absent on Android and builds without a decoder unless a scanner is injected.
+    gain_worker: OnceLock<GainWorker>,
+    /// Names taken by writers before the startup sweep finishes.
+    startup_writes: parking_lot::Mutex<Option<HashSet<PathBuf>>>,
     /// File removals and evictions off the caller's thread (`housework`).
     housework: housework::Housework,
     /// `SUM(cache_entries.bytes)` and the [`Db::cache_generation`] it was
@@ -443,6 +443,23 @@ impl Downloads {
         cache_dir: &Path,
         platform: Platform,
     ) -> Self {
+        let downloads = Self::new_deferred(db, clock, storage, data_dir, cache_dir, platform);
+        if let Err(e) = downloads.run_startup_maintenance() {
+            tracing::warn!(error = %e, "reconciling the stream cache");
+        }
+        downloads
+    }
+
+    /// Make downloads usable immediately. The caller runs
+    /// [`Self::run_startup_maintenance`] once the first screen is ready.
+    pub(crate) fn new_deferred(
+        db: Db,
+        clock: Arc<dyn Clock>,
+        storage: Arc<dyn StorageProbe>,
+        data_dir: &Path,
+        cache_dir: &Path,
+        platform: Platform,
+    ) -> Self {
         // A previous process may have died mid-fetch: those rows would
         // otherwise never be re-planned, and a fetch waiting on the
         // (now nonexistent) writer would wait forever.
@@ -456,9 +473,8 @@ impl Downloads {
         }) {
             tracing::warn!(error = %e, "resetting interrupted downloads");
         }
-        let (gain_tx, gain_rx) = mpsc::channel();
         let (housework, housework_rx) = housework::Housework::new();
-        Downloads::from_inner(Arc::new(Inner {
+        let downloads = Downloads::from_inner(Arc::new(Inner {
             db,
             clock,
             storage,
@@ -476,50 +492,64 @@ impl Downloads {
             cache_use: parking_lot::Mutex::new(CacheUse::default()),
             traffic: Traffic::default(),
             traffic_saved: parking_lot::Mutex::new(None),
-            gain_scanner: RwLock::new(Arc::new(NativeGainScanner)),
-            gain_tx,
-            gain_queued: parking_lot::Mutex::new(HashSet::new()),
+            gain_worker: OnceLock::new(),
+            startup_writes: parking_lot::Mutex::new(Some(HashSet::new())),
             housework,
             cache_total: parking_lot::Mutex::new(None),
         }))
-        .spawn_gain_worker(gain_rx)
-        .spawn_housework(housework_rx)
-        .sweep_stream_cache()
-        .sweep_download_temps()
-        .reconcile_at_start()
+        .spawn_housework(housework_rx);
+        downloads.load_traffic();
+        // Android uses the platform player. Even an all-features build
+        // should not start decoding the offline library on the phone.
+        #[cfg(feature = "decode")]
+        if platform != Platform::Android {
+            downloads.install_gain_scanner(Arc::new(NativeGainScanner));
+        }
+        downloads
     }
 
     /// Replace the ReplayGain measurement (tests inject a fake). The
     /// catch-up queue goes round again: files whose first scan ran with the
     /// replaced scanner get another chance.
     pub fn with_gain_scanner(self, scanner: Arc<dyn GainScanner>) -> Self {
-        *self.inner.gain_scanner.write() = scanner;
+        self.install_gain_scanner(scanner);
         self.schedule_catchup_scans();
         self
     }
 
     /// The scan worker: one file at a time on its own thread, nothing on
     /// the playback or pin path. Exits when the `Downloads` is gone.
-    fn spawn_gain_worker(self, rx: mpsc::Receiver<(String, String)>) -> Self {
+    fn install_gain_scanner(&self, scanner: Arc<dyn GainScanner>) {
+        let worker = self.inner.gain_worker.get_or_init(|| {
+            let (tx, rx) = mpsc::channel();
+            self.spawn_gain_worker(rx);
+            GainWorker {
+                scanner: RwLock::new(scanner.clone()),
+                tx,
+                queued: parking_lot::Mutex::new(HashSet::new()),
+            }
+        });
+        *worker.scanner.write() = scanner;
+    }
+
+    fn spawn_gain_worker(&self, rx: mpsc::Receiver<TrackKey>) {
         let weak = Arc::downgrade(&self.inner);
         if let Err(e) = std::thread::Builder::new()
             .name("replaygain-scan".into())
             .spawn(move || {
-                while let Ok((server_id, track_id)) = rx.recv() {
+                while let Ok(key) = rx.recv() {
                     let Some(inner) = weak.upgrade() else {
                         break;
                     };
-                    inner
-                        .gain_queued
-                        .lock()
-                        .remove(&(server_id.clone(), track_id.clone()));
-                    Downloads::from_inner(inner).run_gain_scan(&server_id, &track_id);
+                    let worker = inner.gain_worker.get().expect("sender installed");
+                    worker.queued.lock().remove(&key);
+                    let scanner = worker.scanner.read().clone();
+                    Downloads::from_inner(inner).run_gain_scan(&key.0, &key.1, scanner.as_ref());
                 }
             })
         {
             tracing::warn!(error = %e, "spawning the ReplayGain scan worker");
         }
-        self
     }
 
     /// Queue an on-device ReplayGain scan for the track: when its finished
@@ -528,18 +558,19 @@ impl Downloads {
     /// Deduplicated while a scan is already pending; a send failure (the
     /// worker never started) does not leave the key stuck in the set.
     fn schedule_gain_scan(&self, server_id: &str, track_id: &str) {
+        let Some(worker) = self.inner.gain_worker.get() else {
+            return;
+        };
         let key = (server_id.to_string(), track_id.to_string());
-        if self.inner.gain_queued.lock().insert(key.clone())
-            && self.inner.gain_tx.send(key.clone()).is_err()
-        {
-            self.inner.gain_queued.lock().remove(&key);
+        if worker.queued.lock().insert(key.clone()) && worker.tx.send(key.clone()).is_err() {
+            worker.queued.lock().remove(&key);
         }
     }
 
     /// The worker's step: measure the track's finished file once and store
     /// the result. Skips when the server already provides a track gain, a
     /// value is already stored, or there is no complete file to measure.
-    fn run_gain_scan(&self, server_id: &str, track_id: &str) {
+    fn run_gain_scan(&self, server_id: &str, track_id: &str, scanner: &dyn GainScanner) {
         let server_gain: Option<f64> = self
             .inner
             .db
@@ -577,7 +608,7 @@ impl Downloads {
         let Some(file) = file else {
             return;
         };
-        let Some((gain_db, peak)) = self.inner.gain_scanner.read().scan(&file) else {
+        let Some((gain_db, peak)) = scanner.scan(&file) else {
             tracing::debug!(path = %file.display(), "ReplayGain scan could not decode the file");
             return;
         };
@@ -595,14 +626,60 @@ impl Downloads {
         }
     }
 
+    /// A writer may start after the sweep read the index, then finish before
+    /// it reaches the file. Remember its name for the entire sweep. The
+    /// prefix is the sanitised track id, shared with every profile, temp
+    /// and resume file for the track in this directory.
+    fn note_startup_write(&self, path: &Path) {
+        if let Some(writes) = self.inner.startup_writes.lock().as_mut() {
+            writes.insert(path.with_file_name(path.file_prefix().unwrap_or_default()));
+        }
+    }
+
+    /// Serialise just the removal with writers taking the name. Directory
+    /// walks, index reads and validation run without this lock.
+    fn unless_startup_write(
+        &self,
+        path: &Path,
+        remove: impl FnOnce() -> DbResult<()>,
+    ) -> DbResult<()> {
+        let writes = self.inner.startup_writes.lock();
+        if let Some(names) = writes.as_ref() {
+            if names.contains(&path.with_file_name(path.file_prefix().unwrap_or_default())) {
+                return Ok(());
+            }
+            self.db.with_conn(|_| Ok(()))?;
+        } else {
+            drop(writes);
+        }
+        remove()
+    }
+
+    fn sweep_file(&self, path: &Path) {
+        if let Err(e) = self.unless_startup_write(path, || {
+            if path.is_file() {
+                std::fs::remove_file(path)?;
+            }
+            Ok(())
+        }) {
+            tracing::warn!(error = %e, "removing stale audio file");
+        }
+    }
+
+    /// A blocking sweep may outlive its actor. Fence its file removals as
+    /// well as its scoped DB writes before another core can use this directory.
+    pub(crate) fn stop_startup_maintenance(&self) {
+        let _writes = self.inner.startup_writes.lock();
+        self.db.bump_account_epoch();
+    }
+
     /// Startup: drop temp files a previous process left mid-write, and
     /// files no cache row references (the rebuildable `cache_entries` table
     /// may have been dropped by a migration).
-    fn sweep_stream_cache(self) -> Self {
+    fn sweep_stream_cache(&self) {
         let root = self.inner.cache_dir.join("stream");
         // Unknown index (a database error): only temp files go.
         let known: Option<HashSet<String>> = self
-            .inner
             .db
             .with_conn(|c| {
                 let mut st = c.prepare_cached("SELECT path FROM cache_entries")?;
@@ -611,7 +688,7 @@ impl Downloads {
             })
             .ok();
         let Ok(servers) = std::fs::read_dir(&root) else {
-            return self;
+            return;
         };
         for dir in servers.flatten().filter(|e| e.path().is_dir()) {
             let Ok(files) = std::fs::read_dir(dir.path()) else {
@@ -623,14 +700,11 @@ impl Downloads {
                 let orphan = known
                     .as_ref()
                     .is_some_and(|k| !k.contains(p.to_string_lossy().as_ref()));
-                if p.is_file() && (part || orphan) {
-                    if let Err(e) = std::fs::remove_file(&p) {
-                        tracing::warn!(error = %e, "removing stale stream-cache file");
-                    }
+                if (part || orphan) && !self.is_doomed(&p) {
+                    self.sweep_file(&p);
                 }
             }
         }
-        self
     }
 
     /// Startup: temp files in the downloads directories nothing will
@@ -643,9 +717,9 @@ impl Downloads {
     /// it), or an account's folder its removal left behind.
     ///
     /// [`resume_path`]: crate::subsonic::transport::resume_path
-    fn sweep_download_temps(self) -> Self {
+    fn sweep_download_temps(&self) {
         let Ok(servers) = std::fs::read_dir(self.inner.data_dir.join("downloads")) else {
-            return self;
+            return;
         };
         let now = std::time::SystemTime::now();
         for dir in servers.flatten().filter(|e| e.path().is_dir()) {
@@ -670,14 +744,11 @@ impl Downloads {
                 } else {
                     owned.as_ref().is_some_and(|o| !o.contains(&name))
                 };
-                if stale && f.path().is_file() {
-                    if let Err(e) = std::fs::remove_file(f.path()) {
-                        tracing::warn!(error = %e, "removing a stale download temp file");
-                    }
+                if stale {
+                    self.sweep_file(&f.path());
                 }
             }
         }
-        self
     }
 
     /// The file names `server_id`'s pin rows name.
@@ -696,15 +767,18 @@ impl Downloads {
             .collect())
     }
 
-    /// Startup: the sweep above, then rows whose files the OS removed (or
-    /// truncated) behind our back go, and the traffic counters are loaded.
-    fn reconcile_at_start(self) -> Self {
-        if let Err(e) = self.reconcile_stream_cache() {
-            tracing::warn!(error = %e, "reconciling the stream cache");
-        }
-        self.load_traffic();
+    /// Run once after opening. File and index scans can overlap playback
+    /// and pin jobs, which validate their own files before using them.
+    pub(crate) fn run_startup_maintenance(&self) -> DbResult<Vec<TrackKey>> {
+        let changed = self.db.with_conn(|_| Ok(())).and_then(|()| {
+            self.sweep_stream_cache();
+            self.sweep_download_temps();
+            self.reconcile_stream_cache()
+        });
+        // A logout cancels the work, but must still release the name set.
+        self.inner.startup_writes.lock().take();
         self.schedule_catchup_scans();
-        self
+        changed
     }
 
     /// The scan queue lives in memory: a process that died between a file's
@@ -712,6 +786,9 @@ impl Downloads {
     /// without a stored gain go back in; the worker's own skip checks make
     /// the extra entries cheap (server-tagged tracks are dropped there).
     fn schedule_catchup_scans(&self) {
+        if self.inner.gain_worker.get().is_none() {
+            return;
+        }
         let Ok(candidates) = self.db.with_conn(|c| {
             let mut st = c.prepare_cached(
                 "SELECT server_id, track_id FROM pin_tracks WHERE state = 'done' AND gain_db IS NULL
@@ -1880,10 +1957,18 @@ impl Downloads {
         if lost.is_empty() {
             return Ok((vec![], vec![]));
         }
+        // A refresh can finish at the very same path while we stat files.
+        // Keep new writers out for the reset and removal of damaged files.
+        let writes = self.inner.startup_writes.lock();
         let (targets, lost) = self.db.with_tx(|tx| {
             let mut targets: Vec<(String, String, String, bool)> = vec![];
             let mut reset = vec![];
             for (sid, tid, path) in lost {
+                if writes.as_ref().is_some_and(|names| {
+                    names.contains(&self.downloads_dir(&sid).join(safe_name(&tid)))
+                }) {
+                    continue;
+                }
                 // Another pin is fetching the track already: its file will
                 // serve this row too, and a second fetch would race it.
                 let busy: bool = tx.query_row(
@@ -1909,25 +1994,30 @@ impl Downloads {
                         targets.push(t);
                     }
                 }
-                tx.execute(
+                let count = tx.execute(
                     "UPDATE pin_tracks SET state = 'wanted', path = NULL, bytes = 0, downloaded_at = NULL, error = NULL
                      WHERE server_id = ?1 AND track_id = ?2 AND state = 'done' AND path IS ?3",
                     params![sid, tid, path],
                 )?;
-                reset.push((sid, tid, path));
+                if count != 0 {
+                    reset.push((sid, tid, path));
+                }
             }
             Ok((targets, reset))
         })?;
-        let mut changed: Vec<TrackKey> = vec![];
-        for (sid, tid, path) in lost {
+        for (_, tid, path) in &lost {
             tracing::warn!(track = %tid, path = ?path, "downloaded file missing, damaged or undecodable here; fetching it again");
             // A truncated file is no longer anyone's: remove it now rather
             // than leave it if the pin goes before the fetch.
-            if let Some(p) = &path {
+            if let Some(p) = path {
                 if let Err(e) = remove_if_exists(p) {
                     tracing::warn!(error = %e, path = %p, "removing damaged download");
                 }
             }
+        }
+        drop(writes);
+        let mut changed: Vec<TrackKey> = vec![];
+        for (sid, tid, _) in lost {
             self.refresh_offline(&sid, &tid)?;
             changed.push((sid, tid));
         }
@@ -2127,6 +2217,7 @@ impl Downloads {
         // creates `dest` through a completed rename, so on failure there is
         // nothing of ours to remove (a file already there belongs to an
         // earlier complete download and is left alone).
+        self.note_startup_write(&dest);
         //
         // What the server's file looked like when fetched: a later sync that
         // sees it change plans the track again.
@@ -3346,21 +3437,27 @@ impl Downloads {
 
     /// Storage summary (images_bytes is filled in by the image cache).
     pub fn storage_summary(&self, images_bytes: f64) -> DbResult<StorageSummary> {
-        let traffic = self.inner.traffic.totals();
-        Ok(StorageSummary {
+        let mut summary = StorageSummary {
             downloads_bytes: self.downloads_bytes()?,
             cache_bytes: self.cache_bytes()?,
             images_bytes,
-            warn_threshold_bytes: *self.inner.warn_threshold.read(),
-            free_bytes: self.inner.storage.free_bytes(&self.inner.data_dir),
             partial_cache_bytes: self.partial_cache_bytes()?,
-            cache_budget_bytes: self.cache_budget(),
-            cache_budget_auto: *self.inner.cache_budget_auto.read(),
-            served_from_disk_bytes: traffic.from_disk as f64,
-            fetched_bytes: (traffic.fetched + traffic.fetched_background) as f64,
-            data_saved_bytes: traffic.saved() as f64,
-            lyrics_bytes: None,
-        })
+            ..Default::default()
+        };
+        self.refresh_storage_summary(&mut summary);
+        Ok(summary)
+    }
+
+    /// Refresh live values that can change independently of the database.
+    pub(crate) fn refresh_storage_summary(&self, summary: &mut StorageSummary) {
+        let traffic = self.inner.traffic.totals();
+        summary.warn_threshold_bytes = *self.inner.warn_threshold.read();
+        summary.free_bytes = self.inner.storage.free_bytes(&self.inner.data_dir);
+        summary.cache_budget_bytes = self.cache_budget();
+        summary.cache_budget_auto = *self.inner.cache_budget_auto.read();
+        summary.served_from_disk_bytes = traffic.from_disk as f64;
+        summary.fetched_bytes = (traffic.fetched + traffic.fetched_background) as f64;
+        summary.data_saved_bytes = traffic.saved() as f64;
     }
 
     /// The budget when the user never set one: 10% of the cache volume's
@@ -3969,6 +4066,80 @@ mod tests {
 
     fn fixture() -> Fixture {
         fixture_with(FakeScanner::silent())
+    }
+
+    fn reopen_deferred(f: &Fixture) -> Downloads {
+        Downloads::new_deferred(
+            f.db.clone(),
+            Arc::new(WallClock),
+            f.storage.clone(),
+            &f.dir.path().join("data"),
+            &f.dir.path().join("cache"),
+            Platform::Android,
+        )
+    }
+
+    #[test]
+    fn android_has_no_replaygain_worker_unless_injected() {
+        let f = fixture();
+        let dl = reopen_deferred(&f);
+        dl.run_startup_maintenance().unwrap();
+        dl.schedule_gain_scan("srv", "t0");
+        assert!(dl.inner.gain_worker.get().is_none());
+        let dl = dl.with_gain_scanner(FakeScanner::silent());
+        assert!(dl.inner.gain_worker.get().is_some());
+    }
+
+    #[test]
+    fn deferred_sweep_leaves_new_writers_alone() {
+        let f = fixture();
+        let dir = f.dl.downloads_dir("srv");
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join("t0.flac.id.part");
+        std::fs::write(&stale, [1]).unwrap();
+        let missing = f.dl.cache_path("srv", "t3", None, Some("flac"));
+        f.dl.cache_put("srv", "t3", None, &missing, 10.0, None)
+            .unwrap();
+
+        let dl = reopen_deferred(&f);
+        assert!(stale.exists());
+        assert_eq!(dl.cache_rows("srv", "t3").unwrap().len(), 1);
+        // A download between claim and commit. Both the temporary file
+        // and its final name are unreferenced in the index at this point.
+        let dest = dl.download_path("srv", "t1", Some("flac"));
+        dl.note_startup_write(&dest);
+        let part = crate::subsonic::transport::part_path(&dest);
+        std::fs::write(&dest, [1]).unwrap();
+        std::fs::write(&part, [1]).unwrap();
+        // Simulate a stream writer between row insertion and file creation.
+        let new_row = dl
+            .cache_begin("srv", "t2", None, Some("flac"), Some(10), None, None)
+            .unwrap()
+            .unwrap();
+        std::fs::remove_file(new_row.path).unwrap();
+        let changed = dl.run_startup_maintenance().unwrap();
+        assert!(changed.contains(&("srv".into(), "t3".into())));
+        assert!(!stale.exists());
+        assert!(dest.exists() && part.exists());
+        assert_eq!(dl.cache_rows("srv", "t2").unwrap().len(), 1);
+        assert!(dl.inner.startup_writes.lock().is_none());
+    }
+
+    #[test]
+    fn logout_cancels_deferred_sweep_and_releases_names() {
+        let f = fixture();
+        let dl = reopen_deferred(&f).in_account_epoch(f.db.account_epoch());
+        let dir = dl.downloads_dir("srv");
+        std::fs::create_dir_all(&dir).unwrap();
+        f.db.bump_account_epoch();
+        let new_file = dir.join("t0.flac");
+        std::fs::write(&new_file, [1]).unwrap();
+        assert!(matches!(
+            dl.run_startup_maintenance(),
+            Err(DbError::AccountChanged)
+        ));
+        assert!(new_file.exists());
+        assert!(dl.inner.startup_writes.lock().is_none());
     }
 
     fn fixture_with(scanner: Arc<FakeScanner>) -> Fixture {

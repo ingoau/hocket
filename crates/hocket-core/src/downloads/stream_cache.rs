@@ -475,6 +475,7 @@ impl Downloads {
             })?;
         }
         let fresh = self.cache_path_unique(server_id, track_id, profile, suffix);
+        self.note_startup_write(&fresh);
         self.db.with_conn(|c| {
             c.execute(
                 "INSERT OR IGNORE INTO cache_entries(server_id, track_id, path, bytes, content_type, profile, created_at, last_used_at, complete, total_bytes, spans, source_tag)
@@ -789,7 +790,9 @@ impl Downloads {
                 row.spans.max_end()
             };
             if len.is_none_or(|l| l < needed) {
-                self.drop_row(&row, &mut changed)?;
+                // A writer can be between inserting the row and creating
+                // the file, or in the middle of resetting a partial entry.
+                self.unless_startup_write(&row.path, || self.drop_row(&row, &mut changed))?;
             }
         }
         let wrong: Vec<(String, String)> = self.db.with_conn(|c| {

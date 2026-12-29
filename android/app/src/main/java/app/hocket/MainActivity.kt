@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.animation.PathInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,17 +16,25 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import app.hocket.core.AppVisibility
 import app.hocket.core.Commands
+import app.hocket.core.PerfMarks
+import app.hocket.core.api.Command
 import app.hocket.diagnostics.DeveloperTriggers
 import app.hocket.ui.nav.AppRoot
 import app.hocket.ui.nav.ShellEntrance
 import app.hocket.ui.nav.SplashHold
 import app.hocket.ui.theme.HocketTheme
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.android.awaitFrame
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     /** Set once AppRoot shows something other than its loading state: the splash may go. */
     @Volatile private var firstScreenReady = false
+    private var splashExit: CompletableDeferred<Unit>? = null
     /**
      * About when this activity's splash went up and its mark started drawing in (uptime): the
      * process's start for the first activity of a cold start (the system puts the splash up as it
@@ -35,6 +44,7 @@ class MainActivity : ComponentActivity() {
     /** This instance is a recreation: there is no splash, only (below API 31) the compat one to clear. */
     private var recreated = false
     override fun onCreate(savedInstanceState: Bundle?) {
+        PerfMarks.mark("activity_create")
         // The splash (Theme.Hocket.Starting) stands in for the loading screen: it stays until the
         // core is up and the first real screen is composed, or for SPLASH_MAX_MS at most (AppRoot's
         // LoadingScreen, which looks the same, takes over after that). The core is built meanwhile.
@@ -107,8 +117,29 @@ class MainActivity : ComponentActivity() {
     private fun onFirstScreen() {
         if (firstScreenReady) return
         firstScreenReady = true
-        app.hocket.core.PerfMarks.mark("first_screen")
+        PerfMarks.mark("first_screen")
         reportFullyDrawn()
+        // Composition can finish while Home still holds the splash. Give the first uncovered
+        // frame a chance to draw and let any exit animation finish before starting maintenance.
+        // Some launches (including recreations) have no splash exit callback at all.
+        lifecycleScope.launch {
+            SplashHold.covering.first { !it }
+            awaitFrame()
+            splashExit?.await()
+            PerfMarks.mark("first_screen_ready")
+            (application as HocketApp).client.value?.dispatch(Command.FirstScreenReady)
+        }
+    }
+
+    // MotionEvent uses the same uptime clock. The gap shows whether the main thread was late
+    // receiving the first tap, independently of any delay processing commands in the core.
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            val received = SystemClock.uptimeMillis()
+            PerfMarks.mark("first_touch_down", ev.eventTime)
+            PerfMarks.mark("first_touch_received", received)
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     /**
@@ -123,6 +154,8 @@ class MainActivity : ComponentActivity() {
             provider.remove()
             return
         }
+        val exit = CompletableDeferred<Unit>()
+        splashExit = exit
         // The shell is drawn whole until now (so a launch with no splash just shows it); under the
         // opaque splash it steps back, unseen, to wait for its entrance.
         ShellEntrance.hide()
@@ -162,7 +195,11 @@ class MainActivity : ComponentActivity() {
             .start()
         view.animate().alpha(0f)
             .setStartDelay(remaining + SPLASH_EXIT_DELAY_MS).setDuration(SPLASH_EXIT_MS).setInterpolator(leave)
-            .withEndAction { provider.remove(); app.hocket.core.PerfMarks.mark("splash_removed") }
+            .withEndAction {
+                provider.remove()
+                PerfMarks.mark("splash_removed")
+                exit.complete(Unit)
+            }
             .start()
     }
 

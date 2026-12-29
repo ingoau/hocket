@@ -158,7 +158,6 @@ object CoreHost {
             val core = createCore(app)
             val kept = synchronized(this) { (prewarming === turn).also { if (it) prewarmed = core } }
             if (kept) {
-                PerfMarks.mark("core_created")
                 if (credentials == null) credentials = KeystoreCredentialStore(app)
             } else {
                 // Shut down meanwhile; that shutdown's flush waits for this.
@@ -264,10 +263,16 @@ object CoreHost {
      */
     fun start(core: CoreHandle) {
         core.dispatch(Commands.setBackendCapabilities(coreStream = core is CoreStreams))
+        PerfMarks.mark("core_start_dispatch")
         core.dispatch(Command.Start)
     }
 
     private fun createCore(app: Context): CoreHandle {
+        PerfMarks.mark("core_creating")
+        return createHandle(app).also { if (it !== DeadCore) PerfMarks.mark("core_created") }
+    }
+
+    private fun createHandle(app: Context): CoreHandle {
         coreFactory?.let { return it(app) }
         if (forceFake) return FakeCore(startWithServer = false, startPlaying = false)
         val debuggable = (app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -320,6 +325,7 @@ object CoreHost {
                         replayed = true
                         _credentialSaveError.value = null
                         // One keystore pass serves the replay and the login flows.
+                        PerfMarks.mark("credentials_start")
                         var lookups = store.lookupAll()
                         val stored = lookups.values.mapNotNull { (it as? CredentialLookup.Found)?.credential }
                         val login = if (known != null) stored.firstOrNull { matches(known, it) }
@@ -343,6 +349,7 @@ object CoreHost {
                             }
                         }
                         refreshLogins(lookups)
+                        PerfMarks.mark("credentials_replayed")
                         _credentialsReplayed.value = true
                     }
                 }

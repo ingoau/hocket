@@ -1362,6 +1362,23 @@ impl Actor {
                 p.phase, p.done, p.total, p.ready_tables, p.finished
             ));
         }
+        out.push_str("startup durations (ms):");
+        for (name, duration) in self
+            .db
+            .open_report()
+            .timings_ms
+            .iter()
+            .chain(&self.startup.timings)
+        {
+            out.push_str(&format!(" {name}={duration}"));
+        }
+        out.push('\n');
+        if self.cfg.platform == Platform::Android {
+            out.push_str(&format!(
+                "startup summaries: computed={} reused={}\n",
+                self.startup.computed, self.startup.reused
+            ));
+        }
         out.push_str("recent log:\n");
         for l in &self.log_ring {
             out.push_str("  ");

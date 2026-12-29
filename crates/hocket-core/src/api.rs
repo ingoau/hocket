@@ -3137,6 +3137,8 @@ pub enum Command {
     /// preceded by [`Event::Snapshot`]. Never emits a second `Started`, so
     /// platforms can key one-time work (credential replay) on `Started`.
     RequestSnapshot,
+    /// Android has drawn its first usable screen. Release deferred disk maintenance.
+    FirstScreenReady,
     SetNetworkState {
         state: NetworkState,
     },

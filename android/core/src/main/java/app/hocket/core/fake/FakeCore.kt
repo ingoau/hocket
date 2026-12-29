@@ -939,6 +939,7 @@ class FakeCore(
                 emit(Event.HandoffPickerChanged(EventHandoffPickerChangedInner(pickerOpen, devices.filter { !it.isSelf })))
             }
             Command.Shutdown -> advanceJob?.cancel()
+            Command.FirstScreenReady -> Unit
             is Command.SetNetworkState -> {
                 platformNetwork = c.data.state
                 applyNetwork()

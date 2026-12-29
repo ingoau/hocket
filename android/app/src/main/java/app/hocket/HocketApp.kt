@@ -196,6 +196,7 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
             // The fake core has no sign-in to replay.
             if (handle.kind == CoreKind.Native) CoreHost.credentialsReplayed.first { it }
             uiCore.open(handle)
+            app.hocket.core.PerfMarks.mark("ui_commands_open")
         }
     }
 

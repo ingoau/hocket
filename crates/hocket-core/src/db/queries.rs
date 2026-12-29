@@ -367,8 +367,6 @@ fn delete_lyrics_row(
     Ok(())
 }
 
-/// Drop index rows whose lyric was evicted, and index cached lyrics that have
-/// no row yet (an upgrade, or a write that landed before the index did).
 /// Index one cached document on `conn`, so a caller can do it in the same
 /// transaction as the `lyrics_cache` write.
 pub(crate) fn index_lyrics_in(
@@ -384,45 +382,97 @@ pub(crate) fn index_lyrics_in(
     }
 }
 
-pub fn sync_lyrics_index(conn: &Connection) -> DbResult<()> {
-    conn.execute(
-        "DELETE FROM lyrics_search WHERE NOT EXISTS (
-            SELECT 1 FROM lyrics_cache c
-            WHERE c.server_id = lyrics_search.server_id
-              AND c.track_id = lyrics_search.track_id
-              AND c.source = lyrics_search.source
-              AND c.json != ''
-         )",
-        [],
-    )?;
-    let pending: Vec<(String, String, String, String)> = {
-        let mut st = conn.prepare(
-            "SELECT c.server_id, c.track_id, c.source, c.json
-             FROM lyrics_cache c
-             WHERE c.json != '' AND NOT EXISTS (
-                SELECT 1 FROM lyrics_search s
-                WHERE s.server_id = c.server_id AND s.track_id = c.track_id AND s.source = c.source
-             )",
-        )?;
-        let rows = st.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        })?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    for (server_id, track_id, source, json) in pending {
-        let Some(lyrics) = crate::lyrics::from_cache_json(&json).ok().flatten() else {
-            continue;
-        };
-        if let Some(doc) = search::index_document(&lyrics) {
-            upsert_lyrics_row(conn, &server_id, &track_id, &source, &doc)?;
+impl Db {
+    /// Walk a cache or index in short pages, releasing the read connection
+    /// before parsing documents or taking the writer. Bound the rows examined
+    /// per page even in the common case where nothing needs repairing.
+    fn lyrics_pages<T: rusqlite::types::FromSql>(
+        &self,
+        sql: &str,
+        mut visit: impl FnMut(Vec<(i64, T)>) -> DbResult<()>,
+    ) -> DbResult<()> {
+        let reader = self.reader();
+        let mut after = i64::MIN;
+        loop {
+            let page = reader.with_conn(|c| {
+                let mut st = c.prepare_cached(sql)?;
+                let rows = st.query_map([after, 32], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })?;
+            let Some(&(last, _)) = page.last() else {
+                return Ok(());
+            };
+            after = last;
+            visit(page)?;
         }
     }
-    Ok(())
+
+    /// Clean up orphans and backfill missing search documents. Normal cache
+    /// writes maintain the index transactionally. Recheck each candidate
+    /// under the writer so even a replacement or eviction during a scan wins.
+    pub(crate) fn repair_lyrics_index(&self) -> DbResult<()> {
+        let start = std::time::Instant::now();
+        self.lyrics_pages::<bool>(
+            "SELECT s.rowid, c.rowid IS NULL OR c.json = ''
+             FROM lyrics_search s LEFT JOIN lyrics_cache c USING(server_id, track_id, source)
+             WHERE s.rowid > ?1 ORDER BY s.rowid LIMIT ?2",
+            |mut page| {
+                page.retain(|&(_, orphan)| orphan);
+                if page.is_empty() {
+                    return Ok(());
+                }
+                self.with_tx(|tx| {
+                    let mut delete = tx.prepare_cached(
+                        "DELETE FROM lyrics_search WHERE rowid = ?1 AND NOT EXISTS (
+                            SELECT 1 FROM lyrics_cache c
+                            WHERE c.server_id = lyrics_search.server_id
+                              AND c.track_id = lyrics_search.track_id
+                              AND c.source = lyrics_search.source AND c.json != ''
+                         )",
+                    )?;
+                    for (rowid, _) in page {
+                        delete.execute([rowid])?;
+                    }
+                    Ok(())
+                })
+            },
+        )?;
+        self.lyrics_pages::<Option<String>>(
+            "SELECT c.rowid, CASE WHEN s.rowid IS NULL THEN c.json END
+             FROM lyrics_cache c LEFT JOIN lyrics_search s USING(server_id, track_id, source)
+             WHERE c.rowid > ?1 ORDER BY c.rowid LIMIT ?2",
+            |page| {
+                let docs: Vec<_> = page
+                    .into_iter()
+                    .filter_map(|(rowid, json)| {
+                        let json = json?;
+                        let lyrics = crate::lyrics::from_cache_json(&json).ok()??;
+                        Some((rowid, json, search::index_document(&lyrics)?))
+                    })
+                    .collect();
+                if docs.is_empty() {
+                    return Ok(());
+                }
+                self.with_tx(|tx| {
+                    let mut insert = tx.prepare_cached(
+                        "INSERT INTO lyrics_search(server_id, track_id, source, body, lines)
+                         SELECT server_id, track_id, source, ?3, ?4 FROM lyrics_cache
+                         WHERE rowid = ?1 AND json = ?2
+                         ON CONFLICT(server_id, track_id, source) DO NOTHING",
+                    )?;
+                    for (rowid, json, doc) in docs {
+                        insert.execute(params![rowid, json, doc.body, doc.lines_json])?;
+                    }
+                    Ok(())
+                })
+            },
+        )?;
+        tracing::info!(
+            elapsed_ms = start.elapsed().as_millis(),
+            "startup: lyrics index repair"
+        );
+        Ok(())
+    }
 }
 
 /// Build an FTS5 MATCH expression with prefix matching on every term.
@@ -3492,10 +3542,10 @@ mod tests {
         db.with_conn(|c| {
             c.execute("DELETE FROM lyrics_search", [])?;
             assert!(db_search_empty(c));
-            sync_lyrics_index(c)?;
             Ok(())
         })
         .unwrap();
+        db.repair_lyrics_index().unwrap();
         assert_eq!(
             db.search("s", "remember this", 10).unwrap().lyrics[0]
                 .track

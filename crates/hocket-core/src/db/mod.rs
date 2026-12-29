@@ -26,6 +26,7 @@ pub mod sync;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use parking_lot::{Mutex, MutexGuard};
 use rusqlite::{Connection, OpenFlags, Transaction};
@@ -179,6 +180,8 @@ pub type DbResult<T> = Result<T, DbError>;
 /// Report of what `open` did, for diagnostics.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OpenReport {
+    /// Database open phases, retained even after startup logs rotate out.
+    pub(crate) timings_ms: Vec<(&'static str, u128)>,
     pub from_version: u32,
     pub to_version: u32,
     pub backup_path: Option<PathBuf>,
@@ -217,6 +220,8 @@ struct Inner {
     /// Bumped on every row change to `cache_entries` (see
     /// [`Db::cache_generation`]).
     cache_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// Changes to the other inputs to [`Db::summary_generation`].
+    summary_generation: Arc<std::sync::atomic::AtomicU64>,
     /// Bumped by a logout, under the writer's lock ([`Db::account_epoch`]).
     account_epoch: std::sync::atomic::AtomicU64,
     /// Where `open` keeps the copies taken before a migration.
@@ -245,37 +250,36 @@ impl std::fmt::Debug for Db {
     }
 }
 
-/// Bring the lyric search index in line with the cache in one transaction. The
-/// index only serves search, so a failure is logged and the core still starts;
-/// the next open tries again.
-fn sync_lyrics_index_on_open(conn: &mut Connection) {
-    let result = conn.transaction().map_err(DbError::from).and_then(|tx| {
-        queries::sync_lyrics_index(&tx)?;
-        tx.commit()?;
-        Ok(())
-    });
-    if let Err(error) = result {
-        tracing::warn!(%error, "could not update the lyrics search index");
-    }
-}
-
 impl Db {
     /// Open (creating if needed) the database at `path`, applying migrations.
     /// `backup_dir` receives a copy of the file before a migration when the
     /// existing version is behind.
     pub fn open(path: &Path, backup_dir: &Path) -> DbResult<Db> {
+        let db = Self::open_deferred(path, backup_dir)?;
+        // The index only serves search. A failed repair can wait until the next open.
+        if let Err(error) = db.repair_lyrics_index() {
+            tracing::warn!(%error, "could not update the lyrics search index");
+        }
+        Ok(db)
+    }
+
+    /// Open without scanning the lyrics cache. The caller schedules
+    /// [`Self::repair_lyrics_index`] once the UI is usable.
+    pub(crate) fn open_deferred(path: &Path, backup_dir: &Path) -> DbResult<Db> {
+        let start = Instant::now();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut conn = Connection::open_with_flags(
+        let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_CREATE
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         configure(&conn)?;
-        let report = migrate(&conn, Some(path), Some(backup_dir))?;
-        sync_lyrics_index_on_open(&mut conn);
+        let configured = Instant::now();
+        let mut report = migrate(&conn, Some(path), Some(backup_dir))?;
+        let migrated = Instant::now();
         // Opened after the migration, so they see the current schema.
         let mut readers = Vec::with_capacity(READERS);
         for _ in 0..READERS {
@@ -288,6 +292,11 @@ impl Db {
                 }
             }
         }
+        report.timings_ms = vec![
+            ("db_configure", (configured - start).as_millis()),
+            ("db_migrate", (migrated - configured).as_millis()),
+            ("db_readers", migrated.elapsed().as_millis()),
+        ];
         let mut db = Self::wrap(conn, readers, Some(path.to_path_buf()), report);
         Arc::get_mut(&mut db.inner).expect("just made").backup_dir = Some(backup_dir.to_path_buf());
         Ok(db)
@@ -295,10 +304,9 @@ impl Db {
 
     /// An in-memory database (tests).
     pub fn open_in_memory() -> DbResult<Db> {
-        let mut conn = Connection::open_in_memory()?;
+        let conn = Connection::open_in_memory()?;
         configure(&conn)?;
         let report = migrate(&conn, None, None)?;
-        sync_lyrics_index_on_open(&mut conn);
         Ok(Self::wrap(conn, vec![], None, report))
     }
 
@@ -311,6 +319,8 @@ impl Db {
         let random_seed = (now_ms() as i64) ^ 0x5DEE_CE66;
         let tracks_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let cache_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let summary_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let summary = summary_generation.clone();
         let (tracks, cache) = (tracks_generation.clone(), cache_generation.clone());
         conn.update_hook(Some(
             move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| match table {
@@ -319,6 +329,9 @@ impl Db {
                 }
                 "cache_entries" => {
                     cache.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                "pins" | "pin_tracks" | "jobs" | "job_items" | "image_cache" | "lyrics_cache" => {
+                    summary.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }
                 _ => {}
             },
@@ -335,6 +348,7 @@ impl Db {
                 tracks_generation,
                 dirty_tracks: Mutex::new(std::collections::VecDeque::with_capacity(64)),
                 cache_generation,
+                summary_generation,
                 account_epoch: std::sync::atomic::AtomicU64::new(0),
                 backup_dir: None,
             }),
@@ -480,6 +494,17 @@ impl Db {
         self.inner
             .cache_generation
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Version of the database inputs to the pin and storage summaries.
+    /// Sample before computing on the writer connection. A row change bumps
+    /// it even before commit, so a rollback harmlessly forces a refresh.
+    pub(crate) fn summary_generation(&self) -> u64 {
+        self.cache_generation().wrapping_add(
+            self.inner
+                .summary_generation
+                .load(std::sync::atomic::Ordering::SeqCst),
+        )
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -1194,7 +1219,22 @@ mod tests {
     fn cache_generation_moves_with_cache_entries_only() {
         let db = Db::open_in_memory().unwrap();
         let g0 = db.cache_generation();
+        let s0 = db.summary_generation();
         db.saved_state_set_raw("k", "1", &WallClock).unwrap();
+        assert_eq!(db.cache_generation(), g0);
+        assert_eq!(db.summary_generation(), s0);
+        db.with_conn(|c| {
+            c.execute_batch(
+                "BEGIN;
+                 INSERT INTO lyrics_cache(server_id, track_id, source, json, fetched_at, last_used_at)
+                 VALUES ('s', 't', 'server', '', 0, 0);
+                 ROLLBACK;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let s1 = db.summary_generation();
+        assert!(s1 > s0);
         assert_eq!(db.cache_generation(), g0);
         db.with_conn(|c| {
             c.execute(
@@ -1205,6 +1245,7 @@ mod tests {
         })
         .unwrap();
         assert!(db.cache_generation() > g0);
+        assert!(db.summary_generation() > s1);
     }
 
     #[test]
@@ -1514,6 +1555,61 @@ mod tests {
         }
         let e = Db::open(&path, dir.path()).unwrap_err();
         assert!(matches!(e, DbError::TooNew { found: 999, .. }));
+    }
+
+    #[test]
+    fn deferred_open_leaves_lyrics_repair_until_requested() {
+        let (dir, db) = file_db();
+        db.with_tx(|tx| {
+            for id in 1..=65 {
+                tx.execute(
+                    "INSERT INTO lyrics_search(server_id, track_id, source, body, lines)
+                     VALUES ('s', ?1, 'server', 'orphan', '[]')",
+                    [id],
+                )?;
+                tx.execute(
+                    "INSERT INTO lyrics_cache(server_id, track_id, source, json, fetched_at, last_used_at)
+                     VALUES ('s', ?1, 'server', '', 0, 0)",
+                    [id],
+                )?;
+            }
+            let json = serde_json::json!({
+                "trackId": "missing", "source": "server", "tier": "unsynced",
+                "agents": [], "offsetMs": 0,
+                "lines": [{"text": "recovered", "syllables": [], "background": false}]
+            });
+            tx.execute(
+                "INSERT INTO lyrics_cache(server_id, track_id, source, json, fetched_at, last_used_at)
+                 VALUES ('s', 'missing', 'server', ?1, 0, 0)",
+                [json.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+
+        let path = dir.path().join("hocket.sqlite");
+        let db = Db::open_deferred(&path, dir.path()).unwrap();
+        let hits = |word: &str| -> i64 {
+            db.lock()
+                .query_row(
+                    "SELECT count(*) FROM lyrics_search_fts WHERE lyrics_search_fts MATCH ?1",
+                    [word],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let old = db.account_scoped();
+        db.bump_account_epoch();
+        assert!(matches!(
+            old.repair_lyrics_index(),
+            Err(DbError::AccountChanged)
+        ));
+        assert_eq!(hits("orphan"), 65);
+        assert_eq!(hits("recovered"), 0);
+        db.account_scoped().repair_lyrics_index().unwrap();
+        assert_eq!(hits("orphan"), 0);
+        assert_eq!(hits("recovered"), 1);
     }
 
     /// Downloaded songs' lyrics must last offline: a mirror rebuild keeps

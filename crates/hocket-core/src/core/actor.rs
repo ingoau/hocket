@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, Notify};
@@ -361,6 +362,7 @@ pub(crate) struct Actor {
     /// Save to Coordinator: the coordinator's grant and the upload.
     pub reports: crate::core::handlers::reports::ReportsState,
 
+    pub startup: super::startup::Startup,
     pub started: bool,
     pub shutting_down: bool,
     pub in_flight: usize,
@@ -396,12 +398,22 @@ impl Actor {
         tick_wake: Arc<Notify>,
         deps: Deps,
     ) -> Result<Actor, CoreError> {
+        let creation = Instant::now();
+        let deferred = cfg.platform == Platform::Android;
         let data_dir = PathBuf::from(&cfg.data_dir);
         let cache_dir = PathBuf::from(&cfg.cache_dir);
         std::fs::create_dir_all(&data_dir).map_err(|e| CoreError::Other(e.to_string()))?;
         std::fs::create_dir_all(&cache_dir).map_err(|e| CoreError::Other(e.to_string()))?;
-        let db = Db::open(&data_dir.join("hocket.sqlite"), &data_dir.join("backups"))
+        let open = if deferred {
+            Db::open_deferred
+        } else {
+            Db::open
+        };
+        let mut startup = super::startup::Startup::default();
+        let db_start = Instant::now();
+        let db = open(&data_dir.join("hocket.sqlite"), &data_dir.join("backups"))
             .map_err(|e| CoreError::Other(format!("open database: {e}")))?;
+        startup.record("database_open", db_start);
         let open_report = db.open_report().clone();
         let clock = deps.clock.clone();
         let settings_store = DbSettingsStore {
@@ -459,7 +471,13 @@ impl Actor {
 
         let jobs = JobQueue::new(db.clone(), clock.clone());
         let outbox = Outbox::new(db.clone(), clock.clone());
-        let downloads = Downloads::new(
+        let create_downloads = if deferred {
+            Downloads::new_deferred
+        } else {
+            Downloads::new
+        };
+        let downloads_start = Instant::now();
+        let downloads = create_downloads(
             db.clone(),
             clock.clone(),
             deps.storage.clone(),
@@ -467,6 +485,7 @@ impl Actor {
             &cache_dir,
             cfg.platform,
         );
+        startup.record("downloads_init", downloads_start);
         let offline_gate = crate::subsonic::transport::OfflineGate::new();
         let stream_reader = if cfg.platform == Platform::Coordinator {
             None
@@ -696,6 +715,7 @@ impl Actor {
             last_room_diagnostics: None,
             diagnostics_answers: vec![],
             reports: Default::default(),
+            startup,
             started: false,
             shutting_down: false,
             in_flight: 0,
@@ -730,6 +750,7 @@ impl Actor {
         if let Some(preset) = deps.server {
             actor.attach_preset_server(preset);
         }
+        actor.startup.record("core_create_total", creation);
         Ok(actor)
     }
 
@@ -768,7 +789,7 @@ impl Actor {
         acks: &mut Vec<tokio::sync::oneshot::Sender<()>>,
     ) -> bool {
         match msg {
-            ActorMsg::Command(Command::Shutdown) => {
+            ActorMsg::Command(Command::Shutdown, _) => {
                 self.shutting_down = true;
                 return true;
             }
@@ -777,7 +798,18 @@ impl Actor {
                 acks.push(ack);
                 return true;
             }
-            ActorMsg::Command(cmd) => self.handle_command(cmd),
+            ActorMsg::Command(cmd, queued) => {
+                if matches!(cmd, Command::TogglePlay)
+                    && !self
+                        .startup
+                        .timings
+                        .iter()
+                        .any(|(name, _)| *name == "first_toggle_queue")
+                {
+                    self.startup.record("first_toggle_queue", queued);
+                }
+                self.handle_command(cmd);
+            }
             ActorMsg::Query(q, reply) => self.answer_query(q, reply),
             ActorMsg::Internal(i) => self.handle_internal(i),
         }
@@ -787,6 +819,22 @@ impl Actor {
     pub(crate) fn handle_internal(&mut self, internal: Internal) {
         match internal {
             Internal::Tick => self.on_tick(),
+            Internal::StartupMaintenance {
+                epoch,
+                files,
+                cache,
+                timings,
+            } => {
+                self.startup.timings.extend(timings);
+                if epoch == self.db.account_epoch() {
+                    self.finish_download_reconcile(files);
+                    match cache {
+                        Ok(changed) if !changed.is_empty() => self.on_stream_cache_changed(changed),
+                        Ok(_) => {}
+                        Err(e) => self.log("warn", format!("stream cache reconcile: {e}")),
+                    }
+                }
+            }
             Internal::LanKeyDerived {
                 scope,
                 password_hash,
@@ -1055,6 +1103,10 @@ impl Actor {
             return;
         }
         self.started = true;
+        let start = Instant::now();
+        if self.cfg.platform == Platform::Android {
+            self.startup.defer(self.now());
+        }
         if let Some(detail) = self.settings_corrupt.clone() {
             self.error(
                 ErrorKind::Storage,
@@ -1132,9 +1184,13 @@ impl Actor {
             );
             self.set_setting_value(key, serde_json::Value::String(url));
         }
+        self.startup.record("account_restore", start);
+        let session_start = Instant::now();
         if self.engine.is_none() {
             self.open_session();
         }
+        self.startup.record("session_restore", session_start);
+        let jobs_start = Instant::now();
         // Jobs and outbox.
         self.register_job_runners();
         if let Err(e) = self.jobs.recover() {
@@ -1158,9 +1214,11 @@ impl Actor {
         }
         self.output_devices = self.backend.output_devices();
         self.restore_report_upload();
+        self.startup.record("jobs_and_backend", jobs_start);
         self.emit_everything(true);
-        // Downloads deleted behind our back while the app was closed.
-        self.reconcile_downloads();
+        if self.cfg.platform != Platform::Android {
+            self.reconcile_downloads();
+        }
         // Kick the connect tier selection, library sync and the outbox.
         self.engine_input(Input::Tick);
         self.last_engine_tick = self.now();
@@ -1171,6 +1229,7 @@ impl Actor {
         if !self.local_saved_sources().is_empty() {
             self.apply_local_saved();
         }
+        self.startup.record("start_total", start);
     }
 
     fn shutdown(&mut self) {
@@ -1204,6 +1263,9 @@ impl Actor {
             r.stop();
         }
         self.downloads.save_traffic();
+        if self.cfg.platform == Platform::Android {
+            self.downloads.stop_startup_maintenance();
+        }
         if let Err(e) = self.db.checkpoint_and_optimize() {
             tracing::warn!(error = %e, "wal checkpoint on shutdown");
         }
@@ -1217,6 +1279,7 @@ impl Actor {
     /// re-emitting ~100 redundant `*Changed` events (including 80+ individual
     /// `SettingChanged`) only duplicated serialization and UI churn.
     pub(crate) fn emit_everything(&mut self, first: bool) {
+        let start = Instant::now();
         let snapshot = self.snapshot();
         self.emitted_transport = Some(snapshot.transport.clone());
         self.held_jobs = None;
@@ -1230,6 +1293,7 @@ impl Actor {
             .unwrap_or_default();
         if first {
             self.emit(Event::Started { snapshot });
+            self.startup.record("snapshot_delivery", start);
         } else {
             self.emit(Event::Snapshot { snapshot });
         }
@@ -1242,10 +1306,7 @@ impl Actor {
             open: self.picker_open,
             targets: self.picker_targets.clone(),
         });
-        let pins = self.pins();
-        self.emit(Event::PinsChanged { pins });
-        let storage = self.storage_summary();
-        self.emit(Event::StorageChanged { storage });
+        self.emit_download_summaries();
         let filters = self.filters();
         self.emit(Event::FiltersChanged { filters });
         self.emit(Event::OutputDevicesChanged {
@@ -1262,6 +1323,9 @@ impl Actor {
             });
         }
         self.emit_preview();
+        if first {
+            self.startup.record("snapshot_and_extras", start);
+        }
     }
 
     // -- tick -----------------------------------------------------------------
@@ -1303,6 +1367,9 @@ impl Actor {
 
     fn on_tick(&mut self) {
         let now = self.now();
+        if self.startup.due(now) {
+            self.start_maintenance();
+        }
         // Virtual-time backends emit what fell due.
         if let Some(poll) = self.backend_poll.clone() {
             for r in poll() {
@@ -1386,7 +1453,18 @@ impl Actor {
     /// Pinned files missing from disk: mark them wanted again, queue their
     /// fetch and tell the UI they are no longer downloaded.
     pub(crate) fn reconcile_downloads(&mut self) {
-        match self.downloads.reconcile_downloads() {
+        let result = self
+            .downloads
+            .reconcile_downloads()
+            .map_err(|e| e.to_string());
+        self.finish_download_reconcile(result);
+    }
+
+    fn finish_download_reconcile(
+        &mut self,
+        result: Result<(Vec<crate::downloads::TrackKey>, Vec<crate::jobs::JobSpec>), String>,
+    ) {
+        match result {
             Ok((lost, specs)) if !lost.is_empty() => {
                 self.log(
                     "warn",
