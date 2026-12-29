@@ -44,6 +44,17 @@ class CastStatusTest {
     }
 
     @Test
+    fun onlyWaitForAnAdvanceAtTheEndOfAPlayingItemWithAFollowUp() {
+        assertTrue(CastRenderer.awaitQueueAdvance(true, true, 285_059, 293_360))
+        assertTrue(CastRenderer.awaitQueueAdvance(true, true, 230_000, 240_000))
+        assertFalse(CastRenderer.awaitQueueAdvance(true, true, 40_000, 240_000))
+        assertFalse(CastRenderer.awaitQueueAdvance(true, true, 40_000, 0))
+        assertFalse(CastRenderer.awaitQueueAdvance(true, true, 0, 8_000))
+        assertFalse(CastRenderer.awaitQueueAdvance(false, true, 235_000, 240_000))
+        assertFalse(CastRenderer.awaitQueueAdvance(true, false, 235_000, 240_000))
+    }
+
+    @Test
     fun aQueuedItemStartingSupersedesThePreviousItemsDecodeError() {
         s.loading("a")
         s.update("a", MediaStatus.PLAYER_STATE_PLAYING, 0)
