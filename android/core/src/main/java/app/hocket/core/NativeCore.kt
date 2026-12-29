@@ -66,6 +66,7 @@ class NativeCore private constructor(private val core: HocketCore) : CoreHandle,
     }
 
     override fun dispatch(command: Command) {
+        if (command == Command.TogglePlay) PerfMarks.mark("first_toggle_play_dispatch")
         try {
             core.dispatch(HocketJson.encodeCommand(command))
         } catch (e: Exception) {

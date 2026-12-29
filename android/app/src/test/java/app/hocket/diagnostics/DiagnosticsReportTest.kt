@@ -1,11 +1,17 @@
 package app.hocket.diagnostics
 
+import android.os.Process
 import android.view.KeyEvent
+import androidx.test.core.app.ApplicationProvider
 import app.hocket.core.DevLog
+import app.hocket.core.PerfMarks
+import app.hocket.core.client.CoreClient
+import app.hocket.core.fake.FakeCore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -24,6 +30,26 @@ class DiagnosticsReportTest {
         logcat = "10-20 03:04:05.000  1234  1234 I Hocket: hello\n",
         windowMs = DevLog.WINDOW_MS,
     )
+
+    @Test
+    fun startupTimingsSurviveMissingLogcatAndKeepOnlyTheFirstOccurrence() = runBlocking {
+        val start = Process.getStartUptimeMillis()
+        PerfMarks.mark("test_first_screen", start + 870)
+        PerfMarks.mark("test_core_started", start + 515)
+        PerfMarks.mark("test_first_screen", start + 2000)
+        val core = FakeCore(timers = false)
+        val client = CoreClient(core, this)
+        try {
+            val exported = DiagnosticsBundle.collect(ApplicationProvider.getApplicationContext(), client, logcat = { "" })
+            assertTrue(exported.logcat.isEmpty())
+            assertTrue(exported.text.contains("Startup (ms since process start)"))
+            val timings = exported.text.lines().filter { it.startsWith("test_first_screen ") || it.startsWith("test_core_started ") }
+            assertEquals(listOf("test_core_started 515", "test_first_screen 870"), timings)
+        } finally {
+            client.close()
+            core.close()
+        }
+    }
 
     @Test
     fun theTextCarriesTheHeadBothLogsAndTheirWindow() {

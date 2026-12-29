@@ -15,6 +15,7 @@ pub(crate) mod handlers;
 pub mod io;
 pub mod net_fetches;
 mod queries;
+mod startup;
 mod state;
 pub mod stream_reader;
 #[cfg(any(feature = "sim", test))]
@@ -91,6 +92,13 @@ pub(crate) fn fanout_event(sinks: &[Arc<dyn EventSink>], event: Event) {
 pub enum Internal {
     /// The periodic tick (250 ms while hot, 1 s while idle; tests drive it explicitly).
     Tick,
+    /// Disk checks from an Android cold start, scoped to the account that launched them.
+    StartupMaintenance {
+        epoch: u64,
+        files: Result<Vec<crate::downloads::TrackKey>, String>,
+        cache: Result<Vec<crate::downloads::TrackKey>, String>,
+        timings: [(&'static str, u128); 3],
+    },
     /// A Navidrome LAN key derived off the loop (it takes ~0.3 s): the
     /// scope and SHA-256 of the password it is for, and the key.
     LanKeyDerived {
@@ -339,7 +347,7 @@ pub enum Internal {
 /// What the actor loop receives. One channel keeps commands, queries and
 /// internal reports strictly ordered.
 pub(crate) enum ActorMsg {
-    Command(Command),
+    Command(Command, std::time::Instant),
     Query(Query, oneshot::Sender<QueryResult>),
     Internal(Internal),
     /// Flush everything and stop; the sender is signalled after the flush.
@@ -603,7 +611,7 @@ impl Core {
     pub fn dispatch(&self, command: Command) -> Result<(), CoreError> {
         self.inner
             .tx
-            .send(ActorMsg::Command(command))
+            .send(ActorMsg::Command(command, std::time::Instant::now()))
             .map_err(|_| CoreError::ShutDown)
     }
 

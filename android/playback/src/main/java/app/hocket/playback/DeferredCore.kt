@@ -47,7 +47,12 @@ internal class DeferredCore(private val expected: CoreKind) : CoreHandle, CoreSt
     override fun dispatch(command: Command) {
         val target = synchronized(lock) {
             real ?: run {
-                if (!closed) queued += command
+                // Everyone asking before attach is already listening when Start emits its
+                // full snapshot. Keep a replay after a queued change, and share it between
+                // subscribers. Once attached, even the first request may be a late joiner.
+                val redundant = command == Command.RequestSnapshot &&
+                    (queued.isEmpty() || queued.last() == Command.RequestSnapshot)
+                if (!closed && !redundant) queued += command
                 null
             }
         } ?: return
