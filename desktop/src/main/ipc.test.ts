@@ -32,7 +32,7 @@ vi.mock("electron", () => ({
 }));
 vi.mock("node:fs/promises", () => fsMock);
 
-const { installIpc } = await import("./ipc");
+const { installIpc, errataOrigin } = await import("./ipc");
 
 const ours = { sender: { id: 1 } };
 const stranger = { sender: { id: 99 } };
@@ -71,7 +71,6 @@ function setup(coreOverrides: Partial<{ dispatch: (c: Command) => void; query: (
     credentials: store,
     devlog: devlog as never,
     diagnosticsDir: "/data/logs/diagnostics",
-    reportStagingDir: "/data/report-staging",
     diagnosticsExtra: () => ({ core: "fake core" }),
   });
   return { dispatch, query, onCommand, artwork, passwordFor, emit };
@@ -332,15 +331,18 @@ describe("ipc", () => {
       query: async (q) => {
         if (q.type !== "roomDiagnostics") return { type: "text", data: "core says hi" } as QueryResult;
         n++;
-        const status = { requestId: `r${n}`, done: true, elapsedMs: 0, roomAnswered: connected, coordinatorLog: false, devices: [] };
+        const status = { requestId: `r${n}`, startedAt: Date.now(), done: true, elapsedMs: 0, roomAnswered: connected, coordinatorLog: false, devices: [] };
         ctx.emit({ type: "roomDiagnosticsChanged", data: { status } } as Event);
         return { type: "text", data: connected ? "Other devices: phone says hi" : "Other devices: not collected (Connect is not running).\n" } as QueryResult;
       },
     });
     expect(await handlers.get(IPC.diagnosticsCollect)!(ours)).toMatchObject({ requestId: "r1", roomAnswered: false });
     connected = true;
+    ctx.emit({ type: "accountChanged", data: { account: { id: "a" } } } as Event);
     // Asked again at once: "not collected" isn't kept.
     expect(await handlers.get(IPC.diagnosticsCollect)!(ours)).toMatchObject({ requestId: "r2", roomAnswered: true });
+    // Ordinary server probes refresh the same account.
+    ctx.emit({ type: "accountChanged", data: { account: { id: "a", reachable: true } } } as Event);
     // Reused: no new query, the same status.
     expect(await handlers.get(IPC.diagnosticsCollect)!(ours)).toMatchObject({ requestId: "r2" });
     expect(n).toBe(2);
@@ -373,4 +375,11 @@ describe("ipc", () => {
     const summary = (await handlers.get(IPC.diagnosticsSummary)!(ours)) as { head: string };
     expect(summary.head).toContain("the core didn't answer");
   });
+});
+
+it("allows exactly one HTTPS origin for Errata, never a connection code or wildcard", () => {
+  expect(errataOrigin("https://Errata.example:8443/")).toBe("https://errata.example:8443");
+  for (const value of ["http://example.org", "https://*.example.org", "https://user@example.org", "https://example.org/connect#ed_example", "https://example.org; script-src *"]) {
+    expect(() => errataOrigin(value)).toThrow();
+  }
 });

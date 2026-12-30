@@ -31,7 +31,7 @@ crates/hocket-core/           the shared Rust core (library)
   src/stats/                  listening stats
   src/audio/                  PlaybackBackend seam, native backend (Symphonia+cpal), DSP, external bridge
   src/media_session/          MediaSessionAdapter seam, state derivation
-crates/hocket-coordinator/    headless binary: relay + replica per account room (axum websocket), reports, AutoMix store
+crates/hocket-coordinator/    headless binary: relay + replica per account room (axum websocket), AutoMix store
 crates/hocket-android/        UniFFI cdylib: JSON in/out + event callback
 crates/hocket-node/           napi-rs addon: JSON in/out + event callback
 android/                      Gradle project (Kotlin, Compose, Material 3 Expressive, Media3)
@@ -158,14 +158,12 @@ cd pebble && HOCKET_DEMO=1 pebble build          # sample data, for emulator scr
 
 # Coordinator. --navidrome-url also admits that server's logins (one proxied ping, no join key needed);
 # --diagnostics-user names the coordinator's owner (repeatable: a Navidrome user, or ytm:<channelId>),
-# whose devices get its whole log in developer diagnostics and may save reports
+# whose devices get its whole log in developer diagnostics (see docs/reports.md for client-side reporting)
 cargo run -p hocket-coordinator -- --listen 0.0.0.0:8790 --data-dir /var/lib/hocket \
   --navidrome-url https://music.example.net --diagnostics-user ann
 # … print the join link (hocket://coordinator?url=…&key=…, text + QR; the key is <data-dir>/join-key).
 # A device that opens or scans it is admitted to its own account's room; YouTube Music devices need it
 cargo run -p hocket-coordinator -- --data-dir /var/lib/hocket pair --url wss://coordinator.example.net/ws
-# … the owner's devices can save reports there (docs/reports.md); read them on the host with
-cargo run -p hocket-coordinator -- --data-dir /var/lib/hocket reports list
 # … analyse the library for AutoMix with a dedicated non-admin account (docs/automix.md → Coordinator worker);
 # the worker runs on --navidrome-url unless --analysis-server names another URL. --analysis-ytm analyses
 # YouTube Music tracks on demand, signed in with --analysis-ytm-cookies FILE (a Cookie header) when given
@@ -193,7 +191,7 @@ session needs a D-Bus session bus on Linux; without one it logs and continues.
 - `crates/hocket-coordinator/tests/` serve the real coordinator on an
   ephemeral port over real WebSockets: admission by join key and by a fake
   Navidrome `ping` (`hardening.rs`), handoff between two engines, diagnostics,
-  reports, the analysis store and both analysis workers (YouTube Music
+  the analysis store and both analysis workers (YouTube Music
   against recorded InnerTube fixtures; `ytm_live.rs` is ignored, it needs the
   network).
 - Desktop: vitest for renderer logic; Playwright Electron e2e against the

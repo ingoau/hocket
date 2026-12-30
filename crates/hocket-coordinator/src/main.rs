@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use clap::Parser;
 use tracing::info;
 
-use hocket_coordinator::{reports, serve, worker, ytm, App, Args, Command, ReportsCommand};
+use hocket_coordinator::{serve, worker, ytm, App, Args, Command};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -20,18 +20,6 @@ async fn main() -> anyhow::Result<()> {
             "{}",
             hocket_coordinator::admission::pair_text(&key, url.as_deref())
         );
-        return Ok(());
-    }
-    if let Some(Command::Reports { action }) = &args.command {
-        let dir = args
-            .data_dir
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("reports need --data-dir"))?;
-        let out = match action {
-            ReportsCommand::List => reports::list(dir)?,
-            ReportsCommand::Show { id } => reports::show(dir, id)?,
-        };
-        print!("{out}");
         return Ok(());
     }
     // The usual stderr log, plus the in-memory capture of the last hour that

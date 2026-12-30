@@ -15,6 +15,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,6 +23,27 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoreClientTest {
     private var clock = 5_000_000.0
+
+    @Test
+    fun firstSnapshotKeepsEarlyDiagnosticsButSigningOutClearsThem() = runTest {
+        val core = FakeCore(seed = 3, timers = false, now = { clock }, dispatcher = Dispatchers.Unconfined)
+        val client = CoreClient(core, backgroundScope, now = { clock })
+        runCurrent()
+        client.dispatch(Commands.setSetting(SettingKeys.DEVELOPER_MODE, "true"))
+        runCurrent()
+        client.collectRoomDiagnostics()
+        runCurrent()
+        val ready = checkNotNull(client.roomDiagnostics.value)
+        assertTrue(ready.done && ready.devices.isNotEmpty())
+        assertFalse(client.started.value)
+
+        client.requestSnapshot()
+        runCurrent()
+        assertNotNull(client.account.value)
+        assertEquals(ready, client.roomDiagnostics.value)
+        client.onEvent(Event.AccountChanged(EventAccountChangedInner(null)))
+        assertNull(client.roomDiagnostics.value)
+    }
 
     @Test
     fun roomDiagnosticsAreCollectedOnceAndReusedBriefly() = runTest {
@@ -35,6 +57,9 @@ class CoreClientTest {
         assertTrue(first!!.contains("Laptop"))
         val id = client.roomDiagnostics.value!!.requestId
         assertTrue(client.roomDiagnostics.value!!.done)
+        // Probes and syncs re-emit the same account without changing rooms.
+        client.onEvent(Event.AccountChanged(EventAccountChangedInner(client.account.value)))
+        assertEquals(id, client.roomDiagnostics.value?.requestId)
         // Within the room's limit: reused, nothing asked.
         clock += 5_000
         assertEquals(first, client.collectRoomDiagnostics())
@@ -101,36 +126,6 @@ class CoreClientTest {
         client.clearSelectionList(byArtist)
         client.setSelectionList(SelectionKind.Tracks, byArtist, 40)
         assertEquals(Commands.rows(byArtist), client.selectionTarget())
-    }
-
-    @Test
-    fun reportUploadFollowsTheCoresEvents() = runTest {
-        val core = FakeCore(seed = 3, timers = false, now = { clock }, dispatcher = Dispatchers.Unconfined)
-        val client = CoreClient(core, backgroundScope, now = { clock })
-        runCurrent()
-        client.requestSnapshot()
-        runCurrent()
-        assertEquals(null, client.reportUpload.value)
-        val seen = mutableListOf<ReportUploadState>()
-        backgroundScope.launch { core.events.collect { e -> if (e is Event.ReportUploadChanged) e.data.status?.state?.let { if (seen.lastOrNull() != it) seen += it } } }
-        runCurrent()
-        client.startReportUpload("Queue jumped", "bundle text", listOf(ReportAttachment("/tmp/x.jpg", ReportAttachmentKind.Screenshot, deleteAfter = true)))
-        runCurrent()
-        val done = client.reportUpload.value!!
-        assertEquals(ReportUploadState.Done, done.state)
-        assertEquals(FakeCore.FAKE_REPORT_ID, done.reportId)
-        assertEquals(done.totalBytes, done.sentBytes, 0.0)
-        assertEquals(listOf(ReportUploadState.Uploading, ReportUploadState.Done), seen)
-        // A snapshot asks the core where it stands, and agrees.
-        client.requestSnapshot()
-        runCurrent()
-        assertEquals(ReportUploadState.Done, client.reportUpload.value?.state)
-        client.dismissReportUpload()
-        runCurrent()
-        assertEquals(null, client.reportUpload.value)
-        // An event wins over a startup answer that was already on its way.
-        client.onEvent(Event.ReportUploadChanged(EventReportUploadChangedInner(ReportUploadStatus(ReportUploadState.Failed, 10.0, 20.0, null, ReportUploadError.Network, "reset", 1.0))))
-        assertEquals(ReportUploadError.Network, client.reportUpload.value?.error)
     }
 
     @Test

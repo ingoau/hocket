@@ -355,12 +355,13 @@ pub(crate) struct Actor {
         tokio::sync::oneshot::Sender<QueryResult>,
     )>,
     /// The newest room diagnostics collection the room answered (its final
-    /// status and text), kept for a request the room turns away.
-    pub last_room_diagnostics: Option<(RoomDiagnosticsStatus, String)>,
+    /// status and sources), kept for a request the room turns away.
+    pub last_room_diagnostics: Option<(
+        RoomDiagnosticsStatus,
+        crate::connect::diagnostics::Collection,
+    )>,
     /// Other devices' diagnostics requests waiting for the platform's bundle.
     pub diagnostics_answers: Vec<crate::core::handlers::diagnostics::PendingAnswer>,
-    /// Save to Coordinator: the coordinator's grant and the upload.
-    pub reports: crate::core::handlers::reports::ReportsState,
 
     pub startup: super::startup::Startup,
     pub started: bool,
@@ -714,7 +715,6 @@ impl Actor {
             diagnostics_collections: vec![],
             last_room_diagnostics: None,
             diagnostics_answers: vec![],
-            reports: Default::default(),
             startup,
             started: false,
             shutting_down: false,
@@ -1016,9 +1016,6 @@ impl Actor {
             Internal::OrderForMix => self.order_for_mix(),
             Internal::RetryOfflineClear => self.run_offline_clear(false),
             Internal::PrimeDone { generation } => self.on_prime_done(generation),
-            Internal::ReportUpload(msg) => self.on_report_upload(msg),
-            #[cfg(any(feature = "sim", test))]
-            Internal::ReportGrant(grant) => self.reports.grant = Some(grant),
             Internal::CatalogueFallback {
                 id,
                 want,
@@ -1213,7 +1210,6 @@ impl Actor {
             self.log("debug", format!("set_volume: {e}"));
         }
         self.output_devices = self.backend.output_devices();
-        self.restore_report_upload();
         self.startup.record("jobs_and_backend", jobs_start);
         self.emit_everything(true);
         if self.cfg.platform != Platform::Android {
@@ -1257,8 +1253,6 @@ impl Actor {
         let _ = self.backend.stop();
         self.cancel_prefetch();
         self.cancel_prime();
-        // An upload still running carries on from `job.json` next time.
-        self.reports.abort();
         if let Some(r) = &self.stream_reader {
             r.stop();
         }
@@ -1311,9 +1305,6 @@ impl Actor {
         self.emit(Event::FiltersChanged { filters });
         self.emit(Event::OutputDevicesChanged {
             devices: self.output_devices.clone(),
-        });
-        self.emit(Event::ReportUploadChanged {
-            status: self.reports.status.clone(),
         });
         let shortcuts = self.registry.shortcuts();
         self.emit(Event::ShortcutsChanged { shortcuts });

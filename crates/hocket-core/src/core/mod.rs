@@ -303,11 +303,6 @@ pub enum Internal {
         track_id: TrackId,
         result: handlers::analysis::AnalysisResult,
     },
-    /// The report upload's background task moved on.
-    ReportUpload(handlers::reports::UploadMsg),
-    /// Test hook: hold this report grant as if the coordinator had sent it.
-    #[cfg(any(feature = "sim", test))]
-    ReportGrant(crate::reports::HeldGrant),
     /// A query answered off the loop found no such album or artist in the
     /// library: the catalogue may have it (`queries::ReadAnswer`).
     CatalogueFallback {

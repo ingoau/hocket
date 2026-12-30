@@ -47,6 +47,7 @@ impl Actor {
             self.emit(Event::RoomDiagnosticsChanged {
                 status: RoomDiagnosticsStatus {
                     request_id,
+                    started_at: self.now(),
                     done: true,
                     elapsed_ms: 0.0,
                     unavailable: Some(why),
@@ -55,7 +56,6 @@ impl Actor {
                     coordinator: None,
                     coordinator_log: false,
                     devices: vec![],
-                    report_upload: false,
                 },
             });
             let _ = reply.send(QueryResult::Text(text.into()));
@@ -79,23 +79,33 @@ impl Actor {
         else {
             return;
         };
-        // Only for a collection this device started: a grant never arrives unasked.
-        self.on_report_grant(&part);
         self.diagnostics_collections[i].0.add(part);
         if self.diagnostics_collections[i].0.is_complete() {
             let (c, reply) = self.diagnostics_collections.remove(i);
             self.finish_collection(c, reply);
         } else {
             let status = self.diagnostics_collections[i].0.status(self.now(), false);
-            let status = self.with_report_upload(status);
             self.emit(Event::RoomDiagnosticsChanged { status });
         }
     }
 
-    /// `report_upload` as things stand now, for a collection the coordinator answered.
-    fn with_report_upload(&self, mut status: RoomDiagnosticsStatus) -> RoomDiagnosticsStatus {
-        status.report_upload = status.coordinator.is_some() && self.report_upload_allowed();
-        status
+    pub(crate) fn diagnostics_source(&self, request: &str, source: &str) -> Option<String> {
+        if !self.developer_mode() || self.engine.is_none() {
+            return None;
+        }
+        self.diagnostics_collections
+            .iter()
+            .map(|(c, _)| c)
+            .chain(self.last_room_diagnostics.iter().map(|(_, c)| c))
+            .find(|c| c.request_id == request)?
+            .source_text(source)
+    }
+
+    pub(crate) fn clear_room_diagnostics(&mut self) {
+        self.last_room_diagnostics = None;
+        for (_, reply) in self.diagnostics_collections.drain(..) {
+            let _ = reply.send(QueryResult::Text(String::new()));
+        }
     }
 
     /// The final status, then the answer. A request the room turned away (asked again within its
@@ -105,17 +115,26 @@ impl Actor {
         let now = self.now();
         let status = c.status(now, true);
         let (status, text) = match (&status.room_declined, &self.last_room_diagnostics) {
-            (Some(_), Some((last, text))) => (last.clone(), text.clone()),
+            (Some(_), Some((last, collection))) => (
+                last.clone(),
+                collection.render(last.started_at + last.elapsed_ms),
+            ),
             _ => {
                 let text = c.render(now);
-                if status.room_answered && status.room_declined.is_none() {
-                    self.last_room_diagnostics = Some((status.clone(), text.clone()));
+                // A hosted coordinator may answer even when the room times out
+                // or rate-limits this request. Keep every source advertised as ready.
+                if (status.room_answered && status.room_declined.is_none())
+                    || status
+                        .coordinator
+                        .iter()
+                        .chain(&status.devices)
+                        .any(|s| s.state == DiagnosticsSourceState::Received)
+                {
+                    self.last_room_diagnostics = Some((status.clone(), c));
                 }
                 (status, text)
             }
         };
-        // As things stand now, also for the earlier collection answered in its place.
-        let status = self.with_report_upload(status);
         self.emit(Event::RoomDiagnosticsChanged { status });
         let _ = reply.send(QueryResult::Text(text));
     }

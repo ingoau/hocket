@@ -7,9 +7,6 @@ import app.hocket.core.CoreKind
 import app.hocket.core.RestartableCore
 import app.hocket.core.api.Command
 import app.hocket.core.api.CommandAnswerDiagnosticsRequestInner
-import app.hocket.core.api.Query
-import app.hocket.core.api.QueryResult
-import app.hocket.core.api.ReportUploadState
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -63,6 +60,17 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        // Clean up copies abandoned by an earlier process, never this launch's handoff.
+        val launchTime = System.currentTimeMillis()
+        scope.launch(Dispatchers.IO) {
+            java.io.File(cacheDir, "errata").listFiles()?.filter { it.lastModified() < launchTime }?.forEach { it.deleteRecursively() }
+        }
+        reconcileErrataShareTarget(this)
+        io.github.ingoau.errata.Errata.configure(this, commit = BuildConfig.GIT_COMMIT)
+        scope.launch {
+            client.filterNotNull().first().started.first { it }
+            app.hocket.core.PerfMarks.mark("core_started")
+        }
         app.hocket.core.PerfMarks.mark("app_create")
         // Log capture from the start (the same dir CoreHost gives the core), and uncaught exceptions
         // go to it (and to disk) before the process dies.
@@ -89,7 +97,6 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
             }
         })
         scope.launch(Dispatchers.Default) { prefs.shortcuts.distinctUntilChanged().collect { AppShortcuts.publish(this@HocketApp, it) } }
-        followReportUploads()
         followJobs()
     }
 
@@ -111,29 +118,6 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
                 .combine(visible) { active, shown -> active to shown }
                 .distinctUntilChanged()
                 .collect { (active, _) -> if (active) app.hocket.jobs.JobsService.start(this@HocketApp) }
-        }
-    }
-
-    /**
-     * A report upload (docs/reports.md) that is Uploading gets [app.hocket.diagnostics.ReportUploadService]
-     * (foreground, progress notification), which stops itself once it is anything else. The first
-     * time a core answers that no upload is pending, what an earlier process staged for one goes.
-     */
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private fun followReportUploads() {
-        val processStart = System.currentTimeMillis()
-        scope.launch {
-            client.flatMapLatest { it?.reportUpload ?: flowOf(null) }
-                .map { it?.state == ReportUploadState.Uploading }
-                .distinctUntilChanged()
-                .collect { uploading -> if (uploading) app.hocket.diagnostics.ReportUploadService.start(this@HocketApp) }
-        }
-        scope.launch {
-            val client = client.filterNotNull().first()
-            client.started.first { it }
-            app.hocket.core.PerfMarks.mark("core_started")
-            val pending = client.query(Query.ReportUpload) as? QueryResult.ReportUpload ?: return@launch
-            if (pending.data == null) withContext(Dispatchers.IO) { runCatching { app.hocket.diagnostics.ReportStaging.clearStale(this@HocketApp, processStart) } }
         }
     }
 
@@ -239,4 +223,13 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
             .diskCache { null }
             .crossfade(180)
             .build()
+}
+
+/** Android keeps the alias per installation, while Errata's settings move with the profile. */
+internal fun reconcileErrataShareTarget(context: android.content.Context) {
+    val alias = android.content.ComponentName(context.packageName, "io.github.ingoau.errata.ShareActivity")
+    val exposed = context.packageManager.getComponentEnabledSetting(alias) ==
+        android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    val enabled = io.github.ingoau.errata.Errata.isEnabled(context)
+    if (enabled != exposed) io.github.ingoau.errata.Errata.setEnabled(context, enabled)
 }

@@ -3,7 +3,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { ArtworkLayout, ArtworkLayoutRequest, Command, Event, Query, QueryResult } from "@core/api";
 import type { RoomDiagnosticsStatus } from "@core/api";
-import type { AppMeta, AppPrefs, CredentialStorage, DiagnosticsOptions, LoginProblem, DiagnosticsSummary, HapticPattern, HocketBridge, OpenDialogRequest, OpenedTextFile, PickedRecording, ReportSendRequest, SaveDialogRequest, ScrollPhase, ShareImageAction, ShareImageResult, StagedScreenshot, UndecodedImage, ThemeChoice, WindowControl, WindowState, YtmSignInResult } from "@shared/bridge-types";
+import type { AppMeta, AppPrefs, CredentialStorage, DiagnosticsOptions, LoginProblem, DiagnosticsSummary, HapticPattern, HocketBridge, OpenDialogRequest, OpenedTextFile, SaveDialogRequest, ScrollPhase, ShareImageAction, ShareImageResult, ThemeChoice, WindowControl, WindowState, YtmSignInResult } from "@shared/bridge-types";
 import { IPC } from "@shared/bridge-types";
 
 function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
@@ -76,20 +76,13 @@ const bridge: HocketBridge = {
   shareAudio: (trackId: string) => ipcRenderer.invoke(IPC.shareAudio, trackId) as Promise<"shared" | "saved" | "cancelled" | "failed">,
   shareImage: (png: Uint8Array, name: string, action: ShareImageAction) => ipcRenderer.invoke(IPC.shareImage, png, name, action) as Promise<ShareImageResult>,
   diagnostics: {
+    local: () => ipcRenderer.invoke(IPC.diagnosticsLocal) as Promise<string>,
     summary: () => ipcRenderer.invoke(IPC.diagnosticsSummary) as Promise<DiagnosticsSummary>,
     collect: (options?: { force?: boolean }) => ipcRenderer.invoke(IPC.diagnosticsCollect, options) as Promise<RoomDiagnosticsStatus | undefined>,
     save: (options?: DiagnosticsOptions) => ipcRenderer.invoke(IPC.diagnosticsSave, options) as Promise<string | undefined>,
     copy: (options?: DiagnosticsOptions) => ipcRenderer.invoke(IPC.diagnosticsCopy, options) as Promise<void>,
     reveal: (options?: DiagnosticsOptions) => ipcRenderer.invoke(IPC.diagnosticsReveal, options) as Promise<string | undefined>,
     share: (options?: DiagnosticsOptions) => ipcRenderer.invoke(IPC.diagnosticsShare, options) as Promise<boolean>,
-  },
-  report: {
-    pickScreenshots: (room: number) => ipcRenderer.invoke(IPC.reportPickScreenshots, room) as Promise<(StagedScreenshot | UndecodedImage)[]>,
-    pasteScreenshot: () => ipcRenderer.invoke(IPC.reportPasteScreenshot) as Promise<StagedScreenshot | undefined>,
-    stageImage: (bytes: Uint8Array, name: string) => ipcRenderer.invoke(IPC.reportStageImage, bytes, name) as Promise<StagedScreenshot | undefined>,
-    pickRecording: () => ipcRenderer.invoke(IPC.reportPickRecording) as Promise<PickedRecording | undefined>,
-    discard: (ids: string[]) => ipcRenderer.invoke(IPC.reportDiscard, ids) as Promise<void>,
-    send: (request: ReportSendRequest) => ipcRenderer.invoke(IPC.reportSend, request) as Promise<boolean>,
   },
   onDeepLink: (listener) => subscribe<string>(IPC.deepLink, listener),
   onUiAction: (listener) => subscribe<string>(IPC.uiAction, listener),

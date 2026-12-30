@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- "Save to Coordinator" uploads (ReportUploadService) and downloads/syncs (JobsService):
+    <!-- Downloads/syncs (JobsService):
          dataSync foreground services with a progress notification. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -67,12 +67,6 @@
             android:name="com.google.mlkit.common.internal.MlKitInitProvider"
             tools:node="remove"
             xmlns:tools="http://schemas.android.com/tools" />
-
-        <!-- Keeps a report upload (docs/reports.md) going outside the app; started and stopped by the app only. -->
-        <service
-            android:name="app.hocket.diagnostics.ReportUploadService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
 
         <!-- Keeps downloads and syncs going outside the app (bound to the playback service, which
              owns the core); started and stopped by the app only. -->

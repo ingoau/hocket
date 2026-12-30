@@ -25,7 +25,6 @@ reqwest.workspace = true
 url.workspace = true
 uuid.workspace = true
 parking_lot.workspace = true
-rand.workspace = true
 sha2.workspace = true
 hex.workspace = true
 rusqlite.workspace = true

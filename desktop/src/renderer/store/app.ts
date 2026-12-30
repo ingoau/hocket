@@ -7,6 +7,7 @@ import type { ActionTarget, Command, Event, MenuItem as LayoutItem, MenuScreen, 
 import type { AppMeta, AppPrefs, CredentialStorage, LoginProblem, WindowState } from "@shared/bridge-types";
 import type { CoordinatorJoinLink } from "@shared/deep-link";
 import { expectResult, snapshotOf, type ResultData } from "@shared/core-handle";
+import { loadErrata } from "../lib/errata";
 import { bridge } from "../core/bridge";
 import { forgetArtwork } from "../components/Artwork";
 import { loadLocal, saveLocal } from "../lib/local-settings";
@@ -100,8 +101,7 @@ export type DialogState =
   /** Sort a playlist's songs once (Command.SortPlaylist). */
   | { kind: "sortPlaylist"; playlistId: string }
   | { kind: "albumInfo"; albumId: string }
-  /** Save to Coordinator; `allDevices` as the diagnostics page's bundle options. */
-  | { kind: "report"; allDevices: boolean }
+  | { kind: "errata"; screen: string; at: number }
   | { kind: "signInAgain" }
   /** Several shared links: how to put them together, then Copy. */
   | { kind: "shareLinks"; links: ShareLink[] }
@@ -515,10 +515,7 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
       if (r.type === "stashItems") useApp.getState().applyEvent({ type: "stashChanged", data: { items: r.data } });
     }).catch(() => undefined);
   }
-  // A report upload already running (resumed as the core started) has sent its events by now: ask.
-  let reportEventSeen = false;
   const offEvent = b.onEvent((e) => {
-    if (e.type === "reportUploadChanged") reportEventSeen = true;
     if (e.type === "lyricsChanged" || e.type === "lyricsCacheCleared") lyricsPushes++;
     if (e.type === "networkChanged" || e.type === "accountChanged" || (e.type === "libraryChanged" && e.data.tables.includes("artwork"))) forgetArtwork();
     const wasOfflineMode = offlineModeOn(useApp.getState());
@@ -555,11 +552,7 @@ export function connectStore(kind: "main" | "mini" = "main"): () => void {
   const onOnline = () => b.window.reportNetwork(navigator.onLine);
   window.addEventListener("online", onOnline);
   window.addEventListener("offline", onOnline);
-  if (kind === "main") {
-    void b.query({ type: "reportUpload" }).then((r) => {
-      if (r.type === "reportUpload" && !reportEventSeen) useApp.getState().applyEvent({ type: "reportUploadChanged", data: { status: r.data } });
-    }).catch(() => undefined);
-  }
+  if (kind === "main" && localStorage.getItem("errata.enabled") === "1") void loadErrata();
   // Attach: the core re-emits everything with current state.
   b.dispatch({ type: "requestSnapshot" });
   return () => {

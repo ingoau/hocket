@@ -1,7 +1,7 @@
 // Pure event reducer: mirrors the pieces of the snapshot the UI renders.
 // No business logic — the core owns the truth; this is view state.
 import type {
-  AudioSettings, BatterySaver, ConnectionState, DeviceInfo, Event, Filter, Job, Lyrics, MediaSessionState, OutputDevice, Pin, PreviewState, Problem, QueueEntry, QueueView, ReportUploadStatus, ResumeOffer, RoomDiagnosticsStatus, SavedQueue, AccountInfo, StashItem, SessionDocument, Setting, Shortcut, SleepTimer, Snapshot, StorageSummary, SyncProgress, Toast, TransportState, UndoState, NetworkState, SearchResults, LibraryItemState, AlbumResumePoint, SaverFeature,
+  AudioSettings, BatterySaver, ConnectionState, DeviceInfo, Event, Filter, Job, Lyrics, MediaSessionState, OutputDevice, Pin, PreviewState, Problem, QueueEntry, QueueView, ResumeOffer, RoomDiagnosticsStatus, SavedQueue, AccountInfo, StashItem, SessionDocument, Setting, Shortcut, SleepTimer, Snapshot, StorageSummary, SyncProgress, Toast, TransportState, UndoState, NetworkState, SearchResults, LibraryItemState, AlbumResumePoint, SaverFeature,
 } from "@core/api";
 import { snapshotOf } from "@shared/core-handle";
 import { isPositionTick } from "@shared/transport";
@@ -73,8 +73,6 @@ export interface CoreState {
   exported: { kind: "nsp" | "config"; document: string; path?: string; at: number } | undefined;
   /** The newest room diagnostics collection, for the developer diagnostics page. */
   roomDiagnostics: RoomDiagnosticsStatus | undefined;
-  /** The Save to Coordinator upload, for the bar across the top of the window. */
-  reportUpload: ReportUploadStatus | undefined;
 }
 
 export const EMPTY_QUEUE: QueueView = { contextLabel: undefined, entries: [], windowStart: 0, total: 0, historyCount: 0, currentIndex: undefined, groupCount: 0, totalUpcoming: 0, current: undefined, shuffle: false, repeat: "off", autoplay: false };
@@ -122,7 +120,6 @@ export const initialCoreState: CoreState = {
   ytmSignedIn: undefined,
   exported: undefined,
   roomDiagnostics: undefined,
-  reportUpload: undefined,
   announcedUndo: [],
   queueReplacingUndo: [],
 };
@@ -166,7 +163,7 @@ export function reduce(state: CoreState, e: Event): CoreState {
       // Handled above (snapshotOf); kept so the exhaustiveness check below stays.
       return applySnapshot(state, e.data.snapshot);
     case "accountChanged":
-      return { ...state, account: e.data.account };
+      return { ...state, account: e.data.account, roomDiagnostics: state.account?.id === e.data.account?.id ? state.roomDiagnostics : undefined };
     case "syncProgress":
       // A finished sync is followed by a LibraryChanged for everything; views refetch on that.
       return { ...state, syncProgress: e.data.progress };
@@ -277,8 +274,6 @@ export function reduce(state: CoreState, e: Event): CoreState {
       return { ...state, exported: { kind: "config", document: e.data.document, at: Date.now() } };
     case "roomDiagnosticsChanged":
       return { ...state, roomDiagnostics: e.data.status };
-    case "reportUploadChanged":
-      return { ...state, reportUpload: e.data.status };
     // ytmJsRequest: main answers it (a hidden window: ytm-js-host.ts). ytmSignInExpired: the
     // core toasts it itself.
     case "backend":

@@ -9,6 +9,11 @@ plugins {
 // (-Phocket.foss=true, e.g. for F-Droid) leaves it out and shows no Cast devices (android/README.md, Cast).
 val foss = providers.gradleProperty("hocket.foss").orNull == "true"
 
+val revision = providers.exec {
+    commandLine("git", "rev-parse", "--short", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { it.trim() }
+
 android {
     namespace = "app.hocket"
     compileSdk = 37
@@ -16,6 +21,7 @@ android {
 
     defaultConfig {
         applicationId = "app.hocket"
+        buildConfigField("String", "GIT_COMMIT", "\"${revision.get()}\"")
         minSdk = 26
         targetSdk = 36
         // CI's release job passes -PversionCode/-PversionName (the run number), so each push to main
@@ -105,6 +111,7 @@ composeCompiler {
 }
 
 dependencies {
+    implementation("com.github.ingoau:errata:07230bc356")
     implementation(project(":core"))
     implementation(project(":playback"))
     if (!foss) implementation(project(":cast"))

@@ -1,5 +1,6 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("./src/renderer", import.meta.url));
@@ -7,6 +8,7 @@ const root = fileURLToPath(new URL("./src/renderer", import.meta.url));
 export default defineConfig({
   root,
   base: "./",
+  define: { "import.meta.env.HOCKET_COMMIT": JSON.stringify(spawnSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).stdout?.trim() || "") },
   plugins: [react()],
   resolve: {
     alias: {

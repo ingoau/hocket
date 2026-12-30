@@ -2043,7 +2043,6 @@ impl Engine {
                 text,
                 declined: declined.clone(),
                 asked: vec![],
-                report_grant: None,
             });
         }
         while self.diagnostics_out.len() > DIAGNOSTICS_QUEUE_PARTS {
@@ -3753,7 +3752,6 @@ impl Engine {
                 text,
                 declined,
                 asked,
-                report_grant,
             } => {
                 if to == self.cfg.device.id {
                     self.out.push(Output::DiagnosticsReply(ReplyPart {
@@ -3765,7 +3763,6 @@ impl Engine {
                         text,
                         declined,
                         asked,
-                        report_grant,
                     }));
                 }
             }

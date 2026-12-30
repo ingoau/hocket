@@ -1,5 +1,6 @@
 package app.hocket.ui
 
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
@@ -8,7 +9,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
-import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -23,11 +23,6 @@ import app.hocket.core.Commands
 import app.hocket.core.DevLog
 import app.hocket.core.SettingKeys
 import app.hocket.core.api.Command
-import app.hocket.core.api.Event
-import app.hocket.core.api.EventReportUploadChangedInner
-import app.hocket.core.api.ReportAttachment
-import app.hocket.core.api.ReportUploadState
-import app.hocket.core.api.ReportUploadStatus
 import app.hocket.diagnostics.DeveloperTriggers
 import app.hocket.diagnostics.DiagnosticsBundle
 import app.hocket.diagnostics.DiagnosticsReport
@@ -163,52 +158,57 @@ class DeveloperDiagnosticsTest {
     }
 
     @Test
-    fun saveToCoordinatorIsHiddenUnlessTheCoordinatorAllowsIt() {
-        // On a LAN room: the room answers, but no coordinator lets this account save reports.
-        val core = TestCore(startPlaying = false)
-        core.fake.dispatch(Commands.setSetting(SettingKeys.DEVELOPER_MODE, "true"))
-        compose.setThemedContent(core) { DeveloperDiagnosticsScreen(rememberNavController(), collect = { _, _ -> sampleReport() }) }
-        core.start()
-        awaitTag("developer.source.living-room")
-        compose.waitUntil(5_000) { compose.onAllNodesWithTag("developer.collecting").fetchSemanticsNodes().isEmpty() }
-        assertTrue(core.client.roomDiagnostics.value!!.reportUpload != true)
-        assertTrue(compose.onAllNodesWithTag("developer.saveCoordinator").fetchSemanticsNodes().isEmpty())
-        compose.onNodeWithTag("developer.save").assertIsEnabled().assertTextContains("Save to file")
+    fun errataShareTargetFollowsTheLiveProfile() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val target = android.content.ComponentName(context.packageName, "io.github.ingoau.errata.ShareActivity")
+        val pm = context.packageManager
+        for (enabled in listOf(true, false)) {
+            io.github.ingoau.errata.Errata.setEnabled(context, enabled)
+            // Simulate the package-wide alias left by the previously active profile.
+            val previous = if (enabled) PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                else PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            pm.setComponentEnabledSetting(target, previous, PackageManager.DONT_KILL_APP)
+            app.hocket.reconcileErrataShareTarget(context)
+            assertEquals(enabled, pm.getComponentEnabledSetting(target) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED)
+        }
     }
 
     @Test
-    fun saveToCoordinatorSendsTheNoteAndTheBundleAndHidesWhileUploading() {
+    fun skippingLogsPassesTheOriginalScreenAndNoFiles() {
         val core = TestCore(startPlaying = false)
-        core.fake.dispatch(Commands.setSetting(SettingKeys.DEVELOPER_MODE, "true"))
-        core.fake.dispatch(Commands.setCoordinatorUrl("wss://coordinator.example/ws"))
-        core.fake.dispatch(Command.ConnectCoordinator)
-        var sent: Triple<String, String, List<ReportAttachment>>? = null
+        val opened = CompletableDeferred<Pair<String, List<File>>>()
         compose.setThemedContent(core) {
-            DeveloperDiagnosticsScreen(rememberNavController(), collect = { _, _ -> sampleReport() }, startReport = { _, note, bundle, attachments -> sent = Triple(note, bundle, attachments) })
+            app.hocket.ui.screens.settings.ErrataPicker("Album", onDismiss = {}, openNote = { _, files, route ->
+                opened.complete(route to files)
+            })
         }
         core.start()
-        // Shown (never greyed out) once the coordinator has answered and the room is in.
-        awaitTag("developer.saveCoordinator")
-        assertTrue(core.client.roomDiagnostics.value!!.reportUpload == true)
-        compose.onNodeWithTag("developer.saveCoordinator").assertIsEnabled().assertTextContains("Save to Coordinator").performClick()
-        awaitTag("report.dialog")
-        compose.onNodeWithTag("report.addScreenshot").assertExists()
-        compose.onNodeWithTag("report.addRecording").assertExists()
-        compose.onNodeWithTag("report.note").performTextInput("Queue jumped back two songs")
-        compose.onNodeWithTag("report.send").performClick()
-        // Send closes at once; the report goes with the same bundle Save to file writes, the other devices' included.
-        compose.waitUntil(5_000) { sent != null }
-        assertTrue(compose.onAllNodesWithTag("report.dialog").fetchSemanticsNodes().isEmpty())
-        val (note, bundle, attachments) = sent!!
-        assertEquals("Queue jumped back two songs", note)
-        assertTrue(bundle.startsWith("Hocket diagnostics"))
-        assertTrue(bundle.contains("Other devices in the Connect room"))
-        assertTrue(attachments.isEmpty())
-        // Hidden while an upload is under way; back once it has finished.
-        core.client.onEvent(Event.ReportUploadChanged(EventReportUploadChangedInner(ReportUploadStatus(ReportUploadState.Uploading, 10.0, 100.0, null, null, null, 1.0))))
-        compose.waitUntil(5_000) { compose.onAllNodesWithTag("developer.saveCoordinator").fetchSemanticsNodes().isEmpty() }
-        core.client.onEvent(Event.ReportUploadChanged(EventReportUploadChangedInner(ReportUploadStatus(ReportUploadState.Done, 100.0, 100.0, "R-20261101-test", null, null, 1.0))))
-        awaitTag("developer.saveCoordinator")
+        awaitTag("errata.skip")
+        compose.onNodeWithTag("errata.skip").performClick()
+        compose.waitUntil(5_000) { opened.isCompleted }
+        assertEquals("Album" to emptyList<File>(), kotlinx.coroutines.runBlocking { opened.await() })
+    }
+
+    @Test
+    fun errataFilesUseUniqueNamesAndKeepTheSelectedSourcesSeparate() {
+        val dir = tmp.newFolder("errata")
+        val first = app.hocket.ui.screens.settings.writeNoteFile(dir, "../Pixel 8", 0L, "first")
+        val second = app.hocket.ui.screens.settings.writeNoteFile(dir, "Pixel 8", 0L, "second")
+        assertEquals("pixel-8.log", first.name)
+        assertEquals("pixel-8-2.log", second.name)
+        assertTrue(second.readText().endsWith("second"))
+        assertTrue(!second.readText().contains("first"))
+    }
+
+    @Test
+    fun errataPickerOpensWithoutCoordinatorOrDeveloperMode() {
+        val core = TestCore(startPlaying = false)
+        compose.setThemedContent(core) { DeveloperDiagnosticsScreen(rememberNavController(), collect = { _, _ -> sampleReport() }) }
+        core.start()
+        awaitTag("errata.enable")
+        compose.onNodeWithTag("errata.enable").performScrollTo().performClick()
+        compose.onNodeWithTag("errata.open").performScrollTo().performClick()
+        awaitTag("errata.picker")
     }
 
     @Test
@@ -265,13 +265,6 @@ class DeveloperDiagnosticsTest {
         compose.onNodeWithTag("developer.log", useUnmergedTree = true).performScrollTo()
         compose.mainClock.advanceTimeBy(1_000)
         save(compose.onRoot().captureToImage().asAndroidBitmap(), File(dir, "android-$theme-developer-diagnostics-2.png"))
-        // Save to Coordinator's dialog, with a note.
-        compose.onNodeWithTag("developer.saveCoordinator").performScrollTo().performClick()
-        awaitTag("report.dialog")
-        compose.onNodeWithTag("report.note").performTextInput("Queue jumped back two songs after unlocking")
-        compose.mainClock.advanceTimeBy(3_000)
-        compose.waitForIdle()
-        save(withWindows(compose.onAllNodes(androidx.compose.ui.test.isRoot())[0].captureToImage().asAndroidBitmap()), File(dir, "android-$theme-developer-diagnostics-report.png"))
     }
 
     /** A report as a phone would collect it: real-looking head, core log and logcat lines. */

@@ -3,6 +3,7 @@ package app.hocket.core.client
 import app.hocket.core.Commands
 import app.hocket.core.CoreHandle
 import app.hocket.core.CoreKind
+import app.hocket.core.SettingKeys
 import app.hocket.core.Queries
 import app.hocket.core.QueueWindows
 import app.hocket.core.api.*
@@ -242,17 +243,16 @@ class CoreClient(
      * time, so this is always the one it is running (or ran last).
      */
     val roomDiagnostics: StateFlow<RoomDiagnosticsStatus?> = _roomDiagnostics.asStateFlow()
-    private val _reportUpload = MutableStateFlow<ReportUploadStatus?>(null)
-    /**
-     * Where the "Save to Coordinator" report upload stands (`null`: none), from
-     * `ReportUploadChanged` and a `Query.ReportUpload` when the core starts (an upload interrupted by
-     * quitting resumes then). Drives the app-wide upload bar and the upload's foreground service.
-     */
-    val reportUpload: StateFlow<ReportUploadStatus?> = _reportUpload.asStateFlow()
-    /** Bumped by every `ReportUploadChanged`, so a slower startup query never overwrites a newer event. */
-    @Volatile private var reportUploadEvents = 0
     private var roomCollection: Deferred<String?>? = null
-    /** The newest finished collection's text, and when it finished. */
+    private var roomGeneration = 0
+    private fun forgetRoomDiagnostics() = synchronized(this) {
+        roomGeneration++
+        roomCollection = null
+        lastRoomCollection = null
+        _roomDiagnostics.value = null
+    }
+
+    /** The newest finished collection and when it finished. */
     private var lastRoomCollection: Pair<String, Double>? = null
     private val _actionsChanged = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val actionsChanged: SharedFlow<String> = _actionsChanged.asSharedFlow()
@@ -554,16 +554,6 @@ class CoreClient(
 
     fun dispatch(command: Command) = core.dispatch(command)
 
-    /** Saves a report on the coordinator (`docs/reports.md`); progress arrives on [reportUpload]. */
-    fun startReportUpload(note: String, bundle: String, attachments: List<ReportAttachment>) =
-        dispatch(Command.StartReportUpload(CommandStartReportUploadInner(note, bundle, attachments)))
-
-    /** Tries the failed report upload again, from where it stopped. */
-    fun retryReportUpload() = dispatch(Command.RetryReportUpload)
-
-    /** Forgets the report upload, cancelling it if it is still running. */
-    fun dismissReportUpload() = dispatch(Command.DismissReportUpload)
-
     private var stashEvents = 0
 
     /** The snapshot carries no stash: ask, unless an event answers first. */
@@ -572,15 +562,6 @@ class CoreClient(
         scope.launch {
             val result = query(Query.Stash) as? QueryResult.StashItems ?: return@launch
             if (stashEvents == seen) _stash.value = result.data
-        }
-    }
-
-    /** Asks where the report upload stands (core start, snapshots), unless an event answers first. */
-    private fun refreshReportUpload() {
-        val seen = reportUploadEvents
-        scope.launch {
-            val result = query(Query.ReportUpload) as? QueryResult.ReportUpload ?: return@launch
-            if (reportUploadEvents == seen) _reportUpload.value = result.data
         }
     }
 
@@ -597,9 +578,13 @@ class CoreClient(
             roomCollection?.takeIf { it.isActive }?.let { return@synchronized it }
             val last = lastRoomCollection
             if (!force && last != null && now() - last.second < REUSE_ROOM_COLLECTION_MS) return last.first
+            val generation = roomGeneration
             scope.async {
                 val text = (query(Query.RoomDiagnostics) as? QueryResult.Text)?.data
-                if (text != null && !text.startsWith("Other devices: not collected")) synchronized(this@CoreClient) { lastRoomCollection = text to now() }
+                synchronized(this@CoreClient) {
+                    if (generation != roomGeneration) return@async null
+                    if (!text.isNullOrEmpty() && !text.startsWith("Other devices: not collected")) lastRoomCollection = text to now()
+                }
                 text
             }.also { roomCollection = it }
         }
@@ -688,6 +673,11 @@ class CoreClient(
     suspend fun menuItems(): List<MenuItemInfo> = (query(Queries.menuItems()) as? QueryResult.MenuItems)?.data ?: emptyList()
 
     fun applySnapshot(s: Snapshot) {
+        // Settings can arrive and start collection before the first snapshot identifies
+        // the current account. Only invalidate when a known account state changes.
+        if ((_started.value || _account.value != null) && _account.value?.id != s.account?.id) {
+            forgetRoomDiagnostics()
+        }
         _account.value = s.account
         _session.value = s.session
         setQueue(s.queue)
@@ -718,12 +708,11 @@ class CoreClient(
      * else stays as it was, for screens to keep showing.
      */
     fun onCoreStopped() {
+        forgetRoomDiagnostics()
         if (!_started.value) return
         _restarting.value = true
         _jobs.value = emptyList()
         _syncProgress.value = null
-        reportUploadEvents++
-        _reportUpload.value = null
         _preview.value = null
         _playerNotice.value = null
         val last = clockTransport
@@ -750,9 +739,13 @@ class CoreClient(
     fun onEvent(event: Event) {
         when (event) {
             // `Started` once per core; `Snapshot` on every RequestSnapshot (UI attach, service reconnect).
-            is Event.Started -> { applySnapshot(event.data.snapshot); refreshReportUpload(); refreshStash() }
-            is Event.Snapshot -> { applySnapshot(event.data.snapshot); refreshReportUpload(); refreshStash() }
-            is Event.AccountChanged -> { _account.value = event.data.account; _accountUpdates.tryEmit(event.data.account) }
+            is Event.Started -> { applySnapshot(event.data.snapshot); refreshStash() }
+            is Event.Snapshot -> { applySnapshot(event.data.snapshot); refreshStash() }
+            is Event.AccountChanged -> {
+                if (_account.value?.id != event.data.account?.id) forgetRoomDiagnostics()
+                _account.value = event.data.account
+                _accountUpdates.tryEmit(event.data.account)
+            }
             is Event.SyncProgress -> _syncProgress.value = event.data.progress
             is Event.LibraryChanged -> {
                 val sid = event.data.server_id
@@ -855,7 +848,12 @@ class CoreClient(
             is Event.PinsChanged -> _pins.value = event.data.pins
             is Event.StorageChanged -> _storage.value = event.data.storage
             is Event.FiltersChanged -> _filters.value = event.data.filters
-            is Event.SettingChanged -> _settings.update { it + (event.data.setting.key to event.data.setting) }
+            is Event.SettingChanged -> {
+                val setting = event.data.setting
+                if (setting.key == SettingKeys.CONNECT_COORDINATOR_URL ||
+                    (setting.key == SettingKeys.DEVELOPER_MODE && setting.value != "true")) forgetRoomDiagnostics()
+                _settings.update { it + (setting.key to setting) }
+            }
             is Event.AudioSettingsChanged -> _audio.value = event.data.settings
             is Event.OutputDevicesChanged -> _outputDevices.value = event.data.devices
             is Event.SleepTimerChanged -> _sleepTimer.value = event.data.timer
@@ -864,7 +862,6 @@ class CoreClient(
             is Event.NspExported, is Event.ConfigExported -> _exports.tryEmit(event)
             is Event.DiagnosticsRequested -> _diagnosticsRequests.tryEmit(event.data)
             is Event.RoomDiagnosticsChanged -> _roomDiagnostics.value = event.data.status
-            is Event.ReportUploadChanged -> { reportUploadEvents++; _reportUpload.value = event.data.status }
             // Who owns transport after a handoff, and voice search waiting for playback, follow this
             // (not only snapshots). The core sends it on real changes, never on position reports.
             is Event.MediaSession -> _mediaSession.value = event.data.state

@@ -17,19 +17,11 @@
 //! Devices that know the request say so in their `Hello` ([`HELLO_FLAG`] in
 //! its extra fields): the room asks only those, and names the others in its
 //! own answer, so an older build never leaves the asking device waiting.
-//!
-//! The coordinator's answer to an account it keeps reports for also carries a
-//! [`ReportGrant`] on its part 0: leave to save reports there
-//! (`docs/reports.md`). The room never relays one, and the asking core takes
-//! it only from [`COORDINATOR`] (see [`crate::reports::grant_update`]); it
-//! holds it itself and only says, in [`RoomDiagnosticsStatus::report_upload`],
-//! whether it has a good one.
 
 use crate::api::{
     DeviceId, DeviceInfo, DiagnosticsSourceState, DiagnosticsSourceStatus, EpochMs,
     RoomDiagnosticsStatus,
 };
-use crate::connect::wire::ReportGrant;
 
 /// `from` of the room's own answer.
 pub const ROOM: &str = "room";
@@ -74,8 +66,6 @@ pub struct ReplyPart {
     pub text: String,
     pub declined: Option<String>,
     pub asked: Vec<DeviceInfo>,
-    /// Only believed from [`COORDINATOR`], part 0.
-    pub report_grant: Option<ReportGrant>,
 }
 
 /// Whether a device id would pass for the room's or the coordinator's answer.
@@ -228,6 +218,15 @@ pub struct Collection {
 }
 
 impl Collection {
+    /// Read just the selected source. Never return partial text, a decline
+    /// reason or the room's own summary of other devices.
+    pub fn source_text(&self, id: &str) -> Option<String> {
+        self.sources
+            .iter()
+            .find(|s| s.id == id && id != ROOM && s.declined.is_none() && s.complete())
+            .map(Source::text)
+    }
+
     pub fn new(request_id: impl Into<String>, now: EpochMs) -> Self {
         Collection {
             request_id: request_id.into(),
@@ -332,6 +331,7 @@ impl Collection {
         );
         RoomDiagnosticsStatus {
             request_id: self.request_id.clone(),
+            started_at: self.started_at,
             done,
             elapsed_ms: (now - self.started_at).max(0.0),
             unavailable: None,
@@ -345,8 +345,6 @@ impl Collection {
                 .is_some_and(|c| c.text().contains(COORDINATOR_LOG_HEADING)),
             coordinator: coordinator.map(|c| c.status(done)),
             devices,
-            // The core sets it: it holds the grant.
-            report_upload: false,
         }
     }
 
@@ -453,7 +451,6 @@ mod tests {
             text: text.into(),
             declined: None,
             asked: vec![],
-            report_grant: None,
         }
     }
 
@@ -496,7 +493,15 @@ mod tests {
         declined.declined = Some("developer mode is off on this device".into());
         c.add(declined);
         assert!(!c.is_complete(), "the coordinator has one part to go");
+        assert_eq!(c.source_text("b").as_deref(), Some("hello world"));
+        assert_eq!(c.source_text(COORDINATOR), None);
+        assert_eq!(c.source_text("c"), None);
+        assert_eq!(c.source_text(ROOM), None);
         c.add(part(COORDINATOR, 1, 2, "coord-b"));
+        assert_eq!(
+            c.source_text(COORDINATOR).as_deref(),
+            Some("coord-a coord-b")
+        );
         assert!(c.is_complete());
         let text = c.render(2_000.0);
         assert!(text.contains("1 of 2 sent a bundle"), "{text}");
