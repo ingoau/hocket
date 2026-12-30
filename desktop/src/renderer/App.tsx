@@ -31,7 +31,6 @@ import { useTheme } from "./lib/theme";
 import { handOnFocus } from "./lib/focus";
 import { loadAmll } from "./lib/amll";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { ReportUploadBar } from "./components/ReportUploadBar";
 import { LoginBanner } from "./components/SignInAgain";
 import { whenJoinApplied } from "./store/join-applied";
 import { PageSwipe } from "./components/PageSwipe";
@@ -93,7 +92,6 @@ export function App() {
         {coreKind === "fake" ? <div className="dev-banner" data-testid="dev-banner">{t("app.devBanner")}</div> : null}
         <OfflineBanner />
         <LoginBanner />
-        <ReportUploadBar />
         <TopBar />
       </header>
         <div className="app-body" inert={modal} style={{ "--sidebar-w": `${panels.sidebarCollapsed ? SIDEBAR_RAIL : panels.sidebarWidth}px`, "--right-w": sideShown && !narrow ? `${panels.rightWidth}px` : "0px" } as CSSProperties} data-testid="app-body">

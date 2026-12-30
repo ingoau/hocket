@@ -1,4 +1,4 @@
-// Modal dialogs: prompt, confirm, the playlist editing ones (PlaylistDialogs.tsx), shared links, add-to-playlist, sleep timer, Connect picker, track info, Save to Coordinator, sign in again.
+// Modal dialogs: prompt, confirm, the playlist editing ones (PlaylistDialogs.tsx), shared links, add-to-playlist, sleep timer, Connect picker, track info, Errata, sign in again.
 import { useEffect, useRef, useState } from "react";
 import type { Album, RefreshOptions, DeviceInfo, ShareLink, TrackRef } from "@core/api";
 import { t } from "@shared/strings";
@@ -16,7 +16,7 @@ import { deviceIcon } from "./ConnectPill";
 import { Slider, Switch } from "./controls";
 import { useVolumeControl } from "../lib/volume";
 import { SongInfo } from "./SongInfo";
-import { ReportDialog } from "./ReportDialog";
+import { ErrataDialog } from "./ErrataDialog";
 import { SignInAgainDialog } from "./SignInAgain";
 import { trapTab, useReturnFocus } from "../lib/focus";
 import { usePresence } from "../lib/presence";
@@ -55,7 +55,7 @@ export function Dialogs() {
   const popoverStyle = playerTop !== undefined ? ({ "--popover-bottom": `${Math.max(0, window.innerHeight - playerTop)}px` } as React.CSSProperties) : undefined;
   return (
     <div className={`overlay ${dialog.kind === "connect" ? "overlay-popover" : ""} ${closing ? "closing" : ""}`} style={popoverStyle} inert={closing} onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div {...exitProps} className={`dialog ${dialog.kind === "trackInfo" ? "dialog-wide" : ""} ${dialog.kind === "shareLinks" ? "dialog-share" : ""} ${dialog.kind === "report" ? "dialog-report" : ""} ${dialog.kind === "lyricsCard" ? "dialog-lyrics-card" : ""} ${dialog.kind === "connect" ? "dialog-popover connect-popover" : ""} ${motion}`} role={dialog.kind === "confirm" ? "alertdialog" : "dialog"} aria-modal="true" aria-labelledby="dialog-title" aria-describedby={dialog.kind === "confirm" ? "dialog-message" : undefined} onKeyDown={onKey} data-testid={`dialog-${dialog.kind}`}>
+      <div {...exitProps} className={`dialog ${dialog.kind === "trackInfo" ? "dialog-wide" : ""} ${dialog.kind === "shareLinks" ? "dialog-share" : ""} ${dialog.kind === "lyricsCard" ? "dialog-lyrics-card" : ""} ${dialog.kind === "connect" ? "dialog-popover connect-popover" : ""} ${motion}`} role={dialog.kind === "confirm" ? "alertdialog" : "dialog"} aria-modal="true" aria-labelledby="dialog-title" aria-describedby={dialog.kind === "confirm" ? "dialog-message" : undefined} onKeyDown={onKey} data-testid={`dialog-${dialog.kind}`}>
         {dialog.kind === "prompt" ? <Prompt {...dialog} /> : null}
         {dialog.kind === "newPlaylist" ? <NewPlaylist tracks={dialog.tracks} initial={dialog.initial} folder={dialog.folder} newFolder={dialog.newFolder} /> : null}
         {dialog.kind === "editPlaylist" ? <EditPlaylistDialog playlistId={dialog.playlistId} /> : null}
@@ -68,7 +68,7 @@ export function Dialogs() {
         {dialog.kind === "connect" ? <ConnectDialog /> : null}
         {dialog.kind === "trackInfo" ? <SongInfo track={dialog.track} /> : null}
         {dialog.kind === "albumInfo" ? <AlbumInfo albumId={dialog.albumId} /> : null}
-        {dialog.kind === "report" ? <ReportDialog allDevices={dialog.allDevices} /> : null}
+        {dialog.kind === "errata" ? <ErrataDialog screen={dialog.screen} at={dialog.at} /> : null}
         {dialog.kind === "signInAgain" ? <SignInAgainDialog /> : null}
         {dialog.kind === "shareLinks" ? <ShareLinksDialog links={dialog.links} /> : null}
         {dialog.kind === "lyricsCard" ? <LyricsCardDialog track={dialog.track} lines={dialog.lines} selected={dialog.selected} /> : null}

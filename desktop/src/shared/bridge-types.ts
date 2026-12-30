@@ -61,6 +61,7 @@ export interface OpenedTextFile {
 /** Device-local app preferences the core registry doesn't define. */
 export interface AppPrefs {
   closeToTray: boolean;
+  errataOrigin?: string;
 }
 
 /** The developer diagnostics page's view of a bundle (main keeps the full text). */
@@ -87,40 +88,6 @@ export interface DiagnosticsOptions {
    */
   allDevices?: boolean;
 }
-
-/** A screenshot main resized and re-encoded for a report, staged until it is sent or removed. */
-export interface StagedScreenshot {
-  /** What the page names it by (it never sees the path). */
-  id: string;
-  name: string;
-  /** A small JPEG `data:` URL for the dialog's thumbnail. */
-  thumbnailDataUrl: string;
-}
-
-/** A screen recording picked for a report: sent as it is, from where it is. */
-export interface PickedRecording {
-  id: string;
-  name: string;
-  size: number;
-}
-
-/** A picked image main couldn't decode (WebP): the page decodes it and hands it back with `stageImage`. */
-export interface UndecodedImage {
-  name: string;
-  bytes: Uint8Array;
-}
-
-/** What the Save to Coordinator dialog sends: the staged files by id. */
-export interface ReportSendRequest {
-  note: string;
-  screenshots: string[];
-  recording?: string;
-  /** As `DiagnosticsOptions.allDevices`, for the bundle that goes with it. */
-  allDevices: boolean;
-}
-
-/** At most this many screenshots go with one report. */
-export const REPORT_MAX_SCREENSHOTS = 5;
 
 /** How a YouTube Music sign-in ended; "busy" when another sign-in window was already open (it is focused). */
 export type YtmSignInResult = "signedIn" | "cancelled" | "busy";
@@ -232,6 +199,7 @@ export interface HocketBridge {
      * with the collection before). Resolves to the newest collection's status, for a page that
      * missed its events.
      */
+    local(): Promise<string>;
     collect(options?: { force?: boolean }): Promise<RoomDiagnosticsStatus | undefined>;
     /** Ask where to save, then write the bundle there. Resolves to the path, or undefined when cancelled. */
     save(options?: DiagnosticsOptions): Promise<string | undefined>;
@@ -241,25 +209,6 @@ export interface HocketBridge {
     reveal(options?: DiagnosticsOptions): Promise<string | undefined>;
     /** macOS: write the bundle and open the share sheet with it. False where there is none. */
     share(options?: DiagnosticsOptions): Promise<boolean>;
-  };
-  /**
-   * Save to Coordinator (docs/reports.md): main stages the attachments (screenshots resized to
-   * at most 2000 px a side and re-encoded as JPEG, which drops their metadata) and starts the
-   * core's upload; progress arrives as `reportUploadChanged` events.
-   */
-  report: {
-    /** Pick screenshots (PNG, JPEG, WebP), as many as `room` allows. */
-    pickScreenshots(room: number): Promise<(StagedScreenshot | UndecodedImage)[]>;
-    /** Stage the image on the clipboard; undefined when it holds none. */
-    pasteScreenshot(): Promise<StagedScreenshot | undefined>;
-    /** Stage an image from its encoded bytes (PNG or JPEG); undefined when they don't decode. */
-    stageImage(bytes: Uint8Array, name: string): Promise<StagedScreenshot | undefined>;
-    /** Pick one screen recording (mp4, webm, mov, mkv). */
-    pickRecording(): Promise<PickedRecording | undefined>;
-    /** Forget staged attachments (deleting the screenshots' copies). */
-    discard(ids: string[]): Promise<void>;
-    /** Build the bundle and start the upload. False when one is already running or nothing matched. */
-    send(request: ReportSendRequest): Promise<boolean>;
   };
   onDeepLink(listener: (url: string) => void): () => void;
   /**
@@ -343,6 +292,7 @@ export const IPC = {
   actuatorAvailable: "hocket:gestures:actuator-available",
   actuate: "hocket:gestures:actuate",
   scrollPhase: "hocket:gestures:scroll-phase",
+  diagnosticsLocal: "hocket:diagnostics:local",
   diagnosticsSummary: "hocket:diagnostics:summary",
   diagnosticsCollect: "hocket:diagnostics:collect",
   diagnosticsSave: "hocket:diagnostics:save",
@@ -351,12 +301,6 @@ export const IPC = {
   diagnosticsShare: "hocket:diagnostics:share",
   shareAudio: "hocket:share:audio",
   shareImage: "hocket:share:image",
-  reportPickScreenshots: "hocket:report:pick-screenshots",
-  reportPasteScreenshot: "hocket:report:paste-screenshot",
-  reportStageImage: "hocket:report:stage-image",
-  reportPickRecording: "hocket:report:pick-recording",
-  reportDiscard: "hocket:report:discard",
-  reportSend: "hocket:report:send",
 } as const;
 
 export type ShareImageAction = "save" | "copy" | "share";

@@ -33,7 +33,7 @@ const RENDERER_HANDLED = new Set([
   "openCommandPalette", "findInList", "toggleQueuePanel", "toggleLyrics", "toggleFullscreen", "toggleMiniPlayer",
   "navigateRecent", "ui.back", "ui.forward", "ui.toggleSidebar", "ui.escape", "selectAll", "remove", "handoff", "sleepTimer", "copyDiagnostics",
   "goToAlbum", "goToArtist", "ui.info", "addToPlaylist", "removeFromPlaylist",
-  "deletePlaylist", "unpin", "saveQueueAsPlaylist", "ui.developerDiagnostics", "openStash",
+  "deletePlaylist", "unpin", "saveQueueAsPlaylist", "ui.errata", "ui.developerDiagnostics", "openStash",
   "newPlaylist", "editPlaylist", "changePlaylistCover", "moveToFolder", "sortPlaylist",
 ]);
 
@@ -122,6 +122,12 @@ export async function executeAction(rawId: string, given: ActionTarget = { type:
       return;
     case "sleepTimer":
       app.openDialog({ kind: "sleepTimer" });
+      return;
+    case "ui.errata":
+      if (localStorage.getItem("errata.enabled") === "1") {
+        if (!app.prefs.errataOrigin) app.navigate({ view: "developer" });
+        else app.openDialog({ kind: "errata", screen: app.fullscreen ? "player" : app.route.view, at: Date.now() });
+      }
       return;
     case "ui.developerDiagnostics":
       // The shortcut is developer mode's; the page itself is always in Settings → Advanced.

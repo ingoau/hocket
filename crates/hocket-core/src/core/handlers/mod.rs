@@ -22,7 +22,6 @@ pub(crate) mod prefetch;
 pub(crate) mod preview;
 pub(crate) mod prime;
 pub(crate) mod remote_streams;
-pub(crate) mod reports;
 pub(crate) mod rows;
 pub(crate) mod session;
 pub(crate) mod settings;

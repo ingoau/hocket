@@ -303,16 +303,13 @@ private fun AppContent(
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             // The debug banner is laid out in flow above the app (never over its top bars): it takes
             // the status-bar inset and consumes it, so the screens below do not pad for it again.
-            // The report upload bar (docs/reports.md) sits the same way, under the banner when both show.
-            val upload by client.reportUpload.collectAsStateWithLifecycle()
             // A developer profile other than the default says so above the app.
             val registry by app.hocket.profiles.DeveloperProfiles.registry.collectAsStateWithLifecycle()
             val profileName = registry.live?.takeIf { it != app.hocket.profiles.ProfileStore.DEFAULT_ID }?.let { registry.profile(it)?.name }
-            val topBar = fakeBanner || upload != null || profileName != null
+            val topBar = fakeBanner || profileName != null
             Column(Modifier.fillMaxSize()) {
                 if (fakeBanner) FakeCoreBanner()
                 if (profileName != null) app.hocket.profiles.ProfileBanner(profileName, insets = if (fakeBanner) null else BannerInsets)
-                app.hocket.ui.components.ReportUploadBarHost(client, insets = if (fakeBanner || profileName != null) null else BannerInsets)
                 Box(Modifier.weight(1f).fillMaxWidth().then(if (topBar) Modifier.consumeWindowInsets(BannerInsets) else Modifier)) {
                     if (started && ready) SideEffect(onFirstScreen)
                     when {
@@ -669,11 +666,23 @@ private fun MainShell(snackbar: SnackbarHostState) {
             nav.addOnDestinationChangedListener(listener)
             onDispose { nav.removeOnDestinationChangedListener(listener) }
         }
+        var errataScreen by rememberSaveable { mutableStateOf<String?>(null) }
+        errataScreen?.let { screen ->
+            app.hocket.ui.screens.settings.ErrataPicker(screen, onDismiss = { errataScreen = null })
+        }
         // The developer menu (opened by a shake in developer mode, AppRoot) offers diagnostics while the shell is up.
         DisposableEffect(nav) {
             val open = { if (nav.currentDestination?.hasRoute(Route.DeveloperDiagnostics::class) != true) nav.navigate(Route.DeveloperDiagnostics) }
             app.hocket.profiles.DeveloperMenu.openDiagnostics.value = open
-            onDispose { if (app.hocket.profiles.DeveloperMenu.openDiagnostics.value === open) app.hocket.profiles.DeveloperMenu.openDiagnostics.value = null }
+            val writeNote = {
+                errataScreen = if (sheet.coverProgress > 0.5f) "player"
+                else nav.currentDestination?.route?.substringBefore('/')?.substringBefore('?')?.substringAfterLast('.') ?: "home"
+            }
+            app.hocket.profiles.DeveloperMenu.openErrata.value = writeNote
+            onDispose {
+                if (app.hocket.profiles.DeveloperMenu.openDiagnostics.value === open) app.hocket.profiles.DeveloperMenu.openDiagnostics.value = null
+                if (app.hocket.profiles.DeveloperMenu.openErrata.value === writeNote) app.hocket.profiles.DeveloperMenu.openErrata.value = null
+            }
         }
         val openConnectSettings = remember(nav) { { nav.navigate(Route.ConnectSettings) { launchSingleTop = true } } }
         // Queues is a drawer over whatever is showing, from the bar, the Library and Home alike.

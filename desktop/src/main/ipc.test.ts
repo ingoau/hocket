@@ -32,7 +32,7 @@ vi.mock("electron", () => ({
 }));
 vi.mock("node:fs/promises", () => fsMock);
 
-const { installIpc } = await import("./ipc");
+const { installIpc, errataOrigin } = await import("./ipc");
 
 const ours = { sender: { id: 1 } };
 const stranger = { sender: { id: 99 } };
@@ -71,7 +71,6 @@ function setup(coreOverrides: Partial<{ dispatch: (c: Command) => void; query: (
     credentials: store,
     devlog: devlog as never,
     diagnosticsDir: "/data/logs/diagnostics",
-    reportStagingDir: "/data/report-staging",
     diagnosticsExtra: () => ({ core: "fake core" }),
   });
   return { dispatch, query, onCommand, artwork, passwordFor, emit };
@@ -373,4 +372,11 @@ describe("ipc", () => {
     const summary = (await handlers.get(IPC.diagnosticsSummary)!(ours)) as { head: string };
     expect(summary.head).toContain("the core didn't answer");
   });
+});
+
+it("allows exactly one HTTPS origin for Errata, never a connection code or wildcard", () => {
+  expect(errataOrigin("https://Errata.example:8443/")).toBe("https://errata.example:8443");
+  for (const value of ["http://example.org", "https://*.example.org", "https://user@example.org", "https://example.org/connect#ed_example", "https://example.org; script-src *"]) {
+    expect(() => errataOrigin(value)).toThrow();
+  }
 });

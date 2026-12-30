@@ -78,6 +78,7 @@ object DeveloperMenu {
     val open = MutableStateFlow(false)
 
     /** Set by the main shell while it can show the diagnostics page; null on setup and loading. */
+    val openErrata = MutableStateFlow<(() -> Unit)?>(null)
     val openDiagnostics = MutableStateFlow<(() -> Unit)?>(null)
 
     /** The last action's failure, shown under the profiles until the next action. */
@@ -161,6 +162,7 @@ private sealed interface MenuDialog {
 @Composable
 private fun DeveloperMenuSheet(registry: ProfileRegistry, client: CoreClient?, onDialog: (MenuDialog) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val errata by DeveloperMenu.openErrata.collectAsStateWithLifecycle()
     val diagnostics by DeveloperMenu.openDiagnostics.collectAsStateWithLifecycle()
     val error by DeveloperMenu.error.collectAsStateWithLifecycle()
     var exporting by remember { mutableStateOf(false) }
@@ -203,6 +205,12 @@ private fun DeveloperMenuSheet(registry: ProfileRegistry, client: CoreClient?, o
                             exporting = false
                         }
                     }
+                }
+            }
+            if (io.github.ingoau.errata.Errata.isEnabled(context)) errata?.let { open ->
+                MenuRow(HocketIcons.Filled.BugReport, stringResource(R.string.errata_note), null, "devMenu.errata") {
+                    onDismiss()
+                    open()
                 }
             }
             diagnostics?.let { openDiagnostics ->

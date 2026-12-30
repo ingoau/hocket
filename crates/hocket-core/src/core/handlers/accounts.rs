@@ -274,6 +274,7 @@ impl Actor {
         if let Some(e) = &self.engine {
             self.connect_ids_used = self.connect_ids_used.max(e.connect_seq());
         }
+        self.clear_room_diagnostics();
         self.engine = None;
         // The next engine starts without the coordinator's store until a
         // Welcome says otherwise; a fetch in flight is never answered.

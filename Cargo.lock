@@ -1434,7 +1434,6 @@ dependencies = [
  "libc",
  "parking_lot",
  "qrcode",
- "rand 0.10.5",
  "reqwest",
  "rquickjs",
  "rusqlite",
@@ -1458,7 +1457,6 @@ name = "hocket-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
  "base64 0.23.1",
  "beat-this",
  "bytes",

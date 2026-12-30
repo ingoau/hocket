@@ -424,7 +424,13 @@ impl Actor {
                 QueryResult::Source(source)
             }
             Query::Diagnostics => QueryResult::Text(self.diagnostics()),
-            Query::ReportUpload => QueryResult::ReportUpload(self.reports.status.clone()),
+            Query::DiagnosticsSource {
+                request_id,
+                source_id,
+            } => QueryResult::Text(
+                self.diagnostics_source(&request_id, &source_id)
+                    .unwrap_or_default(),
+            ),
             Query::RoomDiagnostics => {
                 self.room_diagnostics_query(reply);
                 return;

@@ -115,6 +115,28 @@ async fn every_device_answers_or_declines_by_its_own_developer_mode() {
     let last = seen.last().unwrap();
     assert!(last.done && last.room_answered && last.unavailable.is_none());
     assert!(last.coordinator.is_none(), "a LAN room has no coordinator");
+    let source = last
+        .devices
+        .iter()
+        .find(|s| s.state == DiagnosticsSourceState::Received)
+        .unwrap();
+    let read = |request_id| Query::DiagnosticsSource {
+        request_id,
+        source_id: source.id.clone(),
+    };
+    let QueryResult::Text(one) = a.core.query(read(last.request_id.clone())).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(one, "the bundle b's platform built");
+    let QueryResult::Text(stale) = a.core.query(read("stale".into())).await.unwrap() else {
+        panic!()
+    };
+    assert!(stale.is_empty());
+    developer_mode(&a, false).await;
+    let QueryResult::Text(off) = a.core.query(read(last.request_id.clone())).await.unwrap() else {
+        panic!()
+    };
+    assert!(off.is_empty());
     let mut states: Vec<_> = last.devices.iter().map(|d| d.state).collect();
     states.sort_by_key(|s| format!("{s:?}"));
     assert_eq!(
@@ -227,28 +249,4 @@ async fn asking_again_too_soon_answers_with_the_collection_before() {
     let last = statuses(&a).pop().unwrap();
     assert!(last.done && last.room_declined.is_none());
     assert_eq!(last.devices.len(), 2, "{last:?}");
-}
-
-/// A report grant counts only with a coordinator that answered and this
-/// device connected to it: a LAN room's collection never offers reports,
-/// whatever the core holds (the grant rule itself is tested in
-/// `hocket_core::reports`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lan_collection_never_offers_reports() {
-    let (a, b, c) = trio().await;
-    developer_mode(&a, true).await;
-    a.core
-        .post_internal(hocket_core::core::Internal::ReportGrant(
-            hocket_core::reports::HeldGrant {
-                token: "t".into(),
-                expires_at: a.clock.now_ms() + 3_600_000.0,
-                coordinator_url: "wss://c.example/ws".into(),
-            },
-        ))
-        .unwrap();
-    a.events.clear();
-    collect(&a, &[&a, &b, &c], |_| {}).await;
-    let seen = statuses(&a);
-    assert!(seen.last().unwrap().done);
-    assert!(seen.iter().all(|s| !s.report_upload), "{seen:?}");
 }

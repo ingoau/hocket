@@ -14,13 +14,13 @@ import type { CoreHandle } from "@shared/core-handle";
 import type { AppMeta, AppPrefs, CredentialStorage, DiagnosticsOptions, DiagnosticsSummary, LoginProblem, OpenDialogRequest, OpenedTextFile, SaveDialogRequest, WindowControl, YtmSignInResult } from "@shared/bridge-types";
 import { ARTWORK_LAYOUT_MAX_SIDE, HAPTIC_PATTERNS, IPC } from "@shared/bridge-types";
 import { t } from "@shared/strings";
+import { SK } from "@shared/settings-keys";
 import { accountIdFor } from "./account-id";
 import type { ArtworkRegistry } from "./artwork";
 import { extractSecrets, parseConfigDocument, resolveSecretReferences } from "./config-secrets";
 import { showOpenDialog, showSaveDialog } from "./file-dialog";
 import { signInToYouTubeMusic } from "./ytm-signin";
 import type { DevLog, DiagnosticsBundle } from "./devlog";
-import { installReportIpc } from "./report";
 import { installShareImageIpc } from "./share-image";
 import type { Windows } from "./windows";
 
@@ -44,8 +44,6 @@ export interface IpcDeps {
   devlog: DevLog;
   /** Where "show in folder" and the share sheet write bundles (`<userData>/logs/diagnostics`). */
   diagnosticsDir: string;
-  /** Where Save to Coordinator stages its screenshots (`<userData>/report-staging`). */
-  reportStagingDir: string;
   /** Host facts for the bundle's header (core kind, media session, windows…). */
   diagnosticsExtra: () => Record<string, string>;
   /** The core's immersive-artwork classifier (JSON in and out), when the native core has it. */
@@ -409,7 +407,14 @@ export function installIpc(deps: IpcDeps): void {
     if (!isOurs(windows, e.sender) || !isObject(patch)) throw new Error("rejected");
     const clean: Partial<AppPrefs> = {};
     if (typeof patch.closeToTray === "boolean") clean.closeToTray = patch.closeToTray;
-    return deps.prefs.set(clean);
+    if (typeof patch.errataOrigin === "string") {
+      if (e.sender !== windows.main?.webContents) throw new Error("rejected");
+      clean.errataOrigin = errataOrigin(patch.errataOrigin);
+    }
+    const saved = deps.prefs.set(clean);
+    // Renderer-initiated navigations are denied. Reload from main to pick up the new CSP.
+    if (clean.errataOrigin) e.sender.reload();
+    return saved;
   });
 
   ipcMain.on(IPC.clipboardWrite, (e, text: unknown) => {
@@ -444,6 +449,12 @@ function installDiagnosticsIpc(deps: IpcDeps): void {
   let lastStatus: RoomDiagnosticsStatus | undefined;
   core.onEvent((event) => {
     if (event.type === "roomDiagnosticsChanged") lastStatus = event.data.status;
+    if (event.type === "accountChanged" || (event.type === "settingChanged" &&
+      (event.data.setting.key === SK.connectCoordinatorUrl || (event.data.setting.key === SK.developerMode && event.data.setting.value !== "true")))) {
+      lastStatus = undefined;
+      others = undefined;
+      collecting = undefined;
+    }
   });
   /**
    * The room turns away a second request within 10 s (the core then answers with the collection
@@ -453,18 +464,21 @@ function installDiagnosticsIpc(deps: IpcDeps): void {
    */
   const collectOthers = (force = false): Promise<string> => {
     if (!force && !collecting && others && Date.now() - others.at < REUSE_COLLECTION_MS) return Promise.resolve(others.text);
-    collecting ??= core
+    if (collecting) return collecting;
+    const request = core
       .query({ type: "roomDiagnostics" })
       .then(
         (r) => (r.type === "text" ? r.data : `(unexpected answer: ${r.type})`),
         (err: unknown) => `${NOT_COLLECTED} (${String(err)})`,
       )
       .then((text) => {
+        if (collecting !== request) return "";
         others = { text, at: text.startsWith(NOT_COLLECTED) ? 0 : Date.now() };
         collecting = undefined;
         return text;
       });
-    return collecting;
+    collecting = request;
+    return request;
   };
   const build = async (withOtherDevices = false): Promise<DiagnosticsBundle> => {
     let coreDiagnostics: string;
@@ -501,8 +515,12 @@ function installDiagnosticsIpc(deps: IpcDeps): void {
     return path;
   };
 
-  installReportIpc({ core, stagingDir: deps.reportStagingDir, isOurs: (sender) => isOurs(windows, sender), build });
   installShareImageIpc({ isOurs: (sender) => isOurs(windows, sender), shareDir: join(app.getPath("userData"), "shared-images") });
+
+  ipcMain.handle(IPC.diagnosticsLocal, async (e) => {
+    if (e.sender !== windows.main?.webContents) throw new Error("rejected");
+    return (await build()).text;
+  });
 
   ipcMain.handle(IPC.diagnosticsSummary, async (e): Promise<DiagnosticsSummary> => {
     if (!isOurs(windows, e.sender)) throw new Error("rejected");
@@ -623,4 +641,12 @@ function applyWindowControl(windows: Windows, win: BrowserWindow, control: unkno
   } else if ("playerOpen" in control) {
     windows.setPlayerOpen(!!control.playerOpen);
   }
+}
+
+/** The renderer can only add one HTTPS origin to its next document's CSP. */
+export function errataOrigin(value: string): string {
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.username || url.password || url.hostname.includes("*") ||
+      url.pathname !== "/" || url.search || url.hash) throw new Error("Expected an HTTPS origin");
+  return url.origin;
 }

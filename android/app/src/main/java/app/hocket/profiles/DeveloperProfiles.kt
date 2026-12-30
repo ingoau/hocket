@@ -30,7 +30,7 @@ object DeveloperProfiles {
     private const val TAG = "DeveloperProfiles"
 
     /** Left out of a copy: the stream cache (rebuilt on demand) and the device id (so the copy is a new device). */
-    val COPY_SKIP = setOf("cache", "shared_prefs/${CoreHost.PREFS}.xml")
+    val COPY_SKIP = setOf("cache", "no_backup/errata-v2", "shared_prefs/${CoreHost.PREFS}.xml")
 
     private var store: ProfileStore? = null
     private val lock = Mutex()

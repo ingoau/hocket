@@ -153,7 +153,7 @@ impl Actor {
             }
             keys::CONNECT_COORDINATOR_URL => {
                 let url = self.settings.get_string(key);
-                self.coordinator_url_changed(url.as_deref());
+                self.clear_room_diagnostics();
                 self.engine_input(Input::SetCoordinatorUrl(url.clone()));
                 self.coordinator_url_changed_for_key(url.as_deref());
             }
@@ -192,6 +192,9 @@ impl Actor {
                 }
             }
             keys::DEVELOPER_MODE => {
+                if !self.settings.get_bool(key) {
+                    self.clear_room_diagnostics();
+                }
                 crate::devlog::set_detailed(self.settings.get_bool(key));
             }
             keys::CONNECT_LAN_DISCOVERY => {

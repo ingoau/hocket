@@ -5,8 +5,6 @@
 # Print the join link (text + QR) that devices scan; its key is /data/join-key:
 #   docker exec <container> hocket-coordinator --data-dir /data pair --url wss://your.host/ws
 # --diagnostics-user USER (or ytm:CHANNEL) names the owner, whose devices get the whole log
-# and may save reports, kept in /data/reports; read them with:
-#   docker exec <container> hocket-coordinator --data-dir /data reports list
 # AutoMix records are kept in /data/analysis.sqlite. The opt-in analysis worker
 # (--analysis-user/--analysis-password-file, on --analysis-server or else
 # --navidrome-url; docs/automix.md → Coordinator worker) downloads into

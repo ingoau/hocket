@@ -20,7 +20,7 @@ import { DevLog } from "./devlog";
 import { ServerCredentialStore } from "./credentials";
 import { LoginWatch } from "./login-watch";
 import { deepLinkFromArgv, registerDeepLinks } from "./deep-link";
-import { installIpc } from "./ipc";
+import { errataOrigin, installIpc } from "./ipc";
 import { MediaSessionHost } from "./media-session";
 import { installAppMenu, type AppMenuState } from "./menu";
 import { linkWatcher, networkReporter, wakeLookups } from "./network";
@@ -150,7 +150,7 @@ async function main(): Promise<void> {
   };
 
   installProtocols(appRoot, artwork);
-  installCsp(isDev);
+  installCsp(isDev, () => store.get("errataOrigin"));
   registerDeepLinks(isDev, appRoot);
 
   const tray = new AppTray({
@@ -213,7 +213,6 @@ async function main(): Promise<void> {
     actuate: gestureAddon?.actuate?.bind(gestureAddon),
     devlog,
     diagnosticsDir: join(logDir, "diagnostics"),
-    reportStagingDir: join(userData, "report-staging"),
     diagnosticsExtra: () => ({
       core: core.kind === "native" ? `native addon ${native?.module.coreVersion() ?? "?"} (${native?.path ?? "?"})` : "fake core",
       "media session": mediaSession.status,
@@ -245,10 +244,11 @@ async function main(): Promise<void> {
       void credentialsOpen.then((c) => c.intercept(command));
     },
     prefs: {
-      get: () => ({ closeToTray: store.get("closeToTray") ?? true }),
+      get: () => ({ closeToTray: store.get("closeToTray") ?? true, errataOrigin: store.get("errataOrigin") }),
       set: (patch) => {
         if (patch.closeToTray !== undefined) store.set("closeToTray", patch.closeToTray);
-        return { closeToTray: store.get("closeToTray") ?? true };
+        if (patch.errataOrigin) store.set("errataOrigin", patch.errataOrigin);
+        return { closeToTray: store.get("closeToTray") ?? true, errataOrigin: store.get("errataOrigin") };
       },
     },
     onVisibilityReport: (visible, contents) => {
@@ -509,7 +509,7 @@ function installProtocols(appRoot: string, artwork: ArtworkRegistry): void {
 }
 
 /** Strict CSP on every renderer response (dev server and app://). */
-function installCsp(isDev: boolean): void {
+function installCsp(isDev: boolean, origin: () => string | undefined): void {
   const csp = [
     `default-src 'self'`,
     `script-src 'self'${isDev ? " 'unsafe-inline'" : ""}`,
@@ -525,7 +525,14 @@ function installCsp(isDev: boolean): void {
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     const headers = { ...details.responseHeaders };
     if (details.resourceType === "mainFrame" || details.resourceType === "subFrame") {
-      headers["Content-Security-Policy"] = [csp];
+      let policy = csp;
+      const server = origin();
+      if (server && details.resourceType === "mainFrame" && new URL(details.url).searchParams.get("window") === "main") {
+        try {
+          policy = csp.replace("connect-src 'self'", `connect-src 'self' ${errataOrigin(server)}`);
+        } catch { /* Ignore invalid preferences. */ }
+      }
+      headers["Content-Security-Policy"] = [policy];
     }
     callback({ responseHeaders: headers });
   });

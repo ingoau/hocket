@@ -16,15 +16,8 @@
 //!     [--navidrome-url https://music.example] [--diagnostics-user ann]…
 //!   GET /health          → 200 {"status":"ok","rooms":n,"analysis":{"version":n,…}}
 //!   GET /ws              → WebSocket, first frame: Challenge naming the scope
-//!   POST /reports        → create a report (grant token), 201 {id, uploadKey, files}
-//!   PUT /reports/{id}/files/{index}
-//!                        → the next bytes of a file (upload key, Upload-Offset)
-//!   GET /reports/{id}    → what has arrived (upload key), to resume
-//!   DELETE /reports/{id} → drop an unfinished report (upload key), 204
 //!
 //! hocket-coordinator --data-dir /var/lib/hocket pair --url wss://…/ws
-//! hocket-coordinator --data-dir /var/lib/hocket reports list
-//! hocket-coordinator --data-dir /var/lib/hocket reports show R-20261101-7k3f
 //! ```
 //!
 //! Hardening, since everything before `Welcome` is unauthenticated:
@@ -61,14 +54,6 @@
 //! covers every room, so the account is the room this socket was admitted
 //! to, never anything the request says.
 //!
-//! Reports (`docs/reports.md`, [`reports`]): with a `--data-dir` and no
-//! `--no-reports`, the answer to an owner's device also carries a
-//! `reportGrant` on part 0. The grant lets that device save a report (note,
-//! bundle, screenshots, a recording) under `<data-dir>/reports/` over the
-//! HTTP routes above, together with this process's log at that moment.
-//! Reports are capped by `--reports-quota-mb` (oldest finished ones go
-//! first) and purged by age every hour.
-//!
 //! AutoMix ([`analysis`], `docs/automix.md` → *Sharing records*): unless
 //! `--no-analysis-store`, the coordinator keeps the preferred analysis record
 //! per provider-aware fingerprint (the provider instance and the file, see
@@ -93,11 +78,10 @@ use std::time::{Duration, Instant};
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::DefaultBodyLimit;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::{get, post, put};
+use axum::routing::get;
 use axum::Router;
 use clap::{Parser, Subcommand};
 use futures::{SinkExt, StreamExt};
@@ -124,13 +108,11 @@ pub use hocket_core::connect::transport::MAX_FRAME_BYTES;
 
 pub mod admission;
 pub mod analysis;
-pub mod reports;
 pub mod worker;
 pub mod ytm;
 pub mod ytm_js;
 
-/// Epoch milliseconds now; injectable so tests can move time (grant expiry,
-/// retention).
+/// Epoch milliseconds now; injectable so tests can move time.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// A socket that has not sent its `Hello` within this long is dropped.
@@ -166,7 +148,7 @@ pub struct Args {
     /// Address to listen on.
     #[arg(long, default_value = "0.0.0.0:7373")]
     pub listen: SocketAddr,
-    /// Directory for replica persistence (and reports, in `reports/`). Omit
+    /// Directory for replica persistence. Omit
     /// for in-memory only.
     #[arg(long, global = true)]
     pub data_dir: Option<PathBuf>,
@@ -182,7 +164,7 @@ pub struct Args {
     /// The coordinator's owner: an account whose devices get this
     /// coordinator's whole log (every room: other users' names, servers,
     /// device names and addresses; never credentials) in developer
-    /// diagnostics, and may save reports here. A Navidrome username (of
+    /// diagnostics. A Navidrome username (of
     /// `--navidrome-url` when set) or `ytm:<channelId>`. Repeatable.
     #[arg(long = "diagnostics-user", value_name = "USER|ytm:CHANNEL")]
     pub diagnostics_users: Vec<String>,
@@ -200,14 +182,6 @@ pub struct Args {
     /// socket's peer: behind a reverse proxy, the proxy, for everyone).
     #[arg(long, default_value_t = 60)]
     pub per_ip_rate: u32,
-    /// Never keep reports (the owner's devices may save them with a
-    /// `--data-dir`).
-    #[arg(long, default_value_t = false)]
-    pub no_reports: bool,
-    /// Cap on all reports together, in MiB; the oldest finished ones are
-    /// deleted to make room.
-    #[arg(long, default_value_t = 20480)]
-    pub reports_quota_mb: u64,
     /// Don't keep AutoMix analysis records (`<data-dir>/analysis.sqlite`, in
     /// memory without a data dir) for clients to share.
     #[arg(long, default_value_t = false)]
@@ -254,23 +228,6 @@ pub enum Command {
         #[arg(long)]
         url: Option<String>,
     },
-    /// Read the reports saved in `--data-dir`.
-    Reports {
-        #[command(subcommand)]
-        action: ReportsCommand,
-    },
-}
-
-/// `reports …`.
-#[derive(Subcommand, Debug, Clone)]
-pub enum ReportsCommand {
-    /// One line per report, newest first.
-    List,
-    /// A report's metadata, note and the absolute path of every file.
-    Show {
-        /// `R-YYYYMMDD-xxxx`.
-        id: String,
-    },
 }
 
 impl Args {
@@ -285,8 +242,6 @@ impl Args {
             max_connections: 4096,
             per_ip_connections: 1024,
             per_ip_rate: 1_000_000,
-            no_reports: false,
-            reports_quota_mb: 20480,
             no_analysis_store: false,
             analysis_ytm: false,
             analysis_ytm_cookies: None,
@@ -460,8 +415,6 @@ pub struct App {
     verifications: AtomicU64,
     /// Failed `ping`s per account, against password guessing.
     ping_limiter: Mutex<admission::PingLimiter>,
-    /// Report storage and grants; `None` when reports are off.
-    reports: Option<reports::Reports>,
     /// AutoMix analysis records; `None` with `--no-analysis-store`.
     analysis: Option<Arc<analysis::AnalysisStore>>,
     /// The analysis worker's progress, when it runs.
@@ -510,13 +463,6 @@ impl App {
             .iter()
             .map(|s| admission::DiagnosticsUser::parse(s))
             .collect::<anyhow::Result<Vec<_>>>()?;
-        let reports = match &args.data_dir {
-            Some(dir) if !args.no_reports => Some(reports::Reports::new(
-                dir.join(reports::REPORTS_DIR),
-                args.reports_quota_mb,
-            )?),
-            _ => None,
-        };
         let limits = analysis::StoreLimits {
             records_per_server: args.analysis_records_per_server,
             bytes_per_server: args.analysis_mb_per_server.saturating_mul(1 << 20),
@@ -570,7 +516,6 @@ impl App {
             http: admission::http_client()?,
             verifications: AtomicU64::new(0),
             ping_limiter: Mutex::new(admission::PingLimiter::default()),
-            reports,
             analysis,
             worker_status: Arc::new(Mutex::new(None)),
             worker_priority,
@@ -823,19 +768,6 @@ impl App {
         }
     }
 
-    /// Whether this coordinator keeps reports.
-    pub fn reports_enabled(&self) -> bool {
-        self.reports.is_some()
-    }
-
-    /// Apply report retention now (also run at startup and hourly by [`serve`]).
-    pub fn purge_reports(&self) -> reports::PurgeStats {
-        match &self.reports {
-            Some(r) => r.purge(self.now_ms()),
-            None => reports::PurgeStats::default(),
-        }
-    }
-
     /// The coordinator's section of a diagnostics bundle.
     fn diagnostics_text(&self, full: bool) -> String {
         let mut out = format!(
@@ -866,12 +798,6 @@ impl App {
             "max_members {} max_connections {} per_ip_connections {} per_ip_rate {}/min\n",
             a.max_members, a.max_connections, a.per_ip_connections, a.per_ip_rate
         ));
-        out.push_str(&format!(
-            "reports {} (no_reports {} reports_quota_mb {})\n",
-            if self.reports_enabled() { "on" } else { "off" },
-            a.no_reports,
-            a.reports_quota_mb
-        ));
         // The asking device looks for this heading to tell the full answer from the short one.
         out.push_str(&format!(
             "\n{}{} minutes)\n----------------------------\n",
@@ -901,12 +827,6 @@ impl App {
         // The account is the room this socket was admitted to.
         let full = self.is_diagnostics_user(scope);
         info!(scope, full, "diagnostics requested");
-        // Only the owner's devices may save reports (rate-limited per account):
-        // each one keeps this process's whole log.
-        let grant = self.reports.as_ref().filter(|_| full).map(|reports| {
-            let (server, user) = admission::split_scope(scope);
-            reports.mint_grant(server, user, self.now_ms())
-        });
         let parts = diagnostics::parts(&self.diagnostics_text(full));
         let count = parts.len() as u32;
         let frames: Vec<String> = parts
@@ -923,7 +843,6 @@ impl App {
                     text,
                     declined: None,
                     asked: vec![],
-                    report_grant: if i == 0 { grant.clone() } else { None },
                 })
                 .encode()
                 .ok()
@@ -1530,16 +1449,6 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/ws", get(ws_upgrade))
-        .route("/reports", post(reports::create))
-        .route(
-            "/reports/{id}",
-            get(reports::status).delete(reports::remove),
-        )
-        // The upload streams its body to disk under its own caps, not axum's 2 MB default.
-        .route(
-            "/reports/{id}/files/{index}",
-            put(reports::upload).layer(DefaultBodyLimit::disable()),
-        )
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(app)
 }
@@ -1575,19 +1484,6 @@ pub async fn serve(
                 Ok(Ok(_)) => {}
                 Ok(Err(e)) => warn!(error = %e, "replica purge failed"),
                 Err(e) => warn!(error = %e, "replica purge task failed"),
-            }
-            // The first tick is immediate: this also purges at startup.
-            if purge_app.reports_enabled() {
-                let reports_app = purge_app.clone();
-                match tokio::task::spawn_blocking(move || reports_app.purge_reports()).await {
-                    Ok(s) if s.reports + s.recordings > 0 => info!(
-                        reports = s.reports,
-                        recordings = s.recordings,
-                        "old reports purged"
-                    ),
-                    Ok(_) => {}
-                    Err(e) => warn!(error = %e, "report purge task failed"),
-                }
             }
         }
     });

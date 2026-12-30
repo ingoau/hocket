@@ -26,6 +26,9 @@ importers:
       '@tanstack/react-virtual':
         specifier: ^3.15.4
         version: 3.15.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      errata-sdk:
+        specifier: github:ingoau/errata#07230bc3564afa98bf07d6fdf07322e1df4eae95
+        version: https://codeload.github.com/ingoau/errata/tar.gz/07230bc3564afa98bf07d6fdf07322e1df4eae95
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -1811,6 +1814,10 @@ packages:
 
   err-code@2.0.3:
     resolution: {integrity: sha512-2bmlRpNKBxT/CRmPOlyISQpNj+qSeYvcym/uT0Jx2bMOlKLtSy1ZmLuVxSEKKyor/N5yhvp/ZiG1oE3DEYMSFA==}
+
+  errata-sdk@https://codeload.github.com/ingoau/errata/tar.gz/07230bc3564afa98bf07d6fdf07322e1df4eae95:
+    resolution: {gitHosted: true, integrity: sha512-QCXNG1ydycTocat48XmTgQgbagGCLSuuhcyV5oR0ocF7jdJIg/CGPWUCyZC+A1lXiaC2VKuiw3jvpdFH/nYfvA==, tarball: https://codeload.github.com/ingoau/errata/tar.gz/07230bc3564afa98bf07d6fdf07322e1df4eae95}
+    version: 0.1.1
 
   es-define-property@1.0.1:
     resolution: {integrity: sha512-e3nRfgfUZ4rNGL232gUgX06QNyyez04KdjFrF+LTRoOXmrOgFKDg4BCdsjW8EnT69eqdYGmRpJwiPVYNrCaW3g==}
@@ -4686,6 +4693,8 @@ snapshots:
   env-paths@3.0.0: {}
 
   err-code@2.0.3: {}
+
+  errata-sdk@https://codeload.github.com/ingoau/errata/tar.gz/07230bc3564afa98bf07d6fdf07322e1df4eae95: {}
 
   es-define-property@1.0.1: {}
 
