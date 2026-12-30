@@ -228,7 +228,12 @@ fun DeveloperDiagnosticsScreen(
                 Switch(checked = devSwitch.on, onCheckedChange = devSwitch.set, modifier = Modifier.testTag("developer.modeSwitch"))
             }
         }
-        ErrataSettings()
+        val origin = remember(nav) {
+            nav.currentBackStackEntry?.savedStateHandle?.get<String>("errataOrigin")
+                ?: nav.previousBackStackEntry?.destination?.route?.substringBefore('/')?.substringBefore('?')?.substringAfterLast('.')
+                ?: "developer"
+        }
+        ErrataSettings(origin)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { withFresh { DiagnosticsBundle.share(context, it, shareTitle) } }, enabled = enabled, modifier = Modifier.testTag("developer.share")) {
                 Icon(HocketIcons.Filled.Share, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(stringResource(R.string.developer_share))

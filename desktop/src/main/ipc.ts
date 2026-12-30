@@ -10,6 +10,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, ShareMenu } from
 import { copyFile, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import type { AccountInfo, ArtworkLayout, Command, Query, QueryResult, RoomDiagnosticsStatus } from "@core/api";
+import { snapshotOf } from "@shared/core-handle";
 import type { CoreHandle } from "@shared/core-handle";
 import type { AppMeta, AppPrefs, CredentialStorage, DiagnosticsOptions, DiagnosticsSummary, LoginProblem, OpenDialogRequest, OpenedTextFile, SaveDialogRequest, WindowControl, YtmSignInResult } from "@shared/bridge-types";
 import { ARTWORK_LAYOUT_MAX_SIDE, HAPTIC_PATTERNS, IPC } from "@shared/bridge-types";
@@ -447,9 +448,14 @@ function installDiagnosticsIpc(deps: IpcDeps): void {
   let collecting: Promise<string> | undefined;
   /** The newest collection's status (for a page that opens after its events went by). */
   let lastStatus: RoomDiagnosticsStatus | undefined;
+  let accountId: string | undefined;
   core.onEvent((event) => {
     if (event.type === "roomDiagnosticsChanged") lastStatus = event.data.status;
-    if (event.type === "accountChanged" || (event.type === "settingChanged" &&
+    const snapshot = snapshotOf(event);
+    const nextId = event.type === "accountChanged" ? event.data.account?.id : snapshot ? snapshot.account?.id : accountId;
+    const changed = nextId !== accountId;
+    accountId = nextId;
+    if (changed || (event.type === "settingChanged" &&
       (event.data.setting.key === SK.connectCoordinatorUrl || (event.data.setting.key === SK.developerMode && event.data.setting.value !== "true")))) {
       lastStatus = undefined;
       others = undefined;

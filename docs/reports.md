@@ -56,3 +56,8 @@ old reports with the previous binary if needed. Remove obsolete
 `--no-reports` and `--reports-quota-mb` options. The new coordinator neither
 serves nor purges the old `<data-dir>/reports` directory. Operators should
 remove it when no longer needed. No existing reports are forwarded to Errata.
+
+If an old client upload was interrupted, check the core data directory's
+`report-upload/`, desktop user data's `report-staging/` and Android's
+`cache/report-staging/`. Delete abandoned copies once you have saved any
+files you still need.

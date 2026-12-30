@@ -39,7 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun ErrataSettings() {
+internal fun ErrataSettings(screen: String) {
     val context = LocalContext.current
     var enabled by remember { mutableStateOf(Errata.isEnabled(context)) }
     var connected by remember { mutableStateOf(Errata.isConnected(context)) }
@@ -67,7 +67,7 @@ internal fun ErrataSettings() {
             }
         }
     }
-    if (enabled && picking) ErrataPicker("developer", onDismiss = { picking = false })
+    if (enabled && picking) ErrataPicker(screen, onDismiss = { picking = false })
 }
 
 internal data class NoteSource(val name: String, val id: String? = null)
@@ -85,7 +85,13 @@ internal fun writeNoteFile(dir: File, name: String, at: Long, text: String): Fil
 }
 
 @Composable
-internal fun ErrataPicker(screen: String, onDismiss: () -> Unit) {
+internal fun ErrataPicker(
+    screen: String,
+    onDismiss: () -> Unit,
+    openNote: (android.app.Activity, List<File>, String) -> Unit = { activity, files, route ->
+        Errata.open(activity, attachments = files, screen = route)
+    },
+) {
     val client = LocalCoreClient.current
     val context = LocalContext.current
     val activity = LocalActivity.current ?: return
@@ -152,7 +158,7 @@ internal fun ErrataPicker(screen: String, onDismiss: () -> Unit) {
                         }
                     })
                 }
-                Errata.open(activity, attachments = files, screen = screen)
+                openNote(activity, files, screen)
                 onDismiss()
             } catch (e: CancellationException) {
                 throw e
@@ -188,12 +194,12 @@ internal fun ErrataPicker(screen: String, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            Button(enabled = !busy && ready.isNotEmpty(), onClick = { proceed(ready) }) {
+            Button(modifier = Modifier.testTag("errata.continue"), enabled = !busy && ready.isNotEmpty(), onClick = { proceed(ready) }) {
                 Text(stringResource(R.string.errata_continue, ready.size))
             }
         },
         dismissButton = {
-            TextButton(enabled = !busy, onClick = { proceed(emptyList()) }) { Text(stringResource(R.string.errata_skip)) }
+            TextButton(modifier = Modifier.testTag("errata.skip"), enabled = !busy, onClick = { proceed(emptyList()) }) { Text(stringResource(R.string.errata_skip)) }
         },
     )
 }
@@ -204,7 +210,7 @@ private fun NoteRow(name: String, detail: String, checked: Boolean, enabled: Boo
         headlineContent = { Text(name) },
         supportingContent = { Text(detail) },
         leadingContent = { Checkbox(checked, onCheckedChange = null, enabled = enabled) },
-        modifier = Modifier.toggleable(checked, enabled, Role.Checkbox, change),
+        modifier = Modifier.toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = change),
         colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
     )
 }

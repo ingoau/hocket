@@ -65,7 +65,12 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
         scope.launch(Dispatchers.IO) {
             java.io.File(cacheDir, "errata").listFiles()?.filter { it.lastModified() < launchTime }?.forEach { it.deleteRecursively() }
         }
+        reconcileErrataShareTarget(this)
         io.github.ingoau.errata.Errata.configure(this, commit = BuildConfig.GIT_COMMIT)
+        scope.launch {
+            client.filterNotNull().first().started.first { it }
+            app.hocket.core.PerfMarks.mark("core_started")
+        }
         app.hocket.core.PerfMarks.mark("app_create")
         // Log capture from the start (the same dir CoreHost gives the core), and uncaught exceptions
         // go to it (and to disk) before the process dies.
@@ -218,4 +223,13 @@ class HocketApp : Application(), SingletonImageLoader.Factory {
             .diskCache { null }
             .crossfade(180)
             .build()
+}
+
+/** Android keeps the alias per installation, while Errata's settings move with the profile. */
+internal fun reconcileErrataShareTarget(context: android.content.Context) {
+    val alias = android.content.ComponentName(context.packageName, "io.github.ingoau.errata.ShareActivity")
+    val exposed = context.packageManager.getComponentEnabledSetting(alias) ==
+        android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    val enabled = io.github.ingoau.errata.Errata.isEnabled(context)
+    if (enabled != exposed) io.github.ingoau.errata.Errata.setEnabled(context, enabled)
 }

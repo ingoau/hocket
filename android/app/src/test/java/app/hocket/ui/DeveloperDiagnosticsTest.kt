@@ -1,5 +1,6 @@
 package app.hocket.ui
 
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
@@ -154,6 +155,38 @@ class DeveloperDiagnosticsTest {
         assertTrue(textOf("developer.source.laptop").contains("Received"))
         assertTrue(textOf("developer.source.living-room").contains("Declined"))
         assertTrue(textOf("developer.source.living-room").contains("developer mode is off"))
+    }
+
+    @Test
+    fun errataShareTargetFollowsTheLiveProfile() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val target = android.content.ComponentName(context.packageName, "io.github.ingoau.errata.ShareActivity")
+        val pm = context.packageManager
+        for (enabled in listOf(true, false)) {
+            io.github.ingoau.errata.Errata.setEnabled(context, enabled)
+            // Simulate the package-wide alias left by the previously active profile.
+            val previous = if (enabled) PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                else PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            pm.setComponentEnabledSetting(target, previous, PackageManager.DONT_KILL_APP)
+            app.hocket.reconcileErrataShareTarget(context)
+            assertEquals(enabled, pm.getComponentEnabledSetting(target) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED)
+        }
+    }
+
+    @Test
+    fun skippingLogsPassesTheOriginalScreenAndNoFiles() {
+        val core = TestCore(startPlaying = false)
+        val opened = CompletableDeferred<Pair<String, List<File>>>()
+        compose.setThemedContent(core) {
+            app.hocket.ui.screens.settings.ErrataPicker("Album", onDismiss = {}, openNote = { _, files, route ->
+                opened.complete(route to files)
+            })
+        }
+        core.start()
+        awaitTag("errata.skip")
+        compose.onNodeWithTag("errata.skip").performClick()
+        compose.waitUntil(5_000) { opened.isCompleted }
+        assertEquals("Album" to emptyList<File>(), kotlinx.coroutines.runBlocking { opened.await() })
     }
 
     @Test

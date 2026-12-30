@@ -673,6 +673,7 @@ class CoreClient(
     suspend fun menuItems(): List<MenuItemInfo> = (query(Queries.menuItems()) as? QueryResult.MenuItems)?.data ?: emptyList()
 
     fun applySnapshot(s: Snapshot) {
+        if (_account.value?.id != s.account?.id) forgetRoomDiagnostics()
         _account.value = s.account
         _session.value = s.session
         setQueue(s.queue)
@@ -703,6 +704,7 @@ class CoreClient(
      * else stays as it was, for screens to keep showing.
      */
     fun onCoreStopped() {
+        forgetRoomDiagnostics()
         if (!_started.value) return
         _restarting.value = true
         _jobs.value = emptyList()
@@ -735,7 +737,11 @@ class CoreClient(
             // `Started` once per core; `Snapshot` on every RequestSnapshot (UI attach, service reconnect).
             is Event.Started -> { applySnapshot(event.data.snapshot); refreshStash() }
             is Event.Snapshot -> { applySnapshot(event.data.snapshot); refreshStash() }
-            is Event.AccountChanged -> { forgetRoomDiagnostics(); _account.value = event.data.account; _accountUpdates.tryEmit(event.data.account) }
+            is Event.AccountChanged -> {
+                if (_account.value?.id != event.data.account?.id) forgetRoomDiagnostics()
+                _account.value = event.data.account
+                _accountUpdates.tryEmit(event.data.account)
+            }
             is Event.SyncProgress -> _syncProgress.value = event.data.progress
             is Event.LibraryChanged -> {
                 val sid = event.data.server_id

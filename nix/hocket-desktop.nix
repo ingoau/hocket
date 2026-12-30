@@ -9,6 +9,8 @@
   nodejs_22,
   pnpm_10,
   fetchPnpmDeps,
+  buildNpmPackage,
+  importNpmLock,
   pnpmConfigHook,
   typeshare,
   pkg-config,
@@ -23,6 +25,25 @@
 }:
 
 let
+  # pnpm's offline install skips git dependency prepare scripts. Build the
+  # same SDK revision separately from its own locked npm dependencies.
+  errataRev = lib.removePrefix "github:ingoau/errata#" (lib.importJSON ../desktop/package.json).dependencies.errata-sdk;
+  errataSrc = builtins.fetchTarball {
+    url = "https://codeload.github.com/ingoau/errata/tar.gz/${errataRev}";
+    sha256 = "sha256-SRwCCEba+P9UjUCbyniz0m0dp5X346px8p2edM+NAKM=";
+  };
+  errata = buildNpmPackage {
+    pname = "errata-sdk";
+    version = errataRev;
+    src = errataSrc;
+    npmDeps = importNpmLock { npmRoot = errataSrc; };
+    npmConfigHook = importNpmLock.npmConfigHook;
+    installPhase = ''
+      mkdir -p "$out"
+      cp -r dist package.json "$out/"
+    '';
+  };
+
   # ALSA searches a single directory, even when the host supplies the PCM config.
   alsaPluginDir = symlinkJoin {
     name = "hocket-alsa-plugins";
@@ -44,7 +65,7 @@ stdenv.mkDerivation (finalAttrs: {
     src = "${src}/desktop";
     pnpm = pnpm_10;
     fetcherVersion = 5;
-    hash = "sha256-1nQqO9zmofTFT1dnK6psISF6HIj3fTDDPUoJfVGIVHE=";
+    hash = "sha256-8jmzOjgoPO9GJm8PveCI6RmEaJDK7jlrtzYECiWSQ5I=";
   };
 
   nativeBuildInputs = [
@@ -66,6 +87,7 @@ stdenv.mkDerivation (finalAttrs: {
   buildPhase = ''
     runHook preBuild
     cd desktop
+    ln -sfnT ${errata} node_modules/errata-sdk
     node scripts/gen.mjs
     pnpm build
     cd ..

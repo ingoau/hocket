@@ -149,6 +149,54 @@ async fn every_device_answers_or_declines_by_its_own_developer_mode() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_device_can_be_attached_while_another_is_still_collecting() {
+    let (a, b, c) = trio().await;
+    for t in [&a, &b, &c] {
+        developer_mode(t, true).await;
+        t.events.clear();
+    }
+    let core = a.core.clone();
+    let pending = tokio::spawn(async move { core.query(Query::RoomDiagnostics).await });
+    for _ in 0..30 {
+        TestCore::run_all_for(&[&a, &b, &c], 250.0).await;
+        if let Some((request_id, _)) = requested(&b) {
+            b.core
+                .dispatch(Command::AnswerDiagnosticsRequest {
+                    request_id,
+                    text: "ready on b".into(),
+                })
+                .unwrap();
+            b.events.clear();
+        }
+        let Some(status) = statuses(&a).pop() else {
+            continue;
+        };
+        let Some(source) = status
+            .devices
+            .iter()
+            .find(|s| s.state == DiagnosticsSourceState::Received)
+        else {
+            continue;
+        };
+        assert!(!status.done);
+        let result = a
+            .core
+            .query(Query::DiagnosticsSource {
+                request_id: status.request_id,
+                source_id: source.id.clone(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(result, QueryResult::Text(text) if text == "ready on b"));
+        assert!(!pending.is_finished());
+        TestCore::run_all_for(&[&a, &b, &c], 30_000.0).await;
+        pending.await.unwrap().unwrap();
+        return;
+    }
+    panic!("no source became ready before the silent platform's timeout");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_silent_platform_gets_the_cores_own_bundle_sent() {
     let (a, b, c) = trio().await;
     developer_mode(&a, true).await;

@@ -35,6 +35,9 @@ class CoreClientTest {
         assertTrue(first!!.contains("Laptop"))
         val id = client.roomDiagnostics.value!!.requestId
         assertTrue(client.roomDiagnostics.value!!.done)
+        // Probes and syncs re-emit the same account without changing rooms.
+        client.onEvent(Event.AccountChanged(EventAccountChangedInner(client.account.value)))
+        assertEquals(id, client.roomDiagnostics.value?.requestId)
         // Within the room's limit: reused, nothing asked.
         clock += 5_000
         assertEquals(first, client.collectRoomDiagnostics())

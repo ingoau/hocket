@@ -163,7 +163,7 @@ export function reduce(state: CoreState, e: Event): CoreState {
       // Handled above (snapshotOf); kept so the exhaustiveness check below stays.
       return applySnapshot(state, e.data.snapshot);
     case "accountChanged":
-      return { ...state, account: e.data.account, roomDiagnostics: undefined };
+      return { ...state, account: e.data.account, roomDiagnostics: state.account?.id === e.data.account?.id ? state.roomDiagnostics : undefined };
     case "syncProgress":
       // A finished sync is followed by a LibraryChanged for everything; views refetch on that.
       return { ...state, syncProgress: e.data.progress };

@@ -4,6 +4,7 @@ import { SK } from "@shared/settings-keys";
 import { t } from "@shared/strings";
 import { bridge } from "../core/bridge";
 import { loadErrata, logFile } from "../lib/errata";
+import { showError } from "../lib/ui-toast";
 import { fmtBytes } from "../lib/format";
 import { useApp, useSetting } from "../store/app";
 
@@ -57,7 +58,7 @@ export function ErrataDialog({ screen, at }: { screen: string; at: number }) {
       const dialog = useApp.getState().dialog;
       if (dialog?.kind !== "errata" || dialog.at !== at) return;
       close();
-      await sdk.open({ screen, attachments });
+      await sdk.open({ screen, attachments }).catch(() => showError(t("errata.failed")));
       window.dispatchEvent(new Event("errata-closed"));
     } catch {
       setBusy(false);

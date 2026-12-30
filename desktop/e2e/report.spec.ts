@@ -36,4 +36,11 @@ test("Errata on LAN offers just the selected device to the real SDK", async ({ h
   await picker.getByRole("button", { name: "Continue with 1" }).click();
   await expect(page.getByRole("button", { name: "Remove pixel-8.log" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Remove desktop.log" })).toHaveCount(0);
+  const capture = await page.locator("errata-dialog").evaluate((element) => {
+    const { screen, attachments } = (element as HTMLElement & {
+      capture: { screen: string; attachments: File[] };
+    }).capture;
+    return { screen, files: attachments.map((file) => file.name) };
+  });
+  expect(capture).toEqual({ screen: "home", files: ["pixel-8.log"] });
 });

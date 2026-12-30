@@ -1303,7 +1303,7 @@ const STRINGS = {
   "errata.server": "Errata server URL",
   "errata.save": "Save and reload",
   "errata.invalid": "Enter an HTTPS server address without a path or a connection code.",
-  "errata.intro": "Use your Errata server address here. Paste the device code when you first write a note.",
+  "errata.intro": "Only codes from this server work. Disconnect before changing servers, then paste the new device code in the composer.",
   "errata.disconnect": "Disconnect",
   "errata.connected": "Connected",
   "errata.pair": "Pair when writing your first note",

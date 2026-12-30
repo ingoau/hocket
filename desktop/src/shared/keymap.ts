@@ -45,8 +45,8 @@ export const DEFAULT_KEYMAP: DefaultBinding[] = [
   { actionId: "ui.back", shortcut: "Alt+ArrowLeft", labelId: "action.back", category: "view" },
   { actionId: "ui.forward", shortcut: "Alt+ArrowRight", labelId: "action.forward", category: "view" },
   { actionId: "ui.toggleSidebar", shortcut: "Mod+B", labelId: "action.toggleSidebar", category: "view" },
-  // Only while developer mode is on (Settings → Advanced).
   { actionId: "ui.errata", shortcut: "Alt+Shift+F", labelId: "action.errata", category: "app" },
+  // Only while developer mode is on (Settings → Advanced).
   { actionId: "ui.developerDiagnostics", shortcut: "Mod+Shift+D", labelId: "action.developerDiagnostics", category: "app" },
 ];
 

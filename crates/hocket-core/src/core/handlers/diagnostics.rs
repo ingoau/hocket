@@ -121,7 +121,15 @@ impl Actor {
             ),
             _ => {
                 let text = c.render(now);
-                if status.room_answered && status.room_declined.is_none() {
+                // A hosted coordinator may answer even when the room times out
+                // or rate-limits this request. Keep every source advertised as ready.
+                if (status.room_answered && status.room_declined.is_none())
+                    || status
+                        .coordinator
+                        .iter()
+                        .chain(&status.devices)
+                        .any(|s| s.state == DiagnosticsSourceState::Received)
+                {
                     self.last_room_diagnostics = Some((status.clone(), c));
                 }
                 (status, text)

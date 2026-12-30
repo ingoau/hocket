@@ -672,12 +672,17 @@ private fun MainShell(snackbar: SnackbarHostState) {
         }
         // The developer menu (opened by a shake in developer mode, AppRoot) offers diagnostics while the shell is up.
         DisposableEffect(nav) {
-            val open = { if (nav.currentDestination?.hasRoute(Route.DeveloperDiagnostics::class) != true) nav.navigate(Route.DeveloperDiagnostics) }
-            app.hocket.profiles.DeveloperMenu.openDiagnostics.value = open
-            val writeNote = {
-                errataScreen = if (sheet.coverProgress > 0.5f) "player"
+            fun screen() = if (sheet.coverProgress > 0.5f) "player"
                 else nav.currentDestination?.route?.substringBefore('/')?.substringBefore('?')?.substringAfterLast('.') ?: "home"
+            val open = {
+                if (nav.currentDestination?.hasRoute(Route.DeveloperDiagnostics::class) != true) {
+                    val origin = screen()
+                    nav.navigate(Route.DeveloperDiagnostics)
+                    nav.currentBackStackEntry?.savedStateHandle?.set("errataOrigin", origin)
+                }
             }
+            app.hocket.profiles.DeveloperMenu.openDiagnostics.value = open
+            val writeNote = { errataScreen = screen() }
             app.hocket.profiles.DeveloperMenu.openErrata.value = writeNote
             onDispose {
                 if (app.hocket.profiles.DeveloperMenu.openDiagnostics.value === open) app.hocket.profiles.DeveloperMenu.openDiagnostics.value = null

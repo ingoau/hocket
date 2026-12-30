@@ -331,15 +331,18 @@ describe("ipc", () => {
       query: async (q) => {
         if (q.type !== "roomDiagnostics") return { type: "text", data: "core says hi" } as QueryResult;
         n++;
-        const status = { requestId: `r${n}`, done: true, elapsedMs: 0, roomAnswered: connected, coordinatorLog: false, devices: [] };
+        const status = { requestId: `r${n}`, startedAt: Date.now(), done: true, elapsedMs: 0, roomAnswered: connected, coordinatorLog: false, devices: [] };
         ctx.emit({ type: "roomDiagnosticsChanged", data: { status } } as Event);
         return { type: "text", data: connected ? "Other devices: phone says hi" : "Other devices: not collected (Connect is not running).\n" } as QueryResult;
       },
     });
     expect(await handlers.get(IPC.diagnosticsCollect)!(ours)).toMatchObject({ requestId: "r1", roomAnswered: false });
     connected = true;
+    ctx.emit({ type: "accountChanged", data: { account: { id: "a" } } } as Event);
     // Asked again at once: "not collected" isn't kept.
     expect(await handlers.get(IPC.diagnosticsCollect)!(ours)).toMatchObject({ requestId: "r2", roomAnswered: true });
+    // Ordinary server probes refresh the same account.
+    ctx.emit({ type: "accountChanged", data: { account: { id: "a", reachable: true } } } as Event);
     // Reused: no new query, the same status.
     expect(await handlers.get(IPC.diagnosticsCollect)!(ours)).toMatchObject({ requestId: "r2" });
     expect(n).toBe(2);
