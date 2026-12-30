@@ -87,8 +87,10 @@ object PlaybackLog {
         else -> "command $command"
     }
 
-    /** An output device: `Bluetooth A2DP "Pixel Buds Pro"`. */
-    fun device(info: AudioDeviceInfo): String = "${deviceType(info.type)} \"${info.productName}\""
+    /** Match AudioManager's connected devices to AudioTrack routes without logging addresses. */
+    fun device(info: AudioDeviceInfo): String = "${route(info)} \"${info.productName}\""
+
+    internal fun route(info: AudioDeviceInfo): String = "${deviceType(info.type)}#${info.id}"
 
     private fun deviceType(type: Int): String = when (type) {
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"

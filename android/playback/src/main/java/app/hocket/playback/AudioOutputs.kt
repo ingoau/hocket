@@ -87,8 +87,18 @@ object AudioOutputs {
     /** Plays to [id] (one of [outputs]); null hands the choice back to the system. */
     fun select(id: Int?) {
         val device = id?.let { devices[it] }
-        state.value = state.value.copy(preferred = device?.id)
+        PlaybackLog.i("output picker: requested=${id ?: "system"} available=${id == null || device != null}")
+        publish(state.value.copy(preferred = device?.id))
         apply?.invoke(device)
+    }
+
+    private fun publish(updated: State) {
+        val previous = state.value
+        if (previous.current != updated.current || previous.preferred != updated.preferred) {
+            val shown = updated.current?.let { "${it.kind}#${it.id}" } ?: "none"
+            PlaybackLog.i("local output indicator: $shown preferred=${updated.preferred ?: "system"}")
+        }
+        state.value = updated
     }
 
     /** Reads the outputs again; after BLUETOOTH_CONNECT is granted, so Bluetooth ones get their form. */
@@ -107,8 +117,11 @@ object AudioOutputs {
             .distinctBy { if (it.kind == Kind.Phone) "phone" else "${it.kind}:${it.name}" }
         val preferred = state.value.preferred?.takeIf { id -> list.any { it.id == id } }
         // The picked output went away (earphones unplugged): back to the system's choice.
-        if (preferred == null && state.value.preferred != null) apply?.invoke(null)
-        state.value = State(list, preferred)
+        if (preferred == null && state.value.preferred != null) {
+            PlaybackLog.i("preferred output #${state.value.preferred} no longer listed, returning to system routing")
+            apply?.invoke(null)
+        }
+        publish(State(list, preferred))
     }
 
     /** Whether Hocket may read Bluetooth devices' classes: granted, or not a runtime permission here. */

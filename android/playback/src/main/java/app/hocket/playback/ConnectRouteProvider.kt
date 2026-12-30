@@ -206,12 +206,67 @@ class ConnectRouteProvider : MediaRoute2ProviderService() {
 internal class ConnectRouteDiscovery(private val context: Context, private val extraFeatures: List<String> = emptyList()) {
     private val router = MediaRouter2.getInstance(context)
     private val callback = object : MediaRouter2.RouteCallback() {}
+    private var lastSelection: String? = null
 
-    fun start() = router.registerRouteCallback(
-        context.mainExecutor,
-        callback,
-        RouteDiscoveryPreference.Builder(listOf(ConnectRoutes.FEATURE) + extraFeatures, false).build(),
-    )
+    // This is Android's choice for the app, even when there is no active AudioTrack.
+    // Controller updates include volume changes. Only log changes of selected output.
+    private fun logSelection() {
+        val selection = router.controllers.joinToString { controller ->
+            val kind = if (controller == router.systemController) "system" else "remote"
+            val outputs = controller.selectedRoutes.joinToString("+") { routeLabel(it.type) }
+            "$kind=${outputs.ifEmpty { "none" }}"
+        }
+        if (lastSelection != selection) {
+            lastSelection = selection
+            PlaybackLog.i("Android output switcher: ${selection.ifEmpty { "no controllers" }}")
+        }
+    }
 
-    fun stop() = router.unregisterRouteCallback(callback)
+    private val controllers = object : MediaRouter2.ControllerCallback() {
+        override fun onControllerUpdated(controller: MediaRouter2.RoutingController) = logSelection()
+    }
+
+    private val transfers = object : MediaRouter2.TransferCallback() {
+        override fun onTransfer(oldController: MediaRouter2.RoutingController, newController: MediaRouter2.RoutingController) {
+            PlaybackLog.i("Android output transfer to ${newController.selectedRoutes.joinToString { routeLabel(it.type) }}")
+            logSelection()
+        }
+
+        override fun onStop(controller: MediaRouter2.RoutingController) {
+            PlaybackLog.i("Android routing session stopped")
+            logSelection()
+        }
+
+        override fun onTransferFailure(requestedRoute: MediaRoute2Info) {
+            PlaybackLog.w("Android output transfer failed: ${routeLabel(requestedRoute.type)}")
+        }
+    }
+
+    fun start() {
+        router.registerRouteCallback(
+            context.mainExecutor,
+            callback,
+            RouteDiscoveryPreference.Builder(listOf(ConnectRoutes.FEATURE) + extraFeatures, false).build(),
+        )
+        runCatching {
+            router.registerControllerCallback(context.mainExecutor, controllers)
+            router.registerTransferCallback(context.mainExecutor, transfers)
+            logSelection()
+        }.onFailure { PlaybackLog.w("Android routing diagnostics unavailable: ${it.javaClass.simpleName}") }
+    }
+
+    fun stop() {
+        router.unregisterRouteCallback(callback)
+        router.unregisterControllerCallback(controllers)
+        router.unregisterTransferCallback(transfers)
+    }
+
+    // Route IDs can contain Bluetooth addresses. Keep only the type.
+    private fun routeLabel(type: Int): String = when (type) {
+        MediaRoute2Info.TYPE_BUILTIN_SPEAKER -> "speaker"
+        MediaRoute2Info.TYPE_BLUETOOTH_A2DP -> "Bluetooth A2DP"
+        MediaRoute2Info.TYPE_BLE_HEADSET -> "BLE headset"
+        MediaRoute2Info.TYPE_REMOTE_SPEAKER -> "remote speaker"
+        else -> "type $type"
+    }
 }

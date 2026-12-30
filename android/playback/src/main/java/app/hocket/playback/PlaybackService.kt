@@ -116,6 +116,7 @@ class PlaybackService : MediaLibraryService() {
     private var cast: CastController? = null
     /** The Cast receiver playback goes to, while a session is up. */
     private var casting: Renderer? = null
+    private var lastSessionRoute: String? = null
     /** A session's end, held back briefly: switching receivers ends one session and starts the next. */
     private var castEnd: Runnable? = null
 
@@ -308,6 +309,15 @@ class PlaybackService : MediaLibraryService() {
         val remote = routes.remote
         // Casting plays elsewhere too: the session's volume (keys, slider) is the receiver's.
         val casting = casting != null && remote == null
+        val route = when {
+            casting -> "Cast"
+            remote != null -> "Connect"
+            else -> "local"
+        }
+        if (route != lastSessionRoute) {
+            lastSessionRoute = route
+            PlaybackLog.i("media session output: $route playing=${state.isPlaying}")
+        }
         bridge.apply(state, clockOffsetMs, remote = remote != null || casting, remoteVolume = routes.remoteVolume != null || casting)
         NowPlayingWidget.update(this, WidgetState.of(state, remote?.name))
     }
