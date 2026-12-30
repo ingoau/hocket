@@ -673,7 +673,11 @@ class CoreClient(
     suspend fun menuItems(): List<MenuItemInfo> = (query(Queries.menuItems()) as? QueryResult.MenuItems)?.data ?: emptyList()
 
     fun applySnapshot(s: Snapshot) {
-        if (_account.value?.id != s.account?.id) forgetRoomDiagnostics()
+        // Settings can arrive and start collection before the first snapshot identifies
+        // the current account. Only invalidate when a known account state changes.
+        if ((_started.value || _account.value != null) && _account.value?.id != s.account?.id) {
+            forgetRoomDiagnostics()
+        }
         _account.value = s.account
         _session.value = s.session
         setQueue(s.queue)

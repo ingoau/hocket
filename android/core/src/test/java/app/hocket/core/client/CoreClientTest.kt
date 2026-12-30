@@ -15,6 +15,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,6 +23,27 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoreClientTest {
     private var clock = 5_000_000.0
+
+    @Test
+    fun firstSnapshotKeepsEarlyDiagnosticsButSigningOutClearsThem() = runTest {
+        val core = FakeCore(seed = 3, timers = false, now = { clock }, dispatcher = Dispatchers.Unconfined)
+        val client = CoreClient(core, backgroundScope, now = { clock })
+        runCurrent()
+        client.dispatch(Commands.setSetting(SettingKeys.DEVELOPER_MODE, "true"))
+        runCurrent()
+        client.collectRoomDiagnostics()
+        runCurrent()
+        val ready = checkNotNull(client.roomDiagnostics.value)
+        assertTrue(ready.done && ready.devices.isNotEmpty())
+        assertFalse(client.started.value)
+
+        client.requestSnapshot()
+        runCurrent()
+        assertNotNull(client.account.value)
+        assertEquals(ready, client.roomDiagnostics.value)
+        client.onEvent(Event.AccountChanged(EventAccountChangedInner(null)))
+        assertNull(client.roomDiagnostics.value)
+    }
 
     @Test
     fun roomDiagnosticsAreCollectedOnceAndReusedBriefly() = runTest {
